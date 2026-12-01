@@ -65,6 +65,13 @@ def _kinds(rows: dict[str, live_models.LiveModel]) -> dict[str, tuple[str, str]]
 # -- fixtures --------------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def listing_day(monkeypatch):
+    """The listings were read 2026-11-09/10, so a retirement date is judged against that day,
+    not the day the tests run: a sample date passing never changes what a test sees."""
+    monkeypatch.setattr(live_models, "_today", lambda: "2026-11-10")
+
+
 @pytest.fixture
 def manager(tmp_path, monkeypatch):
     for var in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "TOGETHER_API_KEY", "GEMINI_API_KEY"):
