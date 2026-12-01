@@ -3,7 +3,7 @@
 Learn OpenWorker by building **Code Atlas**, a working desktop app.
 We'll walk through the important SDK calls, from creating an agent to streaming
 its responses and packaging your application. Follow the snippets yourself, or
-use the OpenWorker skill to build it with Codex or Claude Code.
+use the OpenWorker skill to build it with your coding agent.
 
 ## What you'll build
 
@@ -28,7 +28,7 @@ The app supplies the source text, so this example's agent needs no tools.
 ## Build with your coding agent
 
 Install the shared [OpenWorker app-building skill](../../../skills/README.md),
-then paste this prompt into Codex or Claude Code in your app project:
+then paste this prompt into your coding agent in your app project:
 
 ```text
 Use the openworker-harness-builder skill to build a desktop app that summarizes a
@@ -55,9 +55,21 @@ npx @openworkerai/openworker-harness-builder --agent codex --project .
 npx @openworkerai/openworker-harness-builder --agent claude --project .
 ```
 
+### OpenWorker
+
+```sh frame="none"
+npx @openworkerai/openworker-harness-builder --agent openworker --project .
+```
+
 <!-- /sdk-install-tabs -->
 
-Open a new coding-agent session in that project. The installer copies the same
+For another agent, change `--agent`: use `copilot` for GitHub Copilot, or `cursor`,
+`gemini`, `opencode` or `windsurf`. Those four read the same `.agents/skills` folder as
+Codex, so one copy serves all of them. For an agent that is not listed, pass its skills
+folder with `--dir` instead of `--agent` and `--project`.
+
+Open a new coding-agent session in that project; OpenWorker picks the skill up from your
+next message. The installer copies the same
 skill, SDK snippets and Desktop/Web references into the tool's project skills directory.
 For all your projects on this machine, replace `--project .` with `--global`.
 That installs to your user skills directory. Existing installs prompt before

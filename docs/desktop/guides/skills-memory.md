@@ -22,7 +22,7 @@ Review the instructions and supporting files before accepting the skill. Install
 
 A skill does not grant an account, a folder or permission to publish. A writing skill can describe how to send a report, but the actual send still follows the conversation's authorization, tool permissions and approval mode.
 
-The app-building skill for Codex or Claude Code is a different workflow for developers using the [Harness SDK](https://openworker.com/docs/sdk/). It is not required to use a Desktop App skill.
+The app-building skill is a different workflow for developers using the [Harness SDK](https://openworker.com/docs/sdk/). It is not required to use a Desktop App skill. Developers can install it into this app with `--agent openworker`, which adds it to a project's `.coworker/skills` folder or, with `--global`, to the app's own skills folder; it then appears in **Settings → Skills**.
 
 ## Review saved memory
 

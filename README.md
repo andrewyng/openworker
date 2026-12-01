@@ -47,7 +47,7 @@ npm install @openworkerai/harness-sdk
 [**Explore the Harness SDK →**](harness/README.md) ·
 [Desktop guide](docs/harness/guides/desktop.md) ·
 [Web guide](docs/harness/guides/server.md) ·
-[Build with Codex or Claude Code](skills/README.md)
+[Build with your coding agent](skills/README.md)
 
 The rest of this README focuses on the OpenWorker Desktop App. For SDK documentation, continue with the [Harness SDK README](harness/README.md).
 
@@ -127,7 +127,7 @@ The OpenWorker Desktop App is local-first. Everything lives on your machine: the
 | [NVIDIA OpenShell](docs/openshell.md) | Set up sandboxed command and file execution for the Desktop App. |
 | [Harness SDK](harness/README.md) | SDK installation, architecture and examples. |
 | [Build a desktop app](docs/harness/guides/desktop.md) · [Build a web app](docs/harness/guides/server.md) | Learn the SDK through working applications. |
-| [App-building skill](skills/README.md) | Build with Codex or Claude Code. |
+| [App-building skill](skills/README.md) | Build with OpenWorker, Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI, OpenCode or Windsurf. |
 | [SDK troubleshooting](docs/harness/guides/troubleshooting.md) | Diagnose SDK setup and runtime problems. |
 
 <a id="run-from-source"></a>
