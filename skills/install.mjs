@@ -1,22 +1,68 @@
 #!/usr/bin/env node
 // Project or user-wide installation with explicit replacement and retained backups.
 import { mkdir, mkdtemp, lstat, realpath, readFile, writeFile, rename, rm, rmdir } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { parseArgs } from 'node:util';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout, stderr } from 'node:process';
 const source = dirname(fileURLToPath(import.meta.url));
-const usage = 'openworker-harness-builder --agent codex|claude (--project /path/to/your-app | --global) [--replace-existing]';
-const files = ['SKILL.md','references/desktop.md','references/web.md','references/sdk.md','references/tools.md','references/approvals.md','references/local-script.md','references/runtime-options.md','references/subagents.md','references/observability.md','references/railway.md','assets/railway/Dockerfile','assets/railway/.dockerignore','assets/local-script/file-tools.mjs','assets/local-script/organizer.mjs','agents/openai.yaml'];
-function validate({agent, project, global: userWide = false, replaceExisting = false}) {
- if (!['codex','claude'].includes(agent) || typeof userWide !== 'boolean' || typeof replaceExisting !== 'boolean' ||
+// Where each agent loads skills from, per its official documentation (see README).
+// Agents that read the shared `.agents/skills` folder all get that one copy.
+const shared = {project:['.agents','skills'], global:['.agents','skills'], readers:'Codex, Cursor, Gemini CLI, OpenCode, Windsurf, GitHub Copilot CLI and other agents that read .agents/skills',
+ extraFiles:['agents/openai.yaml']}; // Codex-only metadata; other agents ignore it.
+export const AGENTS = Object.freeze({
+ openworker:{project:['.coworker','skills'], global:'openworker', readers:'the OpenWorker desktop app', extraFiles:[]},
+ claude:{project:['.claude','skills'], global:['.claude','skills'], readers:'Claude Code', extraFiles:[]},
+ // VS Code's default Copilot harness documents only these; every Copilot surface reads them.
+ copilot:{project:['.github','skills'], global:['.copilot','skills'], readers:'GitHub Copilot (VS Code, CLI and cloud agent)', extraFiles:[]},
+ codex:shared, cursor:shared, gemini:shared, opencode:shared, windsurf:shared, agents:shared,
+});
+const agentNames = Object.keys(AGENTS).join(', ');
+const usage = 'openworker-harness-builder (--agent <name> (--project /path/to/your-app | --global) | --dir /path/to/skills) [--replace-existing]';
+const files = ['SKILL.md','references/desktop.md','references/web.md','references/sdk.md','references/tools.md','references/approvals.md','references/local-script.md','references/runtime-options.md','references/subagents.md','references/observability.md','references/railway.md','assets/railway/Dockerfile','assets/railway/.dockerignore','assets/local-script/file-tools.mjs','assets/local-script/organizer.mjs'];
+const agentFiles = [...new Set(Object.values(AGENTS).flatMap(entry => entry.extraFiles))];
+const scopeError = () => Error(`Use ${usage}; choose exactly one installation scope.`);
+function validate({agent, project, global: userWide = false, dir, replaceExisting = false}) {
+ if (typeof userWide !== 'boolean' || typeof replaceExisting !== 'boolean' ||
      (project !== undefined && (typeof project !== 'string' || !project.trim())) ||
-     userWide === (project !== undefined)) throw Error(`Use ${usage}; choose exactly one installation scope.`);
+     (dir !== undefined && (typeof dir !== 'string' || !dir.trim()))) throw scopeError();
+ if (dir !== undefined) {
+  if (agent !== undefined || project !== undefined || userWide) throw Error(`--dir replaces --agent, --project and --global. Use ${usage}.`);
+  return;
+ }
+ if (agent === undefined) throw Error(`Choose an agent with --agent (${agentNames}), or another agent's skills folder with --dir. Use ${usage}.`);
+ if (typeof agent !== 'string' || !Object.hasOwn(AGENTS, agent))
+  throw Error(`Unknown agent "${agent}". Choose one of: ${agentNames}. For another agent, use --dir /path/to/its/skills.`);
+ if (userWide === (project !== undefined)) throw scopeError();
+}
+// Mirrors coworker/secrets.py state_dir(): the folder the OpenWorker desktop app reads.
+export function openworkerStateDir({env = process.env, platform = process.platform, userHome = homedir()} = {}) {
+ const expand = path => path === '~' || /^~[\\/]/.test(path) ? join(userHome, path.slice(1)) : path;
+ if (env.COWORKER_STATE_DIR) return resolve(expand(env.COWORKER_STATE_DIR));
+ const confined = (env.OPENWORKER_BASE_DIR || '').trim();
+ if (confined) return join(resolve(expand(confined)), 'state');
+ if (platform === 'win32' && env.APPDATA) return join(env.APPDATA, 'coworker');
+ return join(userHome, '.config', 'coworker');
+}
+// Root is the user's own folder (it may be linked); every part below it must be a real directory.
+async function target({agent, project, global: userWide = false, dir}, {userHome, env, platform}) {
+ if (dir !== undefined) {
+  const folder = resolve(dir), parent = dirname(folder);
+  if (parent === folder) throw Error('--dir must name a skills folder, not a filesystem root.');
+  return {root: await realpath(parent), parts: [basename(folder)], extraFiles: []};
+ }
+ const entry = AGENTS[agent];
+ if (!userWide) return {root: await realpath(project), parts: entry.project, ...entry};
+ if (entry.global !== 'openworker') return {root: await realpath(userHome), parts: entry.global, ...entry};
+ // The app creates its state folder on first run; create it the same way if it is missing.
+ const state = openworkerStateDir({env, platform, userHome});
+ await mkdir(state, {recursive:true});
+ return {root: await realpath(state), parts: ['skills'], ...entry};
 }
 export function parseInstallArgs(args) {
- const {values} = parseArgs({args, options:{agent:{type:'string'}, project:{type:'string'}, global:{type:'boolean'}, 'replace-existing':{type:'boolean'}}});
+ const {values} = parseArgs({args, options:{agent:{type:'string'}, project:{type:'string'}, global:{type:'boolean'}, dir:{type:'string'}, 'replace-existing':{type:'boolean'}}});
  const {'replace-existing': replaceExisting, ...options} = values;
  if (replaceExisting !== undefined) options.replaceExisting = replaceExisting;
  validate(options);
@@ -35,18 +81,24 @@ async function existingDirectory(path) {
  } catch(error) { if(error.code === 'ENOENT') return null; throw error; }
 }
 export async function install(options, {
- userHome = homedir(), confirmReplace, onBackup = () => {}, renamePath = rename,
+ userHome = homedir(), env = process.env, platform = process.platform,
+ confirmReplace, onBackup = () => {}, renamePath = rename,
 } = {}) {
  validate(options);
- const {agent, project, global: userWide = false, replaceExisting = false} = options;
+ const {replaceExisting = false} = options;
  const pkg = JSON.parse(await readFile(join(source,'package.json'),'utf8'));
  // Read and validate the complete package before touching an existing install.
- const content = await Promise.all(files.map(name => readFile(join(source,'openworker-harness-builder',name))));
- const root = await realpath(userWide ? userHome : project);
+ const packaged = new Map(await Promise.all([...files, ...agentFiles].map(async name =>
+  [name, await readFile(join(source,'openworker-harness-builder',name))])));
+ const where = await target(options, {userHome, env, platform});
+ const names = [...files, ...where.extraFiles];
+ const content = names.map(name => packaged.get(name));
+ const {root} = where;
  if (!(await lstat(root)).isDirectory()) throw Error('Installation root must be an existing directory.');
- const settings = join(root, agent === 'codex' ? '.agents' : '.claude');
- await realDirectory(settings);
- const parent = join(settings, 'skills'); await realDirectory(parent);
+ // The folder holding the skills folder keeps the lock, staging copy and backups.
+ let settings = root;
+ for (const part of where.parts.slice(0, -1)) { settings = join(settings, part); await realDirectory(settings); }
+ const parent = join(settings, where.parts.at(-1)); await realDirectory(parent);
  const destination = join(parent, 'openworker-harness-builder');
  // Serialize installers; an interrupted process leaves a visible, reviewable lock.
  const lock = join(settings, '.openworker-harness-builder.install-lock');
@@ -66,7 +118,7 @@ export async function install(options, {
   // Staging and backups stay outside the watched skills directory, so neither
   // partial installs nor old copies can be discovered as additional skills.
   stage = await mkdtemp(join(settings, '.harness-builder-stage-'));
-  for (const [index,name] of files.entries()) {
+  for (const [index,name] of names.entries()) {
    await mkdir(dirname(join(stage,name)), {recursive:true});
    await writeFile(join(stage,name), content[index], {flag:'wx'});
   }
@@ -99,11 +151,22 @@ export async function install(options, {
  if(backup) onBackup(backup);
  return destination;
 }
-export async function runCli(args, {input = stdin, output = stdout, errorOutput = stderr, userHome = homedir()} = {}) {
- if(args.length === 1 && args[0] === '--help') {
-  output.write(`${usage}\n--global installs across projects for this user (Codex: ~/.agents/skills; Claude Code: ~/.claude/skills).\nExisting skills prompt in an interactive terminal; --replace-existing skips that prompt.\nReplacements always save a backup outside the active skills directory.\n`);
-  return 0;
- }
+const help = `${usage}
+
+--agent chooses where the skill goes (project folder | --global folder):
+  openworker   .coworker/skills | OpenWorker state folder/skills
+               (Windows: %APPDATA%\\coworker\\skills; macOS/Linux: ~/.config/coworker/skills)
+  claude       .claude/skills   | ~/.claude/skills
+  copilot      .github/skills   | ~/.copilot/skills
+  codex, cursor, gemini, opencode, windsurf, agents
+               .agents/skills   | ~/.agents/skills   (one shared copy these agents all read)
+--dir installs into <dir>/openworker-harness-builder for any other agent; the
+  installer keeps its lock and backups in the folder that contains <dir>.
+Existing skills prompt in an interactive terminal; --replace-existing skips that prompt.
+Replacements always save a backup outside the active skills directory.
+`;
+export async function runCli(args, {input = stdin, output = stdout, errorOutput = stderr, userHome = homedir(), env = process.env, platform = process.platform} = {}) {
+ if(args.length === 1 && args[0] === '--help') { output.write(help); return 0; }
  try {
   const options = parseInstallArgs(args);
   let backup;
@@ -118,9 +181,13 @@ export async function runCli(args, {input = stdin, output = stdout, errorOutput 
    } catch { return false; } // EOF/cancel never authorizes replacement.
    finally { terminal.close(); }
   } : undefined;
-  const destination = await install(options, {userHome,confirmReplace,onBackup:path => {backup = path;}});
+  const destination = await install(options, {userHome,env,platform,confirmReplace,onBackup:path => {backup = path;}});
   if(backup) output.write(`Backup saved: ${backup}\n`);
-  output.write(`Installed: ${destination}\nOpen a new coding-agent session${options.global ? '' : ' in that project'} to use openworker-harness-builder.\n`);
+  const readers = options.dir === undefined ? AGENTS[options.agent].readers : 'the agent that reads that folder';
+  const next = options.agent === 'openworker'
+   ? `OpenWorker picks it up from your next message${options.global ? '' : ' in a conversation using that project folder'}.`
+   : `Open a new coding-agent session${options.global ? '' : options.dir === undefined ? ' in that project' : ''} to use openworker-harness-builder.`;
+  output.write(`Installed: ${destination}\nRead by ${readers}.\n${next}\n`);
   return 0;
  } catch(error) {
   if(error.code === 'INSTALL_CANCELLED') { output.write(error.message+'\n'); return 0; }

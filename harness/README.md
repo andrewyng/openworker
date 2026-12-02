@@ -30,7 +30,7 @@ Install the builder skill in your app project:
 npx @openworkerai/openworker-harness-builder --agent claude --project .
 ```
 
-Use `--agent codex` for Codex, or replace `--project .` with `--global` for all your projects. Open a new coding-agent session and give it a concrete task:
+Use `--agent openworker` for the OpenWorker desktop app, `--agent copilot` for GitHub Copilot, or `--agent codex` for Codex, Cursor, Gemini CLI, OpenCode and Windsurf (they share one `.agents/skills` folder). Replace `--project .` with `--global` for all your projects. Open a new coding-agent session and give it a concrete task:
 
 > Use the openworker-harness-builder skill to build a local file-organizing app. Start with ten sample text files in a new demo directory. Restrict its file tools to that directory, ask me before creating subdirectories or moving files, and show tool activity as the agent works. Run the tests and explain how to launch it.
 

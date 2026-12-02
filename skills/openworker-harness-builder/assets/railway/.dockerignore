@@ -4,6 +4,8 @@ node_modules
 .railway
 .agents
 .claude
+.coworker
+.github/skills
 .env
 .env.*
 !.env.example
