@@ -574,9 +574,12 @@ def test_matrix_labels_and_custom_model_fallback():
     # 75→100 (2026-10-25, owner call): thirteen provider cards from the PR backlog land
     # next, each with one to three rows; the prune of retired rows follows them as its own
     # change, against a verified list of what each vendor still serves.
+    # 100→105 (2026-12-03, OPE-328, maintainer call): Amazon Ergo 1.0 lands on the three
+    # backends that serve it (OpenRouter, Bedrock global and US profiles, the Hugging Face
+    # router), which takes the count to 102. The prune of retired rows is still owed.
     # The `openrouter-account:` rows are aliases of the `openrouter:` rows (one source), so
     # they are excluded from the count rather than counted against it.
-    assert len([m for m in MATRIX if not m.startswith("openrouter-account:")]) < 100
+    assert len([m for m in MATRIX if not m.startswith("openrouter-account:")]) < 105
     assert all(e.caps.tools for e in MATRIX.values())
     # A custom (unlisted) reseller model falls back to the conservative default — usable,
     # but at the user's own risk (no parallel tool calls assumed).
