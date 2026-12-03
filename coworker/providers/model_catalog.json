@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "serial": "2026.12.03.1",
+  "serial": "2026.12.03.2",
   "generated": "2026-12-03",
   "providers": {
     "openai": {
@@ -661,7 +661,7 @@
       }
     },
     "openrouter": {
-      "note": "Lowercase <lab>/<model> slugs. Kimi K2.6/K3 and Llama 4 Maverick declare image input (architecture.input_modalities, 2026-08-09); PDF unverified over compat. Nemotron: paid endpoints only, the :free variants are left out (they log and may train on inputs, 1,000 requests/day); Ultra is sized for BaseTen, the pinned host (202,800), not the model-level 262,144 (OPE-215). GLM 5.3 and GLM 5.4 are sized for the Z.AI host (1,048,576 ctx, 131,072 max output); GLM 5.4 declares image input but no host read a test image correctly on 2026-12-03, so its vision is pinned off. stealth/ox-alpha is a temporary lab preview; keep it until OpenRouter retires it. The signed-in openrouter-account provider mirrors every row here at load time; do not list it separately.",
+      "note": "Lowercase <lab>/<model> slugs. Kimi K2.6/K3 and Llama 4 Maverick declare image input (architecture.input_modalities, 2026-08-09); PDF unverified over compat. Nemotron: paid endpoints only, the :free variants are left out (they log and may train on inputs, 1,000 requests/day); Ultra is sized for BaseTen, the pinned host (202,800), not the model-level 262,144 (OPE-215). GLM 5.3 and GLM 5.4 are sized for the Z.AI host (1,048,576 ctx, 131,072 max output); GLM 5.4 declares image input but no host read a test image correctly on 2026-12-03, so its vision is pinned off. Amazon Ergo 1.0 is text-only and sized for the Amazon Bedrock hosts (1,048,568 ctx, 131,072 max output). stealth/ox-alpha is a temporary lab preview; keep it until OpenRouter retires it. The signed-in openrouter-account provider mirrors every row here at load time; do not list it separately.",
       "models": {
         "z-ai/glm-5.2": {
           "label": "GLM-5.2 · via OpenRouter",
@@ -746,6 +746,18 @@
           "pinned": [
             "context",
             "vision"
+          ]
+        },
+        "amazon/ergo-1.0": {
+          "label": "Amazon Ergo 1.0 · via OpenRouter",
+          "tools": true,
+          "vision": false,
+          "pdf": false,
+          "parallel_tool_calls": true,
+          "context": 1048568,
+          "note": "Sized for the Amazon Bedrock hosts a pinned run uses (1,048,568 ctx, 131,072 max output; endpoints API read 2026-12-03); other hosts list 1,048,576, one 262,144. Text input only. Two tool calls in one reply verified on the Bedrock global host 2026-12-03. Thinking cannot be switched off there (effort none is rejected) and counts against the output limit.",
+          "pinned": [
+            "context"
           ]
         },
         "stealth/ox-alpha": {

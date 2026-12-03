@@ -58,6 +58,8 @@ REPO = Path(__file__).resolve().parents[1]
         ("openrouter:z-ai/glm-5.3", 1_048_576),
         # Same API, read 2026-12-03: GLM 5.4 at the Z.AI host.
         ("openrouter:z-ai/glm-5.4", 1_048_576),
+        # Same API, same day: Amazon Ergo 1.0 at the Amazon Bedrock hosts.
+        ("openrouter:amazon/ergo-1.0", 1_048_568),
     ],
 )
 def test_current_models_have_verified_windows(model, window):
