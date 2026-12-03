@@ -23,6 +23,8 @@ pub struct Config {
     pub context_window: usize,
     pub threshold_pct: f64,
     pub cap_tokens: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_recent_tokens: Option<usize>,
     pub summary_max_tokens: usize,
     pub summary_model: Option<String>,
     /// Independent bookkeeping policy, not human presence or tool authorization.
@@ -36,6 +38,7 @@ impl Default for Config {
             context_window: 128_000,
             threshold_pct: 0.8,
             cap_tokens: 250_000,
+            keep_recent_tokens: None,
             summary_max_tokens: 16_000,
             summary_model: None,
             auto_trim_on_failure: false,
@@ -48,6 +51,7 @@ impl Config {
             "compaction.additionalInstructions",
             self.additional_instructions.as_deref(),
         )?;
+        validate_keep_recent(self.keep_recent_tokens)?;
         if !(1024..=2_000_000).contains(&self.context_window)
             || !self.threshold_pct.is_finite()
             || !(0.1..=0.9).contains(&self.threshold_pct)
@@ -69,7 +73,64 @@ impl Config {
             self.cap_tokens,
         )
     }
+
+    pub fn keep_recent(&self) -> usize {
+        self.keep_recent_tokens
+            .unwrap_or_else(|| self.trigger() / 4)
+    }
+
+    pub fn effective_policy(&self) -> EffectivePolicy {
+        EffectivePolicy {
+            enabled: self.enabled,
+            trigger_tokens: self.trigger(),
+            keep_recent_tokens: self.keep_recent(),
+        }
+    }
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectivePolicy {
+    pub enabled: bool,
+    pub trigger_tokens: usize,
+    pub keep_recent_tokens: usize,
+}
+
+fn validate_keep_recent(keep_recent_tokens: Option<usize>) -> Result<()> {
+    if keep_recent_tokens.is_some_and(|tokens| tokens > 1_000_000) {
+        bail!("compaction.keepRecentTokens must be between 0 and 1,000,000");
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ManualOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub additional_instructions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_recent_tokens: Option<usize>,
+}
+
+impl ManualOptions {
+    pub fn validate(&self) -> Result<()> {
+        crate::turn_options::validate_guidance(
+            "compaction.additionalInstructions",
+            self.additional_instructions.as_deref(),
+        )?;
+        validate_keep_recent(self.keep_recent_tokens)
+    }
+}
+
+impl From<Instructions> for ManualOptions {
+    fn from(value: Instructions) -> Self {
+        Self {
+            additional_instructions: value.additional_instructions,
+            keep_recent_tokens: None,
+        }
+    }
+}
+
 /// Partial application guidance; omission inherits, an empty string clears guidance.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -314,7 +375,7 @@ pub fn candidate(
         (target..groups.len())
             .find(|&i| messages[i]["role"] == "user" || messages[i]["role"] == "assistant")?
     } else {
-        boundary(&messages, cfg.trigger() / 4)?
+        boundary(&messages, cfg.keep_recent())?
     };
     let boundary = groups[cut].0;
     if boundary <= previous || boundary >= raw.len() {

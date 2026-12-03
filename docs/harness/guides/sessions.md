@@ -47,6 +47,13 @@ Your app authorizes the user before loading the reference. Recovery uses the sav
 execution state; it does not rerun old tool calls as a new task. Restore model
 credentials at startup when using memory-only credential storage.
 
+Sessions created from SDK agent definitions can continue across compatible
+runtime builds with the same agent, tool definitions and execution policies.
+The runtime can also upgrade sessions from the published beta.3 and beta.5
+runtimes when those settings match the saved execution identity. If the identity
+is incompatible, resume returns `SessionExecutionMismatch`. Use the original
+runtime and configuration to open that session.
+
 ## Context and limits for each turn
 
 Use `instructionAddendum` in TypeScript, or `TurnOptions.instruction_addendum` in
@@ -288,12 +295,26 @@ security policies still apply.
 
 ### Compact a saved session
 
+Set `compaction.maxTriggerTokens` and `compaction.keepRecentTokens` in
+`Harness.start()` to tune automatic compaction. The trigger is the lower of
+the cap and `contextWindow × triggerAtContextFraction`. The cap defaults to
+250,000 tokens. By default, compaction targets one quarter of the effective
+trigger for recent history. It keeps message and tool-call groups together.
+Read the effective settings from `(await session.state()).compaction`.
+
 Call `await session.compact({ additionalInstructions: "Keep unresolved tasks." })`
 between turns. It uses the configured compaction model and guidance, with
 the supplied instructions added for this call. It returns a summary and
 estimated history token counts before and after, or `null` when there is
 nothing eligible to compact. The SDK rejects the request while a turn is
 running or waiting for a decision.
+
+Use `session.compact({ keepRecentTokens: 2_000 })` to retain less history on
+one manual compaction. In Rust, use `compaction_max_trigger_tokens()` and
+`compaction_keep_recent_tokens()` on the harness builder, then read the
+settings with `session.compaction_policy()`. For a one-time override, set
+`ManualCompactionOptions.keep_recent_tokens` and pass the options to
+`session.compact_with_options()`.
 
 The raw session journal records `compacting` and `compacted` on success.
 A started compaction that cannot apply emits `compaction_finished` with its

@@ -785,6 +785,12 @@ impl Session {
         // Attach every member at its current cursor so child-restart recovery
         // covers them without replaying history.
         for sid in session.member_ids() {
+            if session.client.info()["capabilities"]["session_validate_resume"] == true {
+                session
+                    .client
+                    .request("session/validate-resume", json!({"session_id":sid}))
+                    .await?;
+            }
             let cursor = session.client.snapshot(&sid).await?["cursor"]
                 .as_i64()
                 .unwrap_or(0);
@@ -1081,8 +1087,16 @@ impl Session {
     /// Compact saved context between turns. Returns None when nothing can be compacted.
     pub async fn compact(
         &self,
-        options: openworker_runtime::compaction::Instructions,
-    ) -> Result<Option<openworker_runtime::compaction::Report>> {
+        instructions: crate::CompactionInstructions,
+    ) -> Result<Option<crate::CompactionReport>> {
+        self.compact_with_options(instructions.into()).await
+    }
+
+    /// Compact with a one-time override for the amount of recent history retained.
+    pub async fn compact_with_options(
+        &self,
+        options: crate::ManualCompactionOptions,
+    ) -> Result<Option<crate::CompactionReport>> {
         options
             .validate()
             .map_err(|e| Error::InvalidInput(e.to_string()))?;
@@ -1105,6 +1119,12 @@ impl Session {
         }
         serde_json::from_value(result["compaction"].clone())
             .map_err(|_| Error::Remote("Invalid compaction report".into()))
+    }
+
+    /// Return the effective automatic compaction settings for this session.
+    pub async fn compaction_policy(&self) -> Result<crate::EffectiveCompactionPolicy> {
+        serde_json::from_value(self.state().await?["compaction"].clone())
+            .map_err(|_| Error::Remote("Compaction policy unavailable".into()))
     }
 
     /// Set the approval mode for future turns of this session.

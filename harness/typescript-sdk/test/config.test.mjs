@@ -102,6 +102,15 @@ test("application guidance maps to the private wire without changing compaction 
   assert.deepEqual(global.desktop.compaction,{additional_instructions:"global",threshold_pct:0.7,context_window:160000});
 });
 
+test("compaction token limits validate and preserve an explicit zero retention target", () => {
+  const options = { executable: "/harness", stateDir: "/state" };
+  const config = hostConfig({ ...options, compaction: { maxTriggerTokens: 700000, keepRecentTokens: 0 } });
+  assert.equal(config.desktop.compaction.cap_tokens, 700000);
+  assert.equal(config.desktop.compaction.keep_recent_tokens, 0);
+  assert.throws(() => hostConfig({ ...options, compaction: { maxTriggerTokens: 511 } }), { code: "InvalidInput" });
+  assert.throws(() => hostConfig({ ...options, compaction: { keepRecentTokens: 0.5 } }), { code: "InvalidInput" });
+});
+
 test("workspace-only file access is an optional agent setting", () => {
   const base = {id:"helper", instructions:"Check files", tools:["coding.read_file"]};
   assert.equal(agentWire(base).never_allow_read_write_outside_workspace, undefined);
