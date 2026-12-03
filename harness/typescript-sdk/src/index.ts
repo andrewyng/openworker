@@ -48,6 +48,8 @@ import {
   type ConnectionState,
   type AgentDefinition,
   type SessionOptions,
+  type SessionApprovalMode,
+  type CompactionReport,
   type ChildSpawnOptions,
 } from "./types.js";
 export * from "./types.js";
@@ -90,6 +92,7 @@ function resultOf(value: unknown): RunResult {
   return {
     status: v.status as RunResult["status"],
     finalOutput: v.final_output as string | null,
+    limitReached: (v.limit_reached ?? undefined) as RunResult["limitReached"],
     interruptions: v.interruptions.map(interruptionOf),
     submissionId: v.submission_id as string | null,
     failure: typeof v.failure === "string" ? v.failure : undefined,
@@ -1053,6 +1056,37 @@ export class Session {
       }),
     );
   }
+  /** Compact saved context between turns. Null means no eligible history. */
+  async compact(options: { additionalInstructions?: string } = {}): Promise<CompactionReport | null> {
+    const result = record(await this.harness.request("session/compact", {
+      session_id: this.id,
+      options: { additional_instructions: options.additionalInstructions },
+    }));
+    if (result.error === "turn_active") throw new Error("Finish the current turn before compacting");
+    if (result.error === "session_closed") throw new Error("Session is closed");
+    if (result.error) throw new Error("Could not compact this session");
+    return result.compaction as CompactionReport | null;
+  }
+  /** Set the approval mode for future turns of this session. */
+  async setApprovalMode(approval: SessionApprovalMode): Promise<void> {
+    const result = record(await this.harness.request("permissions/set-mode", {
+      session_id: this.id,
+      mode: approval.mode === "auto" ? "auto-approve" : "ask",
+      ...(approval.mode === "auto" ? {
+        reviewer_model: {
+          connection: approval.reviewerModel.provider,
+          model: approval.reviewerModel.name,
+        },
+      } : {}),
+    }));
+    if (result.updated === true) return;
+    switch (result.reason) {
+      case "turn_active": throw new Error("Finish or cancel the current turn before changing approval mode");
+      case "session_closed": throw new Error("Session is closed");
+      case "reviewer_unavailable": throw new Error("Configure an available reviewer model before switching to auto");
+      default: throw new Error("Could not change session approval mode");
+    }
+  }
   async close(): Promise<void> {
     checkMemberErrors(
       await this.harness.request("agent/close", { session_id: this.id }),
@@ -1159,7 +1193,7 @@ export class RunStream implements AsyncIterable<RunEvent> {
               ...(typeof wire.route_locus === "string" ? {routeLocus:wire.route_locus} : {}),
               ...(typeof wire.response_model === "string" ? {responseModel:wire.response_model} : {}),
             }; break;
-            case "model_usage": summary = {type:summary.type,inputTokens:Number(wire.input_tokens),outputTokens:Number(wire.output_tokens),cachedInputTokens:Number(wire.cached_input_tokens)}; break;
+            case "model_usage": summary = {type:summary.type,inputTokens:Number(wire.input_tokens),outputTokens:Number(wire.output_tokens),cachedInputTokens:Number(wire.cached_input_tokens),...(wire.purpose === "compaction" ? {purpose:"compaction" as const} : {})}; break;
             case "provider_error": {
               const diagnostic = providerDiagnostic(wire.diagnostic);
               summary = diagnostic ? { type:summary.type, attemptId, diagnostic } : null;

@@ -117,6 +117,15 @@ export type Approvals = { allowWorkspaceReads?: string[] } & (
   | { mode: "always" | "reviewer" | "never" }
   | { mode: "only"; tools: string[] });
 
+export interface CompactionReport {
+  estimatedTokensBefore: number;
+  estimatedTokensAfter: number;
+  summary: string | null;
+}
+export type SessionApprovalMode =
+  | { mode: "always" }
+  | { mode: "auto"; reviewerModel: Model };
+
 /** Definitions are fixed at host startup. Tools are qualified registered names. */
 export interface TurnLimits {
   /** Per working-model call; default 8192. Still bounded by maxOutputTokens. */
@@ -180,6 +189,7 @@ export interface SubagentOptions {
   maxConcurrent?: number;
   maxChildren?: number;
   limits?: TurnLimits;
+  childLimits?: TurnLimits;
   creationGrant?: { maxCreations: number; tools: string[]; workspace?: { read?: string[]; write?: string[] } };
 }
 
@@ -285,9 +295,16 @@ export type Response =
   | { answer: string }
   | { defer: true };
 export type RunStatus = "completed" | "interrupted" | "cancelled" | "failed";
+export interface LimitReached {
+  reason: string;
+  limits: TurnLimits;
+  modelCalls: number;
+  chargedOutputTokens: number;
+}
 export interface RunResult {
   status: RunStatus;
   finalOutput: string | null;
+  limitReached?: LimitReached;
   interruptions: Interruption[];
   submissionId: string | null;
   failure?: string;
@@ -379,7 +396,7 @@ export interface RunEvent {
         | { type: "reasoning_delta"; attemptId: string; kind: "summary" | "thinking"; text: string; blockIndex: number }
         | { type: "model_activity"; attemptId: string; elapsedMs: number }
         | { type: "model_route"; attemptId: string; requestId?: string; routeLocus?: string; responseModel?: string }
-        | { type: "model_usage"; inputTokens: number; outputTokens: number; cachedInputTokens: number }
+        | { type: "model_usage"; inputTokens: number; outputTokens: number; cachedInputTokens: number; purpose?: "compaction" }
         | { type: "provider_error"; attemptId: string; diagnostic: ProviderDiagnostic }
         | {
             type: "tool_started";

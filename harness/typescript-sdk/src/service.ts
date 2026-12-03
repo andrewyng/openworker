@@ -150,6 +150,7 @@ export interface ServiceResult {
   submissionId: string;
   cursor: number;
   finalOutput: string | null;
+  limitReached?: import("./types.js").LimitReached | null;
   failure: string | null;
   interruptions: ServiceInteraction[];
 }

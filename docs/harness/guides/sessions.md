@@ -235,3 +235,77 @@ and workspace behavior.
 
 Use an explicit team for named agent types, board communication and configurable
 sandbox placement. [Compare teams with standalone sub-agents](subagents.md#choose-how-agents-work-together).
+
+### Tool changes and saved sessions
+
+Registering tools in the host catalog does not grant them to existing sessions.
+The session's bound tools define what it can call. An API for explicitly granting
+a newly registered tool to an existing session requires a separate change to
+session tool bindings and policy resolution.
+
+The intended API is `session.addTools(["app.lookup"])`. A trusted caller would
+add registered tools between turns, with the runtime checking their routes and
+permissions against app and cluster policy before persisting the expanded list.
+The new tools would use the session's existing approval mode. This API is planned.
+
+When execution discovers an updated catalog, the runtime compares the tools
+bound to the session. An unrelated catalog change does not affect those
+bindings. A changed descriptor invalidates decisions for that tool and requires
+a fresh approval. A missing descriptor makes the tool unavailable and leaves
+the other tools usable. The `tools_bound` journal event reports changed and
+unavailable aliases. Clients can present this event when a saved session starts
+executing again.
+
+A legacy catalog fingerprint that still matches preserves the session's
+approvals. If it differs, the runtime keeps the bundle's tool list and requires
+fresh approvals because the old hash cannot identify individual changes. This
+comparison applies to catalog discovery. The separately pinned host executable,
+installed bundle, and resource policy still have to match.
+
+App tool definitions registered through `registerTools()` remain immutable.
+The proposed local development option `development.reloadTools` would need to
+validate the previous and updated bundle bindings, then invalidate affected
+approvals before the updated callbacks can run in a saved session.
+
+### Change how a session approves calls
+
+Use the session API between turns to switch between human approval and LLM
+review. An active turn, including one waiting for an answer or approval, must
+finish or be cancelled first.
+
+```typescript
+await session.setApprovalMode({
+  mode: "auto",
+  reviewerModel: { provider: "anthropic", name: "claude-sonnet-5-5" },
+});
+await session.setApprovalMode({ mode: "always" });
+```
+
+In Rust, call `session.set_approval_mode(SessionApprovalMode::Auto(model)).await?`
+or `session.set_approval_mode(SessionApprovalMode::Always).await?`. The choice
+survives restart and applies to that session. Existing valid session grants and
+security policies still apply.
+
+### Compact a saved session
+
+Call `await session.compact({ additionalInstructions: "Keep unresolved tasks." })`
+between turns. It uses the configured compaction model and guidance, with
+the supplied instructions added for this call. It returns a summary and
+estimated history token counts before and after, or `null` when there is
+nothing eligible to compact. The SDK rejects the request while a turn is
+running or waiting for a decision.
+
+The raw session journal records `compacting` and `compacted` on success.
+A started compaction that cannot apply emits `compaction_finished` with its
+outcome. Both ending events include the token estimates. A summarizer call
+emits `model_usage` when the provider reports usage. Replay these events
+using the session ID with `event/read`. The original transcript
+remains available. The estimates cover history, excluding tool schemas
+and other context injected at request time.
+
+### Display a run that reached a limit
+
+Check `result.limitReached` (Rust `result.limit_reached`) before displaying
+`finalOutput` as a completed answer. It carries the reason, configured
+limits and usage counters. The raw journal records `turn_budget_exceeded`.
+`finalOutput` contains model text if available.

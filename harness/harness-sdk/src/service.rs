@@ -138,6 +138,7 @@ pub struct RunResult {
     pub submission_id: String,
     pub cursor: i64,
     pub final_output: Option<String>,
+    pub limit_reached: Option<openworker_runtime::budget::LimitReached>,
     pub failure: Option<String>,
     pub interruptions: Vec<Value>,
 }

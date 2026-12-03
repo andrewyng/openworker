@@ -758,20 +758,31 @@ impl Model {
         input: &str,
         max_tokens: usize,
     ) -> Result<(String, Option<u64>)> {
+        let (text, usage) = self
+            .compaction_response(instructions, input, max_tokens)
+            .await?;
+        Ok((text, usage.map(|usage| usage.output_tokens)))
+    }
+    pub(crate) async fn compaction_response(
+        &self,
+        instructions: &str,
+        input: &str,
+        max_tokens: usize,
+    ) -> Result<(String, Option<crate::provider::Usage>)> {
         #[cfg(test)]
         if self.summary_hook.is_some() {
             return Ok((
                 self.summarize(instructions, input, max_tokens).await?,
-                Some(0),
+                Some(crate::provider::Usage::default()),
             ));
         }
         if self.scripted {
             return Ok((
                 self.summarize(instructions, input, max_tokens).await?,
-                Some(0),
+                Some(crate::provider::Usage::default()),
             ));
         }
-        self.text_response_usage(instructions, input, max_tokens, None)
+        self.text_response_with_usage(instructions, input, max_tokens, None)
             .await
     }
     fn review_timeout(&self) -> Duration {
@@ -832,6 +843,18 @@ impl Model {
         max_tokens: usize,
         format: Option<Value>,
     ) -> Result<(String, Option<u64>)> {
+        let (text, usage) = self
+            .text_response_with_usage(instructions, input, max_tokens, format)
+            .await?;
+        Ok((text, usage.map(|usage| usage.output_tokens)))
+    }
+    async fn text_response_with_usage(
+        &self,
+        instructions: &str,
+        input: &str,
+        max_tokens: usize,
+        format: Option<Value>,
+    ) -> Result<(String, Option<crate::provider::Usage>)> {
         let history = vec![json!({"role":"user","content":input})];
         let (tx, mut rx) = mpsc::channel(32);
         let request = self.request(instructions, &history, &[], max_tokens, format, tx);
@@ -864,7 +887,7 @@ impl Model {
                 }
             }
         }
-        Ok((text, r.usage.as_ref().map(|u| u.output_tokens)))
+        Ok((text, r.usage))
     }
     pub async fn review(&self, input: &str) -> crate::permissions::Verdict {
         use crate::permissions::{Verdict, REVIEW_INSTRUCTIONS};

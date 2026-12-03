@@ -154,6 +154,11 @@ pub struct Session {
     pub coworker: String,
     pub bundle_digest: String,
     pub schema_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_fingerprints: Option<std::collections::BTreeMap<String, String>>,
+    /// A changed definition needs a fresh decision before approval shortcuts apply.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub tools_requiring_approval: std::collections::BTreeSet<String>,
     // Canonical items live in append-only rows, never in session metadata.
     #[serde(default, skip_serializing)]
     pub history: Vec<Value>,
@@ -176,6 +181,8 @@ pub struct Session {
     pub compaction_action: Option<String>,
     #[serde(default)]
     pub permissions: crate::permissions::Config,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approval_mode_overridden: bool,
     #[serde(default)]
     pub execution_backend: crate::execution::Backend,
     #[serde(default)]

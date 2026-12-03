@@ -216,7 +216,11 @@ impl Database {
                 &[&sid, &tid],
             )?
             .get(0);
-        let value = json!({"status":status,"failure":if status=="failed" || phase=="interrupted" {Some(&phase)} else {None},"finalOutput":if status=="completed"{final_output}else{None},"interruptions":if waiting {pending}else{vec![]},"sessionId":sid,"runId":tid,"submissionId":submission,"cursor":cursor});
+        let limit: Option<Value> = tx.query_opt(
+            "SELECT data->'limit_reached' FROM events WHERE session_id=$1 AND turn_id=$2 AND kind='turn_budget_exceeded' ORDER BY cursor DESC LIMIT 1",
+            &[&sid, &tid],
+        )?.and_then(|row| row.get(0));
+        let value = json!({"limitReached":limit,"status":status,"failure":if status=="failed" || phase=="interrupted" {Some(&phase)} else {None},"finalOutput":if status=="completed"{final_output}else{None},"interruptions":if waiting {pending}else{vec![]},"sessionId":sid,"runId":tid,"submissionId":submission,"cursor":cursor});
         tx.commit()?;
         Ok(value)
     }

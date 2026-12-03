@@ -952,6 +952,9 @@ impl Host {
                         {
                             child.allow_workspace_reads = policy.workspace_reads.clone();
                             child.allow_workspace_writes = policy.workspace_writes.clone();
+                            if let Some(limits) = &policy.limits {
+                                child.package.limits = Some(limits.clone());
+                            }
                         }
                         child.id = instance.session_id.clone();
                         // Read back the immutable acknowledgement saved by the

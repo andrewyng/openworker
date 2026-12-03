@@ -156,6 +156,141 @@ fn seed_grant(rt: &Runtime, sid: &str, alias: &str) -> String {
     .unwrap();
     id
 }
+
+#[tokio::test]
+async fn changed_tools_invalidate_only_their_decisions() {
+    let (_tmp, rt, sid, call) = fixture(
+        Mode::Ask,
+        false,
+        Model::new("fixture".into(), true),
+        "write_file",
+        json!({"path":"proof.txt","content":"new"}),
+    )
+    .await;
+    let original = BTreeMap::from([
+        ("read_file".into(), "stable".into()),
+        ("write_file".into(), "old".into()),
+        ("example_echo".into(), "removed".into()),
+    ]);
+    rt.bind_tool_fingerprints(&sid, original, Some("schemas"))
+        .unwrap();
+    let read = seed_grant(&rt, &sid, "read_file");
+    let _echo = seed_grant(&rt, &sid, "example_echo");
+    let old = rt.authorize_call(&sid, &call).await.unwrap();
+    assert!(old.response.is_none());
+    let _write = seed_grant(&rt, &sid, "write_file");
+    // Resuming an accepted response marks the turn running before discovery.
+    rt.update(&sid, "fixture", json!({}), |s| {
+        s.turn.as_mut().unwrap().status = "running".into();
+        Ok(())
+    })
+    .unwrap();
+    rt.bind_tool_fingerprints(
+        &sid,
+        BTreeMap::from([
+            ("read_file".into(), "stable".into()),
+            ("write_file".into(), "new".into()),
+        ]),
+        None,
+    )
+    .unwrap();
+    let s = rt.store.lock().unwrap().metadata(&sid).unwrap();
+    assert_eq!(s.approval_grants.len(), 1);
+    assert_eq!(s.approval_grants[0].id, read);
+    assert!(s.approval_grants[0].matches(&s, "read_file", &rt.bundle));
+    assert!(s.tools_requiring_approval.contains("write_file"));
+    assert!(!s.interactions.iter().any(|i| i.id == old.id));
+    let fresh = rt.authorize_call(&sid, &call).await.unwrap();
+    assert_ne!(fresh.id, old.id);
+    assert!(fresh.response.is_none());
+}
+
+#[tokio::test]
+async fn unrelated_discovered_tool_does_not_change_session_authority() {
+    let (_tmp, rt, sid, _) = fixture(
+        Mode::Ask,
+        false,
+        Model::new("fixture".into(), true),
+        "example_echo",
+        json!({"text":"test"}),
+    )
+    .await;
+    let mut discovered: Vec<_> = rt
+        .bundle
+        .tools
+        .bindings
+        .values()
+        .map(|binding| json!({"name":binding.tool,"inputSchema":{"type":"object"}}))
+        .collect();
+    let catalogs = |tools| BTreeMap::from([("example-tools".into(), json!({"tools":tools}))]);
+    let (tools, pinned) =
+        crate::bundle::discover_bound_tools(&rt.bundle, &catalogs(discovered.clone()), false)
+            .unwrap();
+    let id = seed_grant(&rt, &sid, "example_echo");
+    discovered.insert(
+        0,
+        json!({"name":"ungranted","inputSchema":{"type":"object"}}),
+    );
+    let (after, fingerprint) =
+        crate::bundle::discover_bound_tools(&rt.bundle, &catalogs(discovered), false).unwrap();
+    assert_eq!(tools, after);
+    assert_eq!(pinned, fingerprint);
+    // A legacy session cannot prove its saved grant was for the current schema.
+    rt.bind_tool_fingerprints(&sid, fingerprint, Some("legacy catalog now differs"))
+        .unwrap();
+    let s = rt.store.lock().unwrap().metadata(&sid).unwrap();
+    assert!(!s.approval_grants.iter().any(|g| g.id == id));
+    assert!(s.tools_requiring_approval.contains("example_echo"));
+    assert!(!s.tool_fingerprints.unwrap().contains_key("ungranted"));
+}
+
+#[tokio::test]
+async fn active_turn_blocks_switch_and_idle_switch_persists() {
+    let (_tmp, rt, sid, _) = fixture(
+        Mode::Ask,
+        false,
+        Model::new("fixture".into(), true),
+        "example_echo",
+        json!({"text":"test"}),
+    )
+    .await;
+    let _grant = seed_grant(&rt, &sid, "example_echo");
+    rt.connections.set(json!({"id":"test","label":"Test","provider":"anthropic","api_key":"synthetic-not-a-real-key","persistence":"memory"})).unwrap();
+    let auto = json!({"session_id":sid,"mode":"auto-approve","reviewer_model":{"connection":"test","model":"fixture"}});
+    assert_eq!(
+        rt.dispatch("permissions/set-mode", auto.clone())
+            .await
+            .unwrap()["reason"],
+        "turn_active"
+    );
+    rt.update(&sid, "fixture", json!({}), |s| {
+        s.turn.as_mut().unwrap().status = "completed".into();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        rt.dispatch("permissions/set-mode", auto).await.unwrap()["updated"],
+        true
+    );
+    let saved = rt.store.lock().unwrap().metadata(&sid).unwrap();
+    assert_eq!(saved.permissions.mode, Mode::AutoApprove);
+    assert!(saved.reviewer_selection.is_some());
+    assert!(saved.approval_mode_overridden);
+    assert_eq!(saved.approval_grants.len(), 1);
+    assert_eq!(
+        rt.dispatch(
+            "permissions/set-mode",
+            json!({"session_id":sid,"mode":"ask"})
+        )
+        .await
+        .unwrap()["updated"],
+        true
+    );
+    let saved = rt.store.lock().unwrap().metadata(&sid).unwrap();
+    assert_eq!(saved.permissions.mode, Mode::Ask);
+    assert!(saved.reviewer_selection.is_none());
+    assert_eq!(saved.approval_grants.len(), 1);
+}
 #[tokio::test]
 async fn session_grant_skips_reviewer_but_not_hard_checks_or_policy_identity() {
     for mode in [Mode::Ask, Mode::AutoApprove, Mode::Bypass] {

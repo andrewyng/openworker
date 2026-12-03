@@ -251,6 +251,9 @@ async fn prepare(
             let policy = standalone.policy_for_type(&record.binding.definition().name)?;
             session.allow_workspace_reads = policy.workspace_reads.clone();
             session.allow_workspace_writes = policy.workspace_writes.clone();
+            if let Some(limits) = &policy.limits {
+                session.package.limits = Some(limits.clone());
+            }
         }
         Ok(session)
     });

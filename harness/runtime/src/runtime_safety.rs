@@ -128,9 +128,9 @@ impl Runtime {
             .max_retries;
         let mut feedback = None;
         loop {
-            let mut completion = self
-                .sample_unchecked(sid, history, tools, summary, feedback.as_deref())
-                .await?;
+            let mut completion =
+                Box::pin(self.sample_unchecked(sid, history, tools, summary, feedback.as_deref()))
+                    .await?;
             let config = self.effective_safety(sid)?;
             let protects_output = config.enforces(Phase::ModelOutput, None);
             if protects_output {
