@@ -237,6 +237,10 @@ impl Host {
                         })),
                         telemetry,
                     )?;
+                    Runtime::configure_sdk_session_upgrades(
+                        &mut runtime,
+                        crate::session_upgrade::PUBLISHED_EXECUTABLE_DIGESTS,
+                    )?;
                     Runtime::configure_safety(
                         &mut runtime,
                         config.desktop.safety.clone(),

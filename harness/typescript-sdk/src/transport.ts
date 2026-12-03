@@ -324,6 +324,10 @@ export class Transport {
           clearTimeout(p.timer);
           if (frame.error) {
             // Do not reflect untrusted diagnostics, tool arguments or credentials in errors.
+            if (typeof frame.error === "object" && "session_execution_mismatch" in frame.error && frame.error.session_execution_mismatch === true) {
+              p.reject(new HarnessError("SessionExecutionMismatch", "Saved session execution identity differs from this runtime or agent configuration; reopen it with its original setup"));
+              continue;
+            }
             const diagnostic = providerDiagnostic(
               typeof frame.error === "object" && "provider_error" in frame.error
                 ? frame.error.provider_error

@@ -516,6 +516,12 @@ impl Host {
                 })),
                 telemetry.clone(),
             )?;
+            if flat.contains_key(&bundle.id) || private_profiles.contains(&bundle.id) {
+                Runtime::configure_sdk_session_upgrades(
+                    &mut rt,
+                    crate::session_upgrade::PUBLISHED_EXECUTABLE_DIGESTS,
+                )?;
+            }
             Runtime::configure_safety(
                 &mut rt,
                 config.desktop.safety.clone(),
@@ -708,6 +714,10 @@ impl Host {
                         coworker: bundle.id.clone(),
                     })),
                     telemetry.clone(),
+                )?;
+                Runtime::configure_sdk_session_upgrades(
+                    &mut runtime,
+                    crate::session_upgrade::PUBLISHED_EXECUTABLE_DIGESTS,
                 )?;
                 Runtime::configure_safety(
                     &mut runtime,
@@ -1218,6 +1228,7 @@ impl Host {
                 c.insert("provider_probe".into(), json!(true));
                 c.insert("session_send".into(), json!(true));
                 c.insert("session_state".into(), json!(true));
+                c.insert("session_validate_resume".into(), json!(true));
                 c.insert("application_callbacks".into(), json!(true));
                 c.insert("application_tool_images".into(), json!(true));
                 c.insert("provider_access_tokens".into(), json!(true));

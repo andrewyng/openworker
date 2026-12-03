@@ -13,7 +13,7 @@ export * from "./attempt-output.js";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { Transport } from "./transport.js";
-import { agentWire } from "./config.js";
+import { agentWire, validateCompactionTokenCount } from "./config.js";
 import {sandboxWire} from "./team-placement.js";
 import {
   ToolImageResult,
@@ -50,6 +50,7 @@ import {
   type SessionOptions,
   type SessionApprovalMode,
   type CompactionReport,
+  type ManualCompactionOptions,
   type ChildSpawnOptions,
 } from "./types.js";
 export * from "./types.js";
@@ -642,8 +643,11 @@ export class Harness {
   }
   async resume(reference: SessionRef): Promise<Session> {
     const session = new Session(this, structuredClone(reference));
-    for (const id of session.memberIds())
+    for (const id of session.memberIds()) {
+      if (this.capabilities.session_validate_resume === true)
+        await this.request("session/validate-resume", { session_id: id });
       await this.request("session/attach", { session_id: id });
+    }
     return session;
   }
   shutdown(): Promise<void> {
@@ -792,6 +796,7 @@ export class Session {
     const value = record(
       await this.harness.request("session/state", { session_id: this.id }),
     );
+    const compaction = record(value.compaction ?? {});
     return {
       status: value.status as SessionState["status"],
       runId: value.run_id as string | null,
@@ -811,6 +816,15 @@ export class Session {
         steering: false,
         timers: record(value.capabilities ?? {}).timers === true,
       },
+      ...(typeof compaction.enabled === "boolean" &&
+        typeof compaction.triggerTokens === "number" &&
+        typeof compaction.keepRecentTokens === "number" ? {
+          compaction: {
+            enabled: compaction.enabled,
+            triggerTokens: compaction.triggerTokens,
+            keepRecentTokens: compaction.keepRecentTokens,
+          },
+        } : {}),
       canAcceptMessage: value.can_accept_message === true,
       lastOutcome: value.last_outcome as string | null,
       cursor: Number(value.cursor),
@@ -1057,10 +1071,14 @@ export class Session {
     );
   }
   /** Compact saved context between turns. Null means no eligible history. */
-  async compact(options: { additionalInstructions?: string } = {}): Promise<CompactionReport | null> {
+  async compact(options: ManualCompactionOptions = {}): Promise<CompactionReport | null> {
+    validateCompactionTokenCount("keepRecentTokens", options.keepRecentTokens, 0);
     const result = record(await this.harness.request("session/compact", {
       session_id: this.id,
-      options: { additional_instructions: options.additionalInstructions },
+      options: {
+        additional_instructions: options.additionalInstructions,
+        keep_recent_tokens: options.keepRecentTokens,
+      },
     }));
     if (result.error === "turn_active") throw new Error("Finish the current turn before compacting");
     if (result.error === "session_closed") throw new Error("Session is closed");

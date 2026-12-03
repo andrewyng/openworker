@@ -92,6 +92,16 @@ impl HarnessBuilder {
         self.desktop.compaction.threshold_pct = value;
         self
     }
+    /// Cap the fraction-derived automatic compaction trigger (512–1,000,000).
+    pub fn compaction_max_trigger_tokens(mut self, tokens: usize) -> Self {
+        self.desktop.compaction.cap_tokens = tokens;
+        self
+    }
+    /// Target for the recent history retained as-is (0–1,000,000).
+    pub fn compaction_keep_recent_tokens(mut self, tokens: usize) -> Self {
+        self.desktop.compaction.keep_recent_tokens = Some(tokens);
+        self
+    }
     pub async fn start(self) -> Result<Harness> {
         self.embedded().await
     }

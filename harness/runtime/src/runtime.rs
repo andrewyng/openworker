@@ -77,6 +77,7 @@ pub struct Runtime {
     pub integrations: Arc<crate::integrations::Configured>,
     pub connections: Arc<crate::connections::Manager>,
     execution_digest: String,
+    previous_sdk_execution_digests: HashSet<String>,
     runner_digest: String,
     pub sandbox: Sandbox,
     pub events: broadcast::Sender<Event>,
@@ -98,6 +99,18 @@ enum CompactResult {
     Applied,
     Waiting,
 }
+
+#[derive(Debug)]
+pub struct SessionExecutionMismatch;
+
+impl std::fmt::Display for SessionExecutionMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Saved session execution identity differs from this runtime or agent configuration; reopen it with its original setup")
+    }
+}
+
+impl std::error::Error for SessionExecutionMismatch {}
+
 impl Runtime {
     /// Used by a trusted scheduler to select compatible sessions before claim.
     pub fn configure_compliance(
@@ -117,6 +130,32 @@ impl Runtime {
     }
     pub fn execution_digest(&self) -> &str {
         &self.execution_digest
+    }
+
+    /// A trusted SDK host can reuse durable state across executable upgrades.
+    /// External binaries, selected tool descriptors and policies stay pinned.
+    pub fn configure_sdk_session_upgrades(
+        runtime: &mut Arc<Self>,
+        published_executable_digests: &[&str],
+    ) -> Result<()> {
+        let rt =
+            Arc::get_mut(runtime).context("Configure session upgrades before sharing runtime")?;
+        let package = &rt.bundle.digest;
+        let tools = &rt.tool_policy.digest;
+        let resources = &rt.resource_policy.digest;
+        let registry = rt.bundle.registry_digest.as_deref().unwrap_or_default();
+        let contract = format!("sdk-session-v1:{package}:{tools}:{resources}:{registry}");
+        let previous = std::mem::replace(&mut rt.execution_digest, digest(contract.as_bytes()));
+        rt.previous_sdk_execution_digests.insert(previous);
+        for binary in published_executable_digests {
+            let mut legacy = format!("{package}:{binary}:{tools}:{resources}");
+            if !registry.is_empty() {
+                legacy.push_str(&format!(":{registry}:{binary}"));
+            }
+            rt.previous_sdk_execution_digests
+                .insert(digest(legacy.as_bytes()));
+        }
+        Ok(())
     }
     pub fn is_busy(&self, sid: &str) -> bool {
         self.jobs.lock().unwrap().contains_key(sid)
@@ -351,6 +390,7 @@ impl Runtime {
             model,
             connections,
             execution_digest,
+            previous_sdk_execution_digests: HashSet::new(),
             runner_digest,
             sandbox: Sandbox {
                 root: root.clone(),
@@ -1196,14 +1236,17 @@ impl Runtime {
         &self,
         sid: &str,
         force: bool,
-        manual: Option<&crate::compaction::Instructions>,
+        manual: Option<&crate::compaction::ManualOptions>,
     ) -> Result<(CompactResult, Option<crate::compaction::Report>)> {
         use crate::compaction as c;
         let s = self.store.lock().unwrap().get(sid)?;
         if s.provider_blocked {
             bail!("Provider safety block requires operator review");
         }
-        let cfg = &s.compaction_config;
+        let mut cfg = s.compaction_config.clone();
+        if let Some(keep) = manual.and_then(|options| options.keep_recent_tokens) {
+            cfg.keep_recent_tokens = Some(keep);
+        }
         if !cfg.enabled {
             return Ok((CompactResult::Skipped, None));
         }
@@ -1216,7 +1259,8 @@ impl Runtime {
             return Ok((CompactResult::Skipped, None));
         }
         let trim = s.compaction_action.as_deref() == Some("Trim oldest 10%");
-        let Some(mut candidate) = c::candidate(&s.history, s.compaction.as_ref(), cfg, trim) else {
+        let Some(mut candidate) = c::candidate(&s.history, s.compaction.as_ref(), &cfg, trim)
+        else {
             return Ok((CompactResult::Skipped, None));
         };
         let turn_id = s.turn.as_ref().map(|turn| turn.id.clone());
@@ -1425,7 +1469,7 @@ impl Runtime {
                     )?;
                     return Ok((CompactResult::Waiting, None));
                 } else {
-                    candidate = c::candidate(&s.history, s.compaction.as_ref(), cfg, true)
+                    candidate = c::candidate(&s.history, s.compaction.as_ref(), &cfg, true)
                         .context("No safe trim boundary remains")?;
                 }
             }
@@ -1552,6 +1596,7 @@ impl Runtime {
         let (messages, truncated) = db.recent_messages(sid)?;
         let mut snapshot = json!({"session":{"id":s.id,"name":s.name,"compliance":s.compliance,"coworker":s.coworker,"model":s.model,"model_provider":s.model_provider,"model_selection":s.model_selection,"reviewer_selection":s.reviewer_selection,"auto_approver_context":s.auto_approver_context,"compaction_config":s.compaction_config,"workspace":s.workspace,"closed":s.closed,"provider_blocked":s.provider_blocked,"permissions":s.permissions,"tool_policy":s.tool_policy,"resource_policy":s.resource_policy,"package":s.package,"skills":s.skills,"loaded_skills":s.loaded_skills,"sandbox":s.execution_backend,"enforcement":s.enforcement()},"turn":s.turn,"compaction":s.compaction.as_ref().map(|c|json!({"boundary":c.boundary,"trimmed":c.trimmed,"model":c.model})),"attempts":db.attempts(sid)?,"history_truncated":truncated,"messages":messages,"interactions":pending,"cursor":db.cursor(sid)?,"mode":if self.model.scripted{"scripted-test"}else{"live"}});
         snapshot["session"]["approval_mode_overridden"] = json!(s.approval_mode_overridden);
+        snapshot["session"]["compaction_policy"] = json!(s.compaction_config.effective_policy());
         snapshot["session"]["tools_requiring_approval"] = json!(s.tools_requiring_approval);
         snapshot["session"]["loopPlacement"] = json!(if s.loop_environment.is_some() {
             "sandbox"
@@ -1977,6 +2022,10 @@ impl Runtime {
         }
         match method {
             "session/attach" => self.snapshot(&sid),
+            "session/validate-resume" => {
+                self.check_backend(&sid)?;
+                Ok(json!({"compatible":true}))
+            }
             "compliance/delivery-health" => {
                 self.store.lock().unwrap().compliance_delivery_health(&sid)
             }
@@ -2006,9 +2055,9 @@ impl Runtime {
             }
             "session/compact" => {
                 self.check_backend(&sid)?;
-                let instructions: crate::compaction::Instructions =
+                let options: crate::compaction::ManualOptions =
                     serde_json::from_value(p.get("options").cloned().unwrap_or_else(|| json!({})))?;
-                instructions.validate()?;
+                options.validate()?;
                 let session = self.store.lock().unwrap().metadata(&sid)?;
                 if session.closed {
                     return Ok(json!({"error":"session_closed"}));
@@ -2017,7 +2066,7 @@ impl Runtime {
                 {
                     return Ok(json!({"error":"turn_active"}));
                 }
-                match Box::pin(self.compact_with(&sid, true, Some(&instructions))).await {
+                match Box::pin(self.compact_with(&sid, true, Some(&options))).await {
                     Ok((_, report)) => Ok(json!({"compaction":report})),
                     Err(_) => Ok(json!({"error":"compaction_failed"})),
                 }
@@ -2515,14 +2564,50 @@ impl Runtime {
         {
             bail!("Remote child directory requires its original workspace receipt");
         }
-        if s.bundle_digest != self.execution_digest
-            || s.tool_policy.digest != self.tool_policy.digest
+        if s.tool_policy.digest != self.tool_policy.digest
             || (s.model_selection.is_none()
                 && (s.model != self.model.name || s.model_provider != self.model.provider))
             || s.scripted != self.model.scripted
         {
-            bail!("Session bundle/tool policy/model identity changed; create a new session");
+            return Err(SessionExecutionMismatch.into());
         }
+        self.refresh_sdk_execution_identity(&s)
+    }
+
+    fn refresh_sdk_execution_identity(&self, session: &Session) -> Result<()> {
+        if session.bundle_digest == self.execution_digest {
+            return Ok(());
+        }
+        if !self
+            .previous_sdk_execution_digests
+            .contains(&session.bundle_digest)
+        {
+            return Err(SessionExecutionMismatch.into());
+        }
+        let mut store = self.store.lock().unwrap();
+        let mut current = store.get(&session.id)?;
+        if current.bundle_digest == self.execution_digest {
+            return Ok(());
+        }
+        if current.bundle_digest != session.bundle_digest {
+            return Err(SessionExecutionMismatch.into());
+        }
+        // The legacy hash was reconstructed from the same bundle, tool registry
+        // and policies. Change only bindings that referred to that exact pin.
+        for interaction in &mut current.interactions {
+            if interaction.bundle_digest == session.bundle_digest {
+                interaction.bundle_digest.clone_from(&self.execution_digest);
+            }
+        }
+        for grant in &mut current.approval_grants {
+            if grant.bundle_digest == session.bundle_digest {
+                grant.bundle_digest.clone_from(&self.execution_digest);
+            }
+        }
+        current.bundle_digest.clone_from(&self.execution_digest);
+        let event = store.save(&current, "session_execution_upgraded", json!({}))?;
+        drop(store);
+        self.publish(event);
         Ok(())
     }
     fn remote_policy(

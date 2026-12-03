@@ -139,6 +139,23 @@ export interface TurnLimits {
 export interface CompactionOptions {
   additionalInstructions?: string;
 }
+export interface HarnessCompactionOptions extends CompactionOptions {
+  triggerAtContextFraction?: number;
+  contextWindow?: number;
+  /** Maximum automatic trigger (512–1,000,000, default 250,000). */
+  maxTriggerTokens?: number;
+  /** Recent history target (0–1,000,000, default one quarter of the trigger). */
+  keepRecentTokens?: number;
+}
+export interface ManualCompactionOptions extends CompactionOptions {
+  /** Override the recent history target for this compaction only. */
+  keepRecentTokens?: number;
+}
+export interface EffectiveCompactionPolicy {
+  enabled: boolean;
+  triggerTokens: number;
+  keepRecentTokens: number;
+}
 export interface ApplicationGuidance {
   /** Facts/guidance for the action reviewer; does not grant tool permissions. */
   autoApproverContext?: string;
@@ -251,7 +268,7 @@ export interface HarnessOptions extends SafetyOptions {
   appId?: string;
   sessions?: { persist?: boolean; directory?: string };
   scratch?: { directory: string };
-  compaction?: CompactionOptions & { triggerAtContextFraction?: number; contextWindow?: number };
+  compaction?: HarnessCompactionOptions;
   modelProviders?: ModelProvider[];
   runner?: string;
   agents?: Agent[];
@@ -352,6 +369,7 @@ export interface SessionState {
   pending: Interruption[];
   timers: { id: string; nextRunAt: number; remainingRuns: number }[] | null;
   capabilities: { steering: false; timers: boolean };
+  compaction?: EffectiveCompactionPolicy;
   canAcceptMessage: boolean;
   lastOutcome: string | null;
   cursor: number;
@@ -464,6 +482,7 @@ export type ErrorCode =
   | "InvalidInput"
   | "Setup"
   | "Remote"
+  | "SessionExecutionMismatch"
   | "Unavailable"
   | "OutcomeUnknown"
   | "Closed"

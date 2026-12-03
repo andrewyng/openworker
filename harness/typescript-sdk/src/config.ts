@@ -98,6 +98,9 @@ export function hostConfig(options: ResolvedHarnessOptions): object {
       );
   }
   const storage = options.storage;
+  const compaction = options.compaction;
+  validateCompactionTokenCount("maxTriggerTokens", compaction?.maxTriggerTokens, 512);
+  validateCompactionTokenCount("keepRecentTokens", compaction?.keepRecentTokens, 0);
   return {
     state_dir: options.stateDir,
     desktop: {
@@ -111,9 +114,11 @@ export function hostConfig(options: ResolvedHarnessOptions): object {
       session_dir: options.sessions?.directory,
       scratch_dir: options.scratch?.directory,
       compaction: {
-        threshold_pct: options.compaction?.triggerAtContextFraction ?? 0.8,
-        context_window: options.compaction?.contextWindow ?? 128000,
-        additional_instructions: options.compaction?.additionalInstructions,
+        threshold_pct: compaction?.triggerAtContextFraction ?? 0.8,
+        context_window: compaction?.contextWindow ?? 128000,
+        additional_instructions: compaction?.additionalInstructions,
+        ...(compaction?.maxTriggerTokens === undefined ? {} : { cap_tokens: compaction.maxTriggerTokens }),
+        ...(compaction?.keepRecentTokens === undefined ? {} : { keep_recent_tokens: compaction.keepRecentTokens }),
       },
     },
     runner: options.runner ?? options.executable,
@@ -156,6 +161,11 @@ export function hostConfig(options: ResolvedHarnessOptions): object {
       queue_capacity:options.recording.queueCapacity ?? 1024,
     }} : {}),
   };
+}
+export function validateCompactionTokenCount(name: string, value: number | undefined, minimum: number): void {
+  if (value !== undefined && (!Number.isInteger(value) || value < minimum || value > 1_000_000)) {
+    throw new HarnessError("InvalidInput", `compaction.${name} must be an integer from ${minimum} to 1000000`);
+  }
 }
 export function agentWire(a: Agent, depth = 0): object {
   if (a.approvals?.allowWorkspaceReads?.length) throw new Error("Directory approval grants require a cluster runtime profile");

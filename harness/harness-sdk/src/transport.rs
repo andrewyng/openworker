@@ -7,6 +7,9 @@ use tokio::{
 };
 
 fn provider_error(error: anyhow::Error) -> Error {
+    if error.is::<openworker_runtime::runtime::SessionExecutionMismatch>() {
+        return Error::SessionExecutionMismatch;
+    }
     if let Some(diagnostic) = error.downcast_ref::<crate::AgentDefinitionConflict>() {
         return Error::AgentDefinitionConflict(diagnostic.clone());
     }
@@ -390,6 +393,9 @@ impl Backend {
                             return Err(Error::OutcomeUnknown);
                         }
                         if let Some(message) = v["error"]["message"].as_str() {
+                            if v["error"]["session_execution_mismatch"] == true {
+                                return Err(Error::SessionExecutionMismatch);
+                            }
                             if let Ok(diagnostic) =
                                 serde_json::from_value::<crate::AgentDefinitionConflict>(
                                     v["error"]["agent_definition_conflict"].clone(),
