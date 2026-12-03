@@ -60,6 +60,10 @@ REPO = Path(__file__).resolve().parents[1]
         ("openrouter:z-ai/glm-5.4", 1_048_576),
         # Same API, same day: Amazon Ergo 1.0 at the Amazon Bedrock hosts.
         ("openrouter:amazon/ergo-1.0", 1_048_568),
+        # AWS model card and the Hugging Face router listing, read 2026-12-03.
+        ("bedrock:other/global.amazon.ergo-1.0", 1_048_568),
+        ("bedrock:other/us.amazon.ergo-1.0", 1_048_568),
+        ("huggingface:Amazon-FMR/Ergo", 1_048_568),
     ],
 )
 def test_current_models_have_verified_windows(model, window):

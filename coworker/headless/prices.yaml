@@ -126,3 +126,15 @@ models:
     cache_read: 0.03
     cache_write: 1.25
     source: "https://openrouter.ai/api/v1/models/amazon/ergo-1.0/endpoints (read 2026-12-03), Amazon Bedrock global endpoint; cache write 1.25 from the Bedrock model card and a billed call the same day"
+  "bedrock:other/global.amazon.ergo-1.0":
+    input: 1.00
+    output: 3.00
+    cache_read: 0.03
+    cache_write: 1.25
+    source: "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html (read 2026-12-03), Global cross-Region, Standard tier"
+  "bedrock:other/us.amazon.ergo-1.0":
+    input: 1.10
+    output: 3.30
+    cache_read: 0.033
+    cache_write: 1.375
+    source: "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html (read 2026-12-03), US cross-Region, Standard tier"
