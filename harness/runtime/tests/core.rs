@@ -10,11 +10,16 @@ use serde_json::{json, Value};
 
 fn session() -> Session {
     Session {
+        workspace_id: None,
+        integrations: Default::default(),
         safety_models: Default::default(),
         compliance: None,
         safety: Default::default(),
         agent_team: None,
         environment: None,
+        loop_environment: None,
+        allow_workspace_reads: vec![],
+        allow_workspace_writes: vec![],
         managed_workspace: None,
         storage_revision: 0,
         approval_grants: vec![],
@@ -30,6 +35,8 @@ fn session() -> Session {
         coworker: "assistant-example".into(),
         bundle_digest: "bundle".into(),
         schema_digest: Some("schemas".into()),
+        tool_fingerprints: None,
+        tools_requiring_approval: Default::default(),
         history: vec![],
         interactions: vec![],
         turn: None,
@@ -42,6 +49,7 @@ fn session() -> Session {
         provider_blocked: false,
         compaction_action: None,
         permissions: Default::default(),
+        approval_mode_overridden: false,
         execution_backend: Default::default(),
         direct_processes: Default::default(),
         tool_policy: Default::default(),

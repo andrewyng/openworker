@@ -8,12 +8,41 @@ async fn fixture(
     alias: &str,
     args: Value,
 ) -> (tempfile::TempDir, Arc<Runtime>, String, Value) {
+    fixture_with_runner(mode, skip, model, alias, args, false).await
+}
+
+async fn fixture_with_runner(
+    mode: Mode,
+    skip: bool,
+    model: Model,
+    alias: &str,
+    args: Value,
+    coding: bool,
+) -> (tempfile::TempDir, Arc<Runtime>, String, Value) {
     let tmp = tempfile::tempdir().unwrap();
     let runner = tmp.path().join("runner");
     std::fs::write(&runner, b"\x7fELFtest-only-no-execution").unwrap();
     let workspace = tmp.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
-    let bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/assistant");
+    let example_bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/assistant");
+    let bundle = if coding {
+        let bundle = tmp.path().join("bundle");
+        std::fs::create_dir_all(bundle.join("coworker")).unwrap();
+        std::fs::copy(
+            example_bundle.join("coworker/manifest.md"),
+            bundle.join("coworker/manifest.md"),
+        )
+        .unwrap();
+        let tools = std::fs::read_to_string(example_bundle.join("tools.json")).unwrap();
+        std::fs::write(
+            bundle.join("tools.json"),
+            tools.replace("mcp-example", "mcp-coding"),
+        )
+        .unwrap();
+        bundle
+    } else {
+        example_bundle
+    };
     let rt = Runtime::open(&tmp.path().join("state"), &bundle, &runner, model).unwrap();
     let created = rt
         .dispatch(
@@ -91,6 +120,7 @@ async fn queued_model_readiness_requires_the_pinned_credential_without_calling_p
     s.model_selection = Some(
         rt.connections
             .resolve(&crate::connections::Choice {
+                notify_on_session_state: None,
                 connection: "test".into(),
                 model: "fixture".into(),
             })
@@ -125,6 +155,141 @@ fn seed_grant(rt: &Runtime, sid: &str, alias: &str) -> String {
     })
     .unwrap();
     id
+}
+
+#[tokio::test]
+async fn changed_tools_invalidate_only_their_decisions() {
+    let (_tmp, rt, sid, call) = fixture(
+        Mode::Ask,
+        false,
+        Model::new("fixture".into(), true),
+        "write_file",
+        json!({"path":"proof.txt","content":"new"}),
+    )
+    .await;
+    let original = BTreeMap::from([
+        ("read_file".into(), "stable".into()),
+        ("write_file".into(), "old".into()),
+        ("example_echo".into(), "removed".into()),
+    ]);
+    rt.bind_tool_fingerprints(&sid, original, Some("schemas"))
+        .unwrap();
+    let read = seed_grant(&rt, &sid, "read_file");
+    let _echo = seed_grant(&rt, &sid, "example_echo");
+    let old = rt.authorize_call(&sid, &call).await.unwrap();
+    assert!(old.response.is_none());
+    let _write = seed_grant(&rt, &sid, "write_file");
+    // Resuming an accepted response marks the turn running before discovery.
+    rt.update(&sid, "fixture", json!({}), |s| {
+        s.turn.as_mut().unwrap().status = "running".into();
+        Ok(())
+    })
+    .unwrap();
+    rt.bind_tool_fingerprints(
+        &sid,
+        BTreeMap::from([
+            ("read_file".into(), "stable".into()),
+            ("write_file".into(), "new".into()),
+        ]),
+        None,
+    )
+    .unwrap();
+    let s = rt.store.lock().unwrap().metadata(&sid).unwrap();
+    assert_eq!(s.approval_grants.len(), 1);
+    assert_eq!(s.approval_grants[0].id, read);
+    assert!(s.approval_grants[0].matches(&s, "read_file", &rt.bundle));
+    assert!(s.tools_requiring_approval.contains("write_file"));
+    assert!(!s.interactions.iter().any(|i| i.id == old.id));
+    let fresh = rt.authorize_call(&sid, &call).await.unwrap();
+    assert_ne!(fresh.id, old.id);
+    assert!(fresh.response.is_none());
+}
+
+#[tokio::test]
+async fn unrelated_discovered_tool_does_not_change_session_authority() {
+    let (_tmp, rt, sid, _) = fixture(
+        Mode::Ask,
+        false,
+        Model::new("fixture".into(), true),
+        "example_echo",
+        json!({"text":"test"}),
+    )
+    .await;
+    let mut discovered: Vec<_> = rt
+        .bundle
+        .tools
+        .bindings
+        .values()
+        .map(|binding| json!({"name":binding.tool,"inputSchema":{"type":"object"}}))
+        .collect();
+    let catalogs = |tools| BTreeMap::from([("example-tools".into(), json!({"tools":tools}))]);
+    let (tools, pinned) =
+        crate::bundle::discover_bound_tools(&rt.bundle, &catalogs(discovered.clone()), false)
+            .unwrap();
+    let id = seed_grant(&rt, &sid, "example_echo");
+    discovered.insert(
+        0,
+        json!({"name":"ungranted","inputSchema":{"type":"object"}}),
+    );
+    let (after, fingerprint) =
+        crate::bundle::discover_bound_tools(&rt.bundle, &catalogs(discovered), false).unwrap();
+    assert_eq!(tools, after);
+    assert_eq!(pinned, fingerprint);
+    // A legacy session cannot prove its saved grant was for the current schema.
+    rt.bind_tool_fingerprints(&sid, fingerprint, Some("legacy catalog now differs"))
+        .unwrap();
+    let s = rt.store.lock().unwrap().metadata(&sid).unwrap();
+    assert!(!s.approval_grants.iter().any(|g| g.id == id));
+    assert!(s.tools_requiring_approval.contains("example_echo"));
+    assert!(!s.tool_fingerprints.unwrap().contains_key("ungranted"));
+}
+
+#[tokio::test]
+async fn active_turn_blocks_switch_and_idle_switch_persists() {
+    let (_tmp, rt, sid, _) = fixture(
+        Mode::Ask,
+        false,
+        Model::new("fixture".into(), true),
+        "example_echo",
+        json!({"text":"test"}),
+    )
+    .await;
+    let _grant = seed_grant(&rt, &sid, "example_echo");
+    rt.connections.set(json!({"id":"test","label":"Test","provider":"anthropic","api_key":"synthetic-not-a-real-key","persistence":"memory"})).unwrap();
+    let auto = json!({"session_id":sid,"mode":"auto-approve","reviewer_model":{"connection":"test","model":"fixture"}});
+    assert_eq!(
+        rt.dispatch("permissions/set-mode", auto.clone())
+            .await
+            .unwrap()["reason"],
+        "turn_active"
+    );
+    rt.update(&sid, "fixture", json!({}), |s| {
+        s.turn.as_mut().unwrap().status = "completed".into();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        rt.dispatch("permissions/set-mode", auto).await.unwrap()["updated"],
+        true
+    );
+    let saved = rt.store.lock().unwrap().metadata(&sid).unwrap();
+    assert_eq!(saved.permissions.mode, Mode::AutoApprove);
+    assert!(saved.reviewer_selection.is_some());
+    assert!(saved.approval_mode_overridden);
+    assert_eq!(saved.approval_grants.len(), 1);
+    assert_eq!(
+        rt.dispatch(
+            "permissions/set-mode",
+            json!({"session_id":sid,"mode":"ask"})
+        )
+        .await
+        .unwrap()["updated"],
+        true
+    );
+    let saved = rt.store.lock().unwrap().metadata(&sid).unwrap();
+    assert_eq!(saved.permissions.mode, Mode::Ask);
+    assert!(saved.reviewer_selection.is_none());
+    assert_eq!(saved.approval_grants.len(), 1);
 }
 #[tokio::test]
 async fn session_grant_skips_reviewer_but_not_hard_checks_or_policy_identity() {
@@ -248,6 +413,7 @@ async fn managed_agent_without_reviewer_does_not_reuse_agent_model() {
     .await;
     rt.update(&sid, "configured_test", json!({}), |s| {
         s.model_selection = Some(crate::connections::Selection {
+            notify_on_session_state: false,
             provider: crate::provider::Kind::Openai,
             connection: "test".into(),
             model: "agent-only".into(),
@@ -823,4 +989,153 @@ async fn protected_reviewer_reason_is_not_released_or_saved_as_denial_context() 
     assert!(!serde_json::to_string(&events)
         .unwrap()
         .contains("PRIVATE_REASON"));
+}
+
+#[tokio::test]
+async fn cancellation_during_or_after_parked_job_cleanup_always_settles() {
+    for cleanup_first in [false, true] {
+        let (tmp, rt, sid, call) = fixture(
+            Mode::Ask,
+            false,
+            Model::new("fixture".into(), true),
+            "write_file",
+            json!({"path":"proof.txt","content":"must not execute"}),
+        )
+        .await;
+        let interaction = rt.authorize_call(&sid, &call).await.unwrap();
+        assert!(interaction.response.is_none());
+        rt.update(&sid, "parked", json!({}), |s| {
+            s.turn.as_mut().unwrap().status = "waiting".into();
+            Ok(())
+        })
+        .unwrap();
+        let turn_id = rt
+            .store
+            .lock()
+            .unwrap()
+            .metadata(&sid)
+            .unwrap()
+            .turn
+            .unwrap()
+            .id;
+        // The driver already returned its waiting outcome; its cleanup job is still registered.
+        let token = CancellationToken::new();
+        rt.jobs.lock().unwrap().insert(sid.clone(), token.clone());
+        if cleanup_first {
+            rt.finish_job(&sid, &token).await.unwrap();
+        }
+        rt.cancel_turn(&sid, &turn_id, None).await.unwrap();
+        if !cleanup_first {
+            assert_eq!(
+                rt.store
+                    .lock()
+                    .unwrap()
+                    .metadata(&sid)
+                    .unwrap()
+                    .turn
+                    .unwrap()
+                    .status,
+                "cancelling"
+            );
+            rt.finish_job(&sid, &token).await.unwrap();
+        }
+        assert!(!rt.jobs.lock().unwrap().contains_key(&sid));
+        let saved = rt.store.lock().unwrap().get(&sid).unwrap();
+        assert_eq!(saved.turn.unwrap().status, "cancelled");
+        let saved_interaction = saved
+            .interactions
+            .iter()
+            .find(|i| i.id == interaction.id)
+            .unwrap();
+        assert!(saved_interaction.response.is_none());
+        assert!(saved_interaction.resolved_at_ms.is_some());
+        assert!(!tmp.path().join("workspace/proof.txt").exists());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn external_file_access_uses_exact_review_and_the_workspace_only_flag_wins() {
+    use std::sync::Mutex;
+    for (alias, operation) in [("read_file", "read"), ("write_file", "write")] {
+        let expected = Arc::new(Mutex::new(None));
+        let captured = expected.clone();
+        let mut model = Model::new("fixture".into(), true);
+        model.review_hook = Some(Arc::new(move |input| {
+            let captured = captured.clone();
+            Box::pin(async move {
+                *captured.lock().unwrap() = Some(serde_json::from_str::<Value>(&input).unwrap());
+                Ok(r#"{"verdict":"allow","reason":"Specific file requested"}"#.into())
+            })
+        }));
+        let mut args = json!({"path":"/scratch/requested.txt"});
+        if operation == "write" {
+            args["content"] = json!("fixture");
+        }
+        let (_tmp, rt, sid, call) =
+            fixture_with_runner(Mode::AutoApprove, false, model, alias, args.clone(), true).await;
+        let mut session = rt.store.lock().unwrap().metadata(&sid).unwrap();
+        assert!(!session.permissions.never_allow_read_write_outside_workspace);
+        let server = rt.bundle.tools.bindings[alias].server.clone();
+        session
+            .resource_policy
+            .servers
+            .insert(server.clone(), crate::resource_policy::Placement::Host);
+        assert!(permissions::hard_check_session(&rt.bundle, &session, alias, &args).is_err());
+        session
+            .resource_policy
+            .servers
+            .insert(server, crate::resource_policy::Placement::Sandbox);
+        for mode in [Mode::Ask, Mode::Bypass] {
+            session.permissions.mode = mode;
+            assert!(permissions::hard_check_session(&rt.bundle, &session, alias, &args).is_err());
+        }
+        session.permissions.mode = Mode::AutoApprove;
+        for path in [
+            "/",
+            "//scratch/requested.txt",
+            "/scratch/../secret",
+            "/scratch/./secret",
+        ] {
+            assert!(permissions::hard_check_session(
+                &rt.bundle,
+                &session,
+                alias,
+                &json!({"path":path})
+            )
+            .is_err());
+        }
+
+        let allowed = rt.authorize_call(&sid, &call).await.unwrap();
+        assert_eq!(allowed.origin.as_deref(), Some("reviewer"));
+        assert_eq!(allowed.response.as_deref(), Some("once"));
+        let review = expected.lock().unwrap().take().unwrap();
+        assert_eq!(
+            review["runtime_facts"]["external_file_action"]["operation"],
+            operation
+        );
+        assert_eq!(
+            review["runtime_facts"]["external_file_action"]["path"],
+            args["path"]
+        );
+        assert_eq!(review["proposed_action"]["arguments"], args);
+
+        rt.update(&sid, "test_workspace_boundary", json!({}), |s| {
+            s.permissions.never_allow_read_write_outside_workspace = true;
+            Ok(())
+        })
+        .unwrap();
+        let denied = rt.authorize_call(&sid, &call).await.unwrap();
+        assert_eq!(denied.origin.as_deref(), Some("hard_policy"));
+        assert_eq!(denied.response.as_deref(), Some("deny"));
+        assert!(expected.lock().unwrap().is_none());
+        let strict = rt.store.lock().unwrap().metadata(&sid).unwrap();
+        assert!(permissions::hard_check_session(
+            &rt.bundle,
+            &strict,
+            alias,
+            &json!({"path":"local.txt"})
+        )
+        .is_ok());
+    }
 }

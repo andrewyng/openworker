@@ -295,6 +295,7 @@ COMPAT_VENDORS = {
     "nvidia": "https://integrate.api.nvidia.com/v1",
     "atlascloud": "https://api.atlascloud.ai/v1",
     "upstage": "https://api.upstage.ai/v1",
+    "sarvam": "https://api.sarvam.ai/v2",
     "cerebras": "https://api.cerebras.ai/v1",
     "huggingface": "https://router.huggingface.co/v1",
     "cohere": "https://api.cohere.ai/compatibility/v1",
@@ -472,15 +473,16 @@ def test_compat_models_route_and_get_tool_capabilities():
     )  # only using _provider_name (stateless)
     for model in (
         "zai:glm-5.2",
-        "deepseek:deepseek-v4-flash",
+        "deepseek:deepseek-flash",
         "kimi:kimi-k2.6",
-        "minimax:MiniMax-M2.5",
+        "minimax:MiniMax-M3.1-Flash",
         "qwen:qwen3-max",
         "xai:grok-4.3",
         "mistral:mistral-large-latest",
         "orcarouter:anthropic/claude-sonnet-5",
         "atlascloud:zai-org/glm-5.2",
         "upstage:solar-pro4",
+        "sarvam:sarvam-105b",
         "cerebras:gpt-oss-120b",
         "huggingface:zai-org/GLM-5.2",
         "cohere:command-a-plus-05-2026",
@@ -513,7 +515,7 @@ def test_matrix_answers_capabilities_for_reseller_ids():
     for mid in (
         "together:zai-org/GLM-5.2",
         "together:meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8",
-        "fireworks:accounts/fireworks/models/kimi-k2p6",
+        "fireworks:accounts/fireworks/models/kimi-k3",
         "openrouter:z-ai/glm-5.2",
         "openrouter:meta-llama/llama-4-maverick",
         "nebius:zai-org/GLM-5.2",
@@ -572,9 +574,12 @@ def test_matrix_labels_and_custom_model_fallback():
     # 75→100 (2026-10-25, owner call): thirteen provider cards from the PR backlog land
     # next, each with one to three rows; the prune of retired rows follows them as its own
     # change, against a verified list of what each vendor still serves.
+    # 100→105 (2026-12-03, OPE-328, maintainer call): Amazon Ergo 1.0 lands on the three
+    # backends that serve it (OpenRouter, Bedrock global and US profiles, the Hugging Face
+    # router), which takes the count to 102. The prune of retired rows is still owed.
     # The `openrouter-account:` rows are aliases of the `openrouter:` rows (one source), so
     # they are excluded from the count rather than counted against it.
-    assert len([m for m in MATRIX if not m.startswith("openrouter-account:")]) < 100
+    assert len([m for m in MATRIX if not m.startswith("openrouter-account:")]) < 105
     assert all(e.caps.tools for e in MATRIX.values())
     # A custom (unlisted) reseller model falls back to the conservative default — usable,
     # but at the user's own risk (no parallel tool calls assumed).

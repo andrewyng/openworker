@@ -60,9 +60,13 @@ The model's creation call is:
 - Children share the parent's workspace and sandbox. Assign distinct paths for
   concurrent edits. A restricted tool set is not a separate filesystem sandbox.
   Service RuntimeProfiles must allow a shared environment.
-- Scope limits count parent and child model calls, including charged auxiliary
-  calls, across the parent session. Defaults use the parent's configured limits.
-  Each turn also retains its own limits. Limits are not reset by child creation.
+- On runtimes with `subagents.childLimits`, set it to cap each child's turn.
+  Otherwise the child inherits the effective limits of the creating parent turn.
+  `subagents.limits` is an optional shared cap for one parent turn and the child
+  work started by it, including charged auxiliary calls. An async child that
+  continues working retains the budget it started with. Closing a child frees
+  one `maxChildren` slot after it settles. Earlier runtimes use a session-wide
+  aggregate cap and retain closed children against capacity.
 - Children cannot spawn descendants, message siblings or access a board. An
   explicit/legacy team and standalone delegation cannot share one session in v1.
 - Streamed child events carry `agentId`, `parentSessionId` and the original event

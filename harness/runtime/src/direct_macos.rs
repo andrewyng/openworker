@@ -4,7 +4,7 @@
 //! detached/daemonized processes require an isolated runner, not this profile.
 use super::*;
 use std::{
-    io::{Read, Write},
+    io::{self, Read, Write},
     os::unix::{
         fs::{MetadataExt, PermissionsExt},
         net::UnixListener,
@@ -97,17 +97,16 @@ pub async fn cleanup(expected: &Identity) -> Result<()> {
     }
     let path = socket_path(&expected.token)?;
     let request = async {
-        let mut socket = tokio::net::UnixStream::connect(&path).await?;
-        socket
-            .write_all(format!("STOP {}\n", expected.token).as_bytes())
-            .await?;
-        while still_owned()? {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        let stop = async {
+            let mut socket = tokio::net::UnixStream::connect(&path).await?;
+            socket
+                .write_all(format!("STOP {}\n", expected.token).as_bytes())
+                .await
         }
-        Ok::<_, anyhow::Error>(())
+        .await;
+        wait_for_supervisor_exit(stop, still_owned).await
     };
     let result = tokio::time::timeout(Duration::from_secs(10), request).await;
-    // A normal exit can win the race with connecting to its control socket.
     if !still_owned()? {
         let _ = std::fs::remove_file(path);
         return Ok(());
@@ -115,6 +114,30 @@ pub async fn cleanup(expected: &Identity) -> Result<()> {
     result.context("macOS supervisor cleanup timed out; ownership retained")??;
     Ok(())
 }
+
+async fn wait_for_supervisor_exit(
+    stop: io::Result<()>,
+    mut still_owned: impl FnMut() -> Result<bool>,
+) -> Result<()> {
+    if let Err(error) = stop {
+        // Closing stdin can start supervisor cleanup before STOP arrives. Its
+        // socket can disconnect before the process exits or finishes reaping.
+        if !matches!(
+            error.kind(),
+            io::ErrorKind::NotFound
+                | io::ErrorKind::ConnectionRefused
+                | io::ErrorKind::BrokenPipe
+                | io::ErrorKind::ConnectionReset
+        ) {
+            return Err(error.into());
+        }
+    }
+    while still_owned()? {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
+}
+
 pub fn supervise(owner: u32, workspace: &Path, command: &[String], token: &str) -> Result<i32> {
     anyhow::ensure!(!command.is_empty(), "Supervisor requires an executable");
     let expected: u64 = std::env::var("OPENWORKER_OWNER_START")?.parse()?;
@@ -231,4 +254,29 @@ pub fn supervise(owner: u32, workspace: &Path, command: &[String], token: &str) 
     child.wait()?;
     let _ = std::fs::remove_file(&path);
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn disconnected_stop_socket_still_requires_confirmed_exit() {
+        let broken_pipe = || Err(io::Error::from(io::ErrorKind::BrokenPipe));
+        let mut checks = 0;
+        wait_for_supervisor_exit(broken_pipe(), || {
+            checks += 1;
+            Ok(checks == 1)
+        })
+        .await
+        .unwrap();
+        assert_eq!(checks, 2);
+
+        assert!(tokio::time::timeout(
+            Duration::from_millis(40),
+            wait_for_supervisor_exit(broken_pipe(), || Ok(true)),
+        )
+        .await
+        .is_err());
+    }
 }

@@ -88,7 +88,8 @@ content are ignored by Git. Links to the complete examples remain usable on GitH
 and with JavaScript disabled.
 
 For skill-install commands, use `<!-- sdk-install-tabs -->` with `### Codex` and
-`### Claude Code` sections, closed by `<!-- /sdk-install-tabs -->`. These render
+`### Claude Code` sections, optionally followed by `### OpenWorker`, closed by
+`<!-- /sdk-install-tabs -->`. These render
 as a compact, neutral command panel. Set `frame="none"` on the shell fences to
 omit decorative terminal title bars. The coding-agent selection is independent
 of the TypeScript/Rust selection; both alternatives stay readable on GitHub.

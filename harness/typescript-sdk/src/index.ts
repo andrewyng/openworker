@@ -1,3 +1,4 @@
+import { validateIntegrationOptions } from "./integration-options.js";
 import {Attachment,attachmentArgument,stageInput,userInput,type UserInput} from "./attachments.js";
 export { Attachment } from "./attachments.js";
 export type { UserInput, InputContent, AttachmentSource } from "./attachments.js";
@@ -12,7 +13,7 @@ export * from "./attempt-output.js";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { Transport } from "./transport.js";
-import { agentWire } from "./config.js";
+import { agentWire, validateCompactionTokenCount } from "./config.js";
 import {sandboxWire} from "./team-placement.js";
 import {
   ToolImageResult,
@@ -47,6 +48,9 @@ import {
   type ConnectionState,
   type AgentDefinition,
   type SessionOptions,
+  type SessionApprovalMode,
+  type CompactionReport,
+  type ManualCompactionOptions,
   type ChildSpawnOptions,
 } from "./types.js";
 export * from "./types.js";
@@ -62,7 +66,7 @@ function approvalDecisionOf(value: unknown): import("./types.js").ApprovalDecisi
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const v = record(value);
   if (!["interaction_id", "call_id", "tool"].every(k => typeof v[k] === "string") ||
-      !["reviewer", "human", "app_policy", "session_grant", "hard_policy", "bypass"].includes(String(v.origin)) ||
+      !["reviewer", "human", "app_policy", "session_grant", "subagent_creation_grant", "workspace_read_grant", "workspace_write_grant", "hard_policy", "bypass"].includes(String(v.origin)) ||
       !["allow", "deny", "unsure"].includes(String(v.verdict))) return undefined;
   const reason = typeof v.reason === "string" && [...v.reason].length <= 512 ? v.reason : undefined;
   return {
@@ -89,6 +93,7 @@ function resultOf(value: unknown): RunResult {
   return {
     status: v.status as RunResult["status"],
     finalOutput: v.final_output as string | null,
+    limitReached: (v.limit_reached ?? undefined) as RunResult["limitReached"],
     interruptions: v.interruptions.map(interruptionOf),
     submissionId: v.submission_id as string | null,
     failure: typeof v.failure === "string" ? v.failure : undefined,
@@ -328,6 +333,7 @@ export class Harness {
     }
   }
   static async start(options: HarnessOptions = {}): Promise<Harness> {
+    validateIntegrationOptions(options.integrations);
     const pending:{ref:{name:string;version:string};callback:SafetyHandler}[]=[];
     const safety=await normalizeSafety(options,async(ref,callback)=>{pending.push({ref,callback});});
     const {guardrails:_guards,hooks:_hooks,blockedOutputOptions:_blocked,...launchOptions}=options;
@@ -392,6 +398,7 @@ export class Harness {
     });
   }
   async setModelProvider(provider: ModelProvider): Promise<void> {
+    validateIntegrationOptions(provider.integrations);
     const credentials = provider.credentials;
     if (provider.auth && credentials)
       throw new HarnessError(
@@ -420,6 +427,8 @@ export class Harness {
       throw new HarnessError("InvalidInput", "Provider key is unavailable");
     await this.request("provider/set", {
       name: provider.name,
+      inference_options: provider.inferenceOptions,
+      integrations: provider.integrations,
       api: provider.api,
       base_url: provider.baseUrl,
       stream_usage: provider.streamUsage,
@@ -535,6 +544,7 @@ export class Harness {
   }
   /** Creates a reusable handle. Await ready() or newSession() to confirm registration. */
   createAgent(definition: AgentDefinition): AgentHandle {
+    validateIntegrationOptions(definition.integrations);
     return new AgentHandle(this, structuredClone(definition));
   }
   async listAgents(): Promise<string[]> {
@@ -585,6 +595,9 @@ export class Harness {
     return team;
   }
   async session(agent: string, options: SessionOptions = {}): Promise<Session> {
+    validateIntegrationOptions(options.integrations);
+    if (options.integrations !== undefined && !this.capabilities.integrations)
+      throw new HarnessError("Setup", "Update the host to configure session integrations");
     if ((options.autoApproverContext !== undefined || options.compaction !== undefined) && this.capabilities.application_guidance !== true)
       throw new HarnessError("Setup", "Update the host to configure application guidance");
     if (options.initialHistory !== undefined && this.capabilities.initial_history !== true)
@@ -612,12 +625,14 @@ export class Harness {
         auto_skip_questions: options.autoSkipQuestions,
         auto_approver_context: options.autoApproverContext,
         compaction: options.compaction === undefined ? undefined : { additional_instructions: options.compaction.additionalInstructions },
+        integrations: options.integrations,
         initial_history: options.initialHistory,
         name: options.name,
         ...(options.model
           ? {
               model: {
                 connection: options.model.provider,
+                notify_on_session_state: options.model.notifyOnSessionState,
                 model: options.model.name,
               },
             }
@@ -628,8 +643,11 @@ export class Harness {
   }
   async resume(reference: SessionRef): Promise<Session> {
     const session = new Session(this, structuredClone(reference));
-    for (const id of session.memberIds())
+    for (const id of session.memberIds()) {
+      if (this.capabilities.session_validate_resume === true)
+        await this.request("session/validate-resume", { session_id: id });
       await this.request("session/attach", { session_id: id });
+    }
     return session;
   }
   shutdown(): Promise<void> {
@@ -702,6 +720,7 @@ export class AgentHandle {
           ? {
               model: {
                 connection: defaultModel.provider,
+                notify_on_session_state: defaultModel.notifyOnSessionState,
                 model: defaultModel.name,
               },
             }
@@ -777,6 +796,7 @@ export class Session {
     const value = record(
       await this.harness.request("session/state", { session_id: this.id }),
     );
+    const compaction = record(value.compaction ?? {});
     return {
       status: value.status as SessionState["status"],
       runId: value.run_id as string | null,
@@ -796,6 +816,15 @@ export class Session {
         steering: false,
         timers: record(value.capabilities ?? {}).timers === true,
       },
+      ...(typeof compaction.enabled === "boolean" &&
+        typeof compaction.triggerTokens === "number" &&
+        typeof compaction.keepRecentTokens === "number" ? {
+          compaction: {
+            enabled: compaction.enabled,
+            triggerTokens: compaction.triggerTokens,
+            keepRecentTokens: compaction.keepRecentTokens,
+          },
+        } : {}),
       canAcceptMessage: value.can_accept_message === true,
       lastOutcome: value.last_outcome as string | null,
       cursor: Number(value.cursor),
@@ -1041,6 +1070,41 @@ export class Session {
       }),
     );
   }
+  /** Compact saved context between turns. Null means no eligible history. */
+  async compact(options: ManualCompactionOptions = {}): Promise<CompactionReport | null> {
+    validateCompactionTokenCount("keepRecentTokens", options.keepRecentTokens, 0);
+    const result = record(await this.harness.request("session/compact", {
+      session_id: this.id,
+      options: {
+        additional_instructions: options.additionalInstructions,
+        keep_recent_tokens: options.keepRecentTokens,
+      },
+    }));
+    if (result.error === "turn_active") throw new Error("Finish the current turn before compacting");
+    if (result.error === "session_closed") throw new Error("Session is closed");
+    if (result.error) throw new Error("Could not compact this session");
+    return result.compaction as CompactionReport | null;
+  }
+  /** Set the approval mode for future turns of this session. */
+  async setApprovalMode(approval: SessionApprovalMode): Promise<void> {
+    const result = record(await this.harness.request("permissions/set-mode", {
+      session_id: this.id,
+      mode: approval.mode === "auto" ? "auto-approve" : "ask",
+      ...(approval.mode === "auto" ? {
+        reviewer_model: {
+          connection: approval.reviewerModel.provider,
+          model: approval.reviewerModel.name,
+        },
+      } : {}),
+    }));
+    if (result.updated === true) return;
+    switch (result.reason) {
+      case "turn_active": throw new Error("Finish or cancel the current turn before changing approval mode");
+      case "session_closed": throw new Error("Session is closed");
+      case "reviewer_unavailable": throw new Error("Configure an available reviewer model before switching to auto");
+      default: throw new Error("Could not change session approval mode");
+    }
+  }
   async close(): Promise<void> {
     checkMemberErrors(
       await this.harness.request("agent/close", { session_id: this.id }),
@@ -1133,7 +1197,7 @@ export class RunStream implements AsyncIterable<RunEvent> {
             ...(summary.type === "tool_started" && Object.hasOwn(wireSummary,"arguments") ? {arguments: wireSummary.arguments as Json} : {}),
           };
         }
-        if (summary && ["model_attempt_started", "model_attempt_finished", "assistant_delta", "reasoning_delta", "model_activity", "provider_error"].includes(summary.type)) {
+        if (summary && ["model_attempt_started", "model_attempt_finished", "assistant_delta", "reasoning_delta", "model_activity", "model_route", "model_usage", "provider_error"].includes(summary.type)) {
           const wire = record(item.summary);
           const attemptId = String(wire.attempt_id ?? "");
           switch (summary.type) {
@@ -1142,6 +1206,12 @@ export class RunStream implements AsyncIterable<RunEvent> {
             case "assistant_delta": summary = { type:summary.type, attemptId, text:String(wire.text ?? "") }; break;
             case "reasoning_delta": summary = { type:summary.type, attemptId, kind:wire.kind as "summary" | "thinking", text:String(wire.text ?? ""), blockIndex:Number(wire.block_index) }; break;
             case "model_activity": summary = { type:summary.type, attemptId, elapsedMs:Number(wire.elapsed_ms) }; break;
+            case "model_route": summary = { type:summary.type, attemptId,
+              ...(typeof wire.request_id === "string" ? {requestId:wire.request_id} : {}),
+              ...(typeof wire.route_locus === "string" ? {routeLocus:wire.route_locus} : {}),
+              ...(typeof wire.response_model === "string" ? {responseModel:wire.response_model} : {}),
+            }; break;
+            case "model_usage": summary = {type:summary.type,inputTokens:Number(wire.input_tokens),outputTokens:Number(wire.output_tokens),cachedInputTokens:Number(wire.cached_input_tokens),...(wire.purpose === "compaction" ? {purpose:"compaction" as const} : {})}; break;
             case "provider_error": {
               const diagnostic = providerDiagnostic(wire.diagnostic);
               summary = diagnostic ? { type:summary.type, attemptId, diagnostic } : null;

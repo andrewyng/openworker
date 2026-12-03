@@ -448,7 +448,7 @@ impl Host {
             Value::Null
         };
         Ok(
-            json!({"status":status,"run_id":run.as_ref().map(|r|&r["submission_id"]),"active":active,"pending":pending,"timers":timers,"capabilities":{"steering":false,"timers":timers_enabled},"can_accept_message":status=="idle","last_outcome":last_outcome,"cursor":lead["cursor"],"cursors":cursors,"board":board}),
+            json!({"status":status,"run_id":run.as_ref().map(|r|&r["submission_id"]),"active":active,"pending":pending,"timers":timers,"compaction":lead["session"]["compaction_policy"],"capabilities":{"steering":false,"timers":timers_enabled},"can_accept_message":status=="idle","last_outcome":last_outcome,"cursor":lead["cursor"],"cursors":cursors,"board":board}),
         )
     }
 
@@ -593,17 +593,24 @@ impl Host {
         };
         let name = p["name"].as_str().unwrap_or(&profile.name).to_owned();
         let options = |id: &str, name: String| {
-            let mode = self.profile(id).approvals.mode();
+            let member = self.profile(id);
             let auto_skip_questions = if id == agent {
                 p.get("auto_skip_questions")
                     .and_then(Value::as_bool)
-                    .unwrap_or(self.profile(id).auto_skip_questions)
+                    .unwrap_or(member.auto_skip_questions)
             } else {
-                self.profile(id).auto_skip_questions
+                member.auto_skip_questions
             };
             let mut options = json!({"name": name, "coworker": id, "workspace": workspace,
-                   "permissions": {"mode": mode, "auto_skip_questions": auto_skip_questions},"compaction":self.config.desktop.compaction});
-            let profile = self.profile(id);
+                "permissions": {
+                    "mode": member.approvals.mode(),
+                    "auto_skip_questions": auto_skip_questions,
+                    "never_allow_read_write_outside_workspace": member.never_allow_read_write_outside_workspace
+                        || profile.never_allow_read_write_outside_workspace
+                },
+                "compaction":self.config.desktop.compaction
+            });
+            let profile = member;
             options["auto_approver_context"] = profile
                 .auto_approver_context
                 .clone()
@@ -632,6 +639,9 @@ impl Host {
             }
             // A lead's override does not silently replace each worker's default.
             if id == agent {
+                if let Some(prefs) = p.get("integrations") {
+                    options["integrations"] = prefs.clone();
+                }
                 if let Some(history) = p.get("initial_history") {
                     options["initial_history"] = history.clone();
                 }
@@ -790,11 +800,17 @@ impl Host {
             let Ok(snap) = rt.snapshot(&sid) else {
                 continue;
             };
+            if snap["session"]["approval_mode_overridden"] == true {
+                continue;
+            }
             for i in pending_interactions(&snap) {
                 let tool = i["call"]["name"].as_str().unwrap_or_default();
                 let Some(id) = i["id"].as_str() else { continue };
                 pending.insert(id.to_owned());
-                if i["kind"] == "approval" && approvals.auto_approves(tool) {
+                if i["kind"] == "approval"
+                    && !requires_fresh_tool_approval(&snap, tool)
+                    && approvals.auto_approves(tool)
+                {
                     let outcome = {
                         let _admission = self.admission.lock().await;
                         ensure!(
@@ -873,7 +889,14 @@ impl Host {
             let cached = record.as_ref().and_then(|r| r.get("result")).cloned();
             let mut snaps = Vec::with_capacity(members.len());
             for (s, agent) in &members {
-                let rt = self.runtime(agent)?;
+                let rt = match self.runtime(agent) {
+                    Ok(runtime) => runtime,
+                    Err(_) => {
+                        let session = self.store.lock().unwrap().metadata(s)?;
+                        ensure!(session.coworker == *agent, "Run member runtime changed");
+                        self.runtime_for_session(&session).await?
+                    }
+                };
                 snaps.push(rt.snapshot(s)?);
             }
             let board = match &team {
@@ -976,7 +999,12 @@ impl Host {
                     let failed = raw["id"]
                         .as_str()
                         .is_some_and(|id| self.auto_approval_failures.lock().unwrap().contains(id));
-                    if raw["kind"] == "approval" && approvals.auto_approves(tool) && !failed {
+                    if raw["kind"] == "approval"
+                        && snap["session"]["approval_mode_overridden"] != true
+                        && !requires_fresh_tool_approval(snap, tool)
+                        && approvals.auto_approves(tool)
+                        && !failed
+                    {
                         continue;
                     }
                     let mut item = interruption(s, agent, raw, snap);
@@ -1066,6 +1094,7 @@ impl Host {
                 let mut out = cached.clone().unwrap_or_else(|| json!({
                     "status": status,
                     "final_output": final_output(lead),
+                    "limit_reached": serde_json::from_value::<openworker_runtime::budget::State>(lead_turn["budget"].clone()).ok().and_then(|budget| budget.limit_reached()),
                     "interruptions": interruptions,
                     "submission_id": record.as_ref().map(|r| &r["submission_id"]),
                     "cursor": lead["cursor"],
@@ -1132,6 +1161,12 @@ fn pending_interactions(snapshot: &Value) -> impl Iterator<Item = &Value> {
         .into_iter()
         .flatten()
         .filter(move |_| visible)
+}
+
+fn requires_fresh_tool_approval(snapshot: &Value, tool: &str) -> bool {
+    snapshot["session"]["tools_requiring_approval"]
+        .as_array()
+        .is_some_and(|names| names.iter().any(|name| name.as_str() == Some(tool)))
 }
 
 fn terminal_status(turn: &Value) -> &'static str {
@@ -1213,6 +1248,8 @@ fn stream_item(agent: &str, e: Event, tools: Option<&openworker_runtime::bundle:
         | "assistant_delta"
         | "reasoning_delta"
         | "model_activity"
+        | "model_route"
+        | "model_usage"
         | "provider_error" => {
             let mut summary = e.data.clone();
             summary["type"] = json!(e.kind);

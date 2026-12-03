@@ -545,8 +545,15 @@ impl Mcp {
     }
     pub async fn close(&mut self) -> Result<()> {
         self.failed = true;
-        self.input.take();
-        cleanup(&self.identity).await?;
+        let input = self.input.take();
+        #[cfg(not(target_os = "macos"))]
+        drop(input);
+        // On macOS the supervisor accepts STOP on a control socket. Keep its
+        // stdin open until then so EOF does not start a second shutdown path.
+        let stop = cleanup(&self.identity).await;
+        #[cfg(target_os = "macos")]
+        drop(input);
+        stop?;
         let status = tokio::time::timeout(Duration::from_secs(2), self.child.wait())
             .await
             .context("Supervisor reap pending")??;

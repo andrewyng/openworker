@@ -34,7 +34,7 @@ test("application guidance: reviewer requests, overrides, clearing and durable r
   let h;
   t.after(async()=>{await h?.shutdown();server.closeAllConnections();await new Promise(r=>server.close(r));await rm(root,{recursive:true,force:true});});
   async function start(){
-    h=await Harness.start({executable:process.env.OW_TS_TEST_HOST,stateDir:root,sandbox:"off",compaction:{triggerAtContextFraction:0.7}});
+    h=await Harness.start({executable:process.env.OW_TS_TEST_HOST,stateDir:root,sandbox:"off",compaction:{triggerAtContextFraction:0.7,maxTriggerTokens:80000,keepRecentTokens:12000}});
     await h.setModelProvider({name:"Fixture",api:"chat-completions",baseUrl:`http://127.0.0.1:${server.address().port}/v1`});
     await h.registerTools({namespace:"app",tools:{probe:{description:"Read a synthetic value",inputSchema:{type:"object",properties:{},additionalProperties:false},execute:()=>{effects++;return {ok:true};}}}});
     const agent=h.createAgent({name:"guided",instructions:"Read the synthetic value.",tools:["app.probe"],builtinTools:{askUser:false,readHistory:false},defaultModel:{provider:"Fixture",name:"working"},approvals:{mode:"auto",reviewerModel:{provider:"Fixture",name:"reviewer"}},autoApproverContext:"AGENT_REVIEW",compaction:{additionalInstructions:"AGENT_SUMMARY_GUIDANCE"}});
@@ -52,6 +52,9 @@ test("application guidance: reviewer requests, overrides, clearing and durable r
   const snap=await session.snapshot();
   assert.equal(snap.session.compaction_config.additional_instructions,"SESSION_SUMMARY_GUIDANCE");
   assert.equal(snap.session.compaction_config.threshold_pct,0.7,"Guidance preserves compaction tuning");
+  assert.deepEqual((await session.state()).compaction, { enabled: true, triggerTokens: 80000, keepRecentTokens: 12000 });
+  assert.equal(await session.compact({ keepRecentTokens: 0 }), null);
+  await assert.rejects(() => session.compact({ keepRecentTokens: -1 }), { code: "InvalidInput" });
   const turn={submissionId:"guided",autoApproverContext:"TURN_REVIEW",compaction:{additionalInstructions:"TURN_SUMMARY_GUIDANCE"}};
   assert.equal((await (await session.send("Read the value.",turn)).result()).status,"completed");
   assert.equal(fixtureError,undefined);assert.equal(reviews.length,1);assert.equal(effects,1);

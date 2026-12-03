@@ -69,7 +69,9 @@ See [custom tools and scope](../../docs/harness/guides/tools.md).
 npx @openworkerai/openworker-harness-builder --agent claude --project .
 ```
 
-Use `--agent codex` for Codex or `--global` for user-wide installation. Existing
+Use `--agent openworker` for the OpenWorker desktop app, `--agent copilot` for
+GitHub Copilot, `--agent codex` (or `cursor`, `gemini`, `opencode`, `windsurf`)
+for agents that read `.agents/skills`, or `--global` for user-wide installation. Existing
 installs prompt before replacement; `--replace-existing` skips the prompt and
 saves a backup. The Skill's `installation.json` records its tested SDK version.
 See the [Skill guide](../../skills/README.md) and runnable

@@ -11,12 +11,18 @@ mod callbacks;
 mod provider_callbacks;
 mod safety_callbacks;
 pub use application_tools::{Tool, ToolContext};
+pub use openworker_runtime::inference_options::{InferenceOptions, ModelTimeouts};
+pub use openworker_runtime::integrations;
 pub use openworker_runtime::safety as guardrails;
 pub mod cli;
 mod desktop;
 mod mcp;
-pub use agents::Approvals;
+pub use agents::{Approvals, SessionApprovalMode};
 pub use mcp::McpServer;
+pub use openworker_runtime::compaction::{
+    EffectivePolicy as EffectiveCompactionPolicy, Instructions as CompactionInstructions,
+    ManualOptions as ManualCompactionOptions, Report as CompactionReport,
+};
 mod definition_error;
 mod driver;
 pub use definition_error::AgentDefinitionConflict;
@@ -31,6 +37,7 @@ pub use openworker_runtime::compaction::Instructions as CompactionOptions;
 pub use openworker_runtime::history_import::HistoryItem;
 pub use openworker_runtime::package::BuiltinTools;
 pub use openworker_runtime::turn_options::OutputOptions;
+mod session_upgrade;
 mod transport;
 pub use host::{CoworkerConfig, HostConfig, HostProcessConfig, Storage};
 pub use openworker_runtime::anthropic::Thinking as AnthropicThinking;
@@ -96,6 +103,7 @@ pub enum Error {
     Remote(String),
     Provider(openworker_runtime::provider::Diagnostic),
     AgentDefinitionConflict(AgentDefinitionConflict),
+    SessionExecutionMismatch,
     Setup(String),
     Unavailable,
     /// May have committed or started. Reconcile durable IDs; do not blindly retry.
@@ -108,6 +116,7 @@ impl std::fmt::Display for Error {
             Self::InvalidInput(s) | Self::Remote(s) | Self::Setup(s) => f.write_str(s),
             Self::Provider(diagnostic) => std::fmt::Display::fmt(diagnostic, f),
             Self::AgentDefinitionConflict(diagnostic) => std::fmt::Display::fmt(diagnostic, f),
+            Self::SessionExecutionMismatch => std::fmt::Display::fmt(&openworker_runtime::runtime::SessionExecutionMismatch, f),
             Self::Unavailable => f.write_str("Harness unavailable or recovering; request not sent"),
             Self::OutcomeUnknown => f.write_str("Harness response lost; execution outcome unknown. Reconcile saved session before retrying."),
             Self::Closed => f.write_str("Harness client closed"),

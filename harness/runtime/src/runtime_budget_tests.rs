@@ -516,6 +516,9 @@ async fn step_exhaustion_rejects_queued_effect_and_gets_one_summary() {
     assert_eq!(t.budget.model_calls, 1);
     assert!(t.budget.summary_started);
     assert_eq!(t.budget.stop_reason.as_deref(), Some("model_call_limit"));
+    let limit = t.budget.limit_reached().unwrap();
+    assert_eq!(limit.reason, "model_call_limit");
+    assert_eq!(limit.limits.max_model_calls, 1);
     assert_eq!(t.status, "completed");
     let e = rt.store.lock().unwrap().events(&sid, 0).unwrap();
     assert!(e

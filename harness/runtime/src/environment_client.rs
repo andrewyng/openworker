@@ -8,14 +8,22 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-struct Reservation {
+pub(crate) struct Reservation {
     store: SharedStore,
     sid: String,
     id: String,
     settled: bool,
 }
 impl Reservation {
-    fn release(&mut self, unknown: bool) -> Result<()> {
+    pub(crate) fn new(store: SharedStore, sid: &str, id: String) -> Self {
+        Self {
+            store,
+            sid: sid.to_owned(),
+            id,
+            settled: false,
+        }
+    }
+    pub(crate) fn release(&mut self, unknown: bool) -> Result<()> {
         self.settled = true; // No retry after an uncertain database commit.
         self.store
             .lock()
@@ -69,7 +77,7 @@ impl RemoteClient {
             busy: false,
         }
     }
-    async fn prepare(&mut self) -> Result<()> {
+    async fn prepare(&mut self, refreshing_catalog: bool) -> Result<()> {
         self.provider.inspect(self.binding.clone()).await?;
         if self.live.is_some() {
             return Ok(());
@@ -83,12 +91,7 @@ impl RemoteClient {
             bail!("Existing attachment must be reconciled before another launch");
         }
         self.live = Some(Live {
-            reservation: Reservation {
-                store: self.store.clone(),
-                sid: self.sid.clone(),
-                id: reservation.id.clone(),
-                settled: false,
-            },
+            reservation: Reservation::new(self.store.clone(), &self.sid, reservation.id.clone()),
             connection: None,
         });
         let connection = self
@@ -104,7 +107,9 @@ impl RemoteClient {
             .lock()
             .unwrap()
             .settle_attachment(&self.sid, &reservation.id, false, false)?;
-        if let Some(expected) = &self.catalog {
+        // Discovery hands the new catalog to runtime authorization. Reopening
+        // to dispatch an already prepared call still requires the pinned catalog.
+        if let Some(expected) = self.catalog.as_ref().filter(|_| !refreshing_catalog) {
             let observed = self
                 .live
                 .as_mut()
@@ -115,7 +120,7 @@ impl RemoteClient {
                 .request("tools/list", json!({}))
                 .await?;
             if expected != &observed {
-                bail!("Reconnected tool catalog changed; new session required");
+                bail!("Reconnected tool catalog changed before dispatch");
             }
         }
         Ok(())
@@ -136,7 +141,7 @@ impl RemoteClient {
             bail!("Previous remote request was interrupted; close before reuse");
         }
         self.busy = true;
-        if self.prepare().await.is_err() {
+        if self.prepare(method == "tools/list").await.is_err() {
             self.release(true).await?;
             self.busy = false;
             if method == "tools/call" {
