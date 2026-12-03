@@ -123,6 +123,7 @@ pub struct RunResult {
     pub status: RunStatus,
     /// Lead agent's last assistant message for this run, if any.
     pub final_output: Option<String>,
+    pub limit_reached: Option<openworker_runtime::budget::LimitReached>,
     pub interruptions: Vec<Interruption>,
     /// Stable ID of the submitted input; reuse it to retry after `OutcomeUnknown`.
     pub submission_id: Option<String>,
@@ -143,6 +144,7 @@ impl RunResult {
         Self {
             status,
             final_output: v["final_output"].as_str().map(str::to_owned),
+            limit_reached: serde_json::from_value(v["limit_reached"].clone()).ok(),
             interruptions: v["interruptions"]
                 .as_array()
                 .into_iter()
@@ -1076,6 +1078,59 @@ impl Session {
             .await
             .and_then(check_member_errors)
     }
+    /// Compact saved context between turns. Returns None when nothing can be compacted.
+    pub async fn compact(
+        &self,
+        options: openworker_runtime::compaction::Instructions,
+    ) -> Result<Option<openworker_runtime::compaction::Report>> {
+        options
+            .validate()
+            .map_err(|e| Error::InvalidInput(e.to_string()))?;
+        let result = self
+            .client
+            .request(
+                "session/compact",
+                json!({
+                    "session_id": self.id(), "options": options,
+                }),
+            )
+            .await?;
+        if let Some(error) = result["error"].as_str() {
+            let message = match error {
+                "turn_active" => "Finish the current turn before compacting",
+                "session_closed" => "Session is closed",
+                _ => "Could not compact this session",
+            };
+            return Err(Error::Remote(message.into()));
+        }
+        serde_json::from_value(result["compaction"].clone())
+            .map_err(|_| Error::Remote("Invalid compaction report".into()))
+    }
+
+    /// Set the approval mode for future turns of this session.
+    pub async fn set_approval_mode(&self, mode: super::SessionApprovalMode) -> Result<()> {
+        let mut params = json!({"session_id": self.id(), "mode": "ask"});
+        if let super::SessionApprovalMode::Auto(reviewer) = mode {
+            params["mode"] = json!("auto-approve");
+            params["reviewer_model"] = json!(reviewer);
+        }
+        let result = self.client.request("permissions/set-mode", params).await?;
+        if result["updated"] == true {
+            return Ok(());
+        }
+        let message = match result["reason"].as_str() {
+            Some("turn_active") => {
+                "Finish or cancel the current turn before changing approval mode"
+            }
+            Some("session_closed") => "Session is closed",
+            Some("reviewer_unavailable") => {
+                "Configure an available reviewer model before switching to auto"
+            }
+            _ => "Could not change session approval mode",
+        };
+        Err(Error::Remote(message.into()))
+    }
+
     /// Close the session and its workers. Cancel active turns first.
     pub async fn close(&self) -> Result<()> {
         self.client

@@ -551,6 +551,15 @@ pub fn bound_tools(
     bundle: &Bundle,
     catalogs: &BTreeMap<String, serde_json::Value>,
 ) -> Result<Vec<serde_json::Value>> {
+    Ok(discover_bound_tools(bundle, catalogs, false)?.0)
+}
+
+/// Validate discovered descriptors, then retain only routes bound in the bundle.
+pub(crate) fn discover_bound_tools(
+    bundle: &Bundle,
+    catalogs: &BTreeMap<String, serde_json::Value>,
+    allow_missing: bool,
+) -> Result<(Vec<serde_json::Value>, BTreeMap<String, String>)> {
     use serde_json::{json, Value};
     let mut lookup = BTreeMap::<(String, String), &Value>::new();
     for id in bundle.tools.servers.keys() {
@@ -569,10 +578,14 @@ pub fn bound_tools(
         }
     }
     let mut tools = vec![];
+    let mut fingerprints = BTreeMap::new();
     for (alias, b) in &bundle.tools.bindings {
-        let t = lookup
-            .get(&(b.server.clone(), b.tool.clone()))
-            .with_context(|| format!("Missing binding {alias} on server {}", b.server))?;
+        let Some(t) = lookup.get(&(b.server.clone(), b.tool.clone())) else {
+            if allow_missing {
+                continue;
+            }
+            bail!("Missing binding {alias} on server {}", b.server);
+        };
         if !t["inputSchema"].is_object() {
             bail!("Invalid MCP schema");
         }
@@ -582,11 +595,17 @@ pub fn bound_tools(
             bail!("MCP task-required tools are unsupported in this profile");
         }
         tools.push(json!({"type":"function","name":alias,"description":t["description"].as_str().unwrap_or("Partner tool"),"parameters":t["inputSchema"],"strict":false}));
+        let definition = json!({
+            "route": b,
+            "server": bundle.tools.servers.get(&b.server),
+            "descriptor": t,
+        });
+        fingerprints.insert(alias.clone(), digest(&serde_json::to_vec(&definition)?));
     }
     if serde_json::to_vec(&tools)?.len() > 256000 {
         bail!("Combined tool schemas exceed 256 KB");
     }
-    Ok(tools)
+    Ok((tools, fingerprints))
 }
 
 #[cfg(test)]

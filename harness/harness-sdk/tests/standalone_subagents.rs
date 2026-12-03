@@ -254,3 +254,94 @@ async fn scoped_workspace_writes_require_approval_outside_granted_directory() {
     scenario(false, "sync", 6).await;
     scenario(false, "sync", 7).await;
 }
+
+#[tokio::test]
+async fn child_limits_and_closed_slots_survive_consecutive_parent_turns() {
+    let root = tempfile::tempdir().unwrap();
+    let work = root.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    std::fs::write(work.join("proof.txt"), "CHILD_FILE_EVIDENCE").unwrap();
+    let h = Harness::builder()
+        .state_dir(root.path().join("state"))
+        .executable(env!("CARGO_BIN_EXE_sdk-test-host"))
+        .sandbox(Sandbox::Off)
+        .scripted(true)
+        .agent(
+            Agent::new("assistant")
+                .instructions("Coordinate independent review.")
+                .tool("coding.read_file")
+                .approvals(Approvals::Never)
+                .subagent_options(SubagentOptions {
+                    max_children: 1,
+                    max_concurrent: 1,
+                    limits: Some(TurnLimits {
+                        max_model_calls: 4,
+                        ..Default::default()
+                    }),
+                    child_limits: Some(TurnLimits {
+                        max_model_calls: 1,
+                        ..Default::default()
+                    }),
+                    ..SubagentOptions::enabled()
+                }),
+        )
+        .embedded()
+        .await
+        .unwrap();
+
+    let parent = h.session("assistant", &work).await.unwrap();
+    let child_request = |id: &str| {
+        plan(json!([{
+            "name":"create_sub_agent",
+            "arguments": {
+                "agent_id":id,
+                "system_prompt":"Read proof.txt.",
+                "context":plan(json!([{"name":"coding__read_file","arguments":{"path":"proof.txt"}}])),
+                "tools":["coding.read_file"],
+                "execution":"sync"
+            }
+        }]))
+    };
+
+    for id in ["first", "second"] {
+        let run = tokio::time::timeout(Duration::from_secs(45), parent.run(&child_request(id)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.status, RunStatus::Completed);
+        assert!(run.limit_reached.is_none());
+        let doc = h
+            .client()
+            .request(
+                "agent-team/command",
+                json!({
+                    "session_id":parent.id(),"operation":"snapshot","arguments":{}
+                }),
+            )
+            .await
+            .unwrap();
+        let sid = doc["roster"]["instances"][id]["session_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{id} not created: {doc}"));
+        let child = h.client().snapshot(sid).await.unwrap();
+        assert_eq!(child["turn"]["budget"]["limits"]["maxModelCalls"], 1);
+        assert_eq!(child["turn"]["budget"]["stop_reason"], "model_call_limit");
+
+        let close = plan(json!([{"name":"close_agent","arguments":{"agent_id":id}}]));
+        assert_eq!(
+            parent.run(&close).await.unwrap().status,
+            RunStatus::Completed
+        );
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if h.client().snapshot(sid).await.unwrap()["session"]["closed"] == true {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(80)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    h.shutdown().await.unwrap();
+}

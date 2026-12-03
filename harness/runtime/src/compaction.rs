@@ -111,6 +111,15 @@ pub struct State {
     pub trimmed: bool,
     pub model: String,
 }
+/// Estimates cover the provider history before and after compaction.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub estimated_tokens_before: usize,
+    pub estimated_tokens_after: usize,
+    pub summary: Option<String>,
+}
+
 pub fn trigger(window: Option<usize>, pct: f64, cap: usize) -> usize {
     ((pct * window.unwrap_or(128_000) as f64) as usize).min(cap)
 }

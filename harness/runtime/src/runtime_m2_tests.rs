@@ -933,3 +933,41 @@ async fn application_guidance_reaches_compactor_without_replacing_its_contract()
         assert!(!json!(s.history).to_string().contains("SUMMARY"));
     }
 }
+
+#[tokio::test]
+async fn manual_compaction_preserves_the_finished_turn_and_reports_usage() {
+    let (_tmp, rt, sid) = fixture(Model::new("fixture".into(), true), true).await;
+    let params = json!({"session_id":sid,"options":{"additional_instructions":"Keep the user's original request."}});
+    let busy = rt
+        .dispatch("session/compact", params.clone())
+        .await
+        .unwrap();
+    assert_eq!(busy["error"], "turn_active");
+    rt.update(&sid, "finish_fixture", json!({}), |s| {
+        s.turn.as_mut().unwrap().status = "completed".into();
+        Ok(())
+    })
+    .unwrap();
+    let before = rt.store.lock().unwrap().get(&sid).unwrap();
+    let result = rt.dispatch("session/compact", params).await.unwrap();
+    let report = &result["compaction"];
+    assert!(report["summary"].is_string(), "{result}");
+    assert!(report["estimatedTokensAfter"].as_u64() < report["estimatedTokensBefore"].as_u64());
+    let store = rt.store.lock().unwrap();
+    let after = store.get(&sid).unwrap();
+    assert_eq!(after.history, before.history);
+    assert_eq!(
+        after.turn.as_ref().unwrap().budget.model_calls,
+        before.turn.unwrap().budget.model_calls
+    );
+    assert_eq!(after.turn.unwrap().status, "completed");
+    let events = store.events(&sid, 0).unwrap();
+    assert!(events
+        .iter()
+        .any(|e| e.kind == "compacting" && e.data["manual"] == true));
+    assert!(events.iter().any(|e| e.kind == "compacted"
+        && e.data["estimatedTokensAfter"] == report["estimatedTokensAfter"]));
+    assert!(events
+        .iter()
+        .any(|e| e.kind == "model_usage" && e.data["purpose"] == "compaction"));
+}

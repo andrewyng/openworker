@@ -164,6 +164,21 @@ export function agentWire(a: Agent, depth = 0): object {
       "InvalidInput",
       "Only one level of subagents is supported",
     );
+  if (a.subagents && !Array.isArray(a.subagents)) {
+    const {maxChildren = 32, maxConcurrent = 4, limits, childLimits} = a.subagents;
+    const inRange = (value: number, min: number, max: number) =>
+      Number.isInteger(value) && value >= min && value <= max;
+    if (!inRange(maxChildren, 1, 32)) throw new HarnessError("InvalidInput", "subagents.maxChildren must be 1..32");
+    if (!inRange(maxConcurrent, 1, maxChildren)) throw new HarnessError("InvalidInput", "subagents.maxConcurrent must be 1..maxChildren");
+    for (const [path, cap] of [["subagents.limits", limits], ["subagents.childLimits", childLimits]] as const) {
+      if (!cap) continue;
+      if (!inRange(cap.maxModelCalls, 1, 10000)) throw new HarnessError("InvalidInput", `${path}.maxModelCalls must be 1..10000`);
+      const summary = cap.summaryTokens ?? 512;
+      if (!inRange(summary, 128, 2048)) throw new HarnessError("InvalidInput", `${path}.summaryTokens must be 128..2048`);
+      if (!inRange(cap.maxOutputTokens, summary + 128, 100_000_000)) throw new HarnessError("InvalidInput", `${path}.maxOutputTokens must be summaryTokens + 128 through 100000000`);
+      if (!inRange(cap.maxOutputTokensPerCall ?? 8192, 1, 1_000_000)) throw new HarnessError("InvalidInput", `${path}.maxOutputTokensPerCall must be 1..1000000`);
+    }
+  }
   // Policy and full definition validation remain authoritative in Rust.
   return {
     id: a.id,

@@ -30,6 +30,8 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<crate::budget::Limits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_limits: Option<crate::budget::Limits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creation_grant: Option<CreationGrant>,
 }
 
@@ -61,6 +63,7 @@ impl Default for Config {
             max_concurrent: concurrent(),
             max_children: children(),
             limits: None,
+            child_limits: None,
             creation_grant: None,
         }
     }
@@ -77,7 +80,7 @@ impl Config {
             (1..=32).contains(&self.max_children)
                 && self.max_concurrent > 0
                 && self.max_concurrent <= self.max_children,
-            "Require 1..32 retained children and 1..maxChildren concurrent children"
+            "maxChildren must be 1..32 and maxConcurrent must be 1..maxChildren"
         );
         if let Some(grant) = &self.creation_grant {
             ensure!(
@@ -90,7 +93,14 @@ impl Config {
             }
         }
         if let Some(limits) = &self.limits {
-            limits.validate()?;
+            limits
+                .validate()
+                .map_err(|error| anyhow::anyhow!("subagents.limits rejected. {error}"))?;
+        }
+        if let Some(limits) = &self.child_limits {
+            limits
+                .validate()
+                .map_err(|error| anyhow::anyhow!("subagents.childLimits rejected. {error}"))?;
         }
         Ok(())
     }
@@ -167,6 +177,8 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChildPolicy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<crate::budget::Limits>,
     pub safety: crate::safety::Config,
     pub compliance: Option<crate::compliance::Config>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -174,9 +186,20 @@ pub struct ChildPolicy {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspace_writes: Vec<String>,
 }
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TurnBudget {
+    pub budget: crate::budget::State,
+    pub charges: BTreeMap<String, (u32, bool)>,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct State {
     pub config: Config,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub turn_budgets: BTreeMap<String, TurnBudget>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    next_parent_turn: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    child_turn_scope: BTreeMap<String, (String, String)>,
     #[serde(default)]
     pub requests: BTreeMap<String, Create>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -205,6 +228,63 @@ impl State {
             .context("Missing standalone child request")?;
         self.policies.get(id).context("Missing pinned child policy")
     }
+    pub(crate) fn budget_scope(
+        &mut self,
+        child: &str,
+        child_turn: &str,
+        fallback: Option<&str>,
+    ) -> Option<String> {
+        if let Some((turn, parent)) = self.child_turn_scope.get(child) {
+            if turn == child_turn {
+                return Some(parent.clone());
+            }
+        }
+        let parent = self
+            .next_parent_turn
+            .remove(child)
+            .or_else(|| fallback.map(str::to_owned))?;
+        self.child_turn_scope
+            .insert(child.to_owned(), (child_turn.to_owned(), parent.clone()));
+        Some(parent)
+    }
+
+    pub(crate) fn note_parent_message(&mut self, child: &str, parent_turn: &str) {
+        if self.config.limits.is_some() {
+            self.next_parent_turn
+                .entry(child.to_owned())
+                .or_insert_with(|| parent_turn.to_owned());
+        }
+    }
+
+    pub(crate) fn inbox_delivered(
+        &mut self,
+        child: &str,
+        child_turn: &str,
+        fallback: Option<&str>,
+    ) {
+        if self.config.limits.is_some() {
+            self.budget_scope(child, child_turn, fallback);
+            // A message received by an already-running child remains work
+            // under that child's current budget scope.
+            self.next_parent_turn.remove(child);
+        }
+    }
+
+    pub(crate) fn prune_budgets(&mut self, lead_turn: Option<&str>, current: &str) {
+        let active = &self.active;
+        self.child_turn_scope
+            .retain(|child, _| active.contains(child));
+        self.turn_budgets.retain(|scope, _| {
+            scope == current
+                || Some(scope.as_str()) == lead_turn
+                || self.next_parent_turn.values().any(|parent| parent == scope)
+                || self
+                    .child_turn_scope
+                    .values()
+                    .any(|(_, parent)| parent == scope)
+        });
+    }
+
     fn covers_creation(&self, request: &Create) -> bool {
         self.config.creation_grant.as_ref().is_some_and(|grant| {
             self.granted_creations.len() < usize::from(grant.max_creations)
@@ -215,6 +295,9 @@ impl State {
     pub fn new(config: Config) -> Self {
         Self {
             config,
+            turn_budgets: BTreeMap::new(),
+            next_parent_turn: BTreeMap::new(),
+            child_turn_scope: BTreeMap::new(),
             requests: BTreeMap::new(),
             granted_creations: BTreeSet::new(),
             policies: BTreeMap::new(),
@@ -279,8 +362,15 @@ pub fn prepare(tx: &mut dyn Transaction, s: &mut Session, args: &Value, now: u64
         return Ok(json!({"existing":true}));
     }
     ensure!(
-        state.requests.len() < usize::from(state.config.max_children),
-        "Retained child capacity reached"
+        doc.roster
+            .instances()
+            .filter(|instance| {
+                instance.agent_id != doc.lead
+                    && instance.phase != crate::team_coordination::Phase::Closed
+            })
+            .count()
+            < usize::from(state.config.max_children),
+        "Open child capacity reached; close a child before creating another"
     );
     ensure!(
         state.active.len() < usize::from(state.config.max_concurrent),
@@ -305,7 +395,7 @@ pub fn result(tx: &mut dyn Transaction, doc: &Document, id: &str) -> Result<Valu
             .unwrap_or("queued")
     };
     Ok(
-        json!({"agent_id":id,"session_id":instance.session_id,"status":status,"result":if status=="completed" {child.as_ref().and_then(|c|c.agent_team.as_ref()).and_then(|m|m.last_output.as_ref())} else {None},"outcome_unknown":status=="interrupted","error":doc.failures.get(id)}),
+        json!({"agent_id":id,"session_id":instance.session_id,"status":status,"result":if status=="completed" {child.as_ref().and_then(|c|c.agent_team.as_ref()).and_then(|m|m.last_output.as_ref())} else {None},"limitReached":child.as_ref().and_then(|c|c.turn.as_ref()).and_then(|t|t.budget.limit_reached()),"outcome_unknown":status=="interrupted","error":doc.failures.get(id)}),
     )
 }
 pub fn execute(
@@ -357,6 +447,7 @@ pub fn execute(
             let prepared = prepare(tx, s, args, now)?;
             if prepared["existing"] != true {
                 let turn = s.turn.as_ref().context("Missing creation turn")?;
+                let parent_turn = turn.id.clone();
                 let call = turn.queue.first().context("Missing queued creation")?;
                 let granted = s
                     .interactions
@@ -399,6 +490,11 @@ pub fn execute(
                 state.policies.insert(
                     request.agent_id.clone(),
                     ChildPolicy {
+                        limits: state
+                            .config
+                            .child_limits
+                            .clone()
+                            .or_else(|| s.turn.as_ref().map(|t| t.budget.limits.clone())),
                         safety: s.safety.merge(
                             &s.turn
                                 .as_ref()
@@ -417,6 +513,7 @@ pub fn execute(
                 if granted {
                     state.granted_creations.insert(request.agent_id.clone());
                 }
+                state.note_parent_message(&request.agent_id, &parent_turn);
                 state.active.insert(request.agent_id.clone());
                 state
                     .requests
@@ -612,6 +709,39 @@ pub fn terminal_saved(tx: &mut dyn Transaction, s: &Session) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn active_child_keeps_its_parent_budget_after_new_parent_turn() {
+        let mut state = State::new(Config {
+            limits: Some(crate::budget::Limits::default()),
+            ..Config::enabled()
+        });
+        state.note_parent_message("reader", "parent-first");
+        state.active.insert("reader".into());
+        assert_eq!(
+            state.budget_scope("reader", "child-first", None).as_deref(),
+            Some("parent-first")
+        );
+        state
+            .turn_budgets
+            .insert("parent-first".into(), Default::default());
+        state.prune_budgets(Some("parent-next"), "parent-next");
+        assert!(state.turn_budgets.contains_key("parent-first"));
+        state.note_parent_message("reader", "parent-next");
+        state.inbox_delivered("reader", "child-first", None);
+        assert_eq!(
+            state.budget_scope("reader", "child-first", None).as_deref(),
+            Some("parent-first")
+        );
+        state.active.remove("reader");
+        state.note_parent_message("reader", "parent-next");
+        state.active.insert("reader".into());
+        assert_eq!(
+            state.budget_scope("reader", "child-next", None).as_deref(),
+            Some("parent-next")
+        );
+        state.prune_budgets(Some("parent-next"), "parent-next");
+        assert!(!state.turn_budgets.contains_key("parent-first"));
+    }
     #[test]
     fn fresh_context_and_explicit_subset_are_the_only_contract() {
         let value = json!({"agent_id":"review-auth","system_prompt":"Review carefully", "context":"Inspect auth", "tools":[], "execution":"async"});

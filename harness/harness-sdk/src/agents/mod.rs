@@ -95,6 +95,13 @@ pub enum Approvals {
     /// No approvals (engine `bypass`). Use only for trusted, sandboxed work.
     Never,
 }
+/// Change how future calls in an existing session are approved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionApprovalMode {
+    Always,
+    Auto(ModelChoice),
+}
+
 impl Approvals {
     pub fn auto(model: ModelChoice) -> Self {
         Self::Auto(model)

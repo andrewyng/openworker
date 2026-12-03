@@ -17,8 +17,11 @@ pub use openworker_runtime::safety as guardrails;
 pub mod cli;
 mod desktop;
 mod mcp;
-pub use agents::Approvals;
+pub use agents::{Approvals, SessionApprovalMode};
 pub use mcp::McpServer;
+pub use openworker_runtime::compaction::{
+    Instructions as CompactionInstructions, Report as CompactionReport,
+};
 mod definition_error;
 mod driver;
 pub use definition_error::AgentDefinitionConflict;
