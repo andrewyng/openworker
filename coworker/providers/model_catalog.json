@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "serial": "2026.11.10.1",
-  "generated": "2026-11-10",
+  "serial": "2026.12.03.1",
+  "generated": "2026-12-03",
   "providers": {
     "openai": {
       "note": "GPT-5.6 (2026-07-09): the number is the generation, Sol/Terra/Luna are capability tiers; bare gpt-5.6 aliases to Sol server-side, so only the explicit tier ids are listed. Rolling out: accounts without access get a friendly error (providers/errors.py). GPT-6 Astra: developers.openai.com/api/docs/models/gpt-6-astra, read 2026-11-10: 1,050,000 context window, 128,000 max output, text + image input, function calling.",
@@ -661,7 +661,7 @@
       }
     },
     "openrouter": {
-      "note": "Lowercase <lab>/<model> slugs. Kimi K2.6/K3 and Llama 4 Maverick declare image input (architecture.input_modalities, 2026-08-09); PDF unverified over compat. Nemotron: paid endpoints only, the :free variants are left out (they log and may train on inputs, 1,000 requests/day); Ultra is sized for BaseTen, the pinned host (202,800), not the model-level 262,144 (OPE-215). GLM 5.3 is sized for the Z.AI host (1,048,576 ctx, 131,072 max output). stealth/ox-alpha is a temporary lab preview; keep it until OpenRouter retires it. The signed-in openrouter-account provider mirrors every row here at load time; do not list it separately.",
+      "note": "Lowercase <lab>/<model> slugs. Kimi K2.6/K3 and Llama 4 Maverick declare image input (architecture.input_modalities, 2026-08-09); PDF unverified over compat. Nemotron: paid endpoints only, the :free variants are left out (they log and may train on inputs, 1,000 requests/day); Ultra is sized for BaseTen, the pinned host (202,800), not the model-level 262,144 (OPE-215). GLM 5.3 and GLM 5.4 are sized for the Z.AI host (1,048,576 ctx, 131,072 max output); GLM 5.4 declares image input but no host read a test image correctly on 2026-12-03, so its vision is pinned off. stealth/ox-alpha is a temporary lab preview; keep it until OpenRouter retires it. The signed-in openrouter-account provider mirrors every row here at load time; do not list it separately.",
       "models": {
         "z-ai/glm-5.2": {
           "label": "GLM-5.2 · via OpenRouter",
@@ -733,6 +733,19 @@
           "note": "Sized for the Z.AI host a pinned run uses (1,048,576 ctx, 131,072 max output; OPE-215).",
           "pinned": [
             "context"
+          ]
+        },
+        "z-ai/glm-5.4": {
+          "label": "GLM 5.4 · via OpenRouter",
+          "tools": true,
+          "vision": false,
+          "pdf": false,
+          "parallel_tool_calls": true,
+          "context": 1048576,
+          "note": "Sized for the Z.AI host a pinned run uses (1,048,576 ctx, 131,072 max output; endpoints API read 2026-12-03). Declares image input, but a solid red PNG sent over compat on 2026-12-03 came back as black or grey from Z.AI and as 'no visual data' from BaseTen, so vision stays off until a host reads one correctly.",
+          "pinned": [
+            "context",
+            "vision"
           ]
         },
         "stealth/ox-alpha": {
