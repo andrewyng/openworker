@@ -11,11 +11,10 @@ unknown, inspect its status before retrying it.
 
 ## Agent identity and workspace
 
-Agent names identify persisted immutable definitions. Changing instructions,
-tools, approval mode or other definition fields requires a new name. Identical
-registration is idempotent; creating another session does not replace a definition.
-Keep old identities for their existing sessions. A fresh state directory is a
-separate development environment, not a migration of existing conversations.
+Agent names identify persisted definitions. Changing instructions or other
+definition fields normally requires a new name. Identical registration is
+idempotent. For local app tool edits, see [Tool changes and saved sessions](#tool-changes-and-saved-sessions).
+Use the session approval API to switch between manual approval and LLM review.
 
 An explicit `workspace` selects the working directory. Omitting it normally
 allocates a private scratch workspace. `scratch: false` requires an explicit
@@ -269,10 +268,29 @@ fresh approvals because the old hash cannot identify individual changes. This
 comparison applies to catalog discovery. The separately pinned host executable,
 installed bundle, and resource policy still have to match.
 
-App tool definitions registered through `registerTools()` remain immutable.
-The proposed local development option `development.reloadTools` would need to
-validate the previous and updated bundle bindings, then invalidate affected
-approvals before the updated callbacks can run in a saved session.
+Application tool definitions registered with `registerTools()` are pinned by
+default. During local development with SQLite and `sandbox: "off"`, start the
+harness with `toolFingerprinting: false` to edit a standalone agent's app tools
+and keep its saved conversations.
+
+```typescript
+const harness = await Harness.start({
+  stateDir: appStateDir,
+  sandbox: "off",
+  toolFingerprinting: false,
+});
+await harness.registerTools(appTools);
+const agent = harness.createAgent({ ...agentDefinition, tools: currentToolNames });
+const session = await agent.resumeSession(savedReference);
+```
+
+After you edit a callback's schema, or add, remove or rename an application
+tool, restart the app and register the current definitions before reattaching.
+Keep the same state directory and agent name. Finish or cancel active turns
+before editing tools. The runtime checks the new definitions before executing
+the next turn. Added or changed tools need fresh approval, and saved grants
+for unchanged tools can still apply. Instructions, execution policies and
+non-application tool bindings remain pinned.
 
 ### Change how a session approves calls
 

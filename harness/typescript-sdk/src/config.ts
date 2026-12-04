@@ -98,6 +98,8 @@ export function hostConfig(options: ResolvedHarnessOptions): object {
       );
   }
   const storage = options.storage;
+  if (options.toolFingerprinting === false && (options.sandbox !== "off" || storage?.type === "postgres"))
+    throw new HarnessError("InvalidInput", 'toolFingerprinting: false requires local SQLite storage and sandbox: "off"');
   const compaction = options.compaction;
   validateCompactionTokenCount("maxTriggerTokens", compaction?.maxTriggerTokens, 512);
   validateCompactionTokenCount("keepRecentTokens", compaction?.keepRecentTokens, 0);
@@ -111,6 +113,7 @@ export function hostConfig(options: ResolvedHarnessOptions): object {
       inherit_env: options.inheritEnv ?? [],
       mcp_servers: options.mcpServers ?? [],
       persist_sessions: options.sessions?.persist ?? true,
+      tool_fingerprinting: options.toolFingerprinting === false ? false : undefined,
       session_dir: options.sessions?.directory,
       scratch_dir: options.scratch?.directory,
       compaction: {

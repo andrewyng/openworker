@@ -4,6 +4,8 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{Connection, OptionalExtension};
 use std::{path::Path, sync::Mutex};
 
+pub(super) type ToolRevision = (String, String, String);
+
 pub(super) struct Catalog(Mutex<Connection>);
 impl Catalog {
     pub fn open(root: &Path) -> Result<Self> {
@@ -18,6 +20,12 @@ impl Catalog {
         db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, definition TEXT NOT NULL);")?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS application_tools(name TEXT PRIMARY KEY,descriptor TEXT NOT NULL)")?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS mcp_servers(name TEXT PRIMARY KEY,definition TEXT NOT NULL)")?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS sdk_tool_revisions (
+                agent TEXT NOT NULL, previous TEXT NOT NULL, current TEXT NOT NULL,
+                PRIMARY KEY(agent, current, previous)
+            )",
+        )?;
         Ok(Self(Mutex::new(db)))
     }
     pub fn load(&self) -> Result<Vec<Agent>> {
@@ -72,7 +80,24 @@ impl Catalog {
         }
         Ok(tools)
     }
-    pub fn insert_tools(&self, tools: &[openworker_tools::ToolDescriptor]) -> Result<()> {
+    pub fn tool_revisions(&self, agent: &str, current: &str) -> Result<Vec<String>> {
+        let db = self.0.lock().unwrap();
+        let mut q = db.prepare(
+            "WITH RECURSIVE pins(digest) AS (
+                SELECT ?2 UNION SELECT previous FROM sdk_tool_revisions JOIN pins
+                ON current = digest WHERE agent = ?1
+            ) SELECT digest FROM pins WHERE digest != ?2",
+        )?;
+        let rows = q.query_map([agent, current], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn insert_tools(
+        &self,
+        tools: &[openworker_tools::ToolDescriptor],
+        revisions: &[ToolRevision],
+        allow_edits: bool,
+    ) -> Result<()> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         for descriptor in tools {
@@ -85,11 +110,18 @@ impl Catalog {
                 )
                 .optional()?;
             if let Some(previous) = previous {
-                ensure!(
-                    serde_json::from_str::<openworker_tools::ToolDescriptor>(&previous)?
-                        == *descriptor,
-                    "Tool definition changed; use a new qualified name"
-                );
+                if serde_json::from_str::<openworker_tools::ToolDescriptor>(&previous)?
+                    != *descriptor
+                {
+                    ensure!(
+                        allow_edits,
+                        "Tool definition changed; use a new qualified name"
+                    );
+                    tx.execute(
+                        "UPDATE application_tools SET descriptor=?2 WHERE name=?1",
+                        [&descriptor.qualified_name, &raw],
+                    )?;
+                }
             } else {
                 tx.execute(
                     "INSERT INTO application_tools(name,descriptor) VALUES(?1,?2)",
@@ -100,10 +132,19 @@ impl Catalog {
         let count: i64 =
             tx.query_row("SELECT COUNT(*) FROM application_tools", [], |r| r.get(0))?;
         ensure!(count <= 128, "Application tool capacity exceeded");
+        save_revisions(&tx, revisions)?;
         tx.commit()?;
         Ok(())
     }
     pub fn insert(&self, agent: &Agent) -> Result<()> {
+        self.save_agent(agent, None)
+    }
+
+    pub fn replace_agent(&self, agent: &Agent, revisions: &[ToolRevision]) -> Result<()> {
+        self.save_agent(agent, Some(revisions))
+    }
+
+    fn save_agent(&self, agent: &Agent, revisions: Option<&[ToolRevision]>) -> Result<()> {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let encoded = serde_json::to_string(agent)?;
@@ -117,7 +158,11 @@ impl Catalog {
         if let Some(previous) = previous {
             let existing = serde_json::from_str::<Agent>(&previous)?;
             if let Some(conflict) = crate::AgentDefinitionConflict::between(&existing, agent)? {
-                return Err(conflict.into());
+                ensure!(revisions.is_some(), conflict);
+                tx.execute(
+                    "UPDATE agents SET definition=?2 WHERE id=?1",
+                    [&agent.id, &encoded],
+                )?;
             }
         } else {
             tx.execute(
@@ -125,9 +170,20 @@ impl Catalog {
                 [&agent.id, &encoded],
             )?;
         }
+        save_revisions(&tx, revisions.unwrap_or_default())?;
         tx.commit()?;
         Ok(())
     }
+}
+
+fn save_revisions(tx: &rusqlite::Transaction<'_>, revisions: &[ToolRevision]) -> Result<()> {
+    for (agent, previous, current) in revisions {
+        tx.execute(
+            "INSERT OR IGNORE INTO sdk_tool_revisions(agent,previous,current) VALUES(?1,?2,?3)",
+            [agent, previous, current],
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn merge(startup: &[Agent], saved: Vec<Agent>) -> Result<Vec<Agent>> {

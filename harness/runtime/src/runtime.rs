@@ -78,6 +78,8 @@ pub struct Runtime {
     pub connections: Arc<crate::connections::Manager>,
     execution_digest: String,
     previous_sdk_execution_digests: HashSet<String>,
+    sdk_tool_revisions: HashSet<String>,
+    sdk_application_tool_namespaces: HashSet<String>,
     runner_digest: String,
     pub sandbox: Sandbox,
     pub events: broadcast::Sender<Event>,
@@ -157,6 +159,36 @@ impl Runtime {
         }
         Ok(())
     }
+    /// Exact previous identities for the same SDK profile and unchanged tools.
+    pub fn sdk_execution_identities(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.execution_digest.as_str()).chain(
+            self.previous_sdk_execution_digests
+                .iter()
+                .map(String::as_str),
+        )
+    }
+
+    /// The local SDK host records these pins when it has validated an app tool
+    /// edit. A worker must never infer permission to adopt arbitrary changes
+    /// from a mismatch in durable session state.
+    pub fn configure_sdk_tool_revisions(
+        runtime: &mut Arc<Self>,
+        revisions: impl IntoIterator<Item = String>,
+        application_tool_namespaces: impl IntoIterator<Item = String>,
+    ) -> Result<()> {
+        let runtime =
+            Arc::get_mut(runtime).context("Configure tool revisions before sharing runtime")?;
+        ensure!(
+            runtime.backend == Backend::Off,
+            "Tool revisions require a local unsandboxed runtime"
+        );
+        runtime.sdk_tool_revisions.extend(revisions);
+        runtime
+            .sdk_application_tool_namespaces
+            .extend(application_tool_namespaces);
+        Ok(())
+    }
+
     pub fn is_busy(&self, sid: &str) -> bool {
         self.jobs.lock().unwrap().contains_key(sid)
     }
@@ -391,6 +423,8 @@ impl Runtime {
             connections,
             execution_digest,
             previous_sdk_execution_digests: HashSet::new(),
+            sdk_tool_revisions: HashSet::new(),
+            sdk_application_tool_namespaces: HashSet::new(),
             runner_digest,
             sandbox: Sandbox {
                 root: root.clone(),
@@ -2541,8 +2575,28 @@ impl Runtime {
             }
             self.resolve_policy(&json!({"coworker":s.coworker,"workspace":s.workspace,"policy":s.resource_policy.selection}))?
         };
+        let tool_revision = s.bundle_digest != self.execution_digest
+            && !self
+                .previous_sdk_execution_digests
+                .contains(&s.bundle_digest)
+            && self.sdk_tool_revisions.contains(&s.bundle_digest);
         if resolved.digest != s.resource_policy.digest {
-            bail!("Session resource policy/path/credential identity changed; create a new session");
+            let without_app_servers = |mut policy: crate::resource_policy::Resolved| {
+                policy.digest.clear();
+                policy.warnings.clear();
+                policy
+                    .servers
+                    .retain(|name, _| !self.sdk_application_tool_namespaces.contains(name));
+                serde_json::to_value(policy)
+            };
+            ensure!(
+                tool_revision
+                    && s.environment.is_none()
+                    && s.resource_policy.selection.is_none()
+                    && without_app_servers(s.resource_policy.clone())?
+                        == without_app_servers(resolved.clone())?,
+                "Session resource policy/path/credential identity changed; create a new session"
+            );
         }
         if s.environment.is_none() {
             self.tool_policy.check_workspace(Path::new(&s.workspace))?;
@@ -2571,16 +2625,21 @@ impl Runtime {
         {
             return Err(SessionExecutionMismatch.into());
         }
-        self.refresh_sdk_execution_identity(&s)
+        self.refresh_sdk_execution_identity(&s, tool_revision.then_some(resolved))
     }
 
-    fn refresh_sdk_execution_identity(&self, session: &Session) -> Result<()> {
+    fn refresh_sdk_execution_identity(
+        &self,
+        session: &Session,
+        tool_revision: Option<crate::resource_policy::Resolved>,
+    ) -> Result<()> {
         if session.bundle_digest == self.execution_digest {
             return Ok(());
         }
-        if !self
-            .previous_sdk_execution_digests
-            .contains(&session.bundle_digest)
+        if tool_revision.is_none()
+            && !self
+                .previous_sdk_execution_digests
+                .contains(&session.bundle_digest)
         {
             return Err(SessionExecutionMismatch.into());
         }
@@ -2592,8 +2651,9 @@ impl Runtime {
         if current.bundle_digest != session.bundle_digest {
             return Err(SessionExecutionMismatch.into());
         }
-        // The legacy hash was reconstructed from the same bundle, tool registry
-        // and policies. Change only bindings that referred to that exact pin.
+        // Only update bindings that referred to the exact previous pin.
+        // The tool revision branch also rechecks individual tool fingerprints
+        // before any of their grants can authorize execution.
         for interaction in &mut current.interactions {
             if interaction.bundle_digest == session.bundle_digest {
                 interaction.bundle_digest.clone_from(&self.execution_digest);
@@ -2604,8 +2664,28 @@ impl Runtime {
                 grant.bundle_digest.clone_from(&self.execution_digest);
             }
         }
+        let event_kind = if let Some(policy) = tool_revision {
+            ensure!(
+                current
+                    .turn
+                    .as_ref()
+                    .is_none_or(|turn| terminal(&turn.status)),
+                "Finish or cancel the current turn before changing application tools"
+            );
+            for grant in &mut current.approval_grants {
+                if grant.resource_policy_digest == current.resource_policy.digest {
+                    grant.resource_policy_digest.clone_from(&policy.digest);
+                }
+            }
+            current.resource_policy = policy;
+            // Per-tool discovery compares the previous aliases and descriptors
+            // before execution and preserves grants only for matching tools.
+            "session_tools_updated"
+        } else {
+            "session_execution_upgraded"
+        };
         current.bundle_digest.clone_from(&self.execution_digest);
-        let event = store.save(&current, "session_execution_upgraded", json!({}))?;
+        let event = store.save(&current, event_kind, json!({}))?;
         drop(store);
         self.publish(event);
         Ok(())

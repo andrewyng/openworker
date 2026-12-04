@@ -88,10 +88,17 @@ pub struct DesktopOptions {
     pub compliance_sinks: Vec<openworker_runtime::compliance_export::Sink>,
     pub mcp_servers: Vec<crate::McpServer>,
     pub persist_sessions: bool,
+    /// Local development only. Permit changes to registered application tools.
+    #[serde(skip_serializing_if = "is_true")]
+    pub tool_fingerprinting: bool,
     pub session_dir: Option<PathBuf>,
     pub scratch_dir: Option<PathBuf>,
     pub compaction: openworker_runtime::compaction::Config,
 }
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 impl Default for DesktopOptions {
     fn default() -> Self {
         Self {
@@ -104,6 +111,7 @@ impl Default for DesktopOptions {
             compliance_sinks: vec![],
             mcp_servers: vec![],
             persist_sessions: true,
+            tool_fingerprinting: true,
             session_dir: None,
             scratch_dir: None,
             compaction: Default::default(),
