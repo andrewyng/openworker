@@ -540,3 +540,83 @@ def test_web_tools_are_offered_unless_withheld(tmp_path: Path) -> None:
     assert not any("unknown tool" in r for r in results), results
     assert any("http://" in r for r in results), results
     assert _summary(out)["args"]["web_tools"] is True
+
+
+# -- context-summary calls belong to the run (OPE-329) --------------------------------------
+
+# Must clear the summary quality gate: all eight sections, past the minimum length.
+_SUMMARY_TEXT = "\n".join(
+    f"## {name}\nenough detail in this section to clear the summary minimum length"
+    for name in (
+        "Primary request and intent",
+        "Key concepts and decisions",
+        "Artifacts and files",
+        "Errors and fixes",
+        "All user messages",
+        "Pending tasks",
+        "Current work",
+        "Next step",
+    )
+)
+
+# The second reply reports a context past the forced trigger, so the engine summarises
+# before its third call; the scripted model answers that call with the third entry.
+COMPACTING_SCRIPT = [
+    {
+        "text": "I will create the file.",
+        "tool_calls": [{"name": "write_file", "arguments": {"path": "hello.txt", "content": "hello " * 400}}],
+        "usage": {"input": 900, "output": 30},
+        "served_by": "Pinned Host",
+    },
+    {
+        "text": "Now reading it back.",
+        "tool_calls": [{"name": "read_file", "arguments": {"path": "hello.txt"}}],
+        "usage": {"input": 5000, "output": 30},
+        "served_by": "Pinned Host",
+    },
+    {"text": _SUMMARY_TEXT, "usage": {"input": 700, "output": 250, "cache_write": 40}, "served_by": "Other Host"},
+    {"text": "The file says hello. Done.", "usage": {"input": 300, "output": 40, "cache_read": 100}, "served_by": "Pinned Host"},
+]
+
+
+def test_summary_calls_are_counted_in_tokens_cost_and_served_by(tmp_path: Path) -> None:
+    proc, _ws, out = _run(
+        tmp_path,
+        "bypass-approvals",
+        COMPACTING_SCRIPT,
+        extra=["--compaction-cap-tokens", "2000", "--compaction-summary-effort", "low"],
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    summary = _summary(out)
+    assert summary["outcome"] == "completed"
+    assert [c["trimmed"] for c in summary["compactions"]] == [False]
+
+    calls = _calls(out)
+    assert [c["method"] for c in calls] == ["stream", "stream", "complete", "stream"]
+    assert calls[2]["effort"]["requested"] == "low"  # the summary call got its own level
+    assert all(c["effort"] is None for c in calls if c["method"] == "stream")
+
+    # Three replies in the loop plus one summary call; the totals cover all four.
+    assert summary["model_calls"] == 3 and summary["summary_calls"] == 1
+    assert summary["summary_tokens"] == {"input": 700, "output": 250, "cache_read": 0, "cache_write": 40}
+    assert summary["tokens"] == {"input": 6900, "output": 350, "cache_read": 100, "cache_write": 40}
+    # The host that served the summary shows up beside the one that served the loop.
+    assert summary["served_by"] == ["Other Host", "Pinned Host"]
+    assert summary["args"]["compaction_summary_effort"] == "low"
+
+    # The trajectory totals are sums over its steps; the summary call is stated beside them.
+    metrics = json.loads((out / "trajectory.json").read_text(encoding="utf-8"))["final_metrics"]
+    extra = metrics["extra"]["summary_calls"]
+    assert extra["count"] == 1 and extra["tokens"] == summary["summary_tokens"]
+    assert extra["cost_usd"] > 0
+    assert abs(summary["cost_usd"] - (metrics["total_cost_usd"] + extra["cost_usd"])) < 1e-6
+
+
+def test_a_run_without_compaction_reports_no_summary_calls(tmp_path: Path) -> None:
+    proc, _ws, out = _run(tmp_path, "bypass-approvals")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    summary = _summary(out)
+    assert summary["summary_calls"] == 0
+    assert summary["summary_tokens"] == {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+    metrics = json.loads((out / "trajectory.json").read_text(encoding="utf-8"))["final_metrics"]
+    assert "summary_calls" not in metrics["extra"]
