@@ -265,6 +265,8 @@ export interface HarnessOptions extends SafetyOptions {
   }[];
   executable?: string;
   stateDir?: string;
+  /** Local development only. Set false to permit app tool edits across restarts. */
+  toolFingerprinting?: boolean;
   appId?: string;
   sessions?: { persist?: boolean; directory?: string };
   scratch?: { directory: string };

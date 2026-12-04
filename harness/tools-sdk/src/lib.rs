@@ -1,5 +1,5 @@
 //! Build-time native tools and explicit MCP provider registration. No coworker ACL.
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, future::Future, path::PathBuf, pin::Pin, sync::Arc};
@@ -361,6 +361,19 @@ impl ToolRegistry {
                 implementation: Arc::new(tool),
             },
         );
+        Ok(())
+    }
+    /// Replace an already registered native tool, with the same validation as registration.
+    pub fn replace(&mut self, tool: impl Tool + 'static) -> Result<()> {
+        let name = tool.descriptor().qualified_name;
+        let previous = self
+            .native
+            .remove(&name)
+            .context("Native tool is not registered")?;
+        if let Err(error) = self.register(tool) {
+            self.native.insert(name, previous);
+            return Err(error);
+        }
         Ok(())
     }
     pub fn register_mcp(&mut self, server: McpServer) -> Result<()> {
