@@ -804,6 +804,27 @@
         }
       }
     },
+    "morse": {
+      "note": "inference.trymorse.ai/v1/models (keyless, read 2026-11-30): context_tokens 1,048,576 for both; both list tools and tool_choice in supported_parameters; DeepSeek V4.1 Flash declares image input, GLM 5.3 Uncensored is text-only. PDF unverified over compat.",
+      "models": {
+        "deepseek/deepseek-v4.1-flash": {
+          "label": "DeepSeek V4.1 Flash · via Morse",
+          "tools": true,
+          "vision": true,
+          "pdf": false,
+          "parallel_tool_calls": true,
+          "context": 1048576
+        },
+        "z-ai/glm-5.3-uncensored": {
+          "label": "GLM 5.3 Uncensored · via Morse",
+          "tools": true,
+          "vision": false,
+          "pdf": false,
+          "parallel_tool_calls": true,
+          "context": 1048576
+        }
+      }
+    },
     "nvidia": {
       "note": "integrate.api.nvidia.com/v1/models (keyless, read 2026-10-25); windows from the build.nvidia.com model pages the same day (1M for all three). Text-only.",
       "models": {
