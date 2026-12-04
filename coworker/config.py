@@ -67,6 +67,11 @@ class Config:
     # the summary itself never gets written. Environment override:
     # COWORKER_COMPACTION_SUMMARY_MAX_TOKENS.
     compaction_summary_max_tokens: Optional[int] = None
+    # OPE-329: reasoning-effort level sent with the summariser call (low, medium, ...).
+    # Unset = nothing sent, the provider's default applies. A summary is an easy job; on a
+    # model whose thinking is always on, a low level leaves the output ceiling for the
+    # summary itself. Environment override: COWORKER_COMPACTION_SUMMARY_EFFORT.
+    compaction_summary_effort: Optional[str] = None
     allowed_commands: list[str] = field(
         default_factory=lambda: list(DEFAULT_ALLOWED_COMMANDS)
     )
@@ -169,6 +174,7 @@ _FIELDS = {
     "sandbox_toolchains",
     "compaction_cap_tokens",
     "compaction_summary_max_tokens",
+    "compaction_summary_effort",
     "allowed_commands",
     "auto_allow",
     "allowed_domains",
@@ -316,6 +322,7 @@ REASONING_EFFORT_ENV = "COWORKER_REASONING_EFFORT"
 TOOL_RESULT_MAX_BYTES_ENV = "COWORKER_TOOL_RESULT_MAX_BYTES"
 COMPACTION_CAP_TOKENS_ENV = "COWORKER_COMPACTION_CAP_TOKENS"
 COMPACTION_SUMMARY_MAX_TOKENS_ENV = "COWORKER_COMPACTION_SUMMARY_MAX_TOKENS"
+COMPACTION_SUMMARY_EFFORT_ENV = "COWORKER_COMPACTION_SUMMARY_EFFORT"
 
 
 def _nonnegative_int(value: Any, source: str) -> Optional[int]:
@@ -329,8 +336,8 @@ def _nonnegative_int(value: Any, source: str) -> Optional[int]:
     return value
 
 
-def _effort_level(value: Any, source: str) -> Optional[str]:
-    """`reasoning_effort` must be one of EFFORT_LEVELS (case-insensitive); empty = unset."""
+def _effort_level(value: Any, source: str, name: str = "reasoning_effort") -> Optional[str]:
+    """An effort setting must be one of EFFORT_LEVELS (case-insensitive); empty = unset."""
     if value is None:
         return None
     text = str(value).strip().lower()
@@ -338,7 +345,7 @@ def _effort_level(value: Any, source: str) -> Optional[str]:
         return None
     if text not in EFFORT_LEVELS:
         raise ValueError(
-            f"reasoning_effort must be one of {', '.join(EFFORT_LEVELS)}, got {value!r} ({source})"
+            f"{name} must be one of {', '.join(EFFORT_LEVELS)}, got {value!r} ({source})"
         )
     return text
 
@@ -424,6 +431,14 @@ def load_config(
         "compaction_summary_max_tokens",
         COMPACTION_SUMMARY_MAX_TOKENS_ENV,
     )
+    cfg.compaction_summary_effort = _effort_level(
+        cfg.compaction_summary_effort, "config.toml", "compaction_summary_effort"
+    )
+    raw_summary_effort = os.environ.get(COMPACTION_SUMMARY_EFFORT_ENV)
+    if raw_summary_effort is not None:
+        cfg.compaction_summary_effort = _effort_level(
+            raw_summary_effort, COMPACTION_SUMMARY_EFFORT_ENV, "compaction_summary_effort"
+        )
     return cfg
 
 

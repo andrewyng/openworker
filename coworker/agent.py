@@ -777,6 +777,8 @@ def build_engine(
         _compaction_overrides["summary_max_tokens"] = int(
             config.compaction_summary_max_tokens
         )
+    if config.compaction_summary_effort:
+        _compaction_overrides["summary_effort"] = config.compaction_summary_effort
     if _compaction_overrides:
         engine.compaction_settings = lambda: dict(_compaction_overrides)
     # OPE-237: in auto-approve, an approved plan's steps become reviewer evidence.

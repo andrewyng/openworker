@@ -17,7 +17,8 @@ Nothing hangs.
 Writes into --out (default: sessions/<workspace path>/<session id> in the state folder):
     events.jsonl        every engine event, with a timestamp
     messages.json       the final conversation (OpenWorker's own persisted shape)
-    summary.json        outcome, counts, tokens, cost, wall-clock, arguments
+    summary.json        outcome, counts, tokens, cost, wall-clock, arguments (tokens, cost
+                        and served_by include the context-summary calls)
     answers.json        every answer the engine gave on the absent user's behalf
     audit.db            OpenWorker's own audit log for the session
     model_calls.jsonl   one line per model call: stop reason, usage, host, effort
@@ -143,6 +144,13 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         type=int,
         default=None,
         help="output ceiling for the summariser call (default: OpenWorker's own 16,000)",
+    )
+    p.add_argument(
+        "--compaction-summary-effort",
+        default=None,
+        choices=["low", "medium", "high", "xhigh", "max"],
+        help="reasoning-effort level sent with the summariser call (default: nothing sent; "
+        "the provider default applies)",
     )
     p.add_argument(
         "--tool-result-max-bytes",
@@ -366,7 +374,8 @@ def _scripted_effort(settings: dict[str, Any]) -> Optional[dict[str, Any]]:
 
 def scripted_provider(path: Path):
     """A fake model that replays turns from a JSON file: [{"text": ..., "tool_calls":
-    [{"name": ..., "arguments": {...}}], "usage": {...}, "finish_reason": ...}, ...].
+    [{"name": ..., "arguments": {...}}], "usage": {...}, "finish_reason": ...,
+    "served_by": ...}, ...].
     For the offline tests only (`--scripted`)."""
     from ..providers import AssistantTurn, ModelCapabilities, ProviderClient, ToolCall
     from ..providers.base import TokenUsage
@@ -419,6 +428,7 @@ def scripted_provider(path: Path):
                 # Echo the ceiling the engine asked for, as a real provider would.
                 output_limit=settings.get("max_tokens"),
                 effort=_scripted_effort(settings),
+                served_by=t.get("served_by"),
             )
 
         def capabilities(self, model):
@@ -549,6 +559,11 @@ def recording_provider(inner, log_path: Path):
             self.inner = inner
             # The root cause of the last failed call, for the line the person sees.
             self.last_cause = ""
+            # Calls made outside the agent loop. The engine streams every reply of the
+            # loop; the one blocking `complete` it makes is the context summary. Those
+            # calls raise no assistant event, so the run summary reads them from here
+            # (OPE-329): their tokens, cost and serving host belong to the run.
+            self.summary_calls: list[dict[str, Any]] = []
 
         def _record(self, exc: BaseException, method: str) -> None:
             try:
@@ -575,6 +590,10 @@ def recording_provider(inner, log_path: Path):
         def _note_turn(self, turn, method: str) -> None:
             try:
                 usage = turn.usage.as_dict() if getattr(turn, "usage", None) else None
+                if method == "complete":
+                    self.summary_calls.append(
+                        {"usage": usage, "served_by": getattr(turn, "served_by", None)}
+                    )
                 rec = {
                     "ts": time.time(),
                     "method": method,
@@ -1011,7 +1030,11 @@ def _run(args: argparse.Namespace) -> int:
     if mode is Mode.DANGEROUSLY_BYPASS_APPROVALS:
         print(f"openworker run: {DANGEROUS_MODE_WARNING}", file=sys.stderr, flush=True)
 
-    if args.compaction_cap_tokens or args.compaction_summary_max_tokens:
+    if (
+        args.compaction_cap_tokens
+        or args.compaction_summary_max_tokens
+        or args.compaction_summary_effort
+    ):
         # Compact early so a cheap task exercises the summariser and the persisted
         # compaction record. Window comes from the model matrix.
         _base_cfg = engine._compaction_config()
@@ -1022,6 +1045,7 @@ def _run(args: argparse.Namespace) -> int:
             "summary_max_tokens": int(
                 args.compaction_summary_max_tokens or _base_cfg["summary_max_tokens"]
             ),
+            "summary_effort": args.compaction_summary_effort or _base_cfg.get("summary_effort"),
         }
         engine.compaction_settings = lambda: dict(_forced)
     events: list[dict[str, Any]] = []
@@ -1073,6 +1097,7 @@ def _run(args: argparse.Namespace) -> int:
                 run_id=run_id,
                 isolation=isolation,
                 trajectory_extra_path=None,  # final copy to --trajectory-atif happens at the end
+                summary_calls=provider.summary_calls,
             )
         except Exception:  # noqa: BLE001 - a provisional write must never break the run
             pass
@@ -1300,6 +1325,7 @@ def _run(args: argparse.Namespace) -> int:
         run_id=run_id,
         isolation=isolation,
         trajectory_extra_path=args.trajectory_atif,
+        summary_calls=provider.summary_calls,
     )
     tokens = summary["tokens"]
     # Standard output is the coworker's answer and nothing else; the rest is standard error.
@@ -1446,6 +1472,7 @@ def _write_records(
     run_id: str,
     isolation: dict[str, str],
     trajectory_extra_path: Optional[str],
+    summary_calls: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Compute the summary from the events so far and (re)write summary.json,
     messages.json, answers.json, and trajectory.json. Called after every iteration with a
@@ -1465,6 +1492,16 @@ def _write_records(
             model_calls_with_usage += 1
             for k in tokens:
                 tokens[k] += int(usage.get(k, 0) or 0)
+    # Context-summary calls happen outside the agent loop and raise no assistant event
+    # (OPE-329). Their usage is part of what the run cost, and their serving host is part
+    # of where the run was served, failed attempts included.
+    summary_calls = list(summary_calls or [])
+    summary_tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+    for call in summary_calls:
+        for k in summary_tokens:
+            summary_tokens[k] += int((call.get("usage") or {}).get(k, 0) or 0)
+    for k in tokens:
+        tokens[k] += summary_tokens[k]
     iterations = 0
     for e in events:
         if e["type"] == EventType.ITERATION_END.value:
@@ -1485,6 +1522,10 @@ def _write_records(
         "iterations": iterations,
         "model_calls": len(assistant),
         "model_calls_with_usage": model_calls_with_usage,
+        # Context-summary calls, on top of model_calls. `tokens` and `cost_usd` below
+        # include them; `summary_tokens` is their share.
+        "summary_calls": len(summary_calls),
+        "summary_tokens": summary_tokens,
         "tool_calls": len(tool_finished),
         # Tool results the engine bounded (head + marker + tail; full text under
         # <out>/tool-output). Counted from the marker the bounder writes.
@@ -1520,6 +1561,7 @@ def _write_records(
             "reasoning_effort": args.reasoning_effort,
             "compaction_cap_tokens": args.compaction_cap_tokens,
             "compaction_summary_max_tokens": args.compaction_summary_max_tokens,
+            "compaction_summary_effort": args.compaction_summary_effort,
             "tool_result_max_bytes": args.tool_result_max_bytes,
             "provider_order": args.provider_order,
             "timeout_seconds": args.timeout_seconds,
@@ -1539,13 +1581,15 @@ def _write_records(
         # The window and trigger the engine actually used: an unlisted model shows
         # window null and the fallback trigger.
         "context": _context_record(engine),
-        # Distinct upstream hosts reported by a router across the run (proof of a pin).
+        # Distinct upstream hosts reported by a router across the run (proof of a pin),
+        # context-summary calls included.
         "served_by": sorted(
             {
                 str(e["data"]["served_by"])
                 for e in events
                 if e["type"] == "assistant_message" and e["data"].get("served_by")
             }
+            | {str(c["served_by"]) for c in summary_calls if c.get("served_by")}
         ),
         # Every compaction that happened, as persisted on the notices.
         "compactions": [
@@ -1577,6 +1621,15 @@ def _write_records(
         session_id=run_id,
         outcome=outcome,
         reasoning_effort=effort["label"],
+        summary_calls=(
+            {
+                "count": len(summary_calls),
+                "tokens": summary_tokens,
+                "cost_usd": estimate_cost(model, summary_tokens),
+            }
+            if summary_calls
+            else None
+        ),
         agent_extra={
             "coworker": args.coworker,
             "approval_mode": args.approval_mode,

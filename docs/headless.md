@@ -132,7 +132,8 @@ terminal and installed by rule otherwise.
 | `--max-output-tokens`, `--max-iterations`, `--timeout-seconds` | ceilings; `--timeout-seconds 0` when an outer runner enforces its own |
 | `--no-web-tools` | never offer `web_search` / `web_fetch`; for sealed evaluation runs and air-gapped work (a firewall only refuses the call, this removes the tool, and `summary.json` records `web_tools: false`) |
 | `--tool-result-max-bytes` | bound each tool result (default 10,000; 0 = off); full text spilled under `out/tool-output/` |
-| `--provider-order` | OpenRouter only: pin the upstream host, no fallback |
+| `--provider-order` | OpenRouter only: pin the upstream host, no fallback. The pin also covers the context-summary calls |
+| `--compaction-cap-tokens`, `--compaction-summary-max-tokens`, `--compaction-summary-effort` | when the context is summarised (default: 80% of the window, at most 250,000 tokens), the output ceiling of the summary call (default 16,000), and the reasoning-effort level sent with it (default: nothing sent). A model that always thinks shares the ceiling between thinking and the summary, so raise the ceiling or lower the effort if summaries come back empty |
 | `--trajectory-atif PATH` | also write the trajectory here |
 
 ### Isolated runs, for benchmarks
@@ -163,8 +164,8 @@ record states it.
 
 | File | Contents |
 |---|---|
-| `trajectory.json` | the run in ATIF-v1.7, with per-call token counts, the serving host, and an estimated cost from `coworker/headless/prices.yaml` (a cross-check; a consumer should price the counts itself) |
-| `summary.json` | outcome, iterations, tool calls, tokens, cost, the arguments, the context window and compaction trigger used, the hosts that served the run |
+| `trajectory.json` | the run in ATIF-v1.7, with per-call token counts, the serving host, and an estimated cost from `coworker/headless/prices.yaml` (a cross-check; a consumer should price the counts itself). Its totals are sums over the steps; context-summary calls are not steps and are stated under `final_metrics.extra.summary_calls` |
+| `summary.json` | outcome, iterations, tool calls, tokens, cost, the arguments, the context window and compaction trigger used, the hosts that served the run. Context-summary calls are counted in `summary_calls` and `summary_tokens`, and are included in `tokens`, `cost_usd` and `served_by` |
 | `answers.json` | every answer the engine gave on the absent user's behalf: refused cards, cleared checks, answered questions, declined folder requests, installs |
 | `events.jsonl` | every engine event, in order, written as it happens |
 | `messages.json` | the final conversation in OpenWorker's own shape |
