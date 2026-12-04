@@ -109,7 +109,7 @@ for(const [label,extra,expected] of [
  ['COWORKER_STATE_DIR',root=>({env:{COWORKER_STATE_DIR:join(root,'state override')}}),root=>join(root,'state override')],
  ['OPENWORKER_BASE_DIR',root=>({env:{OPENWORKER_BASE_DIR:join(root,'box')}}),root=>join(root,'box','state')],
 ]) test(`OpenWorker global install uses ${label}; lock, staging and backups stay outside its skills folder`,async()=>{
- const root=await mkdtemp(join(tmpdir(),'ow-openworker-state-'));
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ow-openworker-state-')));
  try {
   const options={agent:'openworker',global:true},deps=sandbox(join(root,'home'),extra(root));
   if(label.startsWith('Windows'))await mkdir(join(root,'Roaming'));
@@ -134,6 +134,10 @@ test('require exactly one scope and reject unknown CLI arguments',async()=>{
   assert.deepEqual({...parseInstallArgs(['--agent','openworker','--project',root])},{agent:'openworker',project:root});
   assert.deepEqual({...parseInstallArgs(['--agent','claude','--global','--replace-existing'])},{agent:'claude',global:true,replaceExisting:true});
   assert.deepEqual({...parseInstallArgs(['--dir',root,'--replace-existing'])},{dir:root,replaceExisting:true});
+  assert.deepEqual({...parseInstallArgs(['--detect-agents','--project',root])},{detect:true,project:root});
+  assert.deepEqual({...parseInstallArgs(['--global','--detect-agents'])},{detect:true,global:true});
+  for(const args of [['--detect-agents'],['--detect-agents','--dir',root],['--detect-agents','--agent','opencode','--global'],['--detect-agents','--global','--project',root]])
+   assert.throws(()=>parseInstallArgs(args));
   for(const args of [[],['--agent','claude'],['--global'],['--agent','claude','--global','--project',root],['--agent','claude','--global','extra'],['--agent','claude','--globall'],['--agent','claude','--project',''],
    ['--dir',''],['--dir',root,'--global'],['--dir',root,'--project',root],['--dir',root,'--agent','claude'],['--agent','claude,openworker','--project',root]])
    assert.throws(()=>parseInstallArgs(args));
@@ -182,6 +186,61 @@ test('CLI success message names who reads the folder',async()=>{
    assert.equal(await runCli(['--agent',agent,'--project',root],{...sandbox(root),output}),0);
    assert.match(text,reader);
   }
+ } finally {await rm(root,{recursive:true,force:true});}
+});
+
+test('detect uses configured agents and writes one shared copy at the selected scope',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'ow-skill-detect-'));
+ try {
+  const home=join(root,'home'),project=join(root,'project');
+  for(const folder of [join(home,'.config','opencode'),join(home,'.codex'),join(home,'.claude'),join(project,'.cursor'),join(project,'.github')])
+   await mkdir(folder,{recursive:true});
+  const output=new PassThrough();let text='';output.on('data',chunk=>{text+=chunk;});
+  assert.equal(await runCli(['--detect-agents','--project',project],{...sandbox(home),output}),0);
+  assert.match(text,/^Detected: claude, codex, cursor, opencode$/m);
+  assert.equal((text.match(/^Installed: /gm)??[]).length,2);
+  for(const agent of ['claude','codex']) assert.match(await readFile(join(expectedSkills(agent,false,project),skill,'SKILL.md'),'utf8'),/^name: openworker-harness-builder$/m);
+  await assert.rejects(lstat(join(home,'.agents')),{code:'ENOENT'});
+  await assert.rejects(lstat(join(project,'.github','skills')),{code:'ENOENT'});
+  text='';
+  assert.equal(await runCli(['--detect-agents','--global'],{...sandbox(home),output}),0);
+  assert.match(text,/^Detected: claude, codex, opencode$/m);
+  assert.equal((text.match(/^Installed: /gm)??[]).length,2);
+ } finally {await rm(root,{recursive:true,force:true});}
+});
+
+test('detection skips missing, non-directory, and linked markers without creating folders',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'ow-skill-undetected-'));
+ try {
+  await writeFile(join(root,'.codex'),'not a directory');
+  await mkdir(join(root,'.github'));
+  await symlink(join(root,'.github'),join(root,'.claude'),process.platform==='win32'?'junction':'dir');
+  const errorOutput=new PassThrough();let errors='';errorOutput.on('data',chunk=>{errors+=chunk;});
+  assert.equal(await runCli(['--detect-agents','--project',root],{...sandbox(root),output:new PassThrough(),errorOutput}),1);
+  assert.match(errors,/No known agent folders detected/);
+  assert.deepEqual((await readdir(root)).sort(),['.claude','.codex','.github']);
+ } finally {await rm(root,{recursive:true,force:true});}
+});
+
+test('detect leaves customized copies alone without the flag and backs up each replaced copy',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'ow-skill-detect-replace-'));
+ try {
+  const claude=await install({agent:'claude',global:true},sandbox(root));
+  await writeFile(join(claude,'SKILL.md'),'custom Claude');
+  await mkdir(join(root,'.config','opencode'),{recursive:true});
+  const output=new PassThrough(),errorOutput=new PassThrough();
+  let text='',errors='';output.on('data',chunk=>{text+=chunk;});errorOutput.on('data',chunk=>{errors+=chunk;});
+  const config={...sandbox(root),output,errorOutput};
+  assert.equal(await runCli(['--detect-agents','--global'],config),1);
+  assert.match(errors,/^claude: An installation already exists/m);
+  assert.equal(await readFile(join(claude,'SKILL.md'),'utf8'),'custom Claude');
+  const shared=join(expectedSkills('opencode',true,root),skill);
+  assert.match(await readFile(join(shared,'SKILL.md'),'utf8'),/^name: openworker-harness-builder$/m);
+  await writeFile(join(shared,'SKILL.md'),'custom shared');
+  text='';
+  assert.equal(await runCli(['--detect-agents','--global','--replace-existing'],config),0);
+  const copies=await Promise.all([...text.matchAll(/^Backup saved: (.+)$/gm)].map(([,path])=>readFile(join(path,'SKILL.md'),'utf8')));
+  assert.deepEqual(copies,['custom Claude','custom shared']);
  } finally {await rm(root,{recursive:true,force:true});}
 });
 

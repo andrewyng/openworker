@@ -32,7 +32,7 @@ test('packed installer works outside the checkout without SDK or native dependen
     const run = (args) => process.platform === 'win32'
       ? execFileSync(process.execPath,[join(installed,'install.mjs'),...args],{cwd:consumer,encoding:'utf8'})
       : execFileSync(bin,args,{cwd:consumer,encoding:'utf8'});
-    for (const name of ['openworker','claude','codex','copilot','cursor','gemini','opencode','windsurf','agents','--dir'])
+    for (const name of ['openworker','claude','codex','copilot','cursor','gemini','opencode','windsurf','agents','--dir','--detect-agents'])
       assert.ok(run(['--help']).includes(name), `help lists ${name}`);
     assert.match(run(['--help']), /--global/);
     assert.match(run(['--help']), /--replace-existing/);
@@ -47,6 +47,12 @@ test('packed installer works outside the checkout without SDK or native dependen
     const stateDir=join(root,'openworker state');
     const env={...process.env,COWORKER_STATE_DIR:stateDir};delete env.OPENWORKER_BASE_DIR;
     const runGlobal=(args)=>execFileSync(process.execPath,['--import',pathToFileURL(preload).href,join(installed,'install.mjs'),...args],{cwd:consumer,env,encoding:'utf8',stdio:'pipe'});
+    const detectedProject=join(root,'detected app');
+    for(const hint of ['.opencode','.cursor'])await mkdir(join(detectedProject,hint),{recursive:true});
+    const detected=runGlobal(['--detect-agents','--project',detectedProject]);
+    assert.match(detected,/^Detected: cursor, opencode$/m);
+    assert.equal((detected.match(/^Installed: /gm)??[]).length,1);
+    assert.match(await readFile(join(detectedProject,'.agents/skills/openworker-harness-builder/SKILL.md'),'utf8'),/^name: openworker-harness-builder$/m);
     const folderOf=agent=>({codex:'.agents',claude:'.claude',openworker:'.coworker'})[agent];
     for (const agent of ['codex','claude','openworker']) {
       const project = join(root, `new ${agent} app`);

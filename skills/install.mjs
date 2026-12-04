@@ -20,7 +20,19 @@ export const AGENTS = Object.freeze({
  codex:shared, cursor:shared, gemini:shared, opencode:shared, windsurf:shared, agents:shared,
 });
 const agentNames = Object.keys(AGENTS).join(', ');
-const usage = 'openworker-harness-builder (--agent <name> (--project /path/to/your-app | --global) | --dir /path/to/skills) [--replace-existing]';
+const usage = 'openworker-harness-builder ((--agent <name> | --detect-agents) (--project /path/to/your-app | --global) | --dir /path/to/skills) [--replace-existing]';
+// Detection hints are separate from the destinations the agents can read.
+const agentFolders = {
+ openworker:{project:['.coworker']},
+ claude:{project:['.claude'], home:['.claude']},
+ copilot:{project:['.github','skills'], home:['.copilot']},
+ codex:{project:['.codex'], home:['.codex']},
+ cursor:{project:['.cursor'], home:['.cursor']},
+ gemini:{project:['.gemini'], home:['.gemini']},
+ opencode:{project:['.opencode'], home:['.config','opencode']},
+ windsurf:{project:['.windsurf'], home:['.codeium','windsurf']},
+ agents:{project:['.agents','skills'], home:['.agents','skills']},
+};
 const files = ['SKILL.md','references/desktop.md','references/web.md','references/sdk.md','references/tools.md','references/approvals.md','references/local-script.md','references/runtime-options.md','references/subagents.md','references/observability.md','references/railway.md','assets/railway/Dockerfile','assets/railway/.dockerignore','assets/local-script/file-tools.mjs','assets/local-script/organizer.mjs'];
 const agentFiles = [...new Set(Object.values(AGENTS).flatMap(entry => entry.extraFiles))];
 const scopeError = () => Error(`Use ${usage}; choose exactly one installation scope.`);
@@ -62,11 +74,41 @@ async function target({agent, project, global: userWide = false, dir}, {userHome
  return {root: await realpath(state), parts: ['skills'], ...entry};
 }
 export function parseInstallArgs(args) {
- const {values} = parseArgs({args, options:{agent:{type:'string'}, project:{type:'string'}, global:{type:'boolean'}, dir:{type:'string'}, 'replace-existing':{type:'boolean'}}});
- const {'replace-existing': replaceExisting, ...options} = values;
+ const {values} = parseArgs({args, options:{agent:{type:'string'}, 'detect-agents':{type:'boolean'}, project:{type:'string'}, global:{type:'boolean'}, dir:{type:'string'}, 'replace-existing':{type:'boolean'}}});
+ const {'replace-existing': replaceExisting, 'detect-agents': detect, ...options} = values;
  if (replaceExisting !== undefined) options.replaceExisting = replaceExisting;
+ if (detect) {
+  if (options.agent !== undefined || options.dir !== undefined) throw Error('--detect-agents cannot be combined with --agent or --dir.');
+  validate({...options, agent:'agents'});
+  return {...options, detect};
+ }
  validate(options);
  return options;
+}
+async function hasAgentFolder(root, parts) {
+ try {
+  for (const part of parts) {
+   root = join(root, part);
+   if (!(await lstat(root)).isDirectory()) return false;
+  }
+  return true;
+ } catch (error) {
+  if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+  throw error;
+ }
+}
+async function detectAgents({project}, environment) {
+ const userHome = await realpath(environment.userHome);
+ const projectRoot = project === undefined ? undefined : await realpath(project);
+ const state = openworkerStateDir(environment);
+ const detected = [];
+ for (const [agent, folders] of Object.entries(agentFolders)) {
+  const atHome = agent === 'openworker'
+   ? await hasAgentFolder(dirname(state), [basename(state)])
+   : await hasAgentFolder(userHome, folders.home);
+  if (atHome || (projectRoot && await hasAgentFolder(projectRoot, folders.project))) detected.push(agent);
+ }
+ return detected;
 }
 async function realDirectory(path) {
  try { await mkdir(path); } catch(error) { if(error.code !== 'EEXIST') throw error; }
@@ -160,6 +202,8 @@ const help = `${usage}
   copilot      .github/skills   | ~/.copilot/skills
   codex, cursor, gemini, opencode, windsurf, agents
                .agents/skills   | ~/.agents/skills   (one shared copy these agents all read)
+--detect-agents checks for known folders in your home directory and selected project,
+  then installs once per detected destination. Use --global or --project with it.
 --dir installs into <dir>/openworker-harness-builder for any other agent; the
   installer keeps its lock and backups in the folder that contains <dir>.
 Existing skills prompt in an interactive terminal; --replace-existing skips that prompt.
@@ -169,7 +213,16 @@ export async function runCli(args, {input = stdin, output = stdout, errorOutput 
  if(args.length === 1 && args[0] === '--help') { output.write(help); return 0; }
  try {
   const options = parseInstallArgs(args);
-  let backup;
+  const {detect, ...scope} = options;
+  const environment = {userHome,env,platform};
+  let installations = [scope];
+  if (detect) {
+   const agents = await detectAgents(scope, environment);
+   if (!agents.length) throw Error('No known agent folders detected. Choose an agent with --agent or a skills folder with --dir.');
+   output.write(`Detected: ${agents.join(', ')}\n`);
+   const destinations = new Map(agents.map(agent => [AGENTS[agent], agent]));
+   installations = [...destinations.values()].map(agent => ({...scope,agent}));
+  }
   const confirmReplace = input.isTTY && output.isTTY ? async destination => {
    output.write(`Existing skill: ${destination}\n`);
    const terminal = createInterface({input,output,terminal:false});
@@ -181,14 +234,27 @@ export async function runCli(args, {input = stdin, output = stdout, errorOutput 
    } catch { return false; } // EOF/cancel never authorizes replacement.
    finally { terminal.close(); }
   } : undefined;
-  const destination = await install(options, {userHome,env,platform,confirmReplace,onBackup:path => {backup = path;}});
-  if(backup) output.write(`Backup saved: ${backup}\n`);
-  const readers = options.dir === undefined ? AGENTS[options.agent].readers : 'the agent that reads that folder';
-  const next = options.agent === 'openworker'
-   ? `OpenWorker picks it up from your next message${options.global ? '' : ' in a conversation using that project folder'}.`
-   : `Open a new coding-agent session${options.global ? '' : options.dir === undefined ? ' in that project' : ''} to use openworker-harness-builder.`;
-  output.write(`Installed: ${destination}\nRead by ${readers}.\n${next}\n`);
-  return 0;
+  let status = 0;
+  for (const selection of installations) {
+   try {
+    let backup;
+    const destination = await install(selection, {...environment,confirmReplace,onBackup:path => {backup = path;}});
+    if(backup) output.write(`Backup saved: ${backup}\n`);
+    const readers = selection.dir === undefined ? AGENTS[selection.agent].readers : 'the agent that reads that folder';
+    const next = selection.agent === 'openworker'
+     ? `OpenWorker picks it up from your next message${selection.global ? '' : ' in a conversation using that project folder'}.`
+     : `Open a new coding-agent session${selection.global || selection.dir !== undefined ? '' : ' in that project'} to use openworker-harness-builder.`;
+    output.write(`Installed: ${destination}\nRead by ${readers}.\n${next}\n`);
+   } catch(error) {
+    if (!detect) throw error;
+    if (error.code === 'INSTALL_CANCELLED') output.write(`${selection.agent}: ${error.message}\n`);
+    else {
+     errorOutput.write(`${selection.agent}: ${error.message}\n`);
+     status = 1;
+    }
+   }
+  }
+  return status;
  } catch(error) {
   if(error.code === 'INSTALL_CANCELLED') { output.write(error.message+'\n'); return 0; }
   errorOutput.write(error.message+'\n'); return 1;
