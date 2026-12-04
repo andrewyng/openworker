@@ -48,8 +48,8 @@ npx @openworkerai/openworker-harness-builder --dir /path/to/that-agent/skills
 
 That creates `/path/to/that-agent/skills/openworker-harness-builder/`. The folder containing
 `--dir` must already exist; the installer keeps its lock and backups there, next to the skills
-folder rather than inside it. `--dir` replaces `--agent`, `--project` and `--global`. An unknown
-`--agent` name prints the valid choices. Run the command once per agent if you use several.
+folder rather than inside it. `--dir` replaces the agent and scope flags. An unknown
+`--agent` name prints the valid choices.
 
 The installer supports quoted project paths
 on Windows and macOS and leaves global settings alone. If a skill already exists,
@@ -75,6 +75,27 @@ projects for your user on this machine. It does not install into Claude web or
 Cowork, change account settings, or require `npm install -g` or administrator
 access. Choose either `--global` or `--project`, not both. Both modes require
 confirmation or the explicit replacement flag before replacing an existing skill.
+
+### Detect configured agents
+
+Use `--agent opencode` to select OpenCode directly. To install for agents that
+already have known configuration folders, use `--detect-agents` in place of `--agent`.
+
+```sh
+npx @openworkerai/openworker-harness-builder --detect-agents --global
+npx @openworkerai/openworker-harness-builder --detect-agents --project .
+```
+
+Global detection checks your home directory and the OpenWorker state folder.
+Project detection also checks the selected project, and writes only to that
+project. For example, `.opencode/` or `~/.config/opencode/` signals OpenCode.
+The installer prints the agents it detected and installs one copy for agents
+that share `.agents/skills`. Use `--agent` for an agent that has yet to create
+its settings, or `--dir` to specify a custom destination.
+
+Existing copies follow the usual replacement prompts and backup rules.
+If one destination fails, the installer reports it, attempts the others, and
+exits with an error status.
 
 ### Update an existing installation
 
