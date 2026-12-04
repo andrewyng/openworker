@@ -7,7 +7,7 @@ shared `SKILL.md` format. It includes version-matched SDK
 snippets, a scoped file-organizer example, a complete streaming approval loop and separate track references. No OpenWorker checkout is required
 for the packaged skill, and installing it does not install the SDK or a runtime.
 
-This skill release targets SDK `0.1.0-beta.5`, including provider caching,
+This skill release targets SDK `0.1.0-beta.6`, including provider caching,
 attempt-aware streaming, per-turn session options, and auto-approver/compaction guidance.
 
 ## Install the skill
@@ -56,7 +56,7 @@ on Windows and macOS and leaves global settings alone. If a skill already exists
 an interactive terminal asks before replacing it and saves the old copy as a backup.
 `references/installation.json` records the matching SDK version, without local
 checkout paths or credentials. Use `sdkVersion` from that file for the SDK. Skill and SDK package versions may
-differ; this skill release targets SDK `0.1.0-beta.5`.
+differ; this skill release targets SDK `0.1.0-beta.6`.
 
 ### Across your projects
 
