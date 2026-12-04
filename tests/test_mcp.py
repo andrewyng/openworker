@@ -452,6 +452,93 @@ def test_last_test_at_persists_and_clears_on_delete(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_server_notification_refreshes_tools_on_the_live_connection(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from mcp import types
+    from mcp.server import NotificationOptions, Server
+    from mcp.shared.memory import create_client_server_memory_streams
+
+    from coworker.mcp.client import MCPManager
+
+    server = Server("changing-tools")
+    names = ["first"]
+    server_session = None
+    refresh_started = asyncio.Event()
+    release_refresh = asyncio.Event()
+
+    @server.list_tools()
+    async def list_tools():
+        nonlocal server_session
+        server_session = server.request_context.session
+        tools = [types.Tool(name=name, inputSchema={}) for name in names]
+        if names == ["intermediate"]:
+            refresh_started.set()
+            await release_refresh.wait()
+        return tools
+
+    @asynccontextmanager
+    async def transport(*args, **kwargs):
+        async with create_client_server_memory_streams() as (client_side, server_side):
+            options = server.create_initialization_options(NotificationOptions(tools_changed=True))
+            task = asyncio.create_task(server.run(*server_side, options))
+            try:
+                yield client_side
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    monkeypatch.setattr("coworker.mcp.client.stdio_client", transport)
+    manager = MCPManager()
+    config = MCPServerDef(name="changing-tools", transport="stdio", command="unused")
+    try:
+        conn = await manager.ensure(config)
+        assert [tool.name for tool in conn.tools] == ["first"]
+        names[:] = ["intermediate"]
+        await server_session.send_tool_list_changed()
+        await asyncio.wait_for(refresh_started.wait(), timeout=2)
+        names[:] = ["manual"]
+        assert await asyncio.wait_for(manager.verify(config), timeout=2) is conn
+        assert [tool.name for tool in conn.tools] == names
+        names[:] = ["second", "third"]
+        await server_session.send_tool_list_changed()
+        release_refresh.set()
+
+        async def wait_for_catalog():
+            while [tool.name for tool in await manager.tools(config)] != names:
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(wait_for_catalog(), timeout=2)
+        assert await manager.ensure(config) is conn
+    finally:
+        await manager.aclose()
+
+
+@pytest.mark.asyncio
+async def test_older_tool_response_does_not_replace_a_newer_success():
+    from coworker.mcp.client import _Conn
+
+    pending = asyncio.Queue()
+
+    class Session:
+        async def list_tools(self):
+            reply = asyncio.get_running_loop().create_future()
+            pending.put_nowait(reply)
+            return await reply
+
+    conn = _Conn(Session(), [])
+    older = asyncio.create_task(conn.refresh_tools())
+    older_reply = await pending.get()
+    newer = asyncio.create_task(conn.refresh_tools())
+    newer_reply = await asyncio.wait_for(pending.get(), timeout=2)
+    newer_reply.set_result(SimpleNamespace(tools=["new"]))
+    await newer
+    older_reply.set_result(SimpleNamespace(tools=["old"]))
+    await older
+    assert conn.tools == ["new"]
+
+
+@pytest.mark.asyncio
 async def test_verify_round_trips_a_live_connection_and_refreshes_tools():
     """Test-on-Live used to return the cached connection untouched — a silent
     no-op that couldn't detect a dead server. verify() must round-trip and
