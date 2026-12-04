@@ -26,7 +26,7 @@ test('Skill, SDK READMEs and shared guide examples compile against the SDK decla
     const tools = await readFile('docs/harness/guides/tools.md','utf8');
     const callbackSection = tools.split('## Register an application callback')[1]?.split('## Tool names and directory scope')[0];
     if (!callbackSection) throw Error('Missing app callback example');
-    const text = (await Promise.all(['runtime-options.md','subagents.md'].map(name=>readFile('skills/openworker-harness-builder/references/'+name,'utf8')))).join('\n')+'\n'+readme+'\n```typescript\n'+landingParts[3]+'\n```\n'+approvalSection+'\n'+callbackSection;
+    const text = (await Promise.all(['runtime-options.md','subagents.md','memory.md'].map(name=>readFile('skills/openworker-harness-builder/references/'+name,'utf8')))).join('\n')+'\n'+readme+'\n```typescript\n'+landingParts[3]+'\n```\n'+approvalSection+'\n'+callbackSection;
     const files = [join(root, 'landing-reference.ts')];
     for (const [index, match] of [...text.matchAll(/```typescript\r?\n([\s\S]*?)```/g)].entries()) {
       const file = join(root, `example-${index}.ts`);
