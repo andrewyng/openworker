@@ -13,6 +13,7 @@ Preserve their chosen UI framework, model and deployment target.
 - Read [SDK integration](references/sdk.md) for the shared lifecycle and package contract.
 - For custom tools, directory scope and tool-activity display, read [Tools](references/tools.md).
 - For approval modes and the complete streaming/approval/resume loop, read [Approvals](references/approvals.md).
+- For saving and recalling facts within or across conversations, read [Agent memory](references/memory.md).
 - For a command-line demo or local utility without a frontend, read [Node scripts](references/local-script.md).
 - For provider configuration, retry-safe streaming, reasoning display, migrated
   history, auto-approver/compaction guidance or changing turn preferences, read [Runtime options](references/runtime-options.md).

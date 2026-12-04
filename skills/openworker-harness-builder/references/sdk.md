@@ -118,6 +118,9 @@ needs to resume a durable conversation via `agent.resumeSession(reference)`.
 For reasoning display, output buffering, provider usage and turn options, read
 [Runtime options](runtime-options.md).
 
+For saving and recalling selected facts, read [Agent memory](memory.md).
+Conversation history is available with or without agent memory.
+
 ## Workspace and scratch
 
 `agent.newSession({ workspace: absoluteDirectory, scratch: false })` uses that

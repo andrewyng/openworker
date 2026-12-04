@@ -66,7 +66,7 @@ test('packed installer works outside the checkout without SDK or native dependen
       assert.match(runGlobal(['--agent',agent,'--global']),/Installed:/);
       const globalDest=agent==='openworker'?join(stateDir,'skills/openworker-harness-builder'):join(userHome,folderOf(agent),'skills/openworker-harness-builder');
       assert.deepEqual(JSON.parse(await readFile(join(globalDest,'references/installation.json'),'utf8')),metadata);
-      for(const file of ['SKILL.md','references/railway.md','references/tools.md','references/approvals.md','references/local-script.md','assets/local-script/organizer.mjs','assets/local-script/file-tools.mjs','assets/railway/Dockerfile','assets/railway/.dockerignore'])
+      for(const file of ['SKILL.md','references/railway.md','references/tools.md','references/approvals.md','references/memory.md','references/local-script.md','assets/local-script/organizer.mjs','assets/local-script/file-tools.mjs','assets/railway/Dockerfile','assets/railway/.dockerignore'])
         assert.equal(await readFile(join(globalDest,file),'utf8'),await readFile(join(dest,file),'utf8'));
       await assert.rejects(readFile(join(consumer,folderOf(agent),'skills/openworker-harness-builder/SKILL.md')),{code:'ENOENT'});
       await writeFile(join(globalDest,'SKILL.md'),'personal customization');

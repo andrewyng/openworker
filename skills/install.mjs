@@ -33,7 +33,7 @@ const agentFolders = {
  windsurf:{project:['.windsurf'], home:['.codeium','windsurf']},
  agents:{project:['.agents','skills'], home:['.agents','skills']},
 };
-const files = ['SKILL.md','references/desktop.md','references/web.md','references/sdk.md','references/tools.md','references/approvals.md','references/local-script.md','references/runtime-options.md','references/subagents.md','references/observability.md','references/railway.md','assets/railway/Dockerfile','assets/railway/.dockerignore','assets/local-script/file-tools.mjs','assets/local-script/organizer.mjs'];
+const files = ['SKILL.md','references/desktop.md','references/web.md','references/sdk.md','references/tools.md','references/approvals.md','references/memory.md','references/local-script.md','references/runtime-options.md','references/subagents.md','references/observability.md','references/railway.md','assets/railway/Dockerfile','assets/railway/.dockerignore','assets/local-script/file-tools.mjs','assets/local-script/organizer.mjs'];
 const agentFiles = [...new Set(Object.values(AGENTS).flatMap(entry => entry.extraFiles))];
 const scopeError = () => Error(`Use ${usage}; choose exactly one installation scope.`);
 function validate({agent, project, global: userWide = false, dir, replaceExisting = false}) {
