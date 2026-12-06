@@ -294,3 +294,17 @@ def test_effect_follows_the_risk_class_and_the_read_only_tier(tmp_path):
     assert engine._effect(fetch, None, "") == "read"  # a web read is a read
     mcp = ToolCall(id="c4", name="mcp__jira__create_issue", arguments={})
     assert engine._effect(mcp, None, "") == "change"  # third-party tools that gate are writes or sends
+
+
+def test_summary_payload_counts_edge_cases():
+    from coworker.engine import _summary_payload
+
+    def counts(actions):
+        p = _summary_payload(actions)
+        return p["count"], p["failed"], p["reads"]
+
+    assert counts([]) == (0, 0, 0)
+    reads = [{"effect": "read", "status": "ok"}, {"effect": "read", "status": "error"}]
+    assert counts(reads) == (0, 0, 2)  # a failed read is a read, not a failed change
+    failed = [{"status": "error"}, {"status": "ok", "exit_code": 1}, {"status": "ok", "timed_out": True}]
+    assert counts(failed) == (0, 3, 0)
