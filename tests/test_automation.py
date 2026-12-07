@@ -172,6 +172,29 @@ async def test_scheduler_runs_due_task_and_advances(tmp_path):
     )  # moved to the future
 
 
+async def test_scheduler_releases_claim_when_stopped_before_run_starts(tmp_path, monkeypatch):
+    store = TaskStore(tmp_path / "auto.db")
+    task = store.save(_task())
+    monkeypatch.setattr(store, "due", lambda: [task])
+    ran = asyncio.Event()
+
+    async def runner(task, trigger):
+        ran.set()
+        return TaskRun(task_id=task.id, status="ok", trigger=trigger)
+
+    scheduler = Scheduler(store, runner)
+    await scheduler._tick(trigger="schedule")
+    await scheduler.stop()
+    assert not ran.is_set()
+
+    scheduler.start()
+    try:
+        await asyncio.wait_for(ran.wait(), timeout=1.0)
+    finally:
+        await scheduler.stop()
+    assert store.get(task.id).run_count == 1
+
+
 async def test_scheduler_skips_overlapping_run(tmp_path):
     store = TaskStore(tmp_path / "auto.db")
     t = _task()
