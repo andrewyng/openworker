@@ -60,3 +60,21 @@ def test_load_skips_a_corrupt_middle_line(tmp_path):
     loaded = store.load(sid)
     assert loaded is not None
     assert [m["content"] for m in loaded.messages] == ["first", "third"]
+
+
+def test_load_skips_non_object_history_lines_and_recovers_on_save(tmp_path):
+    store = ConversationStore(tmp_path / "state")
+    sid = "abc123def456"
+    _seed(store, sid, 2)
+    jsonl = store._file(sid)
+    with jsonl.open("a", encoding="utf-8") as stream:
+        stream.write('null\n[]\n"unfinished import"\n')
+        stream.write('{"role":"assistant","content":"recovered"}\n')
+
+    loaded = store.load(sid)
+    assert loaded is not None
+    assert [message["content"] for message in loaded.messages] == ["m0", "m1", "recovered"]
+
+    store.save(loaded)
+    assert len(jsonl.read_text(encoding="utf-8").splitlines()) == 3
+    assert store.load(sid).messages == loaded.messages
