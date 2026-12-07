@@ -38,7 +38,8 @@ try {
   await page.goto(`${app.url}/#observability/${session_id}/${turn_id}`);
   await page.locator("#token").fill(process.env.OW_EVALS_TOKEN);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.getByRole("button", { name: "Add to dataset", exact: true }).click();
+  await page.getByLabel("Turn actions").click();
+  await page.getByRole("button", { name: "Save turn as test case", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Add to dataset" });
   const datasetField = dialog.getByLabel("Dataset", { exact: true });
   try {
@@ -329,6 +330,29 @@ try {
   await page.locator(".ev-case summary").filter({hasText:"Every six hours"}).waitFor();
   await capture("eval-schedules");
   console.log("Chrome passed creating, pausing and resuming schedules with recent run links.");
+  const toolTurn = JSON.parse(process.env.OW_EVALS_TOOL_TURN);
+  await page.goto(`${app.url}/#observability/${toolTurn.session_id}/${toolTurn.turn_id}`);
+  await page.getByLabel("Turn actions").click();
+  await page.getByRole("button", { name: "Save turn as test case", exact: true }).click();
+  const toolDialog = page.getByRole("dialog", { name: "Add to dataset" });
+  await toolDialog.getByLabel("Dataset", { exact: true }).fill("Policy lookup before reply");
+  await toolDialog.getByLabel("Check", { exact: true }).selectOption("strict_sequence");
+  await toolDialog.getByLabel("Ordered tool calls").fill('support.load_document {"documentId":"refund-policy"}\nsupport.open_ticket');
+  await capture("eval-strict-tool-sequence");
+  await toolDialog.getByRole("button", { name: "Save case", exact: true }).click();
+  await page.getByRole("heading", { name: "Policy lookup before reply", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Run eval" }).click();
+  await page.locator(".ev-pill").getByText("Completed", { exact: true }).waitFor();
+  assert.deepEqual(await page.locator(".ev-metrics strong").allInnerTexts(), ["1", "0", "0"]);
+  await page.locator(".ev-case summary").click();
+  await page.getByText("All tools completed in the expected order.", { exact: true }).waitFor();
+  const toolEvidence = page.getByRole("link", { name: /Inspect tool evidence/ });
+  assert.match(await toolEvidence.getAttribute("href"), /\?tool=[a-f0-9]{64}$/);
+  await capture("eval-strict-tool-result");
+  await toolEvidence.click();
+  await page.locator(".tr-step.selected").filter({hasText:"support · open ticket"}).waitFor();
+  await capture("eval-strict-tool-trace");
+  console.log("Chrome passed creating and scoring an exact tool sequence against trace evidence.");
   assert.deepEqual(errors, []);
   console.log("Chrome passed trace capture, on-demand execution, three scoring outcomes and source navigation.");
 } finally {

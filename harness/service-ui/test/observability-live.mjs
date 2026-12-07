@@ -115,7 +115,11 @@ async function login(page, url, token) {
     await page.waitForFunction(
       () => document.querySelectorAll(".tr-turn").length === 2,
     );
-    await page.locator(".tr-step").first().click();
+    assert.equal(await page.locator(".tr-step:visible").count(), 0);
+    assert.equal(await page.locator(".tr-inspector:visible").count(), 0);
+    await page.locator(".tr-turn-heading").first().click();
+    await page.locator(".tr-step:visible").first().click();
+    assert(await page.locator(".tr-inspector").isVisible());
     await page.getByRole("button", { name: "Waterfall", exact: true }).click();
     await page.locator(".tr-track").first().waitFor();
     await capture(page, "session-tracing");

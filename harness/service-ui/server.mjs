@@ -196,6 +196,8 @@ function allowedRecording(path) {
   ).test(u.pathname);
   const children = new RegExp(`^/v1/sessions/${id}/observability/${id}/children$`).test(u.pathname);
   if(children) return !u.search;
+  if(new RegExp(`^/v1/sessions/${id}/observability/${id}/tool-call$`).test(u.pathname))
+    return /^\?hash=[a-f0-9]{64}$/.test(u.search);
   const health = u.pathname === "/v1/observability/health";
   if (!listing && !timeline && !summary && !health && !guardrails) return false;
   try {
@@ -217,6 +219,7 @@ function allowedRecording(path) {
       return false;
     }
     if (listing) {
+      if(u.pathname.endsWith("/runs") && key==="view" && ["sessions","session_turns"].includes(value)) continue;
       if (
         key === "q" &&
         Buffer.byteLength(value) <= 200 &&
@@ -592,6 +595,7 @@ export async function start(config) {
         "/tracing.css": ["tracing.css", "text/css"],
         "/evals.js": ["evals.js", "text/javascript"],
         "/eval-selection.js": ["eval-selection.js", "text/javascript"],
+        "/eval-checks.js": ["eval-checks.js", "text/javascript"],
         "/eval-replay.js": ["eval-replay.js", "text/javascript"],
         "/eval-schedule.js": ["eval-schedule.js", "text/javascript"],
         "/eval-lists.js": ["eval-lists.js", "text/javascript"],

@@ -49,6 +49,25 @@ fn bundle(root: &Path, agent: &str, with_reader: bool) -> std::path::PathBuf {
     path
 }
 
+struct EvalFixtureTool(&'static str);
+impl openworker_tools::Tool for EvalFixtureTool {
+    fn descriptor(&self) -> openworker_tools::ToolDescriptor {
+        openworker_tools::ToolDescriptor {
+            qualified_name: self.0.into(),
+            version: "1".into(),
+            description: "Synthetic support tool".into(),
+            input_schema: json!({"type":"object","properties":{"documentId":{"type":"string"}},"required":["documentId"]}),
+        }
+    }
+    fn call(&self, _: openworker_tools::ToolContext, _: Value) -> openworker_tools::ToolFuture<'_> {
+        Box::pin(async {
+            Ok(openworker_tools::ToolOutput::json(
+                json!({"status":"ok","payload":"fixture tool payload must stay out of the eval"}),
+            ))
+        })
+    }
+}
+
 async fn run(runtime: &std::sync::Arc<Runtime>, root: &Path, text: &str) -> Value {
     let workspace = tempfile::tempdir_in(root).unwrap().keep();
     let session = runtime
@@ -59,6 +78,7 @@ async fn run(runtime: &std::sync::Arc<Runtime>, root: &Path, text: &str) -> Valu
                 "coworker":runtime.coworker(),
                 "workspace":workspace,
                 "model":{"connection":"fixture","model":"page-editor"},
+                "permissions":{"mode":"bypass"},
             }),
         )
         .await
@@ -74,17 +94,24 @@ async fn run_turn(
     text: &str,
     expected: &str,
 ) -> Value {
-    runtime
-        .dispatch(
-            "turn/start",
-            json!({
-                "session_id":sid,
-                "submission_id":submission,
-                "text":text,
-            }),
-        )
-        .await
-        .unwrap();
+    let request = json!({"session_id":sid,"submission_id":submission,"text":text});
+    // A terminal turn can still hold the execution claim while it checkpoints.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match runtime.dispatch("turn/start", request.clone()).await {
+                Err(error)
+                    if error.to_string()
+                        == "Session execution is checkpointing; submission not accepted" =>
+                {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                result => break result,
+            }
+        }
+    })
+    .await
+    .unwrap()
+    .unwrap();
     wait_for_turn(runtime, sid, expected).await
 }
 
@@ -313,6 +340,23 @@ async fn synthetic_agents_capture_and_score_through_the_cluster_api() {
         let request = body["messages"].as_array().unwrap().iter().rev()
             .find(|item| item["role"] == "user").unwrap()["content"].to_string();
         if body["model"]=="fixture-judge" {
+            if request.contains("session_snapshot") {
+                assert_eq!(body["max_tokens"], 1024);
+                let content = body["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap();
+                let snapshot: Value = serde_json::from_str(content).unwrap();
+                let turns = snapshot["session_snapshot"]["turns"].as_array().unwrap();
+                assert_eq!(turns.len(), 1);
+                let events = turns[0]["tool_events"].as_array().unwrap();
+                assert_eq!(events.iter().filter(|event| event["event"] == "tool_finished").count(), 2);
+                assert!(events.iter().any(|event| matches!(event["receipt"]["name"].as_str(), Some("support__load_document" | "support.load_document"))));
+                assert_eq!(snapshot["grading_criteria"][1]["number"], 2);
+                let result = json!({"checks":[
+                    {"number":1,"passed":true,"reason":"The lookup tool executed."},
+                    {"number":2,"passed":false,"reason":"The reply omitted a policy citation."}
+                ]});
+                let chunk = json!({"choices":[{"index":0,"delta":{"content":result.to_string()},"finish_reason":"stop"}]});
+                return (axum::http::StatusCode::OK, [("content-type","text/event-stream")], format!("data: {chunk}\n\ndata: [DONE]\n\n"));
+            }
             assert_eq!(body["max_tokens"], 256);
             if request.contains("quota-fixture") {
                 return (axum::http::StatusCode::TOO_MANY_REQUESTS, [("content-type","application/json")],
@@ -323,6 +367,17 @@ async fn synthetic_agents_capture_and_score_through_the_cluster_api() {
             let response=json!({"passed":passed,"explanation":if passed { "Matches the expected link." } else { "The requested link is missing." }}).to_string();
             let chunk=json!({"choices":[{"index":0,"delta":{"content":response},"finish_reason":"stop"}],"usage":{"prompt_tokens":48,"completion_tokens":12,"total_tokens":60}});
             return (axum::http::StatusCode::OK,[("content-type","text/event-stream")],format!("data: {chunk}\n\ndata: [DONE]\n\n"));
+        }
+        if request.contains("TOOL_CHECK_FIXTURE") {
+            let used = body["messages"].as_array().unwrap().iter()
+                .filter(|item| item["role"] == "tool").count();
+            let (delta, outcome) = if let Some(name) = ["support__load_document", "support__open_ticket"].get(used) {
+                (json!({"tool_calls":[{"index":0,"id":format!("tool_case_{used}"),"type":"function","function":{"name":name,"arguments":"{\"documentId\":\"refund-policy\"}"}}]}), "tool_calls")
+            } else {
+                (json!({"content":"The refund request was escalated."}), "stop")
+            };
+            let chunk = json!({"choices":[{"index":0,"delta":delta,"finish_reason":outcome}]});
+            return (axum::http::StatusCode::OK, [("content-type","text/event-stream")], format!("data: {chunk}\n\ndata: [DONE]\n\n"));
         }
         if request.contains("MODEL_ERROR_FIXTURE") {
             return (axum::http::StatusCode::BAD_REQUEST, [("content-type","application/json")],
@@ -392,15 +447,30 @@ async fn synthetic_agents_capture_and_score_through_the_cluster_api() {
     .await
     .unwrap();
     let open = |name| {
+        let path_to_bundle = bundle(&path, name, false);
+        let mut tools = openworker_tools::ToolRegistry::default();
+        let runner = if name == "tool-agent" {
+            for tool in ["support.load_document", "support.open_ticket"] {
+                tools.register(EvalFixtureTool(tool)).unwrap();
+            }
+            std::fs::write(
+                path_to_bundle.join("tools.json"),
+                r#"{"version":3,"tools":["support.load_document","support.open_ticket"]}"#,
+            )
+            .unwrap();
+            Some(std::env::current_exe().unwrap())
+        } else {
+            None
+        };
         let mut runtime = Runtime::open_instrumented_optional_runner(
             &path.join(format!("{name}-runtime")),
-            &bundle(&path, name, false),
-            None,
+            &path_to_bundle,
+            runner.as_deref(),
             Model::new("page-editor".into(), false),
             Backend::Off,
             None,
             None,
-            openworker_tools::ToolRegistry::default(),
+            tools,
             Some(Box::new(store.clone())),
             started.telemetry.clone(),
         )
@@ -418,6 +488,15 @@ async fn synthetic_agents_capture_and_score_through_the_cluster_api() {
     };
     let editor = open("page-editor");
     let other = open("second-editor");
+    let tool_agent = open("tool-agent");
+    let tool_turn = run(
+        &tool_agent,
+        &path,
+        "TOOL_CHECK_FIXTURE: load the refund policy and escalate.",
+    )
+    .await;
+    tool_agent.shutdown().await.unwrap();
+
     let pass = run(
         &editor,
         &path,
@@ -482,6 +561,7 @@ async fn synthetic_agents_capture_and_score_through_the_cluster_api() {
     let old_session_id = pass["session_id"].as_str().unwrap().to_owned();
     let owners = [
         (pass.clone(), "app_editor"),
+        (tool_turn.clone(), "app_editor"),
         (fail.clone(), "app_editor"),
         (error.clone(), "app_editor"),
         (foreign.clone(), "app_other"),
@@ -617,6 +697,50 @@ async fn synthetic_agents_capture_and_score_through_the_cluster_api() {
         403
     );
 
+    let read = json!({"tool":"support.load_document","arguments":{"documentId":"refund-policy"}});
+    let ticket = json!({"tool":"support.open_ticket"});
+    let tool_specs = [
+        json!({"comparison":"tool_call","expected":read,"before_reply":true}),
+        json!({"comparison":"strict_sequence","expected":[read,ticket]}),
+        json!({"comparison":"strict_sequence","expected":[ticket,read]}),
+        json!({"comparison":"strict_sequence","expected":[read]}),
+        json!({"comparison":"tool_call","expected":{"tool":"support.load_document","arguments":{"documentId":"other-policy"}}}),
+    ];
+    let mut tool_dataset = String::new();
+    for (index, check) in tool_specs.iter().enumerate() {
+        let response = eval_json(send(reqwest::Method::POST, "cases".into(), EDITOR, format!("tool-case-{index}"))
+            .json(&json!({"dataset":"Tool checks","turn":tool_turn,"check":check,"include_input":true})),200).await;
+        tool_dataset = response["dataset_id"].as_str().unwrap().into();
+        let item = eval_json(
+            send(
+                reqwest::Method::GET,
+                format!(
+                    "datasets/{tool_dataset}/cases/{}",
+                    response["id"].as_str().unwrap()
+                ),
+                EDITOR,
+                "".into(),
+            ),
+            200,
+        )
+        .await;
+        assert!(!item.to_string().contains("fixture tool payload"));
+    }
+    let tool_job = eval_json(
+        send(
+            reqwest::Method::POST,
+            format!("datasets/{tool_dataset}/jobs"),
+            EDITOR,
+            "tool-check-job".into(),
+        )
+        .json(&json!({"dataset_version": tool_specs.len()})),
+        202,
+    )
+    .await;
+    let tool_job_path = format!(
+        "datasets/{tool_dataset}/jobs/{}",
+        tool_job["id"].as_str().unwrap()
+    );
     let mut dataset = String::new();
     for (idx, turn) in [&pass, &fail, &error].into_iter().enumerate() {
         let name = [
@@ -1304,6 +1428,50 @@ async fn synthetic_agents_capture_and_score_through_the_cluster_api() {
     assert_eq!(finished["results"][0]["result"]["score"]["value"], true);
     assert_eq!(finished["results"][1]["result"]["score"]["value"], false);
     assert_eq!(finished["results"][2]["result"]["status"], "error");
+    let tool_results = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let job = eval_json(
+                send(
+                    reqwest::Method::GET,
+                    tool_job_path.clone(),
+                    EDITOR,
+                    "".into(),
+                ),
+                200,
+            )
+            .await;
+            if job["status"] == "completed" {
+                break job;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let scored = tool_results["results"].as_array().unwrap();
+    assert_eq!(
+        scored
+            .iter()
+            .map(|result| result["result"]["score"]["value"].as_bool())
+            .collect::<Vec<_>>(),
+        vec![
+            Some(true),
+            Some(true),
+            Some(false),
+            Some(false),
+            Some(false)
+        ],
+        "{tool_results}"
+    );
+    assert!(scored[0]["tool_event_cursor"].is_number());
+    assert_eq!(
+        scored[2]["result"]["explanation"],
+        "Step 1. The tool at this position did not match."
+    );
+    assert_eq!(
+        scored[3]["result"]["explanation"],
+        "Expected 1 tool calls. Recorded 2."
+    );
 
     let resumed: Value = tokio::time::timeout(Duration::from_secs(8), async {
         loop {
@@ -1539,6 +1707,7 @@ async fn synthetic_agents_capture_and_score_through_the_cluster_api() {
             .env("OW_EVALS_URL", &url)
             .env("OW_EVALS_TOKEN", EDITOR)
             .env("OW_EVALS_PASS_TURN", pass.to_string())
+            .env("OW_EVALS_TOOL_TURN", tool_turn.to_string())
             .env("OW_EVALS_FAILED_TURN", failed_turn.to_string())
             .env("OW_GUARDRAIL_REDACTED_TURN", redacted.to_string())
             .env("OW_GUARDRAIL_BLOCKED_SESSION", blocked_sid)
@@ -1560,6 +1729,49 @@ async fn synthetic_agents_capture_and_score_through_the_cluster_api() {
         );
         print!("{}", String::from_utf8_lossy(&result.stdout));
     }
+
+    // Run at dataset version two to verify that a one-target judge job
+    // completes using its target count, independently of the dataset version.
+    let capture_session = |name: &str| {
+        send(reqwest::Method::POST, "cases".into(), EDITOR, name.into()).json(&json!({
+            "dataset":"Saved support sessions","name":name,"turn":tool_turn,
+            "session_snapshot":true,"include_input":true,
+            "check":{"comparison":"contains","expected":"escalated"}
+        }))
+    };
+    let saved = eval_json(capture_session("first-review"), 200).await;
+    assert_eq!(
+        eval_json(capture_session("second-review"), 200).await["dataset_version"],
+        2
+    );
+    let saved_dataset = saved["dataset_id"].as_str().unwrap();
+    let saved_case = saved["id"].as_str().unwrap();
+    let run_path = format!("datasets/{saved_dataset}/jobs");
+    let grade = eval_json(send(reqwest::Method::POST, run_path.clone(), EDITOR, "session-rubric".into())
+        .json(&json!({"dataset_version":2,"session_case":saved_case,
+            "rubric":{"profile":"judge-fixture","max_cases":1,"instructions":"Look up the policy.\nCite the policy."}})), 202).await;
+    let job_path = format!("{run_path}/{}", grade["id"].as_str().unwrap());
+    let grade = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let result = eval_json(
+                send(reqwest::Method::GET, job_path.clone(), EDITOR, "".into()),
+                200,
+            )
+            .await;
+            if result["status"] == "completed" {
+                break result;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(grade["progress"], json!({"completed":1,"total":1}));
+    assert_eq!(grade["results"][0]["turn"]["tool_calls"], 2);
+    assert_eq!(grade["results"][0]["result"]["dataset_case"], saved_case);
+    assert_eq!(grade["results"][0]["result"]["score"]["value"], false);
+    assert_eq!(grade["results"][0]["criteria"][0]["passed"], true);
+    assert_eq!(grade["results"][0]["criteria"][1]["passed"], false);
 
     stop.cancel();
     for mut worker in workers {

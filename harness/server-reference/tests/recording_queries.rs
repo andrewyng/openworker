@@ -64,6 +64,24 @@ fn seed(root: &mut PostgresStore, sid: &str, name: &str) -> Vec<String> {
         )
         .unwrap();
         let mut s = root.get(sid).unwrap();
+        if sid == "s_alice" && n == 0 {
+            for (call_id, argument) in [("first", "one"), ("second", "two")] {
+                root.save(
+                    &s,
+                    "tool_started",
+                    json!({"name":"read_file","call_id":call_id,"arguments":{"path":argument}}),
+                )
+                .unwrap();
+                s = root.get(sid).unwrap();
+                root.save(
+                    &s,
+                    "tool_finished",
+                    json!({"name":"read_file","call_id":call_id,"result":argument}),
+                )
+                .unwrap();
+                s = root.get(sid).unwrap();
+            }
+        }
         s.turn.as_mut().unwrap().status = "completed".into();
         root.save(&s, "turn_completed", json!({"status":"completed"}))
             .unwrap();
@@ -140,7 +158,7 @@ fn authorized_search_timeline_summaries_revocation_and_separate_database_outage(
     std::env::set_var(&obs_env, &observations);
     let schema = format!("ow_query_{}", &id[..12]);
     let obs_schema = format!("ow_query_record_{}", &id[..12]);
-    let config:Config=serde_json::from_value(json!({"database_env":exec_env,"schema":schema,"database_loopback_plaintext":true,"state_root":root.path().join("state"),"bundle":"unused","runner":"unused","model":"fixture","scripted":true,"api_token_file":"unused","actor":"admin","openshell":{"identity":"fixture","endpoint":"https://127.0.0.1:1","certificates":"unused","workspace":"unused","image":"unused"},"service":{"id":"query-service","namespace":"test","agent":"query-test"},"observability":{"schema":obs_schema,"database":{"database_env":obs_env,"database_loopback_plaintext":true,"timeout_ms":3000}}})).unwrap();
+    let config:Config=serde_json::from_value(json!({"database_env":exec_env,"schema":schema,"database_loopback_plaintext":true,"state_root":root.path().join("state"),"bundle":root.path().join("bundle"),"runner":root.path().join("runner"),"model":"fixture","scripted":true,"api_token_file":"unused","actor":"admin","openshell":{"identity":"fixture","endpoint":"https://127.0.0.1:1","certificates":"unused","workspace":"unused","image":"unused"},"service":{"id":"query-service","namespace":"test","agent":"query-test"},"observability":{"schema":obs_schema,"database":{"database_env":obs_env,"database_loopback_plaintext":true,"timeout_ms":3000}}})).unwrap();
     let db = config.database().unwrap();
     PostgresStore::migrate(&db).unwrap();
     let mut owner = PostgresStore::open(db.clone()).unwrap();
@@ -160,7 +178,7 @@ fn authorized_search_timeline_summaries_revocation_and_separate_database_outage(
         },
     );
     let mut exec_sql = postgres::Client::connect(&execution, postgres::NoTls).unwrap();
-    exec_sql.batch_execute("SET ow.runtime_schema='6'").unwrap();
+    exec_sql.batch_execute("SET ow.runtime_schema='7'").unwrap();
     exec_sql.batch_execute(&format!("INSERT INTO {schema}.api_session_owners VALUES('s_alice','alice'),('s_empty','alice'),('s_bob','bob');UPDATE {schema}.submissions SET created='2026-01-01 00:00:00+00'" )).unwrap();
     let recording = config
         .observability
@@ -266,6 +284,53 @@ fn authorized_search_timeline_summaries_revocation_and_separate_database_outage(
         .0,
         401
     );
+    let (code, directory) = get(
+        &rt,
+        &url1,
+        ALICE,
+        "/v1/observability/runs?view=sessions&limit=1",
+    );
+    assert_eq!(code, 200, "{directory}");
+    let next_sid = directory["next_cursor"].as_str().unwrap();
+    let (_, second) = get(
+        &rt,
+        &url2,
+        ALICE,
+        &format!("/v1/observability/runs?view=sessions&limit=1&after={next_sid}"),
+    );
+    assert_ne!(
+        directory["runs"][0]["session_id"],
+        second["runs"][0]["session_id"]
+    );
+    assert!(second["next_cursor"].is_null());
+    let (_, steps) = get(
+        &rt,
+        &url1,
+        ALICE,
+        "/v1/observability/runs?view=session_turns&q=s_alice",
+    );
+    assert_eq!(steps["runs"][0]["turn_number"], 2);
+    assert_eq!(steps["runs"][1]["turn_number"], 1);
+    assert_eq!(
+        get(
+            &rt,
+            &url1,
+            ALICE,
+            &format!("/v1/observability/runs?after={next_sid}")
+        )
+        .0,
+        400
+    );
+    let call_url = format!(
+        "/v1/sessions/s_alice/observability/{}/tool-call?hash={}",
+        a[0],
+        openworker_runtime::bundle::digest(b"second")
+    );
+    let (code, call) = get(&rt, &url1, ALICE, &call_url);
+    assert_eq!(code, 200, "{call}");
+    assert_eq!(call["input"]["path"], "two");
+    assert_eq!(call["output"], "two");
+    assert_eq!(get(&rt, &url1, BOB, &call_url).0, 403);
     let (code, page) = get(&rt, &url1, ALICE, "/v1/observability/runs?limit=1");
     assert_eq!(code, 200, "{page}");
     assert_eq!(page["runs"].as_array().unwrap().len(), 1);

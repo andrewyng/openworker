@@ -1,4 +1,5 @@
 import { esc } from "./observability-data.js";
+import { bindCheckFields, checkFields, readCheck } from "./eval-checks.js";
 import { evalEndpoint, jobHref } from "./eval-lists.js";
 
 const id = encodeURIComponent;
@@ -45,10 +46,9 @@ export function mountEvalSelection(root, { api, query, signal, canRun }) {
           <summary>Save an evaluator</summary>
           <form class="ev-capture ev-evaluator-editor">
             <label>Name<input name="name" maxlength="100" required></label>
-            <label data-judge-option hidden>Evaluator type<select name="kind" aria-label="Evaluator type"><option value="text">Text check</option><option value="judge">Model judge</option></select></label>
+            <label data-judge-option hidden>Evaluator type<select name="kind" aria-label="Evaluator type"><option value="text">Deterministic check</option><option value="judge">Model judge</option></select></label>
             <div class="ev-capture" data-text-editor>
-              <label>Check<select name="comparison"><option value="contains">Contains text</option><option value="equals">Exact match</option></select></label>
-              <label>Expected text<textarea name="expected" rows="3" maxlength="4000" required></textarea></label>
+              ${checkFields("Expected text")}
             </div>
             <div class="ev-capture" data-judge-editor hidden>
               <label>Judge model profile<select name="profile" aria-label="Judge model profile" disabled required></select></label>
@@ -199,13 +199,14 @@ export function mountEvalSelection(root, { api, query, signal, canRun }) {
     update();
   }, { signal });
   if (!canRun) return;
+  const enableCheck = bindCheckFields(editor);
   const switchEditor = () => {
     const judge = editor.elements.kind.value === "judge";
-    for (const [selector, visible] of [["[data-text-editor]", !judge], ["[data-judge-editor]", judge]]) {
-      const panel = editor.querySelector(selector);
-      panel.hidden = !visible;
-      panel.querySelectorAll("input,select,textarea").forEach((field) => field.disabled = !visible);
-    }
+    editor.querySelector("[data-text-editor]").hidden = judge;
+    const judgeFields = editor.querySelector("[data-judge-editor]");
+    judgeFields.hidden = !judge;
+    judgeFields.querySelectorAll("input,select,textarea").forEach((field) => field.disabled = !judge);
+    enableCheck(!judge);
   };
   editor.elements.kind.addEventListener("change", switchEditor, { signal });
   api(evalEndpoint + "/judge-profiles", "GET", undefined, undefined, signal).then(({ profiles }) => {
@@ -228,7 +229,8 @@ export function mountEvalSelection(root, { api, query, signal, canRun }) {
     if (data.get("kind") === "judge") {
       body.judge = { profile: data.get("profile"), instructions: data.get("rubric"), max_cases: Number(data.get("max_cases")) };
     } else {
-      body.check = { comparison: data.get("comparison"), expected: data.get("expected") };
+      try { body.check = readCheck(data); }
+      catch (error) { evaluatorStatus.textContent = error.message; return; }
     }
     button.disabled = true;
     try {
@@ -241,7 +243,7 @@ export function mountEvalSelection(root, { api, query, signal, canRun }) {
       switchEditor();
       await loadEvaluators({ select: saved });
     } catch {
-      if (!signal.aborted) evaluatorStatus.textContent = "Couldn’t save this evaluator. Check the name and expected text.";
+      if (!signal.aborted) evaluatorStatus.textContent = "Couldn’t save this evaluator. Check the name and evaluator settings.";
     } finally {
       button.disabled = false;
     }
