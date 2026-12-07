@@ -38,6 +38,7 @@ type Draft = {
   temperature?: number;
   top_p?: number;
   compaction_threshold_pct?: number | null; // null = the machine setting
+  fallback_model?: string;
   default?: boolean;
   custom_sampling?: boolean;
 };
@@ -126,6 +127,7 @@ export function PickModelDialog({
           temperature: num(v.temperature),
           top_p: num(v.top_p),
           compaction_threshold_pct: v.compaction_threshold_pct ? num(v.compaction_threshold_pct) : null,
+          fallback_model: str(v.fallback_model),
           default: !!v.default?.value || settings.model === model,
           custom_sampling: v.temperature?.from === "user" || v.top_p?.from === "user",
         });
@@ -150,6 +152,7 @@ export function PickModelDialog({
       temperature: draft.custom_sampling ? (draft.temperature ?? null) : null,
       top_p: draft.custom_sampling ? (draft.top_p ?? null) : null,
       compaction_threshold_pct: draft.compaction_threshold_pct ?? null,
+      fallback_model: draft.fallback_model || null,
       default: !!draft.default,
     };
     if ((isLocal && !fixedContext) || cloudWindowEditable) values.context_size = draft.context_size ?? null;
@@ -183,6 +186,7 @@ export function PickModelDialog({
       reasoning_effort: undefined,
       custom_sampling: false,
       compaction_threshold_pct: null,
+      fallback_model: undefined,
     }));
   };
 
@@ -370,7 +374,9 @@ export function PickModelDialog({
                     {setting("compact", t("pick.auto_compact"),
                       select("compact", draft.compaction_threshold_pct == null ? "" : String(draft.compaction_threshold_pct), [{ v: "", label: t("pick.machine_setting") }, ...COMPACT_STEPS.map((c) => ({ v: String(c), label: `${Math.round(c * 100)}%` }))], (v) => setDraft((d) => ({ ...d, compaction_threshold_pct: v ? Number(v) : null }))),
                       t("pick.compact_note", { pct: Math.round((settings.compaction_threshold_pct || 0.8) * 100) }))}
-                    <label className="flex items-center gap-2 text-ui mt-2.5">
+                    {setting("fallback", t("pick.fallback_model"),
+                      select("fallback", draft.fallback_model || "", [{ v: "", label: t("pick.no_fallback") }, ...settings.models.filter((m) => m !== model).map((m) => ({ v: m, label: settings.model_labels?.[m] || m }))], (v) => setDraft((d) => ({ ...d, fallback_model: v || undefined }))),
+                      t("pick.fallback_note"))}                    <label className="flex items-center gap-2 text-ui mt-2.5">
                       <input type="checkbox" checked={!!draft.default} disabled={settings.model === model} onChange={(e) => setDraft((d) => ({ ...d, default: e.target.checked }))} data-testid="pick-default" />
                       {t("pick.make_default")}
                     </label>
