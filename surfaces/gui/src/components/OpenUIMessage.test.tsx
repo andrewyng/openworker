@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { hasOpenUIBlock, splitOpenUIBlocks } from "./OpenUIMessage";
+import { hasOpenUIBlock, OpenUIBlock, splitOpenUIBlocks } from "./OpenUIMessage";
 import { Markdown } from "./Markdown";
 
 describe("OpenUIMessage hybrid parser & renderer", () => {
@@ -60,5 +60,33 @@ describe("OpenUIMessage hybrid parser & renderer", () => {
     expect(screen.getByText(/CardHeader\("프로젝트 대시보드"/)).toBeTruthy();
     fireEvent.click(screen.getByTestId("openui-toggle-code"));
     expect(screen.getByText("프로젝트 대시보드")).toBeTruthy();
+  });
+
+  it("renders WeCoWorker custom MetricStrip, WorkflowChecklist, and FilePreviewCard and triggers actions", () => {
+    const onAction = vi.fn();
+    const dsl = [
+      "root = Card([header, metrics, wf, fp])",
+      'header = CardHeader("WeCoWorker 현황", "실시간 리포트")',
+      "metrics = MetricStrip([m1, m2])",
+      'm1 = MetricTile("응답 속도", "78ms", "-98%", "up", "최적화 완료")',
+      'm2 = MetricTile("잔여 크레딧", "$11.75", "정상", "neutral", "OpenRouter")',
+      'wf = WorkflowChecklist("배포 단계", [s1, s2])',
+      's1 = WorkflowStep("s1", "테스트 통과", "done", "18/18")',
+      's2 = WorkflowStep("s2", "프로덕션 배포", "pending", "Cloudflare", "지금 바로 배포해줘")',
+      'fp = FilePreviewCard("deploy/cloudflare/src/worker.ts", "Worker Proxy", "Zero Trust 프록시", "ts", "export default {}", "코드 리뷰", "worker.ts 리뷰해줘")',
+    ].join("\n");
+
+    render(<OpenUIBlock code={dsl} onAction={onAction} />);
+    expect(screen.getByTestId("wecoworker-metric-strip")).toBeTruthy();
+    expect(screen.getByText("78ms")).toBeTruthy();
+    expect(screen.getByTestId("wecoworker-workflow-checklist")).toBeTruthy();
+    expect(screen.getByText("1 / 2 (50%)")).toBeTruthy();
+    expect(screen.getByTestId("wecoworker-file-preview")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("실행"));
+    expect(onAction).toHaveBeenCalledWith("지금 바로 배포해줘");
+
+    fireEvent.click(screen.getByText("코드 리뷰"));
+    expect(onAction).toHaveBeenCalledWith("worker.ts 리뷰해줘");
   });
 });

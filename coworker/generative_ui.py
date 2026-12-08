@@ -91,7 +91,25 @@ def clear_prompt_cache() -> None:
     _load_library_prompt.cache_clear()
 
 
+_WECOWORKER_CUSTOM_COMPONENTS = """
+### WeCoWorker Custom Components (available inside `Card([...])`)
+- `MetricStrip(items: MetricTile[])` — responsive KPI dashboard grid for 2–4 key numbers.
+  - `MetricTile(label, value, delta?, trend?, subtitle?)` where `trend` is `"up" | "down" | "neutral"`.
+  - Example:
+    `metrics = MetricStrip([m1, m2])`
+    `m1 = MetricTile("이번 달 매출", "₩1.24억", "+18%", "up", "전월 대비")`
+    `m2 = MetricTile("오류율", "0.12%", "-0.05%", "up", "목표 < 0.2%")`
+- `WorkflowChecklist(title, steps: WorkflowStep[])` — interactive execution plan with progress bar and clickable "실행" buttons that send `actionPrompt` back to the assistant.
+  - `WorkflowStep(id, label, status, detail?, actionPrompt?)` where `status` is `"done" | "in_progress" | "pending" | "blocked"`.
+  - Example:
+    `wf = WorkflowChecklist("배포 체크리스트", [s1, s2])`
+    `s1 = WorkflowStep("s1", "단위 테스트 실행", "done", "18/18 통과")`
+    `s2 = WorkflowStep("s2", "프로덕션 배포", "pending", "Cloudflare Workers 배포", "프로덕션 배포를 진행해줘")`
+- `FilePreviewCard(path, title?, summary?, language?, snippet?, actionLabel?, actionPrompt?)` — workspace file/artifact preview with monospace path, code snippet, and one-click follow-up button.
+""".strip()
+
+
 def generative_ui_guidance() -> str:
     """System-prompt block that teaches agents how to stream OpenUI Lang in Hybrid Mode."""
     spec = _load_library_prompt()
-    return f"{_HYBRID_PREAMBLE}\n\n### OpenUI Component Library & Syntax\n{spec}"
+    return f"{_HYBRID_PREAMBLE}\n\n{_WECOWORKER_CUSTOM_COMPONENTS}\n\n### OpenUI Component Library & Syntax\n{spec}"

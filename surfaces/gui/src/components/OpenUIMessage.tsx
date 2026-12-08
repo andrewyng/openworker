@@ -2,7 +2,7 @@ import { Component, type ReactNode, useMemo, useState } from "react";
 import { Renderer } from "@openuidev/react-lang";
 import type { ActionEvent } from "@openuidev/lang-core";
 import { ThemeProvider } from "@openuidev/react-ui";
-import { openuiChatLibrary } from "@openuidev/react-ui/genui-lib";
+import { wecoworkerChatLibrary } from "./wecoworkerGenUILib";
 import { openExternal } from "../tauri";
 import { useThemePref } from "../theme";
 
@@ -252,7 +252,7 @@ export function OpenUIBlock({
             <ThemeProvider mode={themeMode}>
               <Renderer
                 response={code}
-                library={openuiChatLibrary}
+                library={wecoworkerChatLibrary}
                 isStreaming={isStreaming}
                 onAction={handleAction}
               />
