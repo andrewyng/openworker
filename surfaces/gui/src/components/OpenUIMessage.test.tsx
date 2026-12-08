@@ -97,4 +97,28 @@ describe("OpenUIMessage hybrid parser & renderer", () => {
     fireEvent.click(screen.getByTestId("openui-modal-close"));
     expect(screen.queryByTestId("openui-modal")).toBeNull();
   });
+
+  it("renders v2 business components ComparisonMatrix, TimelineRoadmap, and DecisionCard", () => {
+    const onAction = vi.fn();
+    const dsl = [
+      "root = Card([cmp, road, dec])",
+      'cmp = ComparisonMatrix("클라우드 비교", ["Cloudflare", "AWS"], [r1], 0)',
+      'r1 = ComparisonRow("엣지 지연", ["<15ms", "45ms"])',
+      'road = TimelineRoadmap("출시 일정", [m1])',
+      'm1 = MilestoneItem("Phase 1", "베타 오픈", "2026-12", "in_progress", "팀장", "QA 중")',
+      'dec = DecisionCard("배포 전략 결정", "배포 방식을 선택하세요", [o1, o2])',
+      'o1 = DecisionOption("a", "카나리 배포", "리스크 최소", "점진적 반영", true, "카나리 배포로 진행해줘")',
+      'o2 = DecisionOption("b", "일괄 배포", "빠른 적용", "롤백 부담", false, "일괄 배포로 진행해줘")',
+    ].join("\n");
+
+    render(<OpenUIBlock code={dsl} onAction={onAction} />);
+    expect(screen.getByTestId("wecoworker-comparison-matrix")).toBeTruthy();
+    expect(screen.getByText("★ 추천")).toBeTruthy();
+    expect(screen.getByTestId("wecoworker-timeline-roadmap")).toBeTruthy();
+    expect(screen.getByText("베타 오픈")).toBeTruthy();
+    expect(screen.getByTestId("wecoworker-decision-card")).toBeTruthy();
+
+    fireEvent.click(screen.getAllByText("이 안 선택하기")[0]);
+    expect(onAction).toHaveBeenCalledWith("카나리 배포로 진행해줘");
+  });
 });

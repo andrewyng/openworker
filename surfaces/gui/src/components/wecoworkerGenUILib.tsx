@@ -284,6 +284,339 @@ export const FilePreviewCard = defineComponent({
   },
 });
 
+// ── 4. ComparisonMatrix + ComparisonRow ─────────────────────────────────────
+
+export const ComparisonRow = defineComponent({
+  name: "ComparisonRow",
+  props: schema(
+    z.object({
+      criteria: z.string(),
+      values: z.array(z.string()),
+    }),
+  ),
+  description: "Single criteria row inside ComparisonMatrix",
+  component: () => null,
+});
+
+export const ComparisonMatrix = defineComponent({
+  name: "ComparisonMatrix",
+  props: schema(
+    z.object({
+      title: z.string(),
+      columns: z.array(z.string()),
+      rows: z.array(ComparisonRow.ref as any),
+      highlightCol: z.number().optional(),
+    }),
+  ),
+  description: "Structured side-by-side comparison table with optional recommended column highlight",
+  component: ({ props }: { props: any }) => {
+    const columns = (props?.columns ?? []) as string[];
+    const rows = (props?.rows ?? []) as Array<{
+      props?: { criteria?: string; values?: string[] };
+    }>;
+    const highlightIdx =
+      typeof props?.highlightCol === "number" ? props.highlightCol : -1;
+
+    return (
+      <div
+        className="rounded-xl border border-line bg-paper/60 overflow-hidden"
+        data-testid="wecoworker-comparison-matrix"
+      >
+        <div className="px-3.5 py-2.5 border-b border-line text-[13px] font-semibold text-ink">
+          {String(props?.title ?? "")}
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-[12.5px]">
+            <thead>
+              <tr className="border-b border-line bg-panel/60">
+                <th className="px-3.5 py-2 font-medium text-muted">항목</th>
+                {columns.map((col, ci) => {
+                  const hi = ci === highlightIdx;
+                  return (
+                    <th
+                      key={ci}
+                      className={
+                        "px-3.5 py-2 font-semibold " +
+                        (hi ? "text-accent bg-accent/10" : "text-ink")
+                      }
+                    >
+                      <span>{String(col)}</span>
+                      {hi ? (
+                        <span className="ml-1.5 px-1.5 py-0.5 rounded bg-accent/20 text-[10px] font-semibold text-accent">
+                          ★ 추천
+                        </span>
+                      ) : null}
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line/60">
+              {rows.map((row, ri) => {
+                const rp = row?.props ?? {};
+                const vals = Array.isArray(rp.values) ? rp.values : [];
+                return (
+                  <tr key={ri} className="hover:bg-panel/40">
+                    <td className="px-3.5 py-2 font-medium text-ink whitespace-nowrap">
+                      {String(rp.criteria ?? "")}
+                    </td>
+                    {columns.map((_, ci) => {
+                      const hi = ci === highlightIdx;
+                      return (
+                        <td
+                          key={ci}
+                          className={
+                            "px-3.5 py-2 " +
+                            (hi ? "text-ink font-medium bg-accent/5" : "text-muted")
+                          }
+                        >
+                          {String(vals[ci] ?? "—")}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  },
+});
+
+// ── 5. TimelineRoadmap + MilestoneItem ──────────────────────────────────────
+
+export const MilestoneItem = defineComponent({
+  name: "MilestoneItem",
+  props: schema(
+    z.object({
+      phase: z.string(),
+      title: z.string(),
+      date: z.string(),
+      status: z.string(),
+      owner: z.string().optional(),
+      note: z.string().optional(),
+    }),
+  ),
+  description: "Single milestone inside TimelineRoadmap",
+  component: () => null,
+});
+
+export const TimelineRoadmap = defineComponent({
+  name: "TimelineRoadmap",
+  props: schema(
+    z.object({
+      title: z.string(),
+      milestones: z.array(MilestoneItem.ref as any),
+    }),
+  ),
+  description: "Visual vertical project roadmap timeline with phase status indicators",
+  component: ({ props }: { props: any }) => {
+    const triggerAction = useTriggerAction();
+    const milestones = (props?.milestones ?? []) as Array<{
+      props?: {
+        phase?: string;
+        title?: string;
+        date?: string;
+        status?: string;
+        owner?: string;
+        note?: string;
+      };
+    }>;
+
+    return (
+      <div
+        className="rounded-xl border border-line bg-paper/60 overflow-hidden"
+        data-testid="wecoworker-timeline-roadmap"
+      >
+        <div className="px-3.5 py-2.5 border-b border-line text-[13px] font-semibold text-ink">
+          {String(props?.title ?? "")}
+        </div>
+        <div className="p-3.5 space-y-3">
+          {milestones.map((m, idx) => {
+            const p = m?.props ?? {};
+            const st = String(p.status ?? "upcoming").toLowerCase();
+            const isDone = st === "done" || st === "completed";
+            const isNow = st === "in_progress" || st === "active";
+            const isRisk = st === "risk" || st === "delayed" || st === "blocked";
+            const dotCls = isDone
+              ? "bg-ok text-white"
+              : isNow
+                ? "bg-accent text-white"
+                : isRisk
+                  ? "bg-warn text-white"
+                  : "bg-panel border border-lineStrong text-faint";
+            const statusText = isDone
+              ? "완료"
+              : isNow
+                ? "진행 중"
+                : isRisk
+                  ? "주의/지연"
+                  : "예정";
+            const title = String(p.title ?? "");
+            return (
+              <div key={idx} className="flex gap-3">
+                <div className="flex flex-col items-center">
+                  <span
+                    className={`w-5 h-5 rounded-full grid place-items-center text-[10px] font-bold shrink-0 ${dotCls}`}
+                    aria-hidden
+                  >
+                    {isDone ? "✓" : isRisk ? "!" : idx + 1}
+                  </span>
+                  {idx < milestones.length - 1 ? (
+                    <span className="w-px flex-1 bg-line mt-1" />
+                  ) : null}
+                </div>
+                <div className="flex-1 min-w-0 pb-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-semibold text-accent">
+                      {String(p.phase ?? "")}
+                    </span>
+                    <span className="text-[13px] font-semibold text-ink">{title}</span>
+                    <span className="text-[11px] text-faint ml-auto">{String(p.date ?? "")}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-muted">
+                    <span className="px-1.5 py-0.5 rounded bg-panel border border-line">
+                      {statusText}
+                    </span>
+                    {p.owner ? <span>담당: {String(p.owner)}</span> : null}
+                    {p.note ? <span className="text-faint">· {String(p.note)}</span> : null}
+                    <button
+                      type="button"
+                      className="ml-auto text-[11px] text-accent hover:underline cursor-pointer"
+                      onClick={() =>
+                        triggerAction(`'${title}' 마일스톤의 세부 실행 계획과 리스크를 정리해줘`)
+                      }
+                    >
+                      세부 계획 →
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  },
+});
+
+// ── 6. DecisionCard + DecisionOption ────────────────────────────────────────
+
+export const DecisionOption = defineComponent({
+  name: "DecisionOption",
+  props: schema(
+    z.object({
+      id: z.string(),
+      label: z.string(),
+      pros: z.string(),
+      cons: z.string().optional(),
+      recommended: z.boolean().optional(),
+      actionPrompt: z.string().optional(),
+    }),
+  ),
+  description: "Single selectable decision option inside DecisionCard",
+  component: () => null,
+});
+
+export const DecisionCard = defineComponent({
+  name: "DecisionCard",
+  props: schema(
+    z.object({
+      title: z.string(),
+      summary: z.string(),
+      options: z.array(DecisionOption.ref as any),
+    }),
+  ),
+  description: "Executive decision / approval option card with one-click selection",
+  component: ({ props }: { props: any }) => {
+    const triggerAction = useTriggerAction();
+    const options = (props?.options ?? []) as Array<{
+      props?: {
+        id?: string;
+        label?: string;
+        pros?: string;
+        cons?: string;
+        recommended?: boolean;
+        actionPrompt?: string;
+      };
+    }>;
+
+    return (
+      <div
+        className="rounded-xl border border-line bg-paper/60 overflow-hidden"
+        data-testid="wecoworker-decision-card"
+      >
+        <div className="px-3.5 py-2.5 border-b border-line">
+          <div className="text-[13px] font-semibold text-ink">{String(props?.title ?? "")}</div>
+          {props?.summary ? (
+            <div className="text-[12px] text-muted mt-0.5">{String(props.summary)}</div>
+          ) : null}
+        </div>
+        <div
+          className="p-3 grid gap-2.5"
+          style={{ gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))" }}
+        >
+          {options.map((opt, idx) => {
+            const p = opt?.props ?? {};
+            const label = String(p.label ?? "");
+            const rec = Boolean(p.recommended);
+            const prompt =
+              typeof p.actionPrompt === "string" && p.actionPrompt.trim()
+                ? p.actionPrompt.trim()
+                : `'${label}' 안으로 확정합니다. 이 방향에 맞춰 다음 실행 단계를 진행해줘.`;
+            return (
+              <div
+                key={p.id || idx}
+                className={
+                  "rounded-xl border p-3 flex flex-col justify-between gap-2.5 " +
+                  (rec
+                    ? "border-accent/60 bg-accent/5"
+                    : "border-line bg-panel/70")
+                }
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[13px] font-semibold text-ink">{label}</span>
+                    {rec ? (
+                      <span className="px-1.5 py-0.5 rounded bg-accent/15 text-[10px] font-semibold text-accent shrink-0">
+                        추천안
+                      </span>
+                    ) : null}
+                  </div>
+                  {p.pros ? (
+                    <div className="text-[11.5px] text-muted">
+                      <span className="text-ok font-medium">장점:</span> {String(p.pros)}
+                    </div>
+                  ) : null}
+                  {p.cons ? (
+                    <div className="text-[11.5px] text-faint">
+                      <span className="text-warnInk font-medium">고려:</span> {String(p.cons)}
+                    </div>
+                  ) : null}
+                </div>
+                <button
+                  type="button"
+                  className={
+                    "w-full py-1.5 px-3 rounded-lg text-[12px] font-medium cursor-pointer transition-colors " +
+                    (rec
+                      ? "bg-accent text-white hover:opacity-90"
+                      : "border border-line bg-paper text-ink hover:border-accent hover:text-accent")
+                  }
+                  onClick={() => triggerAction(prompt)}
+                >
+                  이 안 선택하기
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  },
+});
+
 // ── Extended WeCoWorker Chat Library ────────────────────────────────────────
 
 const baseCard = openuiChatLibrary.components.Card;
@@ -313,5 +646,11 @@ export const wecoworkerChatLibrary = createLibrary({
     WorkflowStep,
     WorkflowChecklist,
     FilePreviewCard,
+    ComparisonRow,
+    ComparisonMatrix,
+    MilestoneItem,
+    TimelineRoadmap,
+    DecisionOption,
+    DecisionCard,
   ],
 });

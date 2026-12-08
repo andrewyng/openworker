@@ -106,6 +106,12 @@ _WECOWORKER_CUSTOM_COMPONENTS = """
     `s1 = WorkflowStep("s1", "단위 테스트 실행", "done", "18/18 통과")`
     `s2 = WorkflowStep("s2", "프로덕션 배포", "pending", "Cloudflare Workers 배포", "프로덕션 배포를 진행해줘")`
 - `FilePreviewCard(path, title?, summary?, language?, snippet?, actionLabel?, actionPrompt?)` — workspace file/artifact preview with monospace path, code snippet, and one-click follow-up button.
+- `ComparisonMatrix(title, columns: string[], rows: ComparisonRow[], highlightCol?: number)` — side-by-side comparison table with optional 0-based `highlightCol` recommended badge (`★ 추천`).
+  - `ComparisonRow(criteria, values: string[])`
+- `TimelineRoadmap(title, milestones: MilestoneItem[])` — vertical project roadmap with phase status indicators and click-to-plan follow-ups.
+  - `MilestoneItem(phase, title, date, status, owner?, note?)` where `status` is `"done" | "in_progress" | "upcoming" | "risk"`.
+- `DecisionCard(title, summary, options: DecisionOption[])` — interactive executive decision / approval card where clicking an option executes `actionPrompt`.
+  - `DecisionOption(id, label, pros, cons?, recommended?, actionPrompt?)`
 """.strip()
 
 
