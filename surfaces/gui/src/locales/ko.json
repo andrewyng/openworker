@@ -102,7 +102,8 @@
     "inbox": "받은함",
     "automations": "자동화",
     "connectors": "커넥터",
-    "settings": "설정"
+    "settings": "설정",
+    "download_desktop": "Windows 앱 다운로드"
   },
   "hero": {
     "chat_greeting": "무엇을 도와드릴까요?",

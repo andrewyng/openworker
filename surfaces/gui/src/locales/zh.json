@@ -133,7 +133,8 @@
     "inbox": "收件箱",
     "automations": "自动化",
     "connectors": "连接器",
-    "settings": "设置"
+    "settings": "设置",
+    "download_desktop": "下载 Windows 应用"
   },
   "hero": {
     "chat_greeting": "我能帮你什么？",

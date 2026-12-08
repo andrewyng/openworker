@@ -1346,6 +1346,15 @@ export function Sidebar(props: Props) {
                 )}
                 {/* No Automations here — the sidebar's top nav already carries it. */}
                 {appMenuItem("audit", t("nav.activity"), props.onOpenAudit, props.auditActive)}
+                {appMenuItem(
+                  "monitor",
+                  t("nav.download_desktop"),
+                  () => {
+                    window.open("https://coworker.weaid.ai/download", "_blank", "noopener,noreferrer");
+                  },
+                  false,
+                  <span className="text-label text-faint">.exe ↗</span>,
+                )}
                 {cloud?.signed_in && (
                   <>
                     <div className="h-px bg-line my-1 mx-2" />

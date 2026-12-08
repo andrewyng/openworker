@@ -135,7 +135,8 @@
     "inbox": "Inbox",
     "automations": "Automations",
     "connectors": "Connectors",
-    "settings": "Settings"
+    "settings": "Settings",
+    "download_desktop": "Download Windows app"
   },
   "hero": {
     "chat_greeting": "How can I help?",
