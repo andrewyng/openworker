@@ -267,10 +267,6 @@ export function threeFiles(): ProjectFiles {
         join(build, "three.core.js"),
         "utf8",
       ),
-      "vendor/three-LICENSE.txt": readFileSync(
-        join(build, "../LICENSE"),
-        "utf8",
-      ),
       "vendor/library.json": JSON.stringify({
         name: "three",
         version: THREE_VERSION,

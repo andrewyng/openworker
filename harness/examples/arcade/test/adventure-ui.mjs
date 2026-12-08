@@ -248,7 +248,7 @@ try {
   assert.deepEqual(errors, []);
   assert.deepEqual(remote, []);
   console.log(
-    "PASS adventure: two areas, bridge/lantern puzzle, jump/pause, acknowledged crash recovery, compact controls, cancellation of reset, future-save preservation, explicit reset, missing-asset error, fresh remix and licensed export",
+    "PASS adventure: two areas, bridge/lantern puzzle, jump/pause, acknowledged crash recovery, compact controls, cancellation of reset, future-save preservation, explicit reset, missing-asset error, fresh remix and export",
   );
 } finally {
   await app?.close();

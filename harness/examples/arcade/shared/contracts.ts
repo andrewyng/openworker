@@ -120,7 +120,6 @@ export interface StarterGame {
   description: string;
   engine: "canvas" | "three";
   tags: string[];
-  license: string;
   coverUrl: string;
   heroUrl: string;
   previewUrl: string;

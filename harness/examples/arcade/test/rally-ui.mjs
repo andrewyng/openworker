@@ -20,7 +20,6 @@ const exportedNames = [
   "art.js",
   "courses/neon.json",
   "courses/sunset.json",
-  "LICENSE.txt",
   "assets/neon-cover.png",
   "assets/sunset-cover.png",
 ];
@@ -351,10 +350,6 @@ try {
   const files = unzipSync(zip);
   for (const [file, expected] of expectedExports)
     assert.deepEqual(Buffer.from(files[file]), expected);
-  assert.match(
-    Buffer.from(files["assets/library/retro-coupe.LICENSE.txt"]).toString(),
-    /CC0/,
-  );
   assert.ok(files["vendor/three.module.js"]);
   assert.deepEqual(errors, []);
   assert.deepEqual(remote, []);

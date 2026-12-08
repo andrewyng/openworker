@@ -14,7 +14,6 @@ test('release versions and publishable Rust dependency closure agree',()=>{
   const cargo=readFileSync(join(root,pkg.directory,'Cargo.toml'),'utf8');
   assert.ok(cargo.includes('version.workspace = true'));assert.ok(cargo.includes('publish = ["crates-io"]'));
   for(const line of cargo.split('\n').filter(l=>l.includes('{')&&l.includes('path =')))assert.ok(line.includes(`version = "=${manifest.version}"`),line);
-  assert.ok(existsSync(join(root,pkg.directory,'LICENSE')));
  }
  for(const folder of ['typescript-sdk','desktop-starters'])assert.equal(JSON.parse(readFileSync(join(root,folder,'package.json'))).version,manifest.version);
  // Skill compatibility is pinned/tested by its standalone package tests. Its

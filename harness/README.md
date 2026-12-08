@@ -235,5 +235,3 @@ OpenShell, PostgreSQL and live-provider checks require their documented setup.
 The [documentation site](../docs-site/README.md) is built from repository Markdown.
 
 </details>
-
-[MIT license](../LICENSE).

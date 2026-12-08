@@ -41,7 +41,6 @@ export class StarterCatalog {
         !/^\d+\.\d+\.\d+$/.test(manifest.version) ||
         manifest.entrypoint !== "index.html" ||
         !["canvas", "three"].includes(manifest.engine) ||
-        manifest.license !== "MIT" ||
         typeof manifest.title !== "string" ||
         typeof manifest.description !== "string" ||
         !Array.isArray(manifest.tags) ||
@@ -70,13 +69,12 @@ export class StarterCatalog {
       projectPath(manifest.hero ?? manifest.cover);
       if (!files[manifest.hero ?? manifest.cover])
         throw new Error("Missing hero illustration.");
-      if (!files[manifest.cover] || !files["LICENSE.txt"])
+      if (!files[manifest.cover])
         throw new Error(`Missing starter assets: ${id}`);
       files["starter-origin.json"] = JSON.stringify(
         {
           id,
           version: manifest.version,
-          license: manifest.license,
           source: "bundled",
           cover: manifest.cover,
           contentHash: fingerprint(files),
@@ -93,7 +91,6 @@ export class StarterCatalog {
           description: manifest.description,
           engine: manifest.engine,
           tags: manifest.tags,
-          license: manifest.license,
           coverUrl: `${origin}/${manifest.cover}`,
           heroUrl: `${origin}/${manifest.hero ?? manifest.cover}`,
           previewUrl: `${origin}/index.html`,

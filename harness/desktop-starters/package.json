@@ -8,7 +8,6 @@
   "engines": {
     "node": ">=20"
   },
-  "license": "MIT",
   "files": [
     "create.mjs",
     "templates",

@@ -5,13 +5,11 @@
   "description": "Mend a bridge. Follow a woodland trail. Bring a little light back to the world.",
   "engine": "three",
   "entrypoint": "index.html",
-  "license": "MIT",
   "tags": ["Explore", "Animated 3D", "Cozy"],
   "cover": "assets/adventure-cover.png",
   "assets": ["pip-robot"],
   "files": [
     "index.html",
-    "LICENSE.txt",
     "src/actor.js",
     "src/adventure.js",
     "src/adventure-input.js",
@@ -25,7 +23,6 @@
     "assets/tree_pineRoundC.glb",
     "assets/mushroom_redGroup.glb",
     "assets/flower_purpleA.glb",
-    "assets/kenney-license.txt",
     "art-credits.json",
     "assets/adventure-cover.png",
     "generation.json"

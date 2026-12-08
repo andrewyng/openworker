@@ -155,7 +155,7 @@ export function StarterPlayer({
       />
       <footer>
         <span>Like it? Change the rules, the world, or the whole idea.</span>
-        <span>Remixing creates your own copy · {game.license} licensed</span>
+        <span>Remixing creates your own copy</span>
       </footer>
     </section>
   );

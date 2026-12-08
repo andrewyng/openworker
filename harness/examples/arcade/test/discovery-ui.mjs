@@ -115,11 +115,8 @@ try {
     .getByRole("heading", { name: "Neon Drift remix", exact: true })
     .waitFor();
   await page.getByRole("button", { name: "Files", exact: true }).click();
-  await page.getByRole("button", { name: /LICENSE.txt/ }).click();
-  await page
-    .locator(".source-view pre")
-    .filter({ hasText: "MIT License" })
-    .waitFor();
+  await page.getByRole("button", { name: /game\.js/ }).click();
+  await page.locator(".source-view pre").first().waitFor();
   await page.screenshot({ path: join(evidence, "remix-source.png") });
   await page
     .getByRole("button", { name: "Back to games", exact: true })
@@ -156,7 +153,7 @@ try {
   await page.screenshot({ path: join(evidence, "orbit-playing.png") });
   assert.deepEqual(errors, []);
   console.log(
-    "Discovery verified: offline catalog, layouts, starter play, licensed remix, file isolation, no model startup.",
+    "Discovery verified: offline catalog, layouts, starter play, remix, file isolation, no model startup.",
   );
 } finally {
   await app?.close();

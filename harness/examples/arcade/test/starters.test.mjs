@@ -8,7 +8,7 @@ import { Library } from "../build/electron/library.js";
 import { SettingsStore } from "../build/electron/settings.js";
 import { previewResponse } from "../build/electron/preview.js";
 
-test("bundled catalog serves pinned offline projects and independent licensed remixes", async (t) => {
+test("bundled catalog serves pinned offline projects and independent remixes", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "arcade-starters-"));
   const library = new Library(root),
     settings = new SettingsStore(root),
@@ -66,7 +66,6 @@ test("bundled catalog serves pinned offline projects and independent licensed re
     assert.equal(one.model, null);
     const original = library.project(one.id);
     assert.deepEqual(original, library.project(two.id));
-    assert.match(original["LICENSE.txt"], /MIT License/);
     assert.equal(
       JSON.parse(original["starter-origin.json"]).version,
       starter.version,

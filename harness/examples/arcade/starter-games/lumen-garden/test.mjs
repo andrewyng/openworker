@@ -61,7 +61,6 @@ test('published bundle is complete and within size limits', () => {
   const manifest = JSON.parse(readFileSync(new URL('./manifest.json', import.meta.url), 'utf8'));
   assert.equal(manifest.id, 'lumen-garden');
   assert.equal(manifest.engine, 'canvas');
-  assert.equal(manifest.license, 'MIT');
   assert(!manifest.files.includes('test.mjs'));
   let total = 0;
   for (const file of manifest.files) {

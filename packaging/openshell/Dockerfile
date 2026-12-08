@@ -46,7 +46,7 @@ RUN pip install --no-cache-dir uv
 # - `--copies`, so the environment has its own interpreter file and an OpenShell provider
 #   profile can name OpenWorker (/usr/local/lib/openworker/venv/bin/python) and not every
 #   Python program in the sandbox.
-COPY pyproject.toml README.md LICENSE /tmp/openworker-src/
+COPY pyproject.toml README.md /tmp/openworker-src/
 COPY coworker /tmp/openworker-src/coworker
 RUN python -m venv --copies /usr/local/lib/openworker/venv \
     && /usr/local/lib/openworker/venv/bin/pip install --no-cache-dir /tmp/openworker-src \

@@ -6,7 +6,6 @@
   "engine": "three",
   "entrypoint": "index.html",
   "cover": "cover.svg",
-  "license": "MIT",
   "tags": ["Runner", "3D"],
-  "files": ["index.html", "styles/game.css", "src/game.js", "cover.svg", "LICENSE.txt"]
+  "files": ["index.html", "styles/game.css", "src/game.js", "cover.svg"]
 }

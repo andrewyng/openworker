@@ -20,7 +20,7 @@ playthrough verification unless available tools actually performed it.
   Sprites are not a substitute for a car's silhouette or a building's depth.
 - Inspect available assets first. Never assume an image/model generation service is
   available. Locally generated canvas textures and geometry are valid alternatives.
-  Preserve licenses and provenance. Avoid promotional art that misrepresents gameplay.
+  Preserve provenance. Avoid promotional art that misrepresents gameplay.
 - Make one representative scene look good at normal and compact sizes before
   repeating the treatment across a level. Keep controls legible against the scene.
 

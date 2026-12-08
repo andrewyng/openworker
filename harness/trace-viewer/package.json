@@ -14,13 +14,11 @@
   },
   "files": [
     "src",
-    "README.md",
-    "LICENSE"
+    "README.md"
   ],
   "scripts": {
     "sync": "node sync.mjs",
     "check": "node sync.mjs --check"
   },
-  "types": "./src/index.d.ts",
-  "license": "MIT"
+  "types": "./src/index.d.ts"
 }

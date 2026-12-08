@@ -7,7 +7,6 @@ name = "openworker"
 version = "0.3.4"
 description = "OpenWorker — an open-source AI coworker you govern. The headless runtime and CLI."
 readme = "README.md"
-license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = [
     "openai>=1.0",

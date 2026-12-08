@@ -14,7 +14,6 @@
   "natureModels": {
     "author": "Kenney",
     "pack": "Nature Kit",
-    "license": "CC0-1.0",
     "source": "https://kenney.nl/assets/nature-kit",
     "archiveSha256": "fa7974a0d342bfe63c38664ba9f8ec1a4aab8ea25f099bdc56870e33588c4d9d",
     "files": [
@@ -23,9 +22,8 @@
       "mushroom_redGroup.glb",
       "flower_purpleA.glb"
     ],
-    "changes": "Original GLBs unchanged on disk. Runtime scales/clones models, corrects metallic leaves/bark to diffuse materials, recolors foliage and rounds each disconnected broadleaf canopy while retaining the imported branching structure.",
-    "licenseFile": "assets/kenney-license.txt"
+    "changes": "Original GLBs unchanged on disk. Runtime scales/clones models, corrects metallic leaves/bark to diffuse materials, recolors foliage and rounds each disconnected broadleaf canopy while retaining the imported branching structure."
   },
-  "character": "Quaternius RobotExpressive; catalog metadata and CC0 notice in assets/library/",
+  "character": "Quaternius RobotExpressive; catalog metadata in assets/library/",
   "code": "Adventure expansion authored in this development session; generation.json records the earlier small live-agent pilot, not this expanded game's authorship."
 }

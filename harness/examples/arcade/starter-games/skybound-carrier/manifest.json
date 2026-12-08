@@ -7,7 +7,6 @@
   "entrypoint": "index.html",
   "cover": "assets/sky.png",
   "hero": "assets/sky.png",
-  "license": "MIT",
   "tags": ["Adventure", "3D runner"],
   "files": [
     "index.html",
@@ -20,7 +19,6 @@
     "assets/collect.wav",
     "assets/delivery.wav",
     "assets/wind.wav",
-    "asset-credits.json",
-    "LICENSE.txt"
+    "asset-credits.json"
   ]
 }

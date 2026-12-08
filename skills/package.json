@@ -3,7 +3,6 @@
   "version": "0.1.0-beta.9",
   "description": "Install the OpenWorker app-building skill for OpenWorker, Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI, OpenCode and other coding agents",
   "type": "module",
-  "license": "MIT",
   "engines": {
     "node": ">=20"
   },
@@ -13,8 +12,7 @@
   "files": [
     "install.mjs",
     "openworker-harness-builder",
-    "README.md",
-    "LICENSE"
+    "README.md"
   ],
   "scripts": {
     "test": "node --test install.test.mjs package.test.mjs local-script.test.mjs"

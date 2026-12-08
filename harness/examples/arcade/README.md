@@ -132,7 +132,6 @@ starter-games/
   orbit-runner/    Three.js lane runner
     manifest.json  Stable ID, version, title, engine, tags, cover and file list
     index.html     Entrypoint; CSS/JS live alongside or in subdirectories
-    LICENSE.txt    MIT license for original game code and artwork
 ```
 
 - App packaging includes the source collection. `StarterCatalog` loads an explicit
@@ -142,13 +141,13 @@ starter-games/
   preview scheme as saved games. It creates no user project or model session.
 - **Make it yours / Remix** copies the entire project into a new directory under
   the configured games root. It creates its first immutable revision, preserves
-  the license and `starter-origin.json` (source ID/version/content hash), and opens
+  `starter-origin.json` (source ID/version/content hash), and opens
   the studio. A fresh SDK session is created lazily when the user starts editing
   with a configured model. No source files are shared by reference with the bundle.
 - App upgrades can ship new starter versions; existing remixes keep their copied
   code. Clone, restore and ZIP export use the existing whole-project mechanisms.
 - Three.js is injected from the app's pinned dependency into Orbit Runner and its
-  remixes, including the upstream license. The source folder does not duplicate
+  remixes. The source folder does not duplicate
   the dependency. To run that folder outside Arcade, supply the same pinned files
   in `vendor/`, or export a complete remix ZIP from the app.
 - Cover and hero artwork is original illustration, not gameplay recordings.
@@ -156,17 +155,16 @@ starter-games/
   its creation prompt/provenance is in `asset-credits.json`. All six starters run without credentials or an internet connection.
   Gameplay scores/progress remain frame-local and reset on reopen.
 
-To add a starter, create its folder, complete the manifest and MIT attribution,
-then add its ID to `electron/starters.ts`. Keep `index.html` as entrypoint and use
+To add a starter, create its folder, complete the manifest, then add its ID to
+`electron/starters.ts`. Keep `index.html` as entrypoint and use
 only relative bundled assets. Run `npm test`, `npm run test:starters` and
 `npm run test:ui`; verify the packaged app too. The starters include
 reproducible gameplay tests outside their manifest file lists.
 
-The MIT license allows redistribution, but this change does not publish a new
-public repository. An AWS hub, uploads, sharing, accounts and remote package
-verification are intentionally separate future work. Stable package identities
-and copied provenance provide a foundation, not a claim that remote games are
-already trusted or supported.
+An AWS hub, uploads, sharing, accounts and remote package verification are
+intentionally separate future work. Stable package identities and copied
+provenance provide a foundation, not a claim that remote games are already
+trusted or supported.
 
 1. Choose an idea or enter your own. Game experience, look, and pace are optional.
 2. Follow the live response and expandable activity row. Private reasoning is not
@@ -197,7 +195,7 @@ web server; browsers generally block ES modules opened directly via `file://`.
 Choose **Another dimension** for a Three.js build. **Try the playable 3D starter**
 creates an editable local copy of Orbit Runner with no model call or key required.
 Three.js **0.186.1** is pinned, installed with the app, and copied into each 3D
-snapshot alongside its MIT license. No CDN is needed. Import it from
+snapshot. No CDN is needed. Import it from
 `../vendor/three.module.js` in `src/game.js`. New Three.js projects include
 `vendor/addons/loaders/GLTFLoader.js` and its BufferGeometryUtils/SkeletonUtils
 dependencies, with bare `three` imports rewritten to the pinned local module.
@@ -243,7 +241,7 @@ and SDK protocol have not been changed.
 
 The small offline pilot library in `asset-library/` contains **Retro Coupe** and
 **Pip the Robot**. New builders can call `assets.list` to inspect parts, scale,
-orientation, animation names and licenses, then `assets.add` with the chosen ID.
+orientation and animation names, then `assets.add` with the chosen ID.
 This copies the model plus metadata/credits into `assets/library/` in the working
 draft. It is idempotent, refuses to overwrite modified files and does not change
 the published game until the usual publication approval. Published revisions,
@@ -305,7 +303,7 @@ Run `npm run test:adventure` for the actual Electron journey and recovery checks
 
 **Skybound Carrier** is a finite 1,100-meter run with lanes, jump, slide, collectibles,
 three chances, pause/restart, optional sound and low/balanced/high graphics.
-Code and geometry/audio are original MIT-licensed work; generated sky artwork is
+Code and geometry/audio are original work; generated sky artwork is
 documented separately in the included credits. `build-assets.mjs` reproduces its
 animated courier GLB and PCM WAV sounds. Browser-side glowing sprites are drawn
 locally. `config.json` controls distance, speed, seed, lives and environment colors.
@@ -404,7 +402,7 @@ Arcade Studio/
       src/game.js
       styles/game.css
       assets/                Images, audio, GLB models and other game assets
-      vendor/                Pinned libraries and licenses, when used
+      vendor/                Pinned libraries, when used
       arcade-project.json    Manifest of file paths and integrity hashes
 ```
 

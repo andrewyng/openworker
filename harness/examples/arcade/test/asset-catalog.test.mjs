@@ -9,7 +9,7 @@ import { SettingsStore } from "../build/electron/settings.js";
 import { StarterCatalog } from "../build/electron/starters.js";
 import { fileBytes, validateFiles } from "../build/electron/project.js";
 const catalog = new AssetCatalog();
-test("catalog models are offline, hash-pinned, licensed, bounded and expose real parts/clips", () => {
+test("catalog models are offline, hash-pinned, bounded and expose real parts/clips", () => {
   assert.equal(catalog.list().length, 2);
   for (const a of catalog.list()) {
     const files = catalog.files(a.id),
@@ -19,7 +19,6 @@ test("catalog models are offline, hash-pinned, licensed, bounded and expose real
     assert.ok(b.length < 8_000_000);
     const j = JSON.parse(b.toString("utf8", 20, 20 + b.readUInt32LE(12)));
     assert.equal(j.extensionsRequired?.length ?? 0, 0);
-    assert.match(files[a.licensePath], /CC0/);
     assert.ok(!JSON.stringify(j).includes('"uri"'));
     if (a.id === "retro-coupe") {
       for (const name of [...a.parts.steer, ...a.parts.spin])

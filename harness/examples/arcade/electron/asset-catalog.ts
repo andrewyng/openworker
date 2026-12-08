@@ -18,7 +18,6 @@ export class AssetCatalog {
     );
     if (manifest.version !== 1 || manifest.assets.length !== 2)
       throw Error("Invalid asset catalog");
-    const license = readFileSync(join(root, "LICENSE.txt"), "utf8");
     for (const m of manifest.assets) {
       if (
         !["retro-coupe", "pip-robot"].includes(m.id) ||
@@ -34,14 +33,12 @@ export class AssetCatalog {
         ...m,
         path,
         metadataPath: `assets/library/${m.id}.json`,
-        licensePath: `assets/library/${m.id}.LICENSE.txt`,
       };
       this.entries.set(m.id, {
         metadata,
         files: {
           [path]: binaryAsset(path, bytes),
           [metadata.metadataPath]: JSON.stringify(metadata, null, 2),
-          [metadata.licensePath]: license,
         },
       });
     }

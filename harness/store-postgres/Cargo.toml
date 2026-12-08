@@ -6,7 +6,6 @@ name = "openworker-store-postgres"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
 publish = ["crates-io"]
 
 [features]

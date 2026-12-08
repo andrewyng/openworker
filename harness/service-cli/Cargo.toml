@@ -3,7 +3,6 @@ name = "openworker-service-cli"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
 publish = false
 [[bin]]
 name = "owcluster"

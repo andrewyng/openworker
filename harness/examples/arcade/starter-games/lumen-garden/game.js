@@ -1,4 +1,4 @@
-/* Lumen Garden — original art and game, MIT licensed. No external assets. */
+/* Lumen Garden — original art and game. No external assets. */
 (() => {
   'use strict';
   const DIRS = [[-1, 0, 1, 4], [0, 1, 2, 8], [1, 0, 4, 1], [0, -1, 8, 2]];

@@ -294,10 +294,6 @@ export async function buildPartner(options) {
       join(sdkRoot, "rust-toolchain.toml"),
       join(staging, "rust-toolchain.toml"),
     );
-    await copyFile(
-      join(sdkRoot, "..", "LICENSE"),
-      join(staging, "OPENWORKER-LICENSE"),
-    );
     await writeFile(join(staging, ".gitignore"), "/target/\n/bin/\n");
     await writeFile(
       join(staging, "README.md"),
@@ -463,8 +459,6 @@ Applications consuming the wrapper retain their own Cargo.lock. The compiled
 runtime can be deployed without its source tree, subject to platform libraries
 and a matching target OS/architecture. No cross-compilation, signing, installer,
 full SBOM/license audit or kernel isolation is provided by this generator.
-OPENWORKER-LICENSE contains the upstream license notice; retain it with the
-runtime. It does not replace your own tools' and other dependencies' notices.
 
 The wrapper and runtime use the same registry factory. Do not register native
 functions in a parent process and expect them to be transferred to a child.

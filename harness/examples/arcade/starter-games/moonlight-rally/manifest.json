@@ -8,7 +8,6 @@
   "entrypoint": "index.html",
   "cover": "assets/neon-cover.png",
   "hero": "assets/sunset-cover.png",
-  "license": "MIT",
   "tags": ["Driving", "Two courses"],
   "files": [
     "index.html",
@@ -22,7 +21,6 @@
     "courses/sunset.json",
     "assets/neon-cover.png",
     "assets/sunset-cover.png",
-    "LICENSE.txt",
     "credits.json"
   ]
 }

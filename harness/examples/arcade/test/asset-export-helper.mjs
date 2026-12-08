@@ -26,10 +26,6 @@ export async function verifyAssetExport(page, app, root, id) {
     Buffer.from(files[`assets/library/${id}.glb`]),
     await readFile(`asset-library/${id}.glb`),
   );
-  assert.match(
-    Buffer.from(files[`assets/library/${id}.LICENSE.txt`]).toString(),
-    /CC0/,
-  );
   assert.equal(
     JSON.parse(Buffer.from(files[`assets/library/${id}.json`]).toString()).id,
     id,

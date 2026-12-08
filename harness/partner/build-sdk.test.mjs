@@ -77,10 +77,6 @@ test("generates matching wrapper and runtime without modifying input sources", a
   const result = await buildPartner(options);
   assert.equal(result.built, false);
   assert.equal(result.executable, null);
-  assert.match(
-    await readFile(join(result.directory, "OPENWORKER-LICENSE"), "utf8"),
-    /MIT License/,
-  );
   const wrapper = await readFile(
     join(result.directory, "sdk/src/lib.rs"),
     "utf8",

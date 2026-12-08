@@ -337,7 +337,7 @@ export class AgentService {
           instructions: String(projectDefinition.instructions)
             .replace(
               "No other libraries or addons are installed.",
-              "GLTFLoader is bundled for new Three.js projects at vendor/addons/loaders/GLTFLoader.js; inspect project.list_files before using it. Imported PNG/WebP/JPEG, WAV/OGG and self-contained GLB assets can be referenced by relative path. Binary assets are app-managed; read_file returns metadata, write_file only accepts text. Preserve original LICENSE files and asset provenance. User imports live in assets/imported. Never fetch remote dependencies or assets. Keep lighting and texture costs bounded and handle resource-load failures clearly.",
+              "GLTFLoader is bundled for new Three.js projects at vendor/addons/loaders/GLTFLoader.js; inspect project.list_files before using it. Imported PNG/WebP/JPEG, WAV/OGG and self-contained GLB assets can be referenced by relative path. Binary assets are app-managed; read_file returns metadata, write_file only accepts text. Preserve asset provenance. User imports live in assets/imported. Never fetch remote dependencies or assets. Keep lighting and texture costs bounded and handle resource-load failures clearly.",
             )
             .replace(
               "Keep each write below 90 KB, total authored files below 600 KB and 64 files total.",
@@ -368,7 +368,7 @@ export class AgentService {
           tools: {
             list: {
               description:
-                "List reviewed, offline 3D models with exact parts, animations, dimensions, usage and licenses. Inspect before choosing assets.",
+                "List reviewed, offline 3D models with exact parts, animations, dimensions and usage. Inspect before choosing assets.",
               inputSchema: {
                 type: "object",
                 properties: {},
@@ -381,7 +381,7 @@ export class AgentService {
             },
             add: {
               description:
-                "Copy one bundled model, its usage metadata and license into this game's working draft. Does not publish or change the playable version. Idempotent; refuses to overwrite modified files.",
+                "Copy one bundled model and its usage metadata into this game's working draft. Does not publish or change the playable version. Idempotent; refuses to overwrite modified files.",
               inputSchema: {
                 type: "object",
                 properties: {

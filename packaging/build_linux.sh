@@ -34,7 +34,7 @@ docker run --rm \
   -v "$ROOT:/src:ro" -v "$OUT:/out" \
   -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
   "$IMAGE" bash -euo pipefail -c '
-    mkdir /work && cp -a /src/coworker /src/packaging /src/pyproject.toml /src/README.md /src/LICENSE /work/
+    mkdir /work && cp -a /src/coworker /src/packaging /src/pyproject.toml /src/README.md /work/
     rm -rf /work/packaging/dist /work/packaging/build
     cd /work
     python -m venv /venv

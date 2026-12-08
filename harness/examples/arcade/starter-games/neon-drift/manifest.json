@@ -6,7 +6,6 @@
   "engine": "canvas",
   "entrypoint": "index.html",
   "cover": "cover.svg",
-  "license": "MIT",
   "tags": [
     "Arcade",
     "2D"
@@ -16,7 +15,6 @@
     "styles.css",
     "game.js",
     "cover.svg",
-    "LICENSE.txt",
     "hero.svg"
   ],
   "hero": "hero.svg"

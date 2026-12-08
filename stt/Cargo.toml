@@ -4,7 +4,6 @@ version = "0.1.0"
 description = "Local, offline speech-to-text engine for OpenWorker hosts"
 edition = "2021"
 rust-version = "1.77"
-license = "MIT"
 
 [dependencies]
 cpal = "0.15.3"

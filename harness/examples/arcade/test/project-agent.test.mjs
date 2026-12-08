@@ -53,7 +53,6 @@ test(
     await a.open(game.id);
     await a.respond(game.id, pending.id, "once");
     await until(() => !a.view(game.id).active, "catalog publication");
-    assert.ok(l.project(game.id)["assets/library/pip-robot.LICENSE.txt"]);
     assert.ok(l.project(game.id)["assets/library/pip-robot.glb"]);
     assert.deepEqual(f.state.errors, []);
   },
@@ -101,7 +100,6 @@ test(
     await until(() => !a.view(game.id).active, "remix publication");
     assert.equal(l.get(game.id).status, "ready");
     assert.equal(l.revisions(game.id).length, 2);
-    assert.match(l.project(game.id)["LICENSE.txt"], /MIT License/);
     assert.equal(
       JSON.parse(l.project(game.id)["starter-origin.json"]).id,
       starter.id,

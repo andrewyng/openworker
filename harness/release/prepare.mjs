@@ -30,17 +30,15 @@ const native=join(out,'native');await mkdir(join(native,'bin'),{recursive:true})
 await cp(resolve(binary),join(native,'bin',filename),{dereference:true});await chmod(join(native,'bin',filename),0o755);
 const metadata={version:manifest.version,protocol:manifest.protocol,platform:target.platform,arch:target.arch,target:target.rust,sha256:hash};
 await writeFile(join(native,'runtime.json'),JSON.stringify(metadata,null,2)+'\n');
-await writeFile(join(native,'package.json'),JSON.stringify({name,version:manifest.version,description:'OpenWorker native harness runtime',license:'MIT',os:[target.platform],cpu:[target.arch],...(target.platform==='linux'?{libc:['glibc']}:{}),files:['bin','runtime.json','LICENSE','README.md'],repository:{type:'git',url:'git+https://github.com/andrewyng/openworker.git'},publishConfig:{access:'public',tag:'beta'}},null,2)+'\n');
-await cp(join(root,'..','LICENSE'),join(native,'LICENSE'));
+await writeFile(join(native,'package.json'),JSON.stringify({name,version:manifest.version,description:'OpenWorker native harness runtime',os:[target.platform],cpu:[target.arch],...(target.platform==='linux'?{libc:['glibc']}:{}),files:['bin','runtime.json','README.md'],repository:{type:'git',url:'git+https://github.com/andrewyng/openworker.git'},publishConfig:{access:'public',tag:'beta'}},null,2)+'\n');
 await writeFile(join(native,'README.md'),`# ${name}\n\nMatching native host for @openworkerai/harness-sdk ${manifest.version}. Installed automatically for this platform.\n`);
-for(const [directory,files] of [['typescript-sdk',['dist','examples','README.md','LICENSE']],['desktop-starters',['create.mjs','templates','README.md']]]) {
+for(const [directory,files] of [['typescript-sdk',['dist','examples','README.md']],['desktop-starters',['create.mjs','templates','README.md']]]) {
  const dest=join(out,directory);await mkdir(dest);
  const pkg=JSON.parse(await readFile(join(root,directory,'package.json'),'utf8'));
  if(pkg.version!==manifest.version)throw Error('Release version mismatch');
  delete pkg.private;delete pkg.scripts;delete pkg.devDependencies;
  if(directory==='typescript-sdk')pkg.optionalDependencies=Object.fromEntries(manifest.targets.map(t=>[`@openworkerai/harness-runtime-${t.platform}-${t.arch}`,manifest.version]));
  for(const file of files)await cp(join(root,directory,file),join(dest,file),{recursive:true});
- await cp(join(root,'..','LICENSE'),join(dest,'LICENSE'));
  await writeFile(join(dest,'package.json'),JSON.stringify(pkg,null,2)+'\n');
 }
 const archives=join(out,'archives');await mkdir(archives);
@@ -53,7 +51,7 @@ await cp(join(skillArchives,skillArchive),join(archives,skillArchive));
 const archive=`openworker-harness-${manifest.version}-${target.rust}.tar.gz`;
 // A Windows drive letter is parsed as a remote host by GNU tar. Keep both
 // archive and input paths relative to the controlled staging directory.
-execFileSync('tar',['-czf',`../archives/${archive}`,'bin','runtime.json','LICENSE','README.md'],{cwd:native});
+execFileSync('tar',['-czf',`../archives/${archive}`,'bin','runtime.json','README.md'],{cwd:native});
 const {readdir}=await import('node:fs/promises');const sums=[];
 for(const file of (await readdir(archives)).sort())sums.push(`${createHash('sha256').update(await readFile(join(archives,file))).digest('hex')}  ${file}`);
 await writeFile(join(archives,'SHA256SUMS'),sums.join('\n')+'\n');

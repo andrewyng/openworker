@@ -3,7 +3,6 @@
   "version": "0.1.0-beta.6",
   "description": "Node.js client for the OpenWorker Rust harness over managed private stdio",
   "type": "module",
-  "license": "MIT",
   "engines": {
     "node": ">=20"
   },
@@ -20,8 +19,7 @@
   "files": [
     "dist",
     "examples",
-    "README.md",
-    "LICENSE"
+    "README.md"
   ],
   "scripts": {
     "test:coding-presets": "npm run build && node scripts/sync-coding-presets.mjs --check && node --test test/coding-presets.test.mjs",

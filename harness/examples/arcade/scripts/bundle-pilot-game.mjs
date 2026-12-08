@@ -71,7 +71,6 @@ try {
           "A little robot. A floating garden. Five fireflies waiting to be found.",
         engine: "three",
         entrypoint: "index.html",
-        license: "MIT",
         tags: ["Explore", "Animated 3D", "Cozy"],
         cover: "assets/cover.png",
         assets: ["pip-robot"],

@@ -16,7 +16,6 @@ export function starterFiles(engine: "canvas" | "three"): ProjectFiles {
     "index.html",
     "styles/game.css",
     "src/game.js",
-    "LICENSE.txt",
   ])
     files[path] = readFileSync(
       new URL(`../../starter-games/orbit-runner/${path}`, import.meta.url),

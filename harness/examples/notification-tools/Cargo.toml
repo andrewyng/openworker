@@ -4,7 +4,6 @@ name = "notification-tools"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
 
 [dependencies]
 openworker-tools = { path = "../../tools-sdk" }
