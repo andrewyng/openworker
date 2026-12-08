@@ -42,7 +42,16 @@ class PagedToolResult(dict):
 
 def serialize_result(result: Any) -> str:
     """Exactly what `_tool_result_message` puts in the message content."""
-    return result if isinstance(result, str) else json.dumps(result, default=str)
+    if isinstance(result, str):
+        return result
+    text = json.dumps(result, default=str, ensure_ascii=False)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        # Preserve the previous representation for structured results containing
+        # lone surrogates, which cannot be measured or sent as raw UTF-8.
+        return json.dumps(result, default=str, ensure_ascii=True)
+    return text
 
 
 def _nbytes(text: str) -> int:
