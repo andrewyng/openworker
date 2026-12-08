@@ -1296,9 +1296,9 @@ export function Sidebar(props: Props) {
                         className="text-[11px] text-muted truncate"
                         title={`OpenRouter: ${cloud.openrouter_account_email || accountEmail} (${cloud.openrouter_key_label || ""})`}
                       >
-                        ✓ OpenRouter · {cloud.openrouter_account_email || accountEmail}
+                        ✓ OpenRouter 연결됨
                         {typeof cloud.openrouter_credits_remaining === "number"
-                          ? ` ($${cloud.openrouter_credits_remaining.toFixed(2)})`
+                          ? ` · 잔여 $${cloud.openrouter_credits_remaining.toFixed(2)}`
                           : ""}
                       </div>
                     )}

@@ -35,6 +35,8 @@ export function renderLandingHtml(meta: ReleaseMeta): string {
       background: radial-gradient(1200px 600px at 50% -10%, rgba(77,144,254,0.16), transparent 60%), var(--bg);
       color: var(--ink);
       line-height: 1.6;
+      word-break: keep-all;
+      overflow-wrap: break-word;
       -webkit-font-smoothing: antialiased;
     }
     a { color: inherit; text-decoration: none; }
@@ -47,11 +49,11 @@ export function renderLandingHtml(meta: ReleaseMeta): string {
     }
     .nav {
       display: flex; align-items: center; justify-content: space-between;
-      height: 64px; gap: 16px;
+      min-height: 64px; gap: 12px; padding: 10px 0; flex-wrap: wrap;
     }
     .brand {
       display: flex; align-items: center; gap: 10px;
-      font-weight: 700; font-size: 18px; letter-spacing: -0.02em;
+      font-weight: 700; font-size: 18px; letter-spacing: -0.02em; white-space: nowrap;
     }
     .brand-dot {
       width: 10px; height: 10px; border-radius: 50%;
@@ -62,12 +64,20 @@ export function renderLandingHtml(meta: ReleaseMeta): string {
       background: rgba(77,144,254,0.14); border: 1px solid rgba(77,144,254,0.3);
       padding: 2px 7px; border-radius: 999px;
     }
-    .nav-actions { display: flex; align-items: center; gap: 10px; }
+    .nav-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-      padding: 10px 18px; border-radius: 10px; font-size: 14px; font-weight: 600;
+      padding: 10px 16px; border-radius: 10px; font-size: 14px; font-weight: 600;
       border: 1px solid var(--line); background: var(--panel); color: var(--ink);
-      transition: all 0.15s ease; cursor: pointer;
+      transition: all 0.15s ease; cursor: pointer; white-space: nowrap;
+    }
+    @media (max-width: 520px) {
+      .container { padding: 0 16px; }
+      .nav { gap: 8px; }
+      .brand { font-size: 16px; }
+      .btn { padding: 8px 12px; font-size: 12.5px; }
+      .btn-lg { padding: 12px 16px; font-size: 13.5px; white-space: normal; text-align: center; }
+      .hero { padding: 48px 0 36px; }
     }
     .btn:hover { border-color: #4b4b45; background: var(--panel-2); }
     .btn-primary {

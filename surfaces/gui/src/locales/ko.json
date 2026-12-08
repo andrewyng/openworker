@@ -582,6 +582,8 @@
   "misc": {
     "app": {
       "this_machine": "이 컴퓨터",
+      "unauthorized_title": "WeCoWorker 서비스 세션이 만료되었습니다",
+      "unauthorized_body": "현재 창의 실행 토큰이 실행 중인 백엔드와 일치하지 않습니다. 백엔드가 재시작된 경우 새로고침하거나 앱을 다시 열어 주세요.",
       "reload": "새로고침",
       "machine_reconnecting": "머신 다시 연결 중…",
       "reconnecting": "다시 연결 중…",

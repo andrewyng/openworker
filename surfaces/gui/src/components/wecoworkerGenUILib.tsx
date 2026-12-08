@@ -14,7 +14,7 @@ export const MetricTile = defineComponent({
       label: z.string(),
       value: z.string(),
       delta: z.string().optional(),
-      trend: z.enum(["up", "down", "neutral"]).optional(),
+      trend: z.string().optional(),
       subtitle: z.string().optional(),
     }),
   ),
@@ -48,7 +48,13 @@ export const MetricStrip = defineComponent({
       >
         {items.map((item, idx) => {
           const p = item?.props ?? {};
-          const trend = p.trend ?? "neutral";
+          const rawTrend = String(p.trend ?? "neutral").toLowerCase();
+          const trend =
+            rawTrend === "up" || rawTrend === "positive" || rawTrend === "success"
+              ? "up"
+              : rawTrend === "down" || rawTrend === "negative" || rawTrend === "warning" || rawTrend === "error"
+                ? "down"
+                : "neutral";
           const trendStyle =
             trend === "up"
               ? "bg-ok/15 text-ok"
