@@ -1,4 +1,4 @@
-import { Component, type ReactNode, useEffect, useMemo, useState } from "react";
+import { Component, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Renderer } from "@openuidev/react-lang";
 import type { ActionEvent } from "@openuidev/lang-core";
 import { ThemeProvider } from "@openuidev/react-ui";
@@ -158,6 +158,7 @@ export function OpenUIBlock({
   const [expanded, setExpanded] = useState(false);
   const [lastSent, setLastSent] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!expanded) return;
@@ -199,6 +200,40 @@ export function OpenUIBlock({
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
     });
+  };
+
+  const handleExportHtml = () => {
+    const inner = surfaceRef.current?.innerHTML || "";
+    if (!inner.trim()) return;
+    const isDark = themeMode === "dark";
+    const stamp = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 16);
+    const doc = `<!doctype html>
+<html lang="ko" data-theme="${themeMode}">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>WeCoWorker Interactive Report (${stamp})</title>
+<style>
+  body { margin: 0; padding: 28px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: ${isDark ? "#141413" : "#f6f5f2"}; color: ${isDark ? "#eceae4" : "#222220"}; }
+  .wrap { max-width: 960px; margin: 0 auto; background: ${isDark ? "#1e1e1c" : "#ffffff"}; border: 1px solid ${isDark ? "#33332f" : "#e4e2dc"}; border-radius: 16px; padding: 24px; }
+  .meta { font-size: 12px; color: ${isDark ? "#9d9b94" : "#6f6e68"}; margin-bottom: 16px; display: flex; justify-content: space-between; }
+  pre { overflow-x: auto; padding: 12px; border-radius: 8px; background: ${isDark ? "#141413" : "#f6f5f2"}; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="meta"><span>WeCoWorker · Interactive UI Snapshot</span><span>${stamp}</span></div>
+    ${inner}
+  </div>
+</body>
+</html>`;
+    const blob = new Blob([doc], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `wecoworker-report-${stamp}.html`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   if (!code.trim() && isStreaming) {
@@ -243,14 +278,24 @@ export function OpenUIBlock({
             </button>
           )}
           {!showCode && (
-            <button
-              type="button"
-              className="text-label text-faint hover:text-ink cursor-pointer"
-              data-testid="openui-expand"
-              onClick={() => setExpanded(true)}
-            >
-              확대 보기
-            </button>
+            <>
+              <button
+                type="button"
+                className="text-label text-faint hover:text-ink cursor-pointer"
+                data-testid="openui-export-html"
+                onClick={handleExportHtml}
+              >
+                HTML 저장
+              </button>
+              <button
+                type="button"
+                className="text-label text-faint hover:text-ink cursor-pointer"
+                data-testid="openui-expand"
+                onClick={() => setExpanded(true)}
+              >
+                확대 보기
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -267,7 +312,7 @@ export function OpenUIBlock({
           {code}
         </pre>
       ) : (
-        <div className="p-3 openui-surface overflow-x-auto">
+        <div ref={surfaceRef} className="p-3 openui-surface overflow-x-auto">
           <OpenUIErrorBoundary fallbackCode={code}>
             <ThemeProvider mode={themeMode}>
               <Renderer
