@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "serial": "2026.12.03.3",
-  "generated": "2026-12-03",
+  "serial": "2026.12.08.1",
+  "generated": "2026-12-08",
   "providers": {
     "openai": {
       "note": "GPT-5.6 (2026-07-09): the number is the generation, Sol/Terra/Luna are capability tiers; bare gpt-5.6 aliases to Sol server-side, so only the explicit tier ids are listed. Rolling out: accounts without access get a friendly error (providers/errors.py). GPT-6 Astra: developers.openai.com/api/docs/models/gpt-6-astra, read 2026-11-10: 1,050,000 context window, 128,000 max output, text + image input, function calling.",
@@ -1031,6 +1031,29 @@
           "parallel_tool_calls": false,
           "context": 131072,
           "note": "Takes tools; no parallel tool use (console.groq.com/docs/tool-use, read 2026-10-25)."
+        }
+      }
+    },
+    "inferencenet": {
+      "note": "api.inference.net/v1/models (keyless, read 2026-12-08): context_length, max_output_tokens, supports_tools, and input_modalities read directly from the live listing. Both curated models support text and image input and tool calling; PDF unverified over the compat surface.",
+      "models": {
+        "kimi-k3.1-pro-cyber": {
+          "label": "Kimi K3.1 Pro Cyber · via Inference.net",
+          "tools": true,
+          "vision": true,
+          "pdf": false,
+          "parallel_tool_calls": true,
+          "context": 1048576,
+          "output": 1048576
+        },
+        "deepseek-v4.1-flash-1017-cyber": {
+          "label": "DeepSeek V4.1 Flash · via Inference.net",
+          "tools": true,
+          "vision": true,
+          "pdf": false,
+          "parallel_tool_calls": true,
+          "context": 1040000,
+          "output": 393216
         }
       }
     }
