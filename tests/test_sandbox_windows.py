@@ -208,6 +208,44 @@ def test_without_setup_the_provider_refuses_and_settings_say_why(monkeypatch, tm
     assert not row["usable"] and "setup has not run" in row["why"]
 
 
+def _station_dacl(desktop) -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    from coworker.sandbox import winsec
+
+    convert = winsec._adv.ConvertSecurityDescriptorToStringSecurityDescriptorW
+    convert.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_wchar_p), ctypes.c_void_p]
+    dacl, descriptor, text = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_wchar_p()
+    assert not winsec._adv.GetSecurityInfo(desktop.station, winsec._SE_WINDOW_OBJECT, 4, None, None, ctypes.byref(dacl), None, ctypes.byref(descriptor))
+    assert convert(descriptor, 1, 4, ctypes.byref(text), None)
+    return text.value
+
+
+def test_each_sandbox_gets_a_desktop_of_its_own_without_admin():
+    """Also where a standard user may not create a named window station (#966)."""
+    from coworker.sandbox import winsec
+
+    session, other = "S-1-5-21-1-2-3-4242", "S-1-5-21-1-2-3-4243"
+    first, second = winsec.Desktop(session), winsec.Desktop(session)
+    shared = not first.name.endswith("\\default")
+    try:
+        assert first.name != second.name
+        if shared:
+            assert session in _station_dacl(first)
+            first.close()
+            assert session in _station_dacl(second)
+    finally:
+        first.close()
+        second.close()
+    if shared:
+        probe = winsec.Desktop(other)
+        try:
+            assert session not in _station_dacl(probe)
+        finally:
+            probe.close()
+
+
 @pytest.mark.skipif(os.environ.get("OPENWORKER_TEST_WINDOWS_SETUP") != "1", reason="changes the machine; OPENWORKER_TEST_WINDOWS_SETUP=1 to run")
 def test_setup_creates_the_two_hidden_accounts_and_status_reports_it():
     import subprocess
