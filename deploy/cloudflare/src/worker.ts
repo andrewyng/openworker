@@ -12,8 +12,8 @@ const WINDOWS_RELEASE: ReleaseMeta = {
   filename: "WeCoWorker-Setup-0.3.4-x64.exe",
   downloadUrl:
     "https://github.com/happytalkman/Weopenworker/releases/download/v0.3.4/WeCoWorker-Setup-0.3.4-x64.exe",
-  sizeLabel: "83.27 MB",
-  sha256: "0874CE752324C868E3EF2212A6520257BCF482852C455A719612385CF85CD151",
+  sizeLabel: "83.26 MB",
+  sha256: "A79F079AEC9F8B1BA4392AA0B98B5567445D00F75F337F234846899F447E4883",
   releasedAt: "2026-12-09",
 };
 

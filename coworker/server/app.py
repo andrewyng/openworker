@@ -4042,7 +4042,7 @@ def create_app(manager: SessionManager) -> FastAPI:
         )
 
     if serve_gui_dir is not None:
-        from fastapi.responses import FileResponse
+        from fastapi.responses import FileResponse, HTMLResponse
 
         _gui_root = serve_gui_dir.resolve()
         _index_raw = (_gui_root / "index.html").read_text(encoding="utf-8")

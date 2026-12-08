@@ -151,7 +151,10 @@ def main() -> None:
             break
         time.sleep(0.15)
 
-    proc = _launch_desktop_window(url)
+    if os.environ.get("COWORKER_NO_BROWSER") == "1":
+        proc = None
+    else:
+        proc = _launch_desktop_window(url)
     try:
         if proc is not None:
             proc.wait()
