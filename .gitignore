@@ -42,3 +42,8 @@ dist/
 .cloudflare/
 /deploy/cloudflare/node_modules/
 /deploy/cloudflare/dist/
+
+# Windows desktop installer build outputs
+/packaging/build/
+/packaging/dist/
+/packaging/release/

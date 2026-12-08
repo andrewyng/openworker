@@ -10,7 +10,7 @@ export default defineConfig({
     domains: ["coworker.weaid.ai"],
     assets: {
       notFoundHandling: "single-page-application",
-      runWorkerFirst: ["/v1/*", "/ws/*", "/auth/*", "/oauth/*"],
+      runWorkerFirst: ["/download", "/download/*", "/landing", "/v1/*", "/ws/*", "/auth/*", "/oauth/*"],
     },
     env: {
       ASSETS: bindings.assets(),

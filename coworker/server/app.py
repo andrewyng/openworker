@@ -283,12 +283,25 @@ def create_app(manager: SessionManager) -> FastAPI:
         }
         return any(secrets.compare_digest(part, api_token) for part in protocols)
 
+    serve_gui_env = (os.environ.get("COWORKER_SERVE_GUI_DIR") or "").strip()
+    serve_gui_dir = Path(serve_gui_env) if serve_gui_env else None
+    if serve_gui_dir is not None and not (serve_gui_dir / "index.html").is_file():
+        serve_gui_dir = None
+
     @app.middleware("http")
     async def require_sidecar_token(request: Request, call_next):
         if request.url.path.startswith("/v1/providers/openrouter-account/") and not _origin_allowed(
             request.headers.get("origin")
         ):
             return JSONResponse({"error": "origin not allowed"}, status_code=403)
+        # Standalone Windows desktop mode: serve bundled SPA files on loopback without
+        # requiring the API token on static HTML/JS/CSS GET requests (API/WS remain protected).
+        if (
+            serve_gui_dir is not None
+            and request.method in ("GET", "HEAD")
+            and not request.url.path.startswith(("/v1/", "/ws/", "/auth/", "/oauth/"))
+        ):
+            return await call_next(request)
         # Preflights carry the requested header name, not its value. CORS checks the
         # Origin; the actual state-changing request still must authenticate.
         if (
@@ -4027,6 +4040,45 @@ def create_app(manager: SessionManager) -> FastAPI:
             ws_authenticated=_websocket_authenticated,
             origin_allowed=_origin_allowed,
         )
+
+    if serve_gui_dir is not None:
+        from fastapi.responses import FileResponse
+
+        _gui_root = serve_gui_dir.resolve()
+        _index_raw = (_gui_root / "index.html").read_text(encoding="utf-8")
+
+        def _render_desktop_index() -> HTMLResponse:
+            port = os.environ.get("COWORKER_PORT", "18765")
+            boot = (
+                "<script>"
+                f"window.__COWORKER_HTTP__='http://127.0.0.1:{port}';"
+                f"window.__COWORKER_WS__='ws://127.0.0.1:{port}';"
+                f"window.__COWORKER_API_TOKEN__={json.dumps(api_token or '')};"
+                "</script>"
+            )
+            html = (
+                _index_raw.replace("</head>", boot + "</head>", 1)
+                if "</head>" in _index_raw
+                else boot + _index_raw
+            )
+            return HTMLResponse(html)
+
+        @app.get("/", include_in_schema=False)
+        def _desktop_root():
+            return _render_desktop_index()
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def _desktop_spa(full_path: str):
+            if full_path.startswith(("v1/", "ws/", "auth/", "oauth/")):
+                raise HTTPException(status_code=404, detail="Not found")
+            candidate = (_gui_root / full_path).resolve()
+            try:
+                candidate.relative_to(_gui_root)
+            except ValueError:
+                raise HTTPException(status_code=403, detail="Forbidden")
+            if candidate.is_file():
+                return FileResponse(candidate)
+            return _render_desktop_index()
 
     return app
 

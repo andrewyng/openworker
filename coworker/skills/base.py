@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+import sys
 from typing import Callable, Optional, Union
 
 import aisuite as ai
@@ -35,6 +36,9 @@ def bundled_skill_dirs() -> list[Path]:
         repo_root / "vendor" / "stitch-skills" / "plugins" / "stitch-design" / "skills",
         repo_root / "vendor" / "stitch-skills" / "plugins" / "stitch-utilities" / "skills",
     ]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "bundled_skills")
     return [d for d in candidates if d.is_dir()]
 
 

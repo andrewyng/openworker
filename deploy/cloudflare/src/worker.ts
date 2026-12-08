@@ -1,9 +1,21 @@
+import { renderLandingHtml, type ReleaseMeta } from "./landing";
+
 interface Env {
   ASSETS: Fetcher;
   BACKEND_ORIGIN: string;
   ALLOWED_EMAIL: string;
   COWORKER_API_TOKEN: string;
 }
+
+const WINDOWS_RELEASE: ReleaseMeta = {
+  version: "0.3.4",
+  filename: "WeCoWorker-Setup-0.3.4-x64.exe",
+  downloadUrl:
+    "https://github.com/happytalkman/Weopenworker/releases/download/v0.3.4/WeCoWorker-Setup-0.3.4-x64.exe",
+  sizeLabel: "83.27 MB",
+  sha256: "0874CE752324C868E3EF2212A6520257BCF482852C455A719612385CF85CD151",
+  releasedAt: "2026-12-09",
+};
 
 const API_PREFIXES = ["/v1/", "/ws/", "/auth/", "/oauth/"];
 
@@ -25,8 +37,31 @@ function getAuthorizedEmail(request: Request, env: Env): string | null {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const path = url.pathname;
 
-    if (!isBackendPath(url.pathname)) {
+    // Public Landing & Windows Desktop Installer download routes
+    // (does not affect the protected Web App on `/` or `/v1/*`, `/ws/*`)
+    if (path === "/download" || path === "/download/" || path === "/landing") {
+      return new Response(renderLandingHtml(WINDOWS_RELEASE), {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "public, max-age=300",
+        },
+      });
+    }
+
+    if (path === "/download/windows" || path === "/download/windows/") {
+      return Response.redirect(WINDOWS_RELEASE.downloadUrl, 302);
+    }
+
+    if (path === "/download/meta.json") {
+      return Response.json(WINDOWS_RELEASE, {
+        headers: { "Cache-Control": "public, max-age=300" },
+      });
+    }
+
+    if (!isBackendPath(path)) {
       return env.ASSETS.fetch(request);
     }
 

@@ -1,0 +1,8 @@
+node_modules/
+dist/
+dist-electron/
+release/
+python/__pycache__/
+python/*.joblib
+python/venv/
+*.log

@@ -1,6 +1,6 @@
 # WeCoWorker Platform Guide
 
-WeCoWorker는 **OpenRouter 기본 LLM**, **`weOPENUI` 생성형 UI**, **47개 번들 업무 스킬**, **한국어 인터페이스**, 그리고 **Cloudflare Workers + Tunnel + Zero Trust Access** 원격 배포가 통합된 AI 코워커 플랫폼입니다.
+WeCoWorker는 **OpenRouter 기본 LLM**, **`weOPENUI` 생성형 UI**, **50개 번들 업무 스킬**, **한국어 인터페이스**, 그리고 **Cloudflare Workers + Tunnel + Zero Trust Access** 원격 배포가 통합된 AI 코워커 플랫폼입니다.
 
 ---
 
@@ -14,9 +14,10 @@ WeCoWorker는 **OpenRouter 기본 LLM**, **`weOPENUI` 생성형 UI**, **47개 �
     - `MetricStrip` / `MetricTile`: 반응형 KPI 대시보드
     - `WorkflowChecklist` / `WorkflowStep`: 진행률 바 + 원클릭 `실행` 체크리스트
     - `FilePreviewCard`: 워크스페이스 파일 미리보기 + 원클릭 리뷰/수정 액션
-  - **전체 화면 확대 보기** (`확대 보기` / `ESC`) 및 **스탠드얼론 HTML 리포트 저장** (`HTML 저장`)
+  - **전체 화면 확대 보기** (`확대 보기` / `ESC`), **스탠드얼론 HTML 저장** (`HTML 저장`), **원클릭 인쇄 / PDF 출력** (`인쇄/PDF`)
 - **한국어 공식 지원**: 브라우저 로케일 자동 감지 (`ko` / `en` / `zh`) 및 설정 → 일반 → 언어 즉시 전환
-- **47개 번들 스킬 + 10개 오픈소스 통합** (`vendor/`):
+- **50개 번들 스킬 + 10개 오픈소스 통합** (`vendor/` + `coworker/skills/builtin/`):
+  - 한국어 실무 내장 스킬: `executive-dashboard-ko` (경영 대시보드), `korean-business-docs` (회의록·기안서·보고서), `code-security-review-ko` (코드·보안 리뷰)
   - `weOPENUI`, `stitch-skills`, `diagram-design`, `awesome-design-md`, `last30days-skill`, `autoclip`, `ppt-master`, `security-audit-skill`, `anthropic-skills`, `auto-ontology`
   - Python 런타임: `python-pptx`, `python-docx`, `openpyxl`, `pypdf`, `Pillow`, `matplotlib`, `numpy`, `ffmpeg`
 
