@@ -37,7 +37,7 @@ EFFORT_LEVELS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 
 @dataclass
 class Config:
-    model: str = "gpt-5.6-sol"
+    model: str = "openrouter:z-ai/glm-5.2"
     mode: str = "interactive"
     max_iterations: int = 150
     # Per-reply output-token ceiling sent to the provider as `max_tokens` (thinking,
@@ -103,6 +103,9 @@ class Config:
     # Which reviewer Auto-Approve uses (OPE-224): "session" (the session's own model, the
     # default), "openai-decisions" or "jev". User-global only, like the flags above.
     auto_approve_reviewer: str = "session"
+    # Generative UI (weOPENUI / OpenUI Lang hybrid mode): when true, agents can render
+    # interactive UI screens inside fenced ```openui blocks in chat replies.
+    generative_ui: bool = True
     host: str = "127.0.0.1"
     port: int = 8765
     # Web search provider: "duckduckgo" (keyless default) | "you" (keyless, optional key)
@@ -178,6 +181,7 @@ _FIELDS = {
     "auto_approve_plan_approval",
     "auto_approve_readonly_commands",
     "auto_approve_reviewer",
+    "generative_ui",
     "host",
     "port",
     "web_search_provider",
@@ -208,6 +212,7 @@ _GLOBAL_ONLY_FIELDS = {
     "auto_approve_plan_approval",
     "auto_approve_readonly_commands",
     "auto_approve_reviewer",
+    "generative_ui",
 }
 _WORKSPACE_FIELDS = _FIELDS - _GLOBAL_ONLY_FIELDS
 

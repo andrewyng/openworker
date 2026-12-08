@@ -27,7 +27,9 @@
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "simple-icons": "^16.26.0",
-    "xlsx": "^0.18.5"
+    "xlsx": "^0.18.5",
+    "zod": "^4.6.7",
+    "zustand": "^5.1.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.61.1",
@@ -38,6 +40,7 @@
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^4.3.1",
     "autoprefixer": "^10.5.2",
+    "cf": "^1.0.0-rc.9",
     "jsdom": "^25.0.1",
     "postcss": "^8.5.16",
     "tailwindcss": "^3.4.19",

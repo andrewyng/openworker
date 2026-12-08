@@ -41,7 +41,7 @@ from .observability.provider_view import tag as tag_provider
 from .providers import ProviderClient, ProviderRouter
 from .overrides import RiskOverrideStore
 from .secrets import SecretStore, state_dir
-from .skills import SkillLoader, save_skill_tool, skill_catalog_text, skill_tools
+from .skills import SkillLoader, bundled_skill_dirs, save_skill_tool, skill_catalog_text, skill_tools
 from .tools import ToolRegistry
 from .tools.ask import ask_user_tool
 from .tools.directories import request_directory_tool
@@ -205,7 +205,7 @@ def _loaded_skill_names(messages: list[dict[str, Any]]) -> set[str]:
 
 
 def _skill_dirs(workspace: Optional[Path]) -> list[Path]:
-    dirs = [state_dir() / "skills"]
+    dirs = [*bundled_skill_dirs(), state_dir() / "skills"]
     if workspace is not None:
         dirs.append(workspace / ".coworker" / "skills")
     # Inside an OpenShell sandbox its own skills join the menu (sandbox/inside.py). The
@@ -227,7 +227,7 @@ def build_engine(
     *,
     agent: Agent,
     workspace: Optional[str | Path] = None,
-    model: str = "gpt-5.6-sol",
+    model: str = "openrouter:z-ai/glm-5.2",
     mode: Mode = Mode.INTERACTIVE,
     approver: Optional[Approver] = None,
     provider: Optional[ProviderClient] = None,
@@ -303,6 +303,8 @@ def build_engine(
     # Persona-carried skill folders (OPE-58): the bundle's skills/ dir joins the loader so
     # its skills are readable by load_skill, not just listed by the filter.
     extra_skill_dirs: Optional[list[str | Path]] = None,
+    # Generative UI (weOPENUI / OpenUI Lang hybrid mode): None ⇒ read config.toml (default True).
+    generative_ui: Optional[bool] = None,
 ) -> TurnEngine:
     ws = Path(workspace).expanduser().resolve() if workspace else None
     if agent.requires_folder and ws is None:
@@ -505,6 +507,11 @@ def build_engine(
     _memory_mode = "full"
     _agents_md_count = 0
     instructions = f"{agent.system_prompt}\n\n{_NARRATION_GUIDANCE}\n\n{_FIRST_CONTACT_GUIDANCE}"
+    gen_ui_on = load_config().generative_ui if generative_ui is None else bool(generative_ui)
+    if gen_ui_on:
+        from .generative_ui import generative_ui_guidance
+
+        instructions += "\n\n" + generative_ui_guidance()
     if agent.team == "lead":
         from .teams.proposals import PROPOSAL_GUIDANCE
         instructions += "\n\n" + PROPOSAL_GUIDANCE

@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import remarkGfm from "remark-gfm";
 import { TaskChip } from "./TaskChip";
 import { Icon } from "./Icon";
+import { OpenUIBlock, hasOpenUIBlock, splitOpenUIBlocks } from "./OpenUIMessage";
 
 // §34 (UX-016): the agent ends a deliverable turn with plain markdown —
 // [Title](artifact:relative/path) — and the renderer turns it into a chip that opens the
@@ -62,40 +63,73 @@ function ArtifactChip({ path, title }: { path: string; title: string }) {
   );
 }
 
+function MarkdownChunk({ text }: { text: string }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm]}
+      // artifact:/board: are ours — keep them through the sanitizer (everything else gets
+      // the default http/https/mailto policy).
+      urlTransform={(url) =>
+        url.startsWith("task:") || url.startsWith("artifact:") || url.startsWith("board:") ? url : defaultUrlTransform(url)
+      }
+      components={{
+        a: ({ node: _n, href, children, ...props }) => {
+          if (href?.startsWith("task:")) return <TaskChip id={href.slice(5)}>{children}</TaskChip>;
+          if (href?.startsWith("artifact:")) {
+            const title = Array.isArray(children) ? children.join("") : String(children ?? "");
+            return <ArtifactChip path={href.slice("artifact:".length)} title={title} />;
+          }
+          if (href?.startsWith("board:")) {
+            const label = Array.isArray(children) ? children.join("") : String(children ?? "");
+            return <BoardChip label={label} />;
+          }
+          return (
+            <a href={href} {...props} target="_blank" rel="noreferrer">
+              {children}
+            </a>
+          );
+        },
+      }}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+}
+
 // Assistant messages rendered as GitHub-flavored markdown (headings, lists, tables, code,
-// links). Links open externally — never navigate the app shell — except artifact: links,
-// which open the session's artifact viewer.
-export function Markdown({ text }: { text: string }) {
+// links) plus hybrid weOPENUI interactive blocks (```openui ... ```). Links open externally —
+// never navigate the app shell — except artifact:/board:/task: links.
+export function Markdown({
+  text,
+  isStreaming = false,
+  onAction,
+}: {
+  text: string;
+  isStreaming?: boolean;
+  onAction?: (message: string) => void;
+}) {
+  if (!hasOpenUIBlock(text)) {
+    return (
+      <div className="md">
+        <MarkdownChunk text={text} />
+      </div>
+    );
+  }
+  const segments = splitOpenUIBlocks(text);
   return (
     <div className="md">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        // artifact:/board: are ours — keep them through the sanitizer (everything else gets
-        // the default http/https/mailto policy).
-        urlTransform={(url) =>
-          url.startsWith("task:") || url.startsWith("artifact:") || url.startsWith("board:") ? url : defaultUrlTransform(url)
-        }
-        components={{
-          a: ({ node: _n, href, children, ...props }) => {
-            if (href?.startsWith("task:")) return <TaskChip id={href.slice(5)}>{children}</TaskChip>;
-            if (href?.startsWith("artifact:")) {
-              const title = Array.isArray(children) ? children.join("") : String(children ?? "");
-              return <ArtifactChip path={href.slice("artifact:".length)} title={title} />;
-            }
-            if (href?.startsWith("board:")) {
-              const label = Array.isArray(children) ? children.join("") : String(children ?? "");
-              return <BoardChip label={label} />;
-            }
-            return (
-              <a href={href} {...props} target="_blank" rel="noreferrer">
-                {children}
-              </a>
-            );
-          },
-        }}
-      >
-        {text}
-      </ReactMarkdown>
+      {segments.map((seg, idx) =>
+        seg.kind === "openui" ? (
+          <OpenUIBlock
+            key={`openui-${idx}`}
+            code={seg.content}
+            isStreaming={Boolean(isStreaming && !seg.closed)}
+            onAction={onAction}
+          />
+        ) : (
+          <MarkdownChunk key={`md-${idx}`} text={seg.content} />
+        ),
+      )}
     </div>
   );
 }

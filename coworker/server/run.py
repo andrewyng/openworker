@@ -133,7 +133,12 @@ def _ensure_ca_bundle() -> None:
 
 def _ensure_api_token(port: int) -> Path | None:
     """Set launch auth; standalone/dev tokens use a user-only, port-specific file."""
-    if os.environ.get("COWORKER_API_TOKEN"):
+    existing = os.environ.get("COWORKER_API_TOKEN")
+    if existing:
+        if os.environ.get("COWORKER_WRITE_SIDECAR_TOKEN") == "1":
+            return write_private_text(
+                state_dir() / f"sidecar-{port}.token", existing + "\n"
+            )
         return None  # Tauri supplied an in-memory token; never persist it.
     token = secrets.token_hex(32)
     os.environ["COWORKER_API_TOKEN"] = token

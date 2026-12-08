@@ -14,7 +14,15 @@
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "noFallthroughCasesInSwitch": true
+    "noFallthroughCasesInSwitch": true,
+    "paths": {
+      "@openuidev/react-ui": ["../../vendor/weopenui/packages/react-ui/dist/index.d.mts"],
+      "@openuidev/react-ui/genui-lib": ["../../vendor/weopenui/packages/react-ui/dist/genui-lib/index.d.mts"],
+      "@openuidev/react-lang": ["../../vendor/weopenui/packages/react-lang/dist/index.d.mts"],
+      "@openuidev/lang-core": ["../../vendor/weopenui/packages/lang-core/dist/index.d.mts"],
+      "@openuidev/react-headless": ["../../vendor/weopenui/packages/react-headless/dist/index.d.mts"],
+      "@openuidev/react-components": ["../../vendor/weopenui/packages/react-components/dist/index.d.mts"]
+    }
   },
   "include": ["src"],
   "references": [{ "path": "./tsconfig.node.json" }]

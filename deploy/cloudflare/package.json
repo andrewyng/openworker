@@ -1,0 +1,15 @@
+{
+  "name": "wecoworker-cloudflare-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "deploy": "cf deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.0-rc.0",
+    "@cloudflare/workers-types": "^5.20261207.1",
+    "cf": "^1.0.0-rc.9",
+    "vite": "^8.4.2"
+  }
+}

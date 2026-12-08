@@ -941,6 +941,14 @@ export interface CloudStatus {
   account: string;
   user_id: string;
   telemetry_enabled?: boolean; // Phase 5 opt-out; signed-out users send nothing regardless
+  auth_provider?: "openworker_cloud" | "cloudflare";
+  cloudflare_email?: string;
+  openrouter_connected?: boolean;
+  openrouter_account_email?: string;
+  openrouter_key_label?: string;
+  openrouter_creator_user_id?: string;
+  openrouter_credits_remaining?: number | null;
+  openrouter_credits_total?: number | null;
 }
 
 /** Flip the product-telemetry preference (local; only meaningful when signed in). */
@@ -1229,6 +1237,8 @@ export interface ModelSettings {
   // #611: collapse the live reasoning stream while a turn runs (default FALSE). When on,
   // the reasoning is hidden during the run, but its finalized form still appears after.
   hide_reasoning_running?: boolean;
+  // Generative UI (weOPENUI / OpenUI Lang hybrid mode): render interactive UI screens inline.
+  generative_ui?: boolean;
   // Auto-Approve mode (spec §1.5): the feature flag that offers the reviewer mode, and its
   // shadow-eval sibling. Both default FALSE and are absent on older backends — the composer
   // hides the Auto-Approve mode entry unless auto_approve is explicitly true.
@@ -1401,6 +1411,18 @@ export async function setHideReasoningRunning(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ hide_reasoning_running: hidden }),
+  });
+  return res.json();
+}
+
+/** Toggle Generative UI (weOPENUI / OpenUI Lang hybrid mode) across agents. */
+export async function setGenerativeUi(
+  enabled: boolean,
+): Promise<{ ok: boolean; generative_ui?: boolean; error?: string }> {
+  const res = await fetch(`${httpBase()}/v1/settings/generative-ui`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ generative_ui: enabled }),
   });
   return res.json();
 }
@@ -2757,6 +2779,11 @@ export interface OpenRouterAuthStatus {
   attempt_id: string | null;
   authorize_url: string | null;
   error: string | null;
+  account_email?: string;
+  key_label?: string;
+  creator_user_id?: string;
+  credits_remaining?: number | null;
+  credits_total?: number | null;
 }
 
 export async function openRouterAuth(

@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { openuiAliases } from "./openui-aliases";
 
 // `base: "./"` makes built asset URLs relative, so the bundle loads from the `tauri://`
 // origin in the desktop shell (absolute `/assets` 404s there); a server-hosted build is
@@ -40,7 +41,16 @@ export default defineConfig(({ command }) => {
   return {
     base: "./",
     plugins: [react()],
-    server: { port: 1420, strictPort: true, ...(proxy ? { proxy } : {}) },
+    resolve: {
+      dedupe: ["react", "react-dom", "zod", "zustand"],
+      alias: openuiAliases(__dirname),
+    },
+    server: {
+      port: 1420,
+      strictPort: true,
+      fs: { allow: [path.resolve(__dirname, "../..")] },
+      ...(proxy ? { proxy } : {}),
+    },
     define: { __COWORKER_DEV_TOKEN__: JSON.stringify(devToken) },
     // Tauri CLI looks for these; harmless for the browser build.
     clearScreen: false,

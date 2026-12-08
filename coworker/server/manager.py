@@ -126,6 +126,7 @@ from ..skills import (
     SessionSkillStore,
     SkillLoader,
     SkillStore,
+    bundled_skill_dirs,
     effective_skills,
 )
 
@@ -363,7 +364,7 @@ class SessionManager:
         *,
         workspace: Optional[str | Path] = None,  # default/seed workspace (e.g. --cwd)
         data_dir: Optional[str | Path] = None,
-        model: str = "gpt-5.6-sol",
+        model: str = "openrouter:z-ai/glm-5.2",
         mode: Mode = Mode.INTERACTIVE,
         provider: Optional[ProviderClient] = None,
     ) -> None:
@@ -1079,6 +1080,7 @@ class SessionManager:
             auto_approve=self.auto_approve(),
             auto_approve_shadow=self.auto_approve_shadow(),
             auto_approve_reviewer=self.auto_approve_reviewer(),
+            generative_ui=self.generative_ui(),
         )
         # Observability (E1): this engine's turns and steps go to the server's recorder,
         # unless recording is off on this machine (OB-6): then new engines record nothing.
@@ -4952,7 +4954,7 @@ class SessionManager:
                 if not str(m).startswith(prefix)
             ]
             if str(self.model).startswith(prefix):
-                self.model = "gpt-5.6-sol"
+                self.model = "openrouter:z-ai/glm-5.2"
                 self._prefs["default_model"] = self.model
             self._save_prefs()
         self._refresh_provider(name)
@@ -6094,8 +6096,12 @@ class SessionManager:
         """Model-access + UI status. Never returns the key; `source` says where it comes from."""
         import os
 
-        env_key = bool(os.environ.get("OPENAI_API_KEY"))
-        stored = bool((self.secrets.get("provider:openai") or {}).get("api_key"))
+        active_provider = self._model_provider(self.model)
+        env_key = bool(os.environ.get("OPENROUTER_API_KEY"))
+        stored = bool(
+            (self.secrets.get("provider:openrouter") or {}).get("api_key")
+            or (self.secrets.get("provider:openrouter-account") or {}).get("api_key")
+        )
         # Only surface models whose provider is actually configured — the composer picker
         # reflects exactly what's connected. The active default is always kept selectable
         # (it's hidden behind the "No model" state until a provider is connected anyway).
@@ -6130,7 +6136,7 @@ class SessionManager:
                 verification[mid] = "unverified"
 
         return {
-            "provider": "openai",
+            "provider": active_provider,
             "model": self.model,
             "models": selectable,
             # Something on this machine can run, even if the default cannot: the composer
@@ -6171,6 +6177,8 @@ class SessionManager:
             # #611: collapse/hide the live thinking stream while a turn runs (OFF by default so
             # existing users keep seeing it; the finalized reasoning still shows after the turn).
             "hide_reasoning_running": self.hide_reasoning_running(),
+            # Generative UI (weOPENUI / OpenUI Lang hybrid mode): ON by default.
+            "generative_ui": self.generative_ui(),
             # Auto-Approve feature flag + its shadow-eval sibling (spec §1.5). Drive the
             # Settings toggles and gate the composer's Auto-Approve mode entry.
             "auto_approve": self.auto_approve(),
@@ -6264,6 +6272,24 @@ class SessionManager:
         self._prefs["hide_reasoning_running"] = bool(hidden)
         self._save_prefs()
         return {"ok": True, "hide_reasoning_running": self.hide_reasoning_running()}
+
+    # -- Generative UI (weOPENUI / OpenUI Lang hybrid mode) -----------------------------
+
+    def generative_ui(self) -> bool:
+        if "generative_ui" in self._prefs:
+            return bool(self._prefs["generative_ui"])
+        return bool(load_config().generative_ui)
+
+    def set_generative_ui(self, enabled: Any) -> dict[str, Any]:
+        self._prefs["generative_ui"] = bool(enabled)
+        self._save_prefs()
+        # Rebuild idle engines so the updated system prompt takes effect immediately.
+        for sid in list(self._engines):
+            if sid in self._running_sessions:
+                self._stale_engines.add(sid)
+            else:
+                self._engines.pop(sid, None)
+        return {"ok": True, "generative_ui": self.generative_ui()}
 
     # -- Auto-Approve (spec §1.5, Part 6 step 3) --------------------------------
     # The feature flag and its shadow-eval sibling live in prefs (GUI-writable), falling
@@ -8820,6 +8846,7 @@ class SessionManager:
             extra_skill_dirs=(
                 [d] if (d := self.persona_skill_scope(task.agent)[0]) is not None else None
             ),
+            generative_ui=self.generative_ui(),
         )
         # Observability (E1): this engine's turns and steps go to the server's recorder,
         # unless recording is off on this machine (OB-6): then new engines record nothing.
@@ -10940,7 +10967,7 @@ class SessionManager:
         The single resolver behind the engine catalog, the rail list, and the composer popup.
         Persona-carried skills (OPE-58) join the merge for the session's persona — user
         disables and mutes still win over them."""
-        dirs = [self.skill_store.global_dir]
+        dirs = [*bundled_skill_dirs(), self.skill_store.global_dir]
         if workspace:
             dirs.append(self.skill_store.project_dir(workspace))
         loader = SkillLoader(dirs)

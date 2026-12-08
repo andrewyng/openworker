@@ -1,0 +1,103 @@
+interface Env {
+  ASSETS: Fetcher;
+  BACKEND_ORIGIN: string;
+  ALLOWED_EMAIL: string;
+  COWORKER_API_TOKEN: string;
+}
+
+const API_PREFIXES = ["/v1/", "/ws/", "/auth/", "/oauth/"];
+
+function isBackendPath(pathname: string): boolean {
+  return API_PREFIXES.some((p) => pathname.startsWith(p));
+}
+
+function getAuthorizedEmail(request: Request, env: Env): string | null {
+  const expected = (env.ALLOWED_EMAIL || "").trim().toLowerCase();
+  if (!expected) return null;
+  const email = (
+    request.headers.get("Cf-Access-Authenticated-User-Email") || ""
+  )
+    .trim()
+    .toLowerCase();
+  return email === expected ? email : null;
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (!isBackendPath(url.pathname)) {
+      return env.ASSETS.fetch(request);
+    }
+
+    // Defense-in-depth on top of Cloudflare Access edge enforcement:
+    // never inject the private backend token unless Cloudflare Access authenticated the owner.
+    const authedEmail = getAuthorizedEmail(request, env);
+    if (!authedEmail) {
+      return Response.json(
+        {
+          error: "forbidden",
+          message: "Cloudflare Access owner authentication required.",
+        },
+        { status: 403 },
+      );
+    }
+
+    const token = (env.COWORKER_API_TOKEN || "").trim();
+    if (!token) {
+      return Response.json(
+        {
+          error: "misconfigured",
+          message: "COWORKER_API_TOKEN secret is not configured on this Worker.",
+        },
+        { status: 503 },
+      );
+    }
+
+    const upstreamUrl = new URL(url.pathname + url.search, env.BACKEND_ORIGIN);
+    const isWebSocket =
+      request.headers.get("Upgrade")?.toLowerCase() === "websocket" ||
+      url.pathname.startsWith("/ws/");
+
+    const headers = new Headers(request.headers);
+    headers.set("X-OpenWorker-Token", token);
+    headers.set("X-Cloudflare-User-Email", authedEmail);
+    headers.set("Origin", url.origin);
+    headers.delete("Host");
+
+    const init: RequestInit = {
+      method: request.method,
+      headers,
+      redirect: "manual",
+    };
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      init.body = request.body;
+    }
+
+    try {
+      const upstreamResp = await fetch(upstreamUrl.toString(), init);
+      if (isWebSocket) {
+        return upstreamResp;
+      }
+      if (upstreamResp.status === 530 || upstreamResp.status === 502) {
+        return Response.json(
+          {
+            error: "local_backend_offline",
+            message:
+              "로컬 WeCoWorker 백엔드 터널이 오프라인입니다. PC에서 WeCoWorker 백엔드와 cloudflared를 실행해 주세요.",
+          },
+          { status: 503 },
+        );
+      }
+      return upstreamResp;
+    } catch {
+      return Response.json(
+        {
+          error: "upstream_unreachable",
+          message: "WeCoWorker 백엔드에 연결할 수 없습니다.",
+        },
+        { status: 502 },
+      );
+    }
+  },
+};

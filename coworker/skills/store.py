@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import shutil
 import threading
@@ -28,12 +29,26 @@ from typing import Any, Callable, Optional
 import aisuite as ai
 
 from ..secrets import state_dir
-from .base import Skill, _parse_skill
+from .base import Skill, _parse_skill, bundled_skill_dirs
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _MAX_NAME = 64
 GLOBAL_SCOPE = "global"
 PROJECT_SCOPE = "project"
+_SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv"}
+_BUNDLED_ROW_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _count_extra_files(folder: Path) -> int:
+    """Fast file count beyond SKILL.md (skips VCS/build dirs so large bundled packs stay fast)."""
+    total = 0
+    try:
+        for _root, dirs, files in os.walk(folder):
+            dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
+            total += len(files)
+    except OSError:
+        return 0
+    return max(total - 1, 0)
 
 
 def validate_name(name: str) -> str:
@@ -131,6 +146,9 @@ class SkillStore:
                 return self._folder_of(project, name), PROJECT_SCOPE
         if (self.global_dir / name / "SKILL.md").is_file():
             return self._folder_of(self.global_dir, name), GLOBAL_SCOPE
+        for bdir in bundled_skill_dirs():
+            if (bdir / name / "SKILL.md").is_file():
+                return self._folder_of(bdir, name), GLOBAL_SCOPE
         raise ValueError(f"Unknown skill: {name}")
 
     def rows(self, workspace: Optional[str | Path] = None) -> list[dict[str, Any]]:
@@ -139,37 +157,59 @@ class SkillStore:
         disabled = self.disabled_names()
         out: list[dict[str, Any]] = []
         seen: dict[str, int] = {}
-        scopes: list[tuple[Path, str]] = [(self.global_dir, GLOBAL_SCOPE)]
+        scopes: list[tuple[Path, str, str]] = [
+            (bdir, GLOBAL_SCOPE, "bundled") for bdir in bundled_skill_dirs()
+        ]
+        scopes.append((self.global_dir, GLOBAL_SCOPE, "local"))
         if workspace:
-            scopes.append((self.project_dir(Path(workspace).expanduser()), PROJECT_SCOPE))
-        for base, scope in scopes:
+            scopes.append((self.project_dir(Path(workspace).expanduser()), PROJECT_SCOPE, "local"))
+        for base, scope, default_source in scopes:
             if not base.is_dir():
                 continue
             for sub in sorted(base.iterdir()):
                 md = sub / "SKILL.md"
                 if not md.is_file():
                     continue
-                skill = _parse_skill(md)
-                try:
-                    # Bundled resources beyond SKILL.md (§6): a rich skill must not look
-                    # identical to a one-file one in the Settings list.
-                    bundled = sum(1 for p in sub.rglob("*") if p.is_file()) - 1
-                except OSError:
-                    bundled = 0
-                row = {
-                    "name": skill.name,
-                    "description": skill.description,
-                    "instructions": skill.instructions,  # Settings editor prefill
-                    "scope": scope,
-                    "source": _frontmatter_source(md) or "local",
-                    "enabled": skill.name not in disabled,
-                    "path": str(sub),
-                    "files": max(bundled, 0),
-                }
-                if skill.name in seen:  # project copy shadows the global one
-                    out[seen[skill.name]] = row
+                if default_source == "bundled":
+                    cache_key = str(sub)
+                    try:
+                        mtime = md.stat().st_mtime
+                    except OSError:
+                        mtime = 0.0
+                    cached = _BUNDLED_ROW_CACHE.get(cache_key)
+                    if cached is not None and cached[0] == mtime:
+                        base_row = cached[1]
+                    else:
+                        skill = _parse_skill(md)
+                        base_row = {
+                            "name": skill.name,
+                            "description": skill.description,
+                            "instructions": skill.instructions,
+                            "scope": scope,
+                            "source": _frontmatter_source(md) or default_source,
+                            "path": cache_key,
+                            "files": _count_extra_files(sub),
+                        }
+                        _BUNDLED_ROW_CACHE[cache_key] = (mtime, base_row)
+                    row = {**base_row, "enabled": base_row["name"] not in disabled}
+                    skill_name = base_row["name"]
                 else:
-                    seen[skill.name] = len(out)
+                    skill = _parse_skill(md)
+                    row = {
+                        "name": skill.name,
+                        "description": skill.description,
+                        "instructions": skill.instructions,  # Settings editor prefill
+                        "scope": scope,
+                        "source": _frontmatter_source(md) or default_source,
+                        "enabled": skill.name not in disabled,
+                        "path": str(sub),
+                        "files": _count_extra_files(sub),
+                    }
+                    skill_name = skill.name
+                if skill_name in seen:  # project copy shadows the global one
+                    out[seen[skill_name]] = row
+                else:
+                    seen[skill_name] = len(out)
                     out.append(row)
         return out
 
@@ -263,7 +303,9 @@ class SkillStore:
             return set()
 
     def set_enabled(self, name: str, enabled: bool) -> None:
-        name = validate_name(name)
+        name = (name or "").strip()
+        if not name or ".." in name or "/" in name or "\\" in name:
+            raise ValueError("Invalid skill name.")
         with self._lock:
             disabled = self.disabled_names()
             if enabled:

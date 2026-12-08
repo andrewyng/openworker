@@ -39,7 +39,8 @@ _ALLOWED_ORIGIN_RE = re.compile(
     r"^(tauri://localhost"
     r"|https?://localhost(:\d+)?"
     r"|https?://127\.0\.0\.1(:\d+)?"
-    r"|https?://tauri\.localhost)$"
+    r"|https?://tauri\.localhost"
+    r"|https://coworker\.weaid\.ai)$"
 )
 
 
@@ -249,14 +250,31 @@ def create_app(manager: SessionManager) -> FastAPI:
 
     def _request_authenticated(request: Request) -> bool:
         provided = request.headers.get("x-openworker-token", "")
+        if not provided and request.url.path in ("/v1/models", "/v1/chat/completions"):
+            auth = request.headers.get("authorization", "")
+            if auth.lower().startswith("bearer "):
+                provided = auth[7:].strip()
         return bool(
             api_token
             and provided
             and secrets.compare_digest(provided, api_token)
         )
 
+    def _ws_subprotocol(ws: WebSocket) -> str | None:
+        if not api_token:
+            return None
+        offered = {
+            part.strip()
+            for part in ws.headers.get("sec-websocket-protocol", "").split(",")
+            if part.strip()
+        }
+        return "openworker" if "openworker" in offered else None
+
     def _websocket_authenticated(ws: WebSocket) -> bool:
         if not api_token:
+            return True
+        header_tok = ws.headers.get("x-openworker-token", "").strip()
+        if header_tok and secrets.compare_digest(header_tok, api_token):
             return True
         protocols = {
             part.strip()
@@ -1474,6 +1492,25 @@ def create_app(manager: SessionManager) -> FastAPI:
             session_id, str(body.get("kind", "")), str(body.get("name", ""))
         )
 
+    @app.get("/v1/models")
+    def openai_list_models() -> dict[str, Any]:
+        """OpenAI-compatible models list for Open WebUI and other external clients."""
+        settings = manager.get_settings()
+        models = list(dict.fromkeys([settings.get("model", manager.model), *(settings.get("models") or [])]))
+        return {
+            "object": "list",
+            "data": [
+                {
+                    "id": mid,
+                    "object": "model",
+                    "created": 0,
+                    "owned_by": "openworker",
+                }
+                for mid in models
+                if mid
+            ],
+        }
+
     @app.post("/v1/chat/completions")
     def chat_completions(body: dict) -> dict[str, Any]:
         model = body.get("model", manager.model)
@@ -2001,14 +2038,125 @@ def create_app(manager: SessionManager) -> FastAPI:
     # All optional: the app is fully functional signed out (manual token paste
     # stays available for every connector, before and after sign-in).
 
+    _cf_local_email_cache: dict[str, Any] = {"ts": 0.0, "email": ""}
+    _or_meta_cache: dict[str, Any] = {"ts": 0.0, "key_hash": "", "meta": {}}
+
+    def _resolve_local_cf_email() -> str:
+        """Read email of the locally logged-in Cloudflare CLI OAuth session (cached 10m)."""
+        now = time.time()
+        if now - _cf_local_email_cache["ts"] < 600 and _cf_local_email_cache["email"]:
+            return _cf_local_email_cache["email"]
+        candidates = []
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            candidates.append(Path(appdata) / "xdg.config" / "cloudflare" / "config" / "default.json")
+        candidates.append(Path.home() / ".config" / "cloudflare" / "config" / "default.json")
+        token = ""
+        for p in candidates:
+            if p.is_file():
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                    token = str(data.get("oauth_token") or "").strip()
+                    if token:
+                        break
+                except Exception:
+                    pass
+        if not token:
+            _cf_local_email_cache["ts"] = now
+            return ""
+        try:
+            import httpx
+
+            r = httpx.get(
+                "https://api.cloudflare.com/client/v4/user",
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=5.0,
+            )
+            if r.status_code == 200:
+                email = str((r.json().get("result") or {}).get("email") or "").strip()
+                _cf_local_email_cache["ts"] = now
+                _cf_local_email_cache["email"] = email
+                return email
+        except Exception:
+            pass
+        _cf_local_email_cache["ts"] = now
+        return _cf_local_email_cache["email"]
+
+    def _resolve_cloudflare_email(request: Request) -> str:
+        """Return verified Cloudflare Access email from Worker/edge headers, or local cf CLI login."""
+        for hdr_name in ("x-cloudflare-user-email", "cf-access-authenticated-user-email"):
+            val = (request.headers.get(hdr_name) or "").strip()
+            if val and "@" in val:
+                return val
+        return _resolve_local_cf_email()
+
+    def _resolve_openrouter_meta() -> dict[str, Any]:
+        """Fetch live OpenRouter key label, creator_user_id, and credits (cached 5m)."""
+        import hashlib
+
+        prof = manager.secrets.get("provider:openrouter-account") or {}
+        key = str(prof.get("api_key") or "").strip()
+        if not key:
+            return {}
+        key_hash = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+        now = time.time()
+        if _or_meta_cache["key_hash"] == key_hash and now - _or_meta_cache["ts"] < 300:
+            return dict(_or_meta_cache["meta"])
+        meta: dict[str, Any] = {}
+        try:
+            import httpx
+
+            hdrs = {"Authorization": f"Bearer {key}"}
+            rk = httpx.get("https://openrouter.ai/api/v1/auth/key", headers=hdrs, timeout=5.0)
+            if rk.status_code == 200:
+                kd = rk.json().get("data") or {}
+                meta["key_label"] = str(kd.get("label") or "")
+                meta["creator_user_id"] = str(kd.get("creator_user_id") or "")
+                meta["is_free_tier"] = bool(kd.get("is_free_tier"))
+            rc = httpx.get("https://openrouter.ai/api/v1/credits", headers=hdrs, timeout=5.0)
+            if rc.status_code == 200:
+                cd = rc.json().get("data") or {}
+                total = cd.get("total_credits")
+                used = cd.get("total_usage")
+                if isinstance(total, (int, float)) and isinstance(used, (int, float)):
+                    meta["credits_total"] = round(float(total), 2)
+                    meta["credits_used"] = round(float(used), 2)
+                    meta["credits_remaining"] = round(max(float(total) - float(used), 0.0), 2)
+        except Exception:
+            pass
+        _or_meta_cache["ts"] = now
+        _or_meta_cache["key_hash"] = key_hash
+        _or_meta_cache["meta"] = meta
+        return dict(meta)
+
     @app.get("/v1/cloud/status")
-    def cloud_status() -> dict[str, Any]:
+    def cloud_status(request: Request) -> dict[str, Any]:
         from .. import cloud
 
-        return {
-            **cloud.status(manager.secrets),
+        base = cloud.status(manager.secrets)
+        cf_email = _resolve_cloudflare_email(request)
+        or_connected = bool((manager.secrets.get("provider:openrouter-account") or {}).get("api_key"))
+        or_meta = _resolve_openrouter_meta() if or_connected else {}
+        out: dict[str, Any] = {
+            **base,
             "telemetry_enabled": cloud.telemetry_enabled(manager.secrets),
+            "cloudflare_email": cf_email,
+            "openrouter_connected": or_connected,
+            "openrouter_key_label": or_meta.get("key_label", ""),
+            "openrouter_creator_user_id": or_meta.get("creator_user_id", ""),
+            "openrouter_credits_remaining": or_meta.get("credits_remaining"),
+            "openrouter_credits_total": or_meta.get("credits_total"),
         }
+        if base.get("signed_in"):
+            out["auth_provider"] = "openworker_cloud"
+        elif cf_email:
+            out["signed_in"] = True
+            out["account"] = cf_email
+            out["user_id"] = f"cloudflare:{cf_email}"
+            out["auth_provider"] = "cloudflare"
+        if or_connected:
+            out["openrouter_account_email"] = out.get("account") or cf_email
+        return out
 
     @app.post("/v1/cloud/telemetry")
     def cloud_telemetry(body: dict) -> dict[str, Any]:
@@ -2646,8 +2794,20 @@ def create_app(manager: SessionManager) -> FastAPI:
         return {"ok": True, "started": True}
 
     @app.get("/v1/providers/openrouter-account/status")
-    async def openrouter_status():
-        return openrouter_auth.status()
+    async def openrouter_status(request: Request):
+        st = openrouter_auth.status()
+        if st.get("connected"):
+            meta = _resolve_openrouter_meta()
+            cf_email = _resolve_cloudflare_email(request)
+            from .. import cloud
+
+            cloud_email = str((cloud.status(manager.secrets)).get("account") or "").strip()
+            st = {
+                **st,
+                **meta,
+                "account_email": cloud_email or cf_email,
+            }
+        return st
 
     @app.post("/v1/providers/openrouter-account/signin")
     async def openrouter_signin(body: dict):
@@ -2754,6 +2914,11 @@ def create_app(manager: SessionManager) -> FastAPI:
     def settings_set_hide_reasoning(body: dict) -> dict[str, Any]:
         # #611: collapse the live reasoning stream to a quiet indicator while a turn runs.
         return manager.set_hide_reasoning_running((body or {}).get("hide_reasoning_running", False))
+
+    @app.post("/v1/settings/generative-ui")
+    def settings_set_generative_ui(body: dict) -> dict[str, Any]:
+        # Generative UI (weOPENUI / OpenUI Lang hybrid mode) toggle.
+        return manager.set_generative_ui((body or {}).get("generative_ui", True))
 
     @app.post("/v1/settings/auto-approve")
     def settings_set_auto_approve(body: dict) -> dict[str, Any]:
@@ -2962,7 +3127,7 @@ def create_app(manager: SessionManager) -> FastAPI:
         if not _origin_allowed(ws.headers.get("origin")):
             await ws.close(code=1008)
             return
-        await ws.accept(subprotocol="openworker" if api_token else None)
+        await ws.accept(subprotocol=_ws_subprotocol(ws))
         agent = ws.query_params.get("agent") or "code"
         # Session actor (spec §Fleet under the org): only the channel bridge can
         # present this header (a joined box has no listener), and the controller
@@ -3801,7 +3966,7 @@ def create_app(manager: SessionManager) -> FastAPI:
         if not _origin_allowed(ws.headers.get("origin")):
             await ws.close(code=1008)
             return
-        await ws.accept(subprotocol="openworker" if api_token else None)
+        await ws.accept(subprotocol=_ws_subprotocol(ws))
         manager.register_event_client(ws.send_json)
         try:
             while True:

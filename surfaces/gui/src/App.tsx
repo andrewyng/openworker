@@ -253,7 +253,7 @@ export function App() {
   const [workspaceTrustRequest, setWorkspaceTrustRequest] =
     useState<WorkspaceCommandTrust | null>(null);
   const [agent, setAgent] = useState("cowork");
-  const [model, setModel] = useState("gpt-5.6-sol");
+  const [model, setModel] = useState("openrouter:z-ai/glm-5.2");
   const [models, setModels] = useState<string[]>([]);
   const [modelLabels, setModelLabels] = useState<Record<string, string>>({});
   // Per-model settings the user saved (UX-055): the picker shows context and thinking.
@@ -2112,7 +2112,7 @@ export function App() {
         {overlay && (
           <div className="titlebar-drag" data-tauri-drag-region>
             <span className="titlebar-brand brand-wordmark">
-              <Icon name="logo" size={13} className="mark" /> OpenWorker<span className="beta-tag">beta</span>
+              <Icon name="logo" size={13} className="mark" /> WeCoWorker<span className="beta-tag">beta</span>
             </span>
           </div>
         )}
@@ -2536,6 +2536,7 @@ export function App() {
                     // group (header when collapsed, quiet line when expanded) — never as a
                     // floating paragraph.
                     streamingText={streamMode(streaming, items, running) === "quiet" ? streaming : undefined}
+                    onOpenUIAction={(msg) => send(msg)}
                   />
                   {/* Live thinking (reasoning models): a quiet collapsed block that streams the
                       trace for anyone who expands it; folds into the answer's disclosure when
@@ -2575,7 +2576,7 @@ export function App() {
                     <div className="transcript">
                       <div className="bubble-assistant">
                         <div className="who">{t("transcript.who_assistant")}</div>
-                        <Markdown text={streaming} />
+                        <Markdown text={streaming} isStreaming onAction={(msg) => send(msg)} />
                         <span className="stream-cursor">▍</span>
                       </div>
                     </div>

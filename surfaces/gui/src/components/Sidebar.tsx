@@ -1085,7 +1085,7 @@ export function Sidebar(props: Props) {
             <Icon name="sidebar" size={16} />
           </button>
         )}
-        <div className="brand-wordmark text-body">OpenWorker<span className="beta-tag">beta</span></div>
+        <div className="brand-wordmark text-body">WeCoWorker<span className="beta-tag">beta</span></div>
       </div>
 
       {props.settingsRail ? (
@@ -1284,14 +1284,24 @@ export function Sidebar(props: Props) {
                 role="menu"
               >
                 {cloud?.signed_in || hostedActor ? (
-                  /* Just the email — being signed in is implicit. On the hosted
-                     dashboard this is the Auth0 identity; the gateway sign-in
-                     below makes no sense there (no sidecar to open a browser). */
-                  <div
-                    className="px-3 py-1.5 mb-1 text-label text-faint truncate border-b border-line"
-                    title={accountEmail}
-                  >
-                    {accountEmail}
+                  <div className="px-3 py-2 mb-1 border-b border-line space-y-1">
+                    <div className="text-label font-medium text-ink truncate" title={accountEmail}>
+                      {accountEmail}
+                    </div>
+                    {cloud?.auth_provider === "cloudflare" && (
+                      <div className="text-[11px] text-ok">✓ Cloudflare Access 로그인됨</div>
+                    )}
+                    {cloud?.openrouter_connected && (
+                      <div
+                        className="text-[11px] text-muted truncate"
+                        title={`OpenRouter: ${cloud.openrouter_account_email || accountEmail} (${cloud.openrouter_key_label || ""})`}
+                      >
+                        ✓ OpenRouter · {cloud.openrouter_account_email || accountEmail}
+                        {typeof cloud.openrouter_credits_remaining === "number"
+                          ? ` ($${cloud.openrouter_credits_remaining.toFixed(2)})`
+                          : ""}
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <>
@@ -1340,6 +1350,10 @@ export function Sidebar(props: Props) {
                   <>
                     <div className="h-px bg-line my-1 mx-2" />
                     {appMenuItem("signOut", t("sidebar.sign_out"), async () => {
+                      if (cloud.auth_provider === "cloudflare" && location.protocol === "https:") {
+                        window.location.href = "/cdn-cgi/access/logout";
+                        return;
+                      }
                       await cloudLogout().catch(() => {});
                       announceCloudChanged();
                     })}
@@ -1375,7 +1389,11 @@ export function Sidebar(props: Props) {
               {accountSignedIn ? accountName.slice(0, 1).toUpperCase() : "?"}
             </span>
             <span className={"truncate " + (accountSignedIn ? "" : "text-muted")}>
-              {accountSignedIn ? accountName : t("sidebar.not_signed_in_row")}
+              {accountSignedIn
+                ? cloud?.auth_provider === "cloudflare"
+                  ? accountEmail
+                  : accountName
+                : t("sidebar.not_signed_in_row")}
             </span>
             {accountSignedIn && (
               <span

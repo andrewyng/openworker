@@ -82,6 +82,8 @@ export const PROVIDER_LOGOS: Record<string, string> = {
 };
 
 export const PROVIDER_ORDER = [
+  "openrouter",
+  "openrouter-account",
   "anthropic",
   "openai",
   "azure",
@@ -101,8 +103,6 @@ export const PROVIDER_ORDER = [
   "mlx",
   "bedrock",
   "vertex",
-  "openrouter",
-  "openrouter-account",
   "fireworks",
   "together",
   "zai",

@@ -1,4 +1,4 @@
-from .base import Skill, SkillLoader, skill_catalog_text, skill_tools
+from .base import Skill, SkillLoader, bundled_skill_dirs, skill_catalog_text, skill_tools
 from .store import (
     SessionSkillStore,
     SkillStore,
@@ -10,6 +10,7 @@ from .store import (
 __all__ = [
     "Skill",
     "SkillLoader",
+    "bundled_skill_dirs",
     "skill_catalog_text",
     "skill_tools",
     "SkillStore",

@@ -16,6 +16,28 @@ from typing import Callable, Optional, Union
 import aisuite as ai
 
 
+def bundled_skill_dirs() -> list[Path]:
+    """Platform-bundled skill directories shipped with weOpenWorker (built-ins + cloned
+    vendor open-source skill packs). Returned in precedence order before user/project
+    skills so user customizations always win on name collision."""
+    pkg_dir = Path(__file__).resolve().parent
+    repo_root = pkg_dir.parent.parent
+    candidates = [
+        pkg_dir / "builtin",
+        repo_root / "vendor" / "diagram-design" / "skills",
+        repo_root / "vendor" / "last30days-skill" / "skills",
+        repo_root / "vendor" / "autoclip" / "skills",
+        repo_root / "vendor" / "ppt-master" / "skills",
+        repo_root / "vendor" / "security-audit-skill" / "skills",
+        repo_root / "vendor" / "anthropic-skills" / "skills",
+        repo_root / "vendor" / "auto-ontology" / "skills",
+        repo_root / "vendor" / "stitch-skills" / "plugins" / "stitch-build" / "skills",
+        repo_root / "vendor" / "stitch-skills" / "plugins" / "stitch-design" / "skills",
+        repo_root / "vendor" / "stitch-skills" / "plugins" / "stitch-utilities" / "skills",
+    ]
+    return [d for d in candidates if d.is_dir()]
+
+
 @dataclass
 class Skill:
     name: str

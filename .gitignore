@@ -34,3 +34,11 @@ dist/
 
 # Reviewer eval run outputs stay local; the study archive lives in ocw-context (OPE-225).
 /reports/
+
+# Cloned third-party open-source repos (weOPENUI, skills, tools)
+/vendor/
+
+# Cloudflare build & state caches
+.cloudflare/
+/deploy/cloudflare/node_modules/
+/deploy/cloudflare/dist/

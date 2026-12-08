@@ -11,7 +11,7 @@ from coworker.config import load_config
 
 def test_defaults_when_no_files(tmp_path):
     cfg = load_config(global_path=tmp_path / "nope.toml")
-    assert cfg.model == "gpt-5.6-sol"
+    assert cfg.model == "openrouter:z-ai/glm-5.2"
     assert cfg.mode == "interactive"
     assert cfg.max_iterations == 150
     assert cfg.allowed_commands == []

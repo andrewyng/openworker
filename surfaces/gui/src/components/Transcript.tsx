@@ -498,6 +498,8 @@ interface Props {
   footers?: FootersState | null;
   footerSessionId?: string;
   onFooterChange?: (f: TurnFooterData) => void;
+  // Generative UI (weOPENUI): interactive actions/form submissions sent back into chat.
+  onOpenUIAction?: (message: string) => void;
 }
 
 // The transcript index whose notice gets the Retry button: the tail error notice, looking
@@ -557,7 +559,7 @@ function McpNotice({
 }
 
 
-export function Transcript({ items, running, streamingText, onRetry, onOpenConnectors, onUndoMemory, onAllowAnyway, onOpenAudit, onOpenSteps, footers, footerSessionId, onFooterChange }: Props) {
+export function Transcript({ items, running, streamingText, onRetry, onOpenConnectors, onUndoMemory, onAllowAnyway, onOpenAudit, onOpenSteps, footers, footerSessionId, onFooterChange, onOpenUIAction }: Props) {
   const { t } = useTranslation();
   // §33 grouping: a turn = the maximal run of assistant/tool/resolved-approval items between
   // breakers (user, connector, notices, plan/dir requests…). Trailing assistant texts are the
@@ -705,7 +707,7 @@ export function Transcript({ items, running, streamingText, onRetry, onOpenConne
               <div className="group bubble-assistant" key={bi}>
                 <div className="who">{t("transcript.who_assistant")}</div>
                 {item.reasoning && <ThinkingBlock text={item.reasoning} />}
-                <Markdown text={item.text} />
+                <Markdown text={item.text} onAction={onOpenUIAction} />
                 <BubbleMeta text={item.text} ts={item.ts} align="left" />
                 {footerFor(bi, item)}
               </div>

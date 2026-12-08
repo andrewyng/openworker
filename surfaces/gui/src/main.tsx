@@ -6,6 +6,7 @@ import { initTheme } from "./theme";
 import { initTextSize } from "./textSize";
 import { platformOS } from "./tauri";
 import { initI18n } from "./i18n";
+import "@openuidev/react-ui/layered/styles/index.css";
 import "./tailwind.css";
 import "./styles.css";
 

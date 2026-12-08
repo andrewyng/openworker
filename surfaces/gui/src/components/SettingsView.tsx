@@ -31,6 +31,7 @@ import {
   type ShadowSummary,
   setCompactionSettings,
   setContextBar,
+  setGenerativeUi,
   setHideReasoningRunning,
   setOnboarded,
   setPdfSettings,
@@ -1037,13 +1038,19 @@ function AppearanceSection() {
       <div className={CARD + " p-4 mb-4"}>
         <div className={FIELD_LABEL}>{t("settings.language")}</div>
         <div className="seg mt-2.5" role="radiogroup" aria-label={t("settings.language_aria")}>
-          {(["system", "en", "zh"] as const).map((lng) => (
+          {(["system", "ko", "en", "zh"] as const).map((lng) => (
             <button
               key={lng}
               className={lng === currentLang ? "active" : ""}
               onClick={() => changeLang(lng)}
             >
-              {lng === "zh" ? t("settings.language_zh") : lng === "en" ? t("settings.language_en") : t("settings.language_system")}
+              {lng === "ko"
+                ? t("settings.language_ko")
+                : lng === "zh"
+                  ? t("settings.language_zh")
+                  : lng === "en"
+                    ? t("settings.language_en")
+                    : t("settings.language_system")}
             </button>
           ))}
         </div>
@@ -1451,16 +1458,19 @@ function ContextBarCard() {
   const { t } = useTranslation();
   const [shown, setShown] = useState<boolean | null>(null);
   const [hidden, setHidden] = useState<boolean | null>(null);
+  const [genUi, setGenUi] = useState<boolean | null>(null);
 
   useEffect(() => {
     getSettings()
       .then((s) => {
         setShown(s.context_bar === true);
         setHidden(s.hide_reasoning_running === true);
+        setGenUi(s.generative_ui !== false);
       })
       .catch(() => {
         setShown(false);
         setHidden(false);
+        setGenUi(true);
       });
   }, []);
 
@@ -1474,10 +1484,28 @@ function ContextBarCard() {
     await setHideReasoningRunning(next);
   };
 
-  if (shown === null || hidden === null) return null;
+  const saveGenUi = async (next: boolean) => {
+    setGenUi(next);
+    await setGenerativeUi(next);
+  };
+
+  if (shown === null || hidden === null || genUi === null) return null;
   return (
     <div className={CARD + " p-4 mb-4"} data-testid="context-bar-card">
       <div className={FIELD_LABEL}>{t("settings.composer_section")}</div>
+      <label className="flex items-start gap-3 py-2">
+        <input
+          type="checkbox"
+          className="mt-0.5"
+          data-testid="generative-ui-toggle"
+          checked={genUi}
+          onChange={(e) => saveGenUi(e.target.checked)}
+        />
+        <span>
+          <span className="block text-ui text-ink">{t("settings.generative_ui_title")}</span>
+          <span className="block text-meta text-muted">{t("settings.generative_ui_desc")}</span>
+        </span>
+      </label>
       <label className="flex items-start gap-3 py-2">
         <input
           type="checkbox"

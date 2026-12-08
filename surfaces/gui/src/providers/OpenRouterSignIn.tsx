@@ -94,12 +94,27 @@ export function OpenRouterSignIn({
   return (
     <section className="mt-4" aria-label={t("openrouter.title")}>
       {status?.connected && (
-        <p
-          className="text-[12px] text-ok mb-2"
-          data-testid={`${tp}-openrouter-connected`}
-        >
-          ✓ {t("openrouter.connected")}
-        </p>
+        <div className="mb-2 space-y-0.5">
+          <p
+            className="text-[12px] text-ok"
+            data-testid={`${tp}-openrouter-connected`}
+          >
+            ✓ {t("openrouter.connected")}
+            {status.account_email ? ` · ${status.account_email}` : ""}
+          </p>
+          {(status.key_label || typeof status.credits_remaining === "number") && (
+            <p className="text-[11px] text-muted">
+              {status.key_label ? `Key: ${status.key_label}` : ""}
+              {typeof status.credits_remaining === "number"
+                ? `${status.key_label ? " · " : ""}잔여 크레딧 $${status.credits_remaining.toFixed(2)}${
+                    typeof status.credits_total === "number"
+                      ? ` / $${status.credits_total.toFixed(2)}`
+                      : ""
+                  }`
+                : ""}
+            </p>
+          )}
+        </div>
       )}
       {status?.authorizing ? (
         <div className="space-y-2">

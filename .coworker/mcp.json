@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "autoclip": {
+      "command": "uvx",
+      "args": ["autoclip-mcp"],
+      "env": {
+        "AUTOCLIP_API_KEY": "${AUTOCLIP_API_KEY}"
+      },
+      "enabled": false
+    },
+    "auto-ontology": {
+      "command": "uvx",
+      "args": ["--from", "vendor/auto-ontology/mcp", "auto-ontology-mcp"],
+      "env": {
+        "AUTO_ONTOLOGY_API_URL": "${AUTO_ONTOLOGY_API_URL}"
+      },
+      "enabled": false
+    }
+  }
+}

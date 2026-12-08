@@ -9,11 +9,12 @@ import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 
 import en from "./locales/en.json";
+import ko from "./locales/ko.json";
 import zh from "./locales/zh.json";
 
 const STORAGE_KEY = "openworker.lang";
 
-export const SUPPORTED_LANGS = ["en", "zh"] as const;
+export const SUPPORTED_LANGS = ["en", "ko", "zh"] as const;
 export type Lang = (typeof SUPPORTED_LANGS)[number];
 
 /** The user's explicit choice wins; otherwise follow the system locale. */
@@ -27,13 +28,17 @@ function resolveLang(): Lang {
     /* localStorage unavailable — fall through to system locale */
   }
   const nav = (typeof navigator !== "undefined" && navigator.language) || "";
-  return nav.toLowerCase().startsWith("zh") ? "zh" : "en";
+  const lower = nav.toLowerCase();
+  if (lower.startsWith("ko")) return "ko";
+  if (lower.startsWith("zh")) return "zh";
+  return "en";
 }
 
 export async function initI18n() {
   await i18n.use(initReactI18next).init({
     resources: {
       en: { translation: en },
+      ko: { translation: ko },
       zh: { translation: zh },
     },
     lng: resolveLang(),
@@ -69,6 +74,8 @@ export function getStoredLanguage(): Lang | null {
 }
 
 export function getCurrentLanguage(): Lang {
-  const l = i18n.language;
-  return (l && l.startsWith("zh") ? "zh" : "en") as Lang;
+  const l = (i18n.language || "").toLowerCase();
+  if (l.startsWith("ko")) return "ko";
+  if (l.startsWith("zh")) return "zh";
+  return "en";
 }
