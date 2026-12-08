@@ -106,14 +106,14 @@
   },
   "hero": {
     "chat_greeting": "무엇을 도와드릴까요?",
-    "build_greeting": "함께 만들어 볼까요?",
-    "try_a_task": "작업을 시작해 보세요",
-    "suggest_tests": "테스트 스위트를 실행하고 실패 항목을 요약해 줘.",
-    "suggest_overview": "프로젝트를 읽고 핵심 내용을 5줄로 요약해 줘.",
-    "suggest_fix_build": "실패한 빌드를 찾아 수정해 줘.",
-    "code_suggest_map": "이 저장소를 탐색하고 주요 구조를 정리해 줘.",
-    "code_suggest_tests": "새 브랜치에서 테스트를 실행하고 실패를 고쳐 줘.",
-    "code_suggest_review": "현재 브랜치의 최근 변경사항을 리뷰하고 위험 요소를 알려 줘."
+    "build_greeting": "WeCoWorker와 함께 시작해 볼까요?",
+    "try_a_task": "바로 시작해 보세요",
+    "suggest_tests": "이번 주 핵심 KPI와 실행 체크리스트를 생성형 UI 대시보드로 그려줘.",
+    "suggest_overview": "현재 프로젝트 구조를 분석하고 핵심 요약과 개선점을 정리해 줘.",
+    "suggest_fix_build": "PPT 발표자료 개요를 짜고 첫 슬라이드 구성을 제안해 줘.",
+    "code_suggest_map": "이 저장소를 탐색하고 아키텍처 맵과 주요 파일을 요약해 줘.",
+    "code_suggest_tests": "테스트 스위트를 실행하고 실패 항목을 수정해 줘.",
+    "code_suggest_review": "최근 변경사항의 보안 취약점과 리스크를 점검해 줘."
   },
   "composer": {
     "placeholder": "WeCoWorker에게 요청해 보세요…",

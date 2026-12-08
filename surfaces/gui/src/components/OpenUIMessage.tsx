@@ -1,4 +1,4 @@
-import { Component, type ReactNode, useMemo, useState } from "react";
+import { Component, type ReactNode, useEffect, useMemo, useState } from "react";
 import { Renderer } from "@openuidev/react-lang";
 import type { ActionEvent } from "@openuidev/lang-core";
 import { ThemeProvider } from "@openuidev/react-ui";
@@ -155,8 +155,18 @@ export function OpenUIBlock({
 }) {
   const [pref] = useThemePref();
   const [showCode, setShowCode] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [lastSent, setLastSent] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setExpanded(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [expanded]);
 
   const themeMode = useMemo<"light" | "dark">(() => {
     const attr = document.documentElement.dataset.theme;
@@ -232,6 +242,16 @@ export function OpenUIBlock({
               {copied ? "복사됨" : "복사"}
             </button>
           )}
+          {!showCode && (
+            <button
+              type="button"
+              className="text-label text-faint hover:text-ink cursor-pointer"
+              data-testid="openui-expand"
+              onClick={() => setExpanded(true)}
+            >
+              확대 보기
+            </button>
+          )}
           <button
             type="button"
             className="text-label text-faint hover:text-ink cursor-pointer"
@@ -258,6 +278,50 @@ export function OpenUIBlock({
               />
             </ThemeProvider>
           </OpenUIErrorBoundary>
+        </div>
+      )}
+      {expanded && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4 sm:p-6"
+          data-testid="openui-modal"
+          onClick={() => setExpanded(false)}
+        >
+          <div
+            className="w-full max-w-5xl max-h-[88vh] rounded-2xl border border-line bg-panel shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-line bg-paper/80 text-label text-faint shrink-0">
+              <span className="flex items-center gap-2 font-medium text-ink">
+                <span className="inline-block w-2 h-2 rounded-full bg-accent" />
+                WeCoWorker · Interactive UI (전체 화면)
+                {lastSent && (
+                  <span className="ml-1.5 px-1.5 py-0.5 rounded bg-accent/15 text-accent text-[11px]">
+                    ✓ 전송됨: {lastSent}
+                  </span>
+                )}
+              </span>
+              <button
+                type="button"
+                className="px-2.5 py-1 rounded-lg border border-line bg-panel text-xs text-ink hover:border-lineStrong cursor-pointer"
+                data-testid="openui-modal-close"
+                onClick={() => setExpanded(false)}
+              >
+                닫기 (ESC)
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto flex-1 openui-surface">
+              <OpenUIErrorBoundary fallbackCode={code}>
+                <ThemeProvider mode={themeMode}>
+                  <Renderer
+                    response={code}
+                    library={wecoworkerChatLibrary}
+                    isStreaming={isStreaming}
+                    onAction={handleAction}
+                  />
+                </ThemeProvider>
+              </OpenUIErrorBoundary>
+            </div>
+          </div>
         </div>
       )}
     </div>

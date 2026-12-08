@@ -1,7 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { hasOpenUIBlock, OpenUIBlock, splitOpenUIBlocks } from "./OpenUIMessage";
 import { Markdown } from "./Markdown";
+
+afterEach(cleanup);
 
 describe("OpenUIMessage hybrid parser & renderer", () => {
   it("detects and splits closed and streaming openui fences", () => {
@@ -88,5 +90,11 @@ describe("OpenUIMessage hybrid parser & renderer", () => {
 
     fireEvent.click(screen.getByText("코드 리뷰"));
     expect(onAction).toHaveBeenCalledWith("worker.ts 리뷰해줘");
+
+    // Expand to fullscreen modal and close via close button
+    fireEvent.click(screen.getByTestId("openui-expand"));
+    expect(screen.getByTestId("openui-modal")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("openui-modal-close"));
+    expect(screen.queryByTestId("openui-modal")).toBeNull();
   });
 });
