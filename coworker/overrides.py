@@ -5,9 +5,11 @@ OPE-136, per-tool TRUST rules.
 specific rule wins. MCP tools cannot be reclassified (the floor in ``risk.classify``);
 their sanctioned lever is a ``trust`` rule instead: *waive the approval card for this
 tool* — nothing else. A trusted tool stays EXTERNAL: read-only modes still deny it, the
-Auto-approve reviewer still judges it, and the audit trail still records it. One store,
-two rule types, one loader — deliberately NOT a second file (the architecture review
-rejected a parallel trust store as yet another labeling system).
+Auto-approve reviewer still judges it, and the audit trail still records it. A third
+rule type, ``block`` (#996), is the opposite: a standing *never allow* that holds in
+every mode and over every allow path. One store, three rule types, one loader —
+deliberately NOT a second file (the architecture review rejected a parallel trust
+store as yet another labeling system).
 
 **Inviolable rule: this store is user-local and is NEVER written by a persona/package.** A
 persona can declare what tools it wants, but only the user decides how much to trust them — so
@@ -22,13 +24,35 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Callable, Optional
 
-from .risk import RiskClass
+from .risk import SHELL_TOOL, RiskClass
 
 
 @dataclass
 class _Rule:
     pattern: str
     risk: RiskClass
+
+
+@dataclass(frozen=True)
+class _Block:
+    tool: str  # tool-name glob
+    command: str = ""  # optional command glob, run_shell only
+
+    def label(self) -> str:
+        return f"{self.tool} {self.command}".strip()
+
+
+# The separators `run_shell` uses to chain commands; a command glob is matched
+# against the whole string and against each part, so `git push --force*` still
+# catches the second half of `cd repo && git push --force`.
+_COMMAND_SEPARATORS = ("&&", "||", ";", "|&", "|", "&", "\n", "\r")
+
+
+def _command_parts(command: str) -> list[str]:
+    parts = [command]
+    for sep in _COMMAND_SEPARATORS:
+        parts = [chunk for part in parts for chunk in part.split(sep)]
+    return [part.strip() for part in parts if part.strip()]
 
 
 def _specificity(pattern: str) -> int:
@@ -47,6 +71,10 @@ class RiskOverrideStore:
         # OPE-136 trust rules: exact tool names (the card writes exact names — a button
         # grants precisely what its card showed; globs stay a hand-editing power path).
         self._trust: list[str] = []
+        # Standing "never allow" rules (#996): tool glob, plus an optional command glob
+        # for run_shell. Checked before every allow path, so no mode or trust rule can
+        # lift one. User-local like trust: persona loading never touches this store.
+        self._block: list[_Block] = []
         self._rules: list[_Rule] = self._load()
 
     def _load(self) -> list[_Rule]:
@@ -62,6 +90,17 @@ class RiskOverrideStore:
             if pattern and pattern not in seen:
                 seen.add(pattern)
                 self._trust.append(pattern)
+        # Block entries: {"tool": "...", "command": "..."} dicts (the written form),
+        # {"pattern": "..."} for a tool-only rule, or bare tool-glob strings.
+        for entry in data.get("block", []) or []:
+            if isinstance(entry, dict):
+                tool = str(entry.get("tool") or entry.get("pattern") or "").strip()
+                command = str(entry.get("command") or "").strip()
+            else:
+                tool, command = str(entry).strip(), ""
+            rule = _Block(tool, command)
+            if tool and rule not in self._block:
+                self._block.append(rule)
         rules = []
         for r in data.get("rules", []):
             try:
@@ -100,6 +139,10 @@ class RiskOverrideStore:
                         for r in self._rules
                     ],
                     "trust": [{"pattern": p} for p in self._trust],
+                    "block": [
+                        {"tool": r.tool, **({"command": r.command} if r.command else {})}
+                        for r in self._block
+                    ],
                 },
                 indent=2,
             ),
@@ -158,3 +201,51 @@ class RiskOverrideStore:
 
     def trust_patterns(self) -> list[str]:
         return list(self._trust)
+
+    # -- #996 standing "never allow" rules (win over every allow path) --------------
+    def blocked(self, tool_name: str, command: str = "") -> Optional[str]:
+        """The matching block rule's label, or None.
+
+        A command glob only applies to ``run_shell`` and matches the whole command
+        or any one part of a chained command, so ``git push --force*`` still catches
+        ``cd repo && git push --force``. Text-level, like the other shell floors: it
+        stops the named action, not a determined rewrite.
+        """
+        for rule in self._block:
+            if not fnmatchcase(tool_name, rule.tool):
+                continue
+            if not rule.command:
+                return rule.label()
+            if tool_name != SHELL_TOOL:
+                continue
+            if fnmatchcase(command, rule.command) or any(
+                fnmatchcase(part, rule.command) for part in _command_parts(command)
+            ):
+                return rule.label()
+        return None
+
+    def set_block(self, tool: str, command: str = "") -> None:
+        """Mint a block rule. Only the user calls this (the "Never allow" button or a
+        hand-edited file); personas, packages and the agent never write this store."""
+        tool = (tool or "").strip()
+        command = (command or "").strip()
+        if not tool:
+            return
+        rule = _Block(tool, command)
+        if rule not in self._block:
+            self._block.append(rule)
+            self.save()
+
+    def revoke_block(self, tool: str, command: str = "") -> None:
+        rule = _Block((tool or "").strip(), (command or "").strip())
+        before = len(self._block)
+        self._block = [r for r in self._block if r != rule]
+        if len(self._block) != before:
+            self.save()
+
+    def block_rules(self) -> list[dict[str, str]]:
+        """The block rules as written, for a Settings card or an API surface."""
+        return [
+            {"tool": r.tool, **({"command": r.command} if r.command else {})}
+            for r in self._block
+        ]
