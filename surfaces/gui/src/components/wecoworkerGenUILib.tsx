@@ -59,7 +59,7 @@ export const MetricStrip = defineComponent({
             trend === "up"
               ? "bg-ok/15 text-ok"
               : trend === "down"
-                ? "bg-warn/15 text-warnInk"
+                ? "bg-warnSoft text-warnInk"
                 : "bg-paper text-muted";
           const trendArrow = trend === "up" ? "↑ " : trend === "down" ? "↓ " : "";
           return (
@@ -162,7 +162,7 @@ export const WorkflowChecklist = defineComponent({
                 : status === "in_progress"
                   ? { icon: "●", cls: "bg-accent/15 text-accent" }
                   : status === "blocked"
-                    ? { icon: "!", cls: "bg-warn/15 text-warnInk" }
+                    ? { icon: "!", cls: "bg-warnSoft text-warnInk" }
                     : { icon: "○", cls: "bg-panel text-faint border border-line" };
             const prompt =
               typeof p.actionPrompt === "string" && p.actionPrompt.trim()
@@ -445,7 +445,7 @@ export const TimelineRoadmap = defineComponent({
               : isNow
                 ? "bg-accent text-white"
                 : isRisk
-                  ? "bg-warn text-white"
+                  ? "bg-warnInk text-white"
                   : "bg-panel border border-lineStrong text-faint";
             const statusText = isDone
               ? "완료"
