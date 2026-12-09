@@ -1,0 +1,42 @@
+{
+  "name": "openworker",
+  "version": "0.1.0",
+  "description": "Skills for building with the OpenWorker Harness SDK, developing the Desktop App from source, and contributing to andrewyng/openworker.",
+  "author": {
+    "name": "OpenWorker",
+    "url": "https://github.com/andrewyng/openworker"
+  },
+  "homepage": "https://openworker.com",
+  "repository": "https://github.com/andrewyng/openworker",
+  "license": "MIT",
+  "keywords": [
+    "openworker",
+    "harness-sdk",
+    "agents",
+    "desktop",
+    "sdk",
+    "contribute"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "OpenWorker",
+    "shortDescription": "Build agentic apps and contribute to OpenWorker",
+    "longDescription": "OpenWorker ships a Desktop App for everyday agent work and a Harness SDK for building your own agentic desktop and web apps. This plugin installs skills that point coding agents at the real project docs, npm packages, bootstrap scripts and contribution checks—without inventing commands. Use it to scaffold SDK apps, run the Desktop App from a checkout, or open a focused pull request against upstream.",
+    "developerName": "OpenWorker",
+    "category": "Coding",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://openworker.com",
+    "brandColor": "#2563EB",
+    "logo": "./assets/openworker-icon.png",
+    "composerIcon": "./assets/openworker-icon.png",
+    "defaultPrompt": [
+      "Use the openworker-harness-sdk skill to build a small agentic app with the published Harness SDK",
+      "Use the openworker-desktop-dev skill to run the Desktop App UI from this checkout",
+      "Use the openworker-contribute skill to prepare a focused pull request for this repository"
+    ]
+  }
+}
