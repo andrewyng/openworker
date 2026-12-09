@@ -27,6 +27,7 @@ WeCoWorker는 **OpenRouter 기본 LLM**, **`weOPENUI` 생성형 UI**, **50개 �
 
 ```powershell
 # 1. 10개 오픈소스 vendor 저장소 일괄 클론 + weOPENUI 프롬프트 동기화
+#    + GUI가 사용하는 weOPENUI 패키지(pnpm) 설치·빌드 (Node.js 필요, 빌드 생략: -SkipBuild)
 powershell -ExecutionPolicy Bypass -File scripts/setup_vendor.ps1
 
 # 2. 로컬 백엔드 + Cloudflare Tunnel 실행 (http://127.0.0.1:8765 & https://coworker.weaid.ai)
