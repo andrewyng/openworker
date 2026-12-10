@@ -130,6 +130,24 @@ The OpenWorker Desktop App is local-first. Everything lives on your machine: the
 | [App-building skill](skills/README.md) | Build with OpenWorker, Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI, OpenCode or Windsurf. |
 | [SDK troubleshooting](docs/harness/guides/troubleshooting.md) | Diagnose SDK setup and runtime problems. |
 
+## Install agent skills from this repository
+
+This repository ships an agent-skills marketplace (`.agents/plugins/marketplace.json`) with skills for the Harness SDK, Desktop App development from source, and contributions. Agent-agnostic install (Codex and other clients that read `.agents/plugins`):
+
+```sh
+codex plugin marketplace add andrewyng/openworker
+codex plugin add openworker@openworker
+```
+
+Claude Code:
+
+```sh
+claude plugin marketplace add andrewyng/openworker
+claude plugin install openworker@openworker
+```
+
+Plugin files live under [`plugins/openworker/`](plugins/openworker/). For the separately published Harness builder skill (no clone required), use [`skills/README.md`](skills/README.md).
+
 <a id="run-from-source"></a>
 
 ## Run the Desktop App from source
