@@ -1,6 +1,6 @@
 <h1 align="center">OpenWorker</h1>
 
-<p align="center"><strong>A Desktop App for everyday work.<br>OpenWorker harness SDK to power your AI ideas.</strong></p>
+<p align="center"><strong>A Desktop App for everyday work.<br>OpenWorker agent harness SDK to power your AI ideas.</strong></p>
 
 <p align="center"><strong><a href="https://openworker.com">openworker.com</a></strong> · <a href="#use-the-openworker-desktop-app">Desktop App</a> · <a href="#build-agentic-apps-using-openworker-harness-sdk">OpenWorker harness SDK</a> · <a href="https://github.com/andrewyng/openworker/issues">Issues</a></p>
 
