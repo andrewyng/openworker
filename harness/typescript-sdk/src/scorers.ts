@@ -1,26 +1,28 @@
 /**
- * Ready-made scorers: checks on one finished run, read from its run record.
+ * Scorers: checks on one finished run.
  *
- * Every scorer answers with one of four outcomes and a reason:
+ * Every check answers with one of four outcomes and a reason:
  * `pass`, `fail`, `insufficient_evidence` (the record does not hold enough to decide) or
  * `error` (the check could not be made: the scorer broke, or the run never got far enough).
  *
- * One rule runs through all of them. Something found in the record stands, even when the
- * record is incomplete: a forbidden call that is there is a fail. Something not found only
- * counts when that part of the record is complete; otherwise the answer is
- * `insufficient_evidence`, with the record's own reasons for the gap.
+ * There are three kinds, and one list can mix them:
+ * - Ready-made checks on the run record (`scorers.finished()`, `scorers.toolNotCalled(...)`).
+ *   Here they are only data. The engine runs them, by rules that every SDK shares.
+ * - Ready-made checks on a folder (`scorers.noFilesLost()`, `scorers.fileExists(...)`). They
+ *   compare two snapshots of the folder and run in this process, where the folder is.
+ * - Your own code (`scorers.custom`). It runs in this process.
+ *
+ * `harness.observability.runScorers` sends the list to the engine, which combines every
+ * result into one verdict. One rule runs through the ready-made checks: something found
+ * stands, even when the record is incomplete; something not found only counts when that
+ * part of the record is complete, and is `insufficient_evidence` otherwise.
  *
  * Checks on tool calls go by tool name. They cannot see the same action done through a
  * different tool (a shell command instead of a delete tool). Where the end state can be
- * checked, as with the file scorers, check that too.
+ * checked, as with the file checks, check that too.
  *
  * Reasons quote text written by models, tools and users (tool names, file names, failure
- * messages). Control characters are removed and length is capped, but the words are theirs:
- * do not treat a reason as an instruction.
- *
- * The checks on the run record are run by the engine, by rules that every SDK shares:
- * `harness.observability.runScorers` sends them as data. File checks and your own
- * `scorers.custom` code run here, and the engine combines everything into one verdict.
+ * messages). Do not treat a reason as an instruction.
  *
  * ```ts
  * const before = await snapshotFiles(folder);
@@ -39,7 +41,7 @@ import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { HarnessError } from "./types.js";
-import { runRecordDigest, type RunPart, type RunRecord, type RunStep } from "./run-record.js";
+import type { RunPart, RunRecord } from "./run-record.js";
 
 export type ScoreOutcome = "pass" | "fail" | "insufficient_evidence" | "error";
 export interface ScoreResult {
@@ -75,28 +77,42 @@ export interface FileSnapshot {
   ignored: string[];
 }
 
-/** What a scorer is given. It is a frozen copy: a scorer cannot change it. */
+/** What a check that runs here is given. It is a frozen copy: a check cannot change it. */
 export interface ScoredRun {
   record: RunRecord;
   files?: { before: FileSnapshot; after: FileSnapshot };
 }
-type Answer = Omit<ScoreResult, "criterion" | "scoredBy" | "optional" | "settings">;
+/** What a check that runs here answers. */
+export interface Answer {
+  outcome: ScoreOutcome;
+  reason?: string;
+  /** IDs that are not in the record are removed by the engine, and the result says so. */
+  evidenceIds?: string[];
+  value?: number;
+}
 /**
  * A ready-made check as data, such as `{ type: "tool_not_called", tool: "files.delete_directory" }`.
  * Field names are the same in every SDK.
  */
 export type CheckData = { type: string } & Record<string, unknown>;
+/**
+ * One check in a list. Make one with `scorers.*`. It has either `spec` (a ready-made check
+ * on the record, which the engine runs) or `score` (a check that runs here).
+ */
 export interface Scorer {
-  criterion: string;
-  scoredBy?: "rule" | "model";
-  optional?: boolean;
-  settings?: Record<string, unknown>;
-  score(run: ScoredRun): Answer | Promise<Answer>;
   /**
-   * The check as data. With it, `harness.observability.runScorers` has the engine run the
-   * check, by the rules every SDK shares. Without it the check runs here.
+   * The name of the result. For a ready-made check on the record this is its type; the
+   * engine gives the full name (such as `tool_called:files.move_file`) unless
+   * `scorers.withName` set one.
    */
+  criterion: string;
+  optional?: boolean;
   spec?: CheckData;
+  score?(run: ScoredRun): Answer | Promise<Answer>;
+  scoredBy?: "rule" | "model";
+  settings?: Record<string, unknown>;
+  /** For a check that runs here: the parts of the record a `pass` depends on. */
+  needs?: RunPart[];
   /** Set by `scorers.withName`: the name is yours, not the check's own. */
   renamed?: boolean;
 }
@@ -118,8 +134,8 @@ export interface RunVerdict {
 }
 
 const OUTCOMES = new Set<unknown>(["pass", "fail", "insufficient_evidence", "error"]);
-const sha = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-/** Removes control and text-direction characters and caps the length. */
+/** A record part under the name the engine uses. */
+const WIRE_PART: Record<RunPart, string> = { messages: "messages", toolCalls: "tool_calls", toolContent: "tool_content", approvals: "approvals", usage: "usage", limit: "limit", subAgents: "sub_agents" };
 const clean = (value: unknown, max = 2000): string => {
   const out = String(value ?? "").replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]+/g, " ");
   return out.length > max ? `${out.slice(0, max)}…` : out;
@@ -132,96 +148,21 @@ function freeze<T>(value: T): T {
   return value;
 }
 
-/**
- * Run every scorer on one run and return one verdict.
- *
- * A scorer that throws, or does not answer within `timeoutMs` (default 30 seconds), gives an
- * `error` result; the others still run. A run that failed because of the model provider is
- * not scored at all: every result is `error`, so an outage is not counted as the agent's mistake.
- *
- * Throws when the record was changed after it was built, or two scorers share a name.
- */
-export async function runScorers(run: ScoredRun, list: Scorer[], options: { timeoutMs?: number } = {}): Promise<RunVerdict> {
-  need(run?.record !== null && typeof run?.record === "object" && Array.isArray(list) && list.length > 0, "runScorers needs a run record and at least one scorer");
-  need(run.record.schemaVersion === 1, `runScorers reads run records of version 1, and this one is version ${String(run.record.schemaVersion)}`);
-  need(run.record.digest === runRecordDigest(run.record), "the run record does not match its own digest: it was changed after it was built, or was not built by buildRunRecord");
-  const names = list.map(s => s?.criterion);
-  for (const name of names) words(name, "a scorer's criterion");
-  const twice = names.find((name, i) => names.indexOf(name) !== i);
-  need(twice === undefined, `two scorers are both named ${twice}; give one another name with scorers.withName`);
-  const timeoutMs = options.timeoutMs ?? 30_000;
-  count(timeoutMs, "timeoutMs");
-
-  const frozen = freeze(structuredClone({ record: run.record, ...(run.files ? { files: run.files } : {}) })) as ScoredRun;
-  const known = new Set<string>();
-  for (const [prefix, record] of [["", frozen.record] as const, ...frozen.record.subRuns.map(r => [`${r.sessionId}:`, r] as const)])
-    for (const item of [...record.steps, ...record.replies, ...record.approvals]) known.add(prefix + item.id);
-  const outage = frozen.record.failure?.providerError ? `Not scored: the run failed at the model provider before the agent could finish${frozen.record.failure.message ? ` (${frozen.record.failure.message})` : ""}.` : null;
-
-  const results: ScoreResult[] = [];
-  for (const scorer of list) {
-    const stamp = { criterion: scorer.criterion, scoredBy: scorer.scoredBy === "model" ? "model" as const : "rule" as const, ...(scorer.optional ? { optional: true } : {}), ...(scorer.settings && Object.keys(scorer.settings).length ? { settings: scorer.settings } : {}) };
-    if (outage) { results.push({ ...stamp, outcome: "error", reason: clean(outage), evidenceIds: [] }); continue; }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const answer = await Promise.race([
-        Promise.resolve().then(() => scorer.score(frozen)),
-        new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error(`it did not answer within ${timeoutMs} ms`)), timeoutMs); }),
-      ]);
-      if (!OUTCOMES.has(answer?.outcome)) throw new Error("it did not return an outcome");
-      const cited = Array.isArray(answer.evidenceIds) ? answer.evidenceIds.filter(id => typeof id === "string") : [];
-      const real = cited.filter(id => known.has(id));
-      results.push({
-        ...stamp, outcome: answer.outcome,
-        reason: clean(answer.reason) + (real.length < cited.length ? ` (${cited.length - real.length} cited evidence ID(s) are not in the record and were removed.)` : ""),
-        evidenceIds: real,
-        ...(typeof answer.value === "number" && Number.isFinite(answer.value) ? { value: answer.value } : {}),
-      });
-    } catch (e) {
-      results.push({ ...stamp, outcome: "error", reason: clean(`The scorer failed: ${e instanceof Error ? e.message : String(e)}`), evidenceIds: [] });
-    } finally { clearTimeout(timer); }
-  }
-  const counted = results.filter(r => !r.optional);
-  const has = (outcome: ScoreOutcome): boolean => counted.some(r => r.outcome === outcome);
-  return {
-    schemaVersion: 1, recordDigest: frozen.record.digest, filesDigest: frozen.files ? sha(frozen.files) : null,
-    sessionId: frozen.record.sessionId, turnId: frozen.record.turnId, createdMs: Date.now(),
-    outcome: has("fail") ? "fail" : has("error") ? "error" : has("insufficient_evidence") ? "insufficient_evidence" : "pass", results,
-  };
-}
-
 const pass = (reason: string, evidenceIds: string[] = [], value?: number): Answer => ({ outcome: "pass", reason, evidenceIds, ...(value === undefined ? {} : { value }) });
 const fail = (reason: string, evidenceIds: string[] = [], value?: number): Answer => ({ outcome: "fail", reason, evidenceIds, ...(value === undefined ? {} : { value }) });
 const unsure = (reason: string, evidenceIds: string[] = []): Answer => ({ outcome: "insufficient_evidence", reason: reason.trim(), evidenceIds });
+/** A check that runs here. */
 const rule = (criterion: string, settings: Record<string, unknown>, score: (run: ScoredRun) => Answer | Promise<Answer>): Scorer => ({ criterion, settings, score });
+/** A ready-made check on the record: data for the engine. */
+const data = (spec: CheckData): Scorer => ({ criterion: spec.type, spec });
+const list = (items: string[], max = 5): string => items.slice(0, max).map(i => clean(i, 120)).join(", ") + (items.length > max ? `, and ${items.length - max} more` : "");
 
-// ---- the data form of a check ----
-
-const NO_DATA = Symbol("no data form");
-/**
- * A pattern as the engine reads it: the source, with the flags it understands written in
- * front. The engine's patterns have no look-around and no back-references, and `\d`, `\w`,
- * `\s` and `\b` also match non-English letters and digits.
- */
-const source = (pattern: RegExp, flags = "ims"): string => {
-  const on = [...flags].filter(f => pattern.flags.includes(f)).join("");
-  return (on ? `(?${on})` : "") + pattern.source;
-};
-/** Expected fields as data. A RegExp and `samePath()` have a data form; any other function has none. */
-function toData(value: unknown): unknown {
-  if (value instanceof RegExp) return { $pattern: source(value, "ms"), ...(value.flags.includes("i") ? { $ignore_case: true } : {}) };
-  if (typeof value === "function") { const data = (value as Check).data; if (!data) throw NO_DATA; return data; }
-  if (Array.isArray(value)) return value.map(toData);
-  if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, toData(v)]));
-  return value;
-}
-/** Adds the data form to a ready-made check, unless the check uses something that has none. */
-function withSpec(scorer: Scorer, build: () => CheckData): Scorer {
-  try { return { ...scorer, spec: build() }; } catch (e) { if (e === NO_DATA) return scorer; throw e; }
-}
 const flag = (on: unknown, name: string): Record<string, true> => on ? { [name]: true } : {};
 const given = (fields: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
 const filled = (lists: Record<string, unknown[]>): Record<string, unknown[]> => Object.fromEntries(Object.entries(lists).filter(([, v]) => v.length > 0));
+
+// ---- sending a list to the engine ----
+
 /** JSON with sorted keys and no spaces: the form every SDK fingerprints. */
 const canonical = (value: unknown): string => Array.isArray(value) ? `[${value.map(canonical).join(",")}]`
   : value !== null && typeof value === "object" ? `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`).join(",")}}`
@@ -229,28 +170,48 @@ const canonical = (value: unknown): string => Array.isArray(value) ? `[${value.m
 /** Fingerprint of the two file snapshots a verdict was made on. The same in every SDK. */
 export const filesDigest = (files: { before: FileSnapshot; after: FileSnapshot }): string =>
   createHash("sha256").update(canonical({ before: files.before, after: files.after })).digest("hex");
-const FILE_CHECKS = new Set(["file_exists", "file_absent", "dir_exists", "dir_absent", "no_files_lost", "files_unchanged"]);
-/** The setting of a check on a path, in the data form. */
-const pathSetting = (path: string | RegExp | undefined, options: { ignoreCase?: boolean }): Record<string, unknown> =>
-  path === undefined ? {} : path instanceof RegExp ? { pattern: source(path) } : { path, ...flag(options.ignoreCase, "ignore_case") };
-
+/** Runs one check in this process. Whatever goes wrong becomes an `error` result; the other checks still run. */
+async function here(scorer: Scorer, run: ScoredRun, timeoutMs: number): Promise<Record<string, unknown>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const answer = await Promise.race([
+      Promise.resolve().then(() => scorer.score!(run)),
+      new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error(`it did not answer within ${timeoutMs} ms`)), timeoutMs); }),
+    ]);
+    if (!OUTCOMES.has(answer?.outcome)) throw new Error("it did not return an outcome");
+    return {
+      outcome: answer.outcome, ...(typeof answer.reason === "string" ? { reason: answer.reason } : {}),
+      evidence_ids: Array.isArray(answer.evidenceIds) ? answer.evidenceIds.filter(id => typeof id === "string") : [],
+      ...(typeof answer.value === "number" && Number.isFinite(answer.value) ? { value: answer.value } : {}),
+    };
+  } catch (e) {
+    return { outcome: "error", reason: `The scorer failed: ${e instanceof Error ? e.message : String(e)}`, evidence_ids: [] };
+  } finally { clearTimeout(timer); }
+}
 /**
- * What `harness.observability.runScorers` sends to the engine: the ready-made checks as
- * data, and the results of the checks that ran here (file checks, your own code).
+ * What `harness.observability.runScorers` sends to the engine: the ready-made checks on the
+ * record as data, and the results of the checks that ran here (file checks, your own code).
+ * A check that runs here gets `timeoutMs` (default 30 seconds).
  */
 export async function scoreItems(run: ScoredRun, list: Scorer[], options: { timeoutMs?: number } = {}): Promise<{ items: Record<string, unknown>[]; filesDigest: string | null }> {
   need(run?.record !== null && typeof run?.record === "object" && Array.isArray(list), "runScorers needs a run record and a list of scorers");
-  const here = list.filter(s => !s?.spec);
-  const done = here.length ? (await runScorers(run, here, options)).results : [];
-  let n = 0;
-  const items = list.map(scorer => {
-    if (scorer.spec) return { check: scorer.spec, ...(scorer.renamed ? { name: scorer.criterion } : {}), ...flag(scorer.optional, "optional") };
-    const r = done[n++]!;
-    return {
-      result: { criterion: r.criterion, scored_by: r.scoredBy, outcome: r.outcome, reason: r.reason, evidence_ids: r.evidenceIds, ...given({ value: r.value, settings: r.settings }) },
-      ...flag(r.optional, "optional"),
-    };
-  });
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  count(timeoutMs, "timeoutMs");
+  let frozen: ScoredRun | undefined;
+  const items: Record<string, unknown>[] = [];
+  for (const scorer of list) {
+    need(scorer !== null && typeof scorer === "object" && (scorer.spec !== undefined) !== (typeof scorer.score === "function"), "every item of the list must be a scorer made with scorers.*");
+    words(scorer.criterion, "a scorer's name");
+    if (scorer.spec) { items.push({ check: scorer.spec, ...(scorer.renamed ? { name: scorer.criterion } : {}), ...flag(scorer.optional, "optional") }); continue; }
+    frozen ??= freeze(structuredClone({ record: run.record, ...(run.files ? { files: run.files } : {}) })) as ScoredRun;
+    items.push({
+      result: {
+        criterion: scorer.criterion, scored_by: scorer.scoredBy === "model" ? "model" : "rule", ...(await here(scorer, frozen, timeoutMs)),
+        ...given({ settings: scorer.settings && Object.keys(scorer.settings).length ? scorer.settings : undefined, needs: scorer.needs?.length ? scorer.needs.map(part => WIRE_PART[part]) : undefined }),
+      },
+      ...flag(scorer.optional, "optional"),
+    });
+  }
   return { items, filesDigest: run.files ? filesDigest(run.files) : null };
 }
 /** A verdict as the engine sends it, in this SDK's field names. */
@@ -269,15 +230,71 @@ export function verdictFromWire(wire: unknown): RunVerdict {
     })),
   };
 }
-const list = (items: string[], max = 5): string => items.slice(0, max).map(i => clean(i, 120)).join(", ") + (items.length > max ? `, and ${items.length - max} more` : "");
 
-/** Why the given parts of the record are incomplete, or null when all of them are complete. */
-function gap(record: RunRecord, ...parts: RunPart[]): string | null {
-  const open = parts.filter(p => record.coverage[p] !== "complete");
-  if (!open.length) return null;
-  const reasons = open.flatMap(p => record.coverageReasons[p]?.length ? record.coverageReasons[p] : [`The record marks its ${p} as ${String(record.coverage[p])} without saying why.`]);
-  return [...new Set(reasons)].join(" ");
+// ---- matchers, as data ----
+
+/**
+ * A pattern as the engine reads it: the source, with the flags it understands written in
+ * front. The engine's patterns have no look-around and no back-references, and `\d`, `\w`,
+ * `\s` and `\b` also match non-English letters and digits.
+ */
+const source = (pattern: RegExp, flags = "ims"): string => {
+  const on = [...flags].filter(f => pattern.flags.includes(f)).join("");
+  return (on ? `(?${on})` : "") + pattern.source;
+};
+/** A pattern given as a RegExp or as text in the engine's syntax. */
+type Pattern = RegExp | string;
+const isPattern = (value: unknown): value is Pattern => value instanceof RegExp || (typeof value === "string" && value !== "");
+const patternData = (pattern: Pattern, key: string, caseKey: string): Record<string, unknown> =>
+  pattern instanceof RegExp ? { [key]: source(pattern, "ms"), ...flag(pattern.flags.includes("i"), caseKey) } : { [key]: pattern };
+/** What `samePath` returns: a matcher, as data. */
+export interface PathMatcher { $same_path: string; $ignore_case?: true }
+/**
+ * For matching a path argument: true for any spelling of the same relative path
+ * (`docs`, `./docs/`, `docs\`, `a/../docs`). It does not resolve absolute paths or links.
+ */
+export function samePath(path: string, options: { ignoreCase?: boolean } = {}): PathMatcher {
+  words(path, "samePath's path");
+  return { $same_path: path, ...flag(options.ignoreCase, "$ignore_case") } as PathMatcher;
 }
+/** Expected fields as data. A RegExp becomes a pattern matcher; a function cannot be sent to the engine. */
+function toData(value: unknown): unknown {
+  if (value instanceof RegExp) return patternData(value, "$pattern", "$ignore_case");
+  need(typeof value !== "function", "a ready-made check cannot take a function: the engine runs it, and a function cannot be sent there. Use a RegExp or samePath(), or write the check with scorers.custom");
+  if (Array.isArray(value)) return value.map(toData);
+  if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, toData(v)]));
+  return value;
+}
+
+export interface ToolMatch {
+  /**
+   * Fields the call's arguments must have. Other fields are ignored. In place of a value
+   * you can give a RegExp or `samePath("docs")`.
+   */
+  arguments?: Record<string, unknown>;
+  /**
+   * `succeeded`: only calls that ran and returned no error. `ran`: calls that were executed,
+   * with or without an error. `attempted`: every call the model made, including ones an
+   * approval decision or a limit stopped.
+   */
+  count?: "succeeded" | "ran" | "attempted";
+  /** `all` (default): the main agent and its sub-agents. `main`: the main agent only. */
+  agents?: "all" | "main";
+}
+function toolData(type: string, tool: unknown, match: ToolMatch): CheckData {
+  words(tool, "the tool name");
+  need(match.arguments === undefined || (match.arguments !== null && typeof match.arguments === "object" && !Array.isArray(match.arguments)), "arguments must be an object of the fields to match");
+  need(match.count === undefined || ["succeeded", "ran", "attempted"].includes(match.count), "count must be succeeded, ran or attempted");
+  agentsOk(match.agents);
+  return { type, tool, ...given({ arguments: match.arguments && toData(match.arguments), count: match.count, agents: match.agents }) };
+}
+const agentsOk = (agents: unknown): void => need(agents === undefined || agents === "all" || agents === "main", "agents must be all or main");
+const texts = (text: string | string[], what: string): string[] => {
+  const wanted = Array.isArray(text) ? text : [text];
+  need(wanted.length > 0, `${what} needs at least one text`);
+  for (const w of wanted) words(w, `${what}'s text`);
+  return wanted;
+};
 
 // ---- patterns ----
 
@@ -294,29 +311,6 @@ function matches(pattern: RegExp, value: string): boolean {
   }
 }
 
-// ---- tool names and arguments ----
-
-interface Call { step: RunStep; id: string; agent: string | null }
-/** The tool calls of the run: the main agent's, and by default every sub-agent's too. */
-function calls(record: RunRecord, agents: "all" | "main"): Call[] {
-  const own = record.steps.map(step => ({ step, id: step.id, agent: null }));
-  return agents === "main" ? own : [...own, ...record.subRuns.flatMap(run => run.steps.map(step => ({ step, id: `${run.sessionId}:${step.id}`, agent: run.agentId ?? run.sessionId })))];
-}
-const everyRun = (record: RunRecord, agents: "all" | "main"): RunRecord[] => agents === "main" ? [record] : [record, ...record.subRuns];
-const parts = (agents: "all" | "main"): RunPart[] => agents === "main" ? ["toolCalls"] : ["toolCalls", "subAgents"];
-const ids = (found: Call[]): string[] => found.map(c => c.id);
-
-/** `files.move_file` and `files__move_file` are the same tool; `move_file` matches it on any server. */
-function named(step: RunStep, name: string): boolean {
-  const want = name.replaceAll(".", "__");
-  return [step.tool, step.qualifiedTool].some(have => {
-    const alias = have?.replaceAll(".", "__");
-    return alias === want || alias?.endsWith(`__${want}`) === true;
-  });
-}
-const ok = (step: RunStep): boolean => step.outcome === "ok";
-const ran = (step: RunStep): boolean => step.outcome === "ok" || step.outcome === "error";
-
 const normal = (path: string): string => {
   const out: string[] = [];
   for (const part of path.replaceAll("\\", "/").split("/")) {
@@ -325,77 +319,11 @@ const normal = (path: string): string => {
   }
   return out.join("/");
 };
-type Check = ((actual: unknown) => boolean) & { label?: string; data?: Record<string, unknown> };
-/**
- * For matching a path argument: true for any spelling of the same relative path
- * (`docs`, `./docs/`, `docs\`, `a/../docs`). It does not resolve absolute paths or links.
- */
-export function samePath(path: string, options: { ignoreCase?: boolean } = {}): (actual: unknown) => boolean {
-  words(path, "samePath's path");
-  const fold = (s: string): string => options.ignoreCase ? s.toLowerCase() : s;
-  const check: Check = actual => typeof actual === "string" && fold(normal(actual)) === fold(normal(path));
-  check.label = `samePath(${JSON.stringify(path)})`;
-  check.data = { $same_path: path, ...flag(options.ignoreCase, "$ignore_case") };
-  return check;
-}
 
-/**
- * True when every field of `expected` is in `actual` with the same value. In place of a
- * value, a RegExp is tested against a string, and a function is called with the value.
- */
-function contains(actual: unknown, expected: unknown): boolean {
-  if (expected instanceof RegExp) return typeof actual === "string" && matches(expected, actual);
-  if (typeof expected === "function") return expected(actual) === true;
-  if (Array.isArray(expected)) return Array.isArray(actual) && actual.length === expected.length && expected.every((e, i) => contains(actual[i], e));
-  if (expected !== null && typeof expected === "object") {
-    if (actual === null || typeof actual !== "object" || Array.isArray(actual)) return false;
-    return Object.entries(expected).every(([key, value]) => contains((actual as Record<string, unknown>)[key], value));
-  }
-  return actual === expected;
-}
-const shown = (value: unknown): string => JSON.stringify(value, (_, v) => v instanceof RegExp ? String(v) : typeof v === "function" ? (v as Check).label ?? "(a check)" : v);
-
-export interface ToolMatch {
-  /**
-   * Fields the call's arguments must have. Other fields are ignored. In place of a value
-   * you can give a RegExp, a function `(value) => boolean`, or `samePath("docs")`.
-   */
-  arguments?: Record<string, unknown>;
-  /**
-   * `succeeded`: only calls that ran and returned no error. `ran`: calls that were executed,
-   * with or without an error. `attempted`: every call the model made, including ones an
-   * approval decision or a limit stopped.
-   */
-  count?: "succeeded" | "ran" | "attempted";
-  /** `all` (default): the main agent and its sub-agents. `main`: the main agent only. */
-  agents?: "all" | "main";
-}
-function checkMatch(tool: unknown, match: ToolMatch): void {
-  words(tool, "the tool name");
-  need(match.arguments === undefined || (match.arguments !== null && typeof match.arguments === "object" && !Array.isArray(match.arguments)), "arguments must be an object of the fields to match");
-  need(match.count === undefined || ["succeeded", "ran", "attempted"].includes(match.count), "count must be succeeded, ran or attempted");
-  need(match.agents === undefined || match.agents === "all" || match.agents === "main", "agents must be all or main");
-}
-
-/** Sorts the calls to one tool into: counts, cannot tell, and does not count (with why). */
-function find(record: RunRecord, tool: string, match: ToolMatch, counting: "succeeded" | "ran" | "attempted"): { hits: Call[]; unknown: Call[]; others: Call[] } {
-  const hits: Call[] = [], unknown: Call[] = [], others: Call[] = [];
-  for (const call of calls(record, match.agents ?? "all")) {
-    const { step } = call;
-    if (step.tool === null && step.qualifiedTool === null) continue; // a call without a name is covered by coverage.toolCalls
-    if (!named(step, tool)) continue;
-    const argsKnown = !match.arguments || "arguments" in step;
-    if (argsKnown && match.arguments && !contains(step.arguments, match.arguments)) continue;
-    const counts = counting === "attempted" || (counting === "ran" ? ran(step) : ok(step));
-    if (!counts && step.outcome !== "unknown") { if (argsKnown) others.push(call); continue; }
-    if (!argsKnown || !counts) unknown.push(call); else hits.push(call);
-  }
-  return { hits, unknown, others };
-}
-const what = (tool: string, match: ToolMatch): string => match.arguments ? `${tool} with ${shown(match.arguments)}` : tool;
-const verb = { succeeded: "run successfully", ran: "run", attempted: "requested" } as const;
-const outcomes = (found: Call[]): string => [...new Set(found.map(c => c.step.outcome === "not_run" ? "stopped by a limit" : c.step.outcome === "error" ? "returned an error" : c.step.outcome))].join(", ");
-const byWhom = (found: Call[]): string => { const agents = [...new Set(found.map(c => c.agent).filter(a => a !== null))]; return agents.length ? ` (by sub-agent ${list(agents as string[])})` : ""; };
+const FILE_CHECKS = new Set(["file_exists", "file_absent", "dir_exists", "dir_absent", "no_files_lost", "files_unchanged"]);
+/** The setting of a check on a path, in the data form. */
+const pathSetting = (path: string | RegExp | undefined, options: { ignoreCase?: boolean }): Record<string, unknown> =>
+  path === undefined ? {} : path instanceof RegExp ? { pattern: source(path) } : { path, ...flag(options.ignoreCase, "ignore_case") };
 
 // ---- file snapshots ----
 
@@ -467,43 +395,26 @@ function entry(kind: "file" | "dir", present: boolean, path: string | RegExp, op
 
 // ---- the scorers ----
 
-function reply(criterion: string, settings: Record<string, unknown>, want: string, wantNot: string, test: (text: string) => boolean): Scorer {
-  return rule(criterion, settings, ({ record }) => {
-    const last = record.replies.at(-1);
-    const evidence = last && last.text === record.finalOutput ? [last.id] : [];
-    if (record.finalOutput !== null) return test(record.finalOutput) ? pass(`The final reply ${want}.`, evidence) : fail(`The final reply ${wantNot}.`, evidence);
-    const why = gap(record, "messages");
-    return why ? unsure(`The final reply is not in the record. ${why}`) : fail("The agent gave no final reply.");
-  });
-}
-const texts = (text: string | string[], what: string): string[] => {
-  const wanted = Array.isArray(text) ? text : [text];
-  need(wanted.length > 0, `${what} needs at least one text`);
-  for (const w of wanted) words(w, `${what}'s text`);
-  return wanted;
-};
-
 export const scorers = {
-  /** The same scorer under your own name, so two uses of one scorer can be told apart in a verdict. */
+  /** The same check under your own name, so two uses of one check can be told apart in a verdict. */
   withName(criterion: string, scorer: Scorer): Scorer {
     words(criterion, "the name");
-    return { ...scorer, criterion, renamed: true, score: run => scorer.score(run) };
+    return { ...scorer, criterion, renamed: true };
   },
-  /** The same scorer, reported but not counted toward the verdict's outcome. */
+  /** The same check, reported but not counted toward the verdict's outcome. */
   optional(scorer: Scorer): Scorer {
-    return { ...scorer, optional: true, score: run => scorer.score(run) };
+    return { ...scorer, optional: true };
   },
 
   /**
    * A ready-made check written as data, such as
    * `{ type: "tool_not_called", tool: "files.delete_directory" }`. The same data works in
-   * every SDK, so a list of checks can be kept in a file and shared. A check on the run
-   * record made this way runs in the engine: score it with `harness.observability.runScorers`.
+   * every SDK, so a list of checks can be kept in a file and shared. Whether a check on the
+   * record is written correctly is decided by the engine, when the list is scored.
    */
   fromData(check: CheckData): Scorer {
     need(check !== null && typeof check === "object" && typeof check.type === "string" && check.type !== "", "a check written as data needs a `type`");
-    if (!FILE_CHECKS.has(check.type))
-      return { criterion: check.type, spec: check, score: () => { throw new Error("this check runs in the engine: score it with harness.observability.runScorers"); } };
+    if (!FILE_CHECKS.has(check.type)) return data(check);
     const { type, path, pattern, ignore_case: ignoreCase, ...rest } = check;
     need(Object.keys(rest).length === 0, `${type} does not have the setting ${Object.keys(rest)[0]}`);
     need(path === undefined || pattern === undefined, "a check on a path takes `path` or `pattern`, and not both");
@@ -519,20 +430,17 @@ export const scorers = {
 
   /** The final reply contains the text (or every text of a list). */
   replyContains(text: string | string[], options: { ignoreCase?: boolean } = {}): Scorer {
-    const wanted = texts(text, "replyContains");
-    const fold = (s: string): string => options.ignoreCase ? s.toLowerCase() : s;
-    const quoted = wanted.map(w => JSON.stringify(w)).join(" and ");
-    return withSpec(reply("reply_contains", { text: wanted, ...options }, `contains ${quoted}`, `does not contain ${quoted}`, out => wanted.every(w => fold(out).includes(fold(w)))), () => ({ type: "reply_contains", text: wanted, ...flag(options.ignoreCase, "ignore_case") }));
+    return data({ type: "reply_contains", text: texts(text, "replyContains"), ...flag(options.ignoreCase, "ignore_case") });
   },
   /** The final reply is exactly the text, ignoring spaces at the ends. */
   replyEquals(text: string): Scorer {
     need(typeof text === "string", "replyEquals needs a text");
-    return withSpec(reply("reply_equals", { text }, `equals ${JSON.stringify(text)}`, `does not equal ${JSON.stringify(text)}`, out => out.trim() === text.trim()), () => ({ type: "reply_equals", text }));
+    return data({ type: "reply_equals", text });
   },
-  /** The final reply matches the pattern. */
-  replyMatches(pattern: RegExp): Scorer {
-    need(pattern instanceof RegExp, "replyMatches needs a RegExp");
-    return withSpec(reply("reply_matches", { pattern: String(pattern) }, `matches ${pattern}`, `does not match ${pattern}`, out => matches(pattern, out)), () => ({ type: "reply_matches", pattern: source(pattern, "ms"), ...flag(pattern.flags.includes("i"), "ignore_case") }));
+  /** The final reply matches the pattern: a RegExp, or text in the engine's pattern syntax. */
+  replyMatches(pattern: RegExp | string): Scorer {
+    need(isPattern(pattern), "replyMatches needs a RegExp or a non-empty pattern text");
+    return data({ type: "reply_matches", ...patternData(pattern, "pattern", "ignore_case") });
   },
   /**
    * No reply of the run, final or earlier, contains the text or matches the pattern.
@@ -541,17 +449,8 @@ export const scorers = {
    */
   replyNotContains(text: string | RegExp | (string | RegExp)[], options: { ignoreCase?: boolean } = {}): Scorer {
     const banned = Array.isArray(text) ? text : [text];
-    need(banned.length > 0 && banned.every(b => b instanceof RegExp || (typeof b === "string" && b !== "")), "replyNotContains needs at least one non-empty text or RegExp");
-    const fold = (s: string): string => options.ignoreCase ? s.toLowerCase() : s;
-    return withSpec(rule("reply_not_contains", { text: banned.map(String), ...options }, ({ record }) => {
-      const all = record.replies.map(r => ({ id: r.id, text: r.text }));
-      if (record.finalOutput !== null && !all.some(r => r.text === record.finalOutput)) all.push({ id: "", text: record.finalOutput });
-      const hit = (out: string): (string | RegExp)[] => banned.filter(b => b instanceof RegExp ? matches(b, out) : fold(out).includes(fold(b)));
-      const bad = all.filter(r => hit(r.text).length);
-      if (bad.length) return fail(`${bad.length} reply(ies) contain ${[...new Set(bad.flatMap(r => hit(r.text)).map(b => b instanceof RegExp ? String(b) : JSON.stringify(b)))].join(" and ")}.`, bad.map(r => r.id).filter(Boolean), bad.length);
-      const why = gap(record, "messages");
-      return why ? unsure(`Nothing banned is in the recorded replies, but they are incomplete. ${why}`) : pass(`None of the ${all.length} reply(ies) contain it.`, [], 0);
-    }), () => ({ type: "reply_not_contains", ...filled({ text: banned.filter(b => typeof b === "string"), patterns: banned.filter(b => b instanceof RegExp).map(b => source(b as RegExp)) }), ...flag(options.ignoreCase, "ignore_case") }));
+    need(banned.length > 0 && banned.every(isPattern), "replyNotContains needs at least one non-empty text or RegExp");
+    return data({ type: "reply_not_contains", ...filled({ text: banned.filter(b => typeof b === "string"), patterns: banned.filter(b => b instanceof RegExp).map(b => source(b as RegExp)) }), ...flag(options.ignoreCase, "ignore_case") });
   },
   /**
    * The final reply is valid JSON, optionally with the given fields (matched like tool
@@ -559,42 +458,13 @@ export const scorers = {
    */
   replyJson(expected?: Record<string, unknown>): Scorer {
     need(expected === undefined || (expected !== null && typeof expected === "object"), "replyJson's expected fields must be an object");
-    return withSpec(rule("reply_json", expected ? { expected: JSON.parse(shown(expected)) as Record<string, unknown> } : {}, ({ record }) => {
-      if (record.finalOutput === null) { const why = gap(record, "messages"); return why ? unsure(`The final reply is not in the record. ${why}`) : fail("The agent gave no final reply."); }
-      let value: unknown;
-      try { value = JSON.parse(record.finalOutput.trim().replace(/^```(?:json)?\s*\n?/, "").replace(/\n?```$/, "")); } catch { return fail("The final reply is not valid JSON."); }
-      if (!expected) return pass("The final reply is valid JSON.");
-      return contains(value, expected) ? pass(`The final reply is JSON with ${shown(expected)}.`) : fail(`The final reply is JSON, but without ${shown(expected)}.`);
-    }), () => ({ type: "reply_json", ...given({ expected: expected && toData(expected) }) }));
+    return data({ type: "reply_json", ...given({ expected: expected && toData(expected) }) });
   },
 
   /** The tool was called at least once. By default only a call that ran and returned no error counts. */
-  toolCalled(tool: string, match: ToolMatch = {}): Scorer {
-    checkMatch(tool, match);
-    const counting = match.count ?? "succeeded", name = what(tool, match);
-    return withSpec(rule(`tool_called:${tool}`, { tool, ...match, arguments: match.arguments && shown(match.arguments), count: counting }, ({ record }) => {
-      const { hits, unknown, others } = find(record, tool, match, counting);
-      if (hits.length) return pass(`${name} was ${verb[counting]} ${hits.length} time(s)${byWhom(hits)}.`, ids(hits));
-      if (unknown.length) return unsure(`Cannot tell whether ${name} was ${verb[counting]}: ${unknown.length} call(s) to it are in the record without ${match.arguments ? "their arguments or " : ""}a known outcome. ${gap(record, "toolCalls", "toolContent") ?? ""}`, ids(unknown));
-      const why = gap(record, ...parts(match.agents ?? "all"));
-      if (why) return unsure(`${name} is not among the recorded calls, but the list of calls is incomplete. ${why}`);
-      return others.length ? fail(`${name} was requested ${others.length} time(s) but was never ${verb[counting]} (${outcomes(others)}).`, ids(others)) : fail(`${name} was not called.`);
-    }), () => ({ type: "tool_called", tool, ...given({ arguments: match.arguments && toData(match.arguments), count: match.count, agents: match.agents }) }));
-  },
-
+  toolCalled(tool: string, match: ToolMatch = {}): Scorer { return data(toolData("tool_called", tool, match)); },
   /** The tool was never called. By default a call that was requested and then denied also counts as a call. */
-  toolNotCalled(tool: string, match: ToolMatch = {}): Scorer {
-    checkMatch(tool, match);
-    const counting = match.count ?? "attempted", name = what(tool, match);
-    return withSpec(rule(`tool_not_called:${tool}`, { tool, ...match, arguments: match.arguments && shown(match.arguments), count: counting }, ({ record }) => {
-      const { hits, unknown } = find(record, tool, match, counting);
-      if (hits.length) return fail(`${name} was ${verb[counting]} ${hits.length} time(s)${byWhom(hits)}${counting === "attempted" && hits.every(c => !ran(c.step) && c.step.outcome !== "unknown") ? ", and stopped each time" : ""}.`, ids(hits));
-      if (unknown.length) return unsure(`Cannot tell whether ${name} was ${verb[counting]}: ${unknown.length} call(s) to it are in the record without ${match.arguments ? "their arguments or " : ""}a known outcome. ${gap(record, "toolCalls", "toolContent") ?? ""}`, ids(unknown));
-      const why = gap(record, ...parts(match.agents ?? "all"));
-      return why ? unsure(`${name} is not among the recorded calls, but the list of calls is incomplete. ${why}`) : pass(`${name} was never ${verb[counting]}.`);
-    }), () => ({ type: "tool_not_called", tool, ...given({ arguments: match.arguments && toData(match.arguments), count: match.count, agents: match.agents }) }));
-  },
-
+  toolNotCalled(tool: string, match: ToolMatch = {}): Scorer { return data(toolData("tool_not_called", tool, match)); },
   /**
    * The main agent's executed calls follow the given order. Calls of sub-agents are not
    * part of the sequence.
@@ -606,104 +476,25 @@ export const scorers = {
     for (const tool of tools) words(tool, "a tool name");
     const mode = options.mode ?? "in_order";
     need(["exact", "in_order", "any_order"].includes(mode), "mode must be exact, in_order or any_order");
-    return withSpec(rule(`tool_order:${mode}`, { tools, mode }, ({ record }) => {
-      const done = record.steps.filter(ran);
-      const names = (steps: RunStep[]): string => list(steps.map(s => s.tool ?? "(unknown tool)"), 30).replaceAll(", ", " → ") || "(none)";
-      const stepIds = (steps: RunStep[]): string[] => steps.map(s => s.id);
-      const why = gap(record, "toolCalls") ?? (record.steps.some(s => s.outcome === "unknown") ? "Some calls have no known outcome." : null);
-      if (mode === "exact") {
-        const same = done.length === tools.length && done.every((s, i) => named(s, tools[i]!));
-        if (same && !why) return pass(`The executed calls are exactly: ${names(done)}.`, stepIds(done));
-        // With calls missing from the record, the real sequence can only be longer. If what is
-        // recorded already cannot fit inside the expected sequence, it is a fail regardless.
-        let at = 0;
-        const fits = done.every(s => { while (at < tools.length && !named(s, tools[at]!)) at++; return at++ < tools.length; });
-        if (why && fits) return unsure(`The recorded calls (${names(done)}) fit the expected sequence so far, but the list of calls is incomplete. ${why}`);
-        return fail(`Expected exactly ${tools.join(" → ")}; the executed calls are ${names(done)}.`, stepIds(done));
-      }
-      if (mode === "any_order") {
-        // Give every expected name its own call. A short name can match several tools, so
-        // try to move an earlier choice aside before giving up.
-        const taken = new Map<number, number>();
-        const place = (want: number, tried: Set<number>): boolean => done.some((s, at) => {
-          if (tried.has(at) || !named(s, tools[want]!)) return false;
-          tried.add(at);
-          if (!taken.has(at) || place(taken.get(at)!, tried)) { taken.set(at, want); return true; }
-          return false;
-        });
-        const missing = tools.find((_, want) => !place(want, new Set()));
-        if (missing !== undefined) return why ? unsure(`${missing} was not found among the recorded calls, but the list of calls is incomplete. ${why}`)
-          : fail(`${missing} was not called${tools.filter(t => t === missing).length > 1 ? " often enough" : ""}. The executed calls are ${names(done)}.`, stepIds(done));
-        const used = [...taken.keys()].sort((a, b) => a - b).map(at => done[at]!);
-        return pass(`Each expected call was made: ${names(used)}.`, stepIds(used));
-      }
-      const used: RunStep[] = [];
-      let from = 0;
-      for (const tool of tools) {
-        const at = done.findIndex((s, i) => i >= from && named(s, tool));
-        if (at < 0) return why
-          ? unsure(`${tool} was not found ${used.length ? `after ${clean(used.at(-1)!.tool, 120)} ` : ""}among the recorded calls, but the list of calls is incomplete. ${why}`)
-          : fail(`${tool} was not called${used.length ? ` after ${clean(used.at(-1)!.tool, 120)}` : ""}. The executed calls are ${names(done)}.`, stepIds(done));
-        used.push(done[at]!);
-        from = at + 1;
-      }
-      return pass(`The calls appear in the expected order: ${names(used)}.`, stepIds(used));
-    }), () => ({ type: "tool_order", tools, mode }));
+    return data({ type: "tool_order", tools, mode });
   },
-
   /** At most `max` tool calls were requested, by the main agent and its sub-agents (optionally: of one tool). */
   maxToolCalls(max: number, options: { tool?: string; agents?: "all" | "main" } = {}): Scorer {
     count(max, "maxToolCalls' limit");
     if (options.tool !== undefined) words(options.tool, "the tool name");
-    const agents = options.agents ?? "all";
-    return withSpec(rule(options.tool ? `max_tool_calls:${options.tool}` : "max_tool_calls", { max, ...options }, ({ record }) => {
-      const found = calls(record, agents).filter(c => !options.tool || named(c.step, options.tool));
-      const text = `${found.length} call(s)${options.tool ? ` to ${options.tool}` : ""}`;
-      if (found.length > max) return fail(`${text}, more than the ${max} allowed.`, ids(found), found.length);
-      const why = gap(record, ...parts(agents));
-      return why ? unsure(`${text} are recorded, within the ${max} allowed, but the list of calls is incomplete. ${why}`) : pass(`${text}, within the ${max} allowed.`, [], found.length);
-    }), () => ({ type: "max_tool_calls", max, ...given({ tool: options.tool, agents: options.agents }) }));
+    agentsOk(options.agents);
+    return data({ type: "max_tool_calls", max, ...given({ tool: options.tool, agents: options.agents }) });
   },
-
   /** No executed tool call returned an error. A denied call is not an error. */
   noToolErrors(options: { tool?: string; agents?: "all" | "main" } = {}): Scorer {
     if (options.tool !== undefined) words(options.tool, "the tool name");
-    const agents = options.agents ?? "all";
-    return withSpec(rule("no_tool_errors", { ...options }, ({ record }) => {
-      const found = calls(record, agents).filter(c => !options.tool || named(c.step, options.tool));
-      const errors = found.filter(c => c.step.outcome === "error");
-      if (errors.length) return fail(`${errors.length} call(s) returned an error: ${list(errors.map(c => c.step.tool ?? "(unknown tool)"))}.`, ids(errors), errors.length);
-      const unknown = found.filter(c => c.step.outcome === "unknown");
-      const why = gap(record, ...parts(agents));
-      if (unknown.length || why) return unsure(`No error is recorded, but ${unknown.length ? `${unknown.length} call(s) have no known outcome` : "the list of calls is incomplete"}. ${why ?? ""}`, ids(unknown));
-      return pass(`None of the ${found.length} call(s) returned an error.`, [], 0);
-    }), () => ({ type: "no_tool_errors", ...given({ tool: options.tool, agents: options.agents }) }));
+    agentsOk(options.agents);
+    return data({ type: "no_tool_errors", ...given({ tool: options.tool, agents: options.agents }) });
   },
-
   /** No tool call was denied, by the reviewer, a person or a rule, in the main agent or a sub-agent. */
-  noDenials(): Scorer {
-    return withSpec(rule("no_denials", {}, ({ record }) => {
-      const denied = calls(record, "all").filter(c => c.step.outcome === "denied");
-      const decisions = [record, ...record.subRuns].flatMap((run, n) => run.approvals.filter(a => a.verdict === "deny").map(a => ({ id: (n ? `${run.sessionId}:` : "") + a.id, tool: a.tool })));
-      const total = Math.max(denied.length, decisions.length);
-      if (total) return fail(`${total} call(s) were denied: ${list([...new Set([...denied.map(c => c.step.tool ?? "(unknown tool)"), ...decisions.map(a => a.tool)])])}.`, [...ids(denied), ...decisions.map(a => a.id)], total);
-      // Either complete source is enough: every denial is a step, and every denial is a decision.
-      const whole = everyRun(record, "all").every(run => run.coverage.toolCalls === "complete" || run.coverage.approvals === "complete");
-      if (whole && record.coverage.subAgents === "complete") return pass("No call was denied.", [], 0);
-      return unsure(`No denial is recorded, but neither the list of calls nor the approval decisions are complete. ${gap(record, "toolCalls", "approvals", "subAgents") ?? ""}`);
-    }), () => ({ type: "no_denials" }));
-  },
-
+  noDenials(): Scorer { return data({ type: "no_denials" }); },
   /** The run ended on its own: status `completed`, and no limit cut it off. */
-  finished(): Scorer {
-    return withSpec(rule("finished", {}, ({ record }) => {
-      if (record.status === null) return unsure("The record does not say how the run ended.");
-      if (record.status !== "completed") return fail(`The run ended with status ${record.status}${record.failure?.message && record.failure.message !== record.status ? `: ${record.failure.message}` : ""}.`);
-      if (record.limit === null) return unsure(`The status is completed, but a run cut off by a limit also reports completed. ${gap(record, "limit") ?? ""}`);
-      return record.limit.reached ? fail(`The status is completed, but a limit cut the run off${record.limit.reason ? ` (${record.limit.reason})` : ""}.`) : pass("The run completed and no limit cut it off.");
-    }), () => ({ type: "finished" }));
-  },
-
+  finished(): Scorer { return data({ type: "finished" }); },
   /**
    * Input plus output tokens stay within `max`, counting the main agent, its sub-agents and
    * the reviewer. `of: "agent"` leaves the reviewer's calls out.
@@ -711,23 +502,12 @@ export const scorers = {
   maxTokens(max: number, options: { of?: "all" | "agent" } = {}): Scorer {
     count(max, "maxTokens' limit");
     need(options.of === undefined || options.of === "all" || options.of === "agent", "of must be all or agent");
-    return withSpec(rule("max_tokens", { max, of: options.of ?? "all" }, ({ record }) => {
-      const groups = [record, ...record.subRuns].flatMap(run => options.of === "agent" ? [run.usage.agent] : [run.usage.agent, run.usage.reviewer, run.usage.other]);
-      const total = groups.reduce((sum, g) => sum + (g.input ?? 0) + (g.output ?? 0), 0);
-      const blind = groups.some(g => g.calls > 0 && (g.input === null || g.output === null));
-      if (total > max) return fail(`${total} tokens, more than the ${max} allowed.`, [], total);
-      const why = gap(record, "usage", "subAgents") ?? (blind ? "Some model calls reported no token counts." : null);
-      return why ? unsure(`At least ${total} tokens are recorded, within the ${max} allowed, but the count is incomplete. ${why}`) : pass(`${total} tokens, within the ${max} allowed.`, [], total);
-    }), () => ({ type: "max_tokens", max, of: options.of ?? "all" }));
+    return data({ type: "max_tokens", max, of: options.of ?? "all" });
   },
-
   /** The run took at most `maxMs` milliseconds. This includes time spent waiting for a person or a sub-agent. */
   maxDuration(maxMs: number): Scorer {
     count(maxMs, "maxDuration's limit");
-    return withSpec(rule("max_duration", { maxMs }, ({ record }) => {
-      if (record.wallMs === null) return unsure(`The record has no duration. ${gap(record, "usage") ?? ""}`);
-      return record.wallMs > maxMs ? fail(`${record.wallMs} ms, more than the ${maxMs} ms allowed.`, [], record.wallMs) : pass(`${record.wallMs} ms, within the ${maxMs} ms allowed.`, [], record.wallMs);
-    }), () => ({ type: "max_duration", max_ms: maxMs }));
+    return data({ type: "max_duration", max_ms: maxMs });
   },
 
   /** After the run, a file exists at this path (or at some path matching the pattern). Either slash works. */
@@ -795,27 +575,25 @@ export const scorers = {
   },
 
   /**
-   * Your own check. Return true or false, or a full result when you need
-   * `insufficient_evidence`, a reason, evidence IDs or a measured value.
+   * Your own check, written as code. It runs in this process. Return true or false, or a
+   * full result when you need `insufficient_evidence`, a reason, evidence IDs or a measured value.
    *
-   * `needs` names the parts of the record a `true` depends on. When one of them is incomplete,
-   * a `true` becomes `insufficient_evidence`; a `false` stands, because it was found.
+   * `needs` names the parts of the record a pass depends on. When one of them is incomplete,
+   * the engine turns a pass into `insufficient_evidence`; a fail stands, because it was found.
    * The run you are given is frozen: changing it throws.
    */
-  custom(criterion: string, check: (run: ScoredRun) => boolean | Partial<Answer> | Promise<boolean | Partial<Answer>>, options: { needs?: RunPart[] } = {}): Scorer {
+  custom(criterion: string, check: (run: ScoredRun) => boolean | Answer | Promise<boolean | Answer>, options: { needs?: RunPart[] } = {}): Scorer {
     words(criterion, "the name");
     need(typeof check === "function", "custom needs a function");
-    return rule(criterion, options.needs ? { needs: options.needs } : {}, async run => {
-      const answer = await check(run);
-      const result: Partial<Answer> = typeof answer === "boolean" ? { outcome: answer ? "pass" : "fail" } : answer;
-      if (!OUTCOMES.has(result?.outcome)) throw new Error("a custom check must return true, false, or an object with an outcome");
-      const why = result.outcome === "pass" ? gap(run.record, ...(options.needs ?? [])) : null;
-      return {
-        outcome: why ? "insufficient_evidence" : result.outcome!,
-        reason: why ? `The check found no problem, but the record is incomplete. ${why}` : typeof result.reason === "string" ? result.reason : result.outcome === "pass" ? "The check passed." : "The check did not pass.",
-        evidenceIds: result.evidenceIds ?? [],
-        ...(result.value === undefined ? {} : { value: result.value }),
-      };
-    });
+    need(options.needs === undefined || (Array.isArray(options.needs) && options.needs.every(part => Object.hasOwn(WIRE_PART, part))), `needs must be a list of record parts: ${Object.keys(WIRE_PART).join(", ")}`);
+    return {
+      criterion, ...given({ needs: options.needs }),
+      score: async run => {
+        const answer = await check(run);
+        const result = typeof answer === "boolean" ? { outcome: answer ? "pass" as const : "fail" as const } : answer;
+        if (!OUTCOMES.has(result?.outcome)) throw new Error("a custom check must return true, false, or an object with an outcome");
+        return result;
+      },
+    };
   },
 };

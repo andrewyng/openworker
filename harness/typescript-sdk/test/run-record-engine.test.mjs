@@ -2,8 +2,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Observability} from '../dist/observability.js';
-import {runRecordDigest,runRecordFromWire} from '../dist/run-record.js';
-import {runScorers,scorers} from '../dist/scorers.js';
+import {runRecordFromWire} from '../dist/run-record.js';
 
 const q={sessionId:'s-1',turnId:'t-1'};
 const tokens=(calls,input=null,output=null)=>({calls,input,output,cache_read:null,reasoning:null});
@@ -59,17 +58,12 @@ test('runRecord renames the engine\'s fields and leaves content alone',async()=>
   assert.deepEqual(record.coverageReasons.toolCalls,[]);
 });
 
-test('an engine record is frozen, keeps the engine\'s digest, and can be scored',async()=>{
+test('an engine record is frozen and keeps the engine\'s digest',async()=>{
   const record=await new Observability(engine(wire()).request).runRecord(q);
   assert.equal(record.digest,'d'.repeat(64));
-  assert.equal(runRecordDigest(record),record.digest);
   assert.ok(Object.isFrozen(record)&&Object.isFrozen(record.steps)&&Object.isFrozen(record.steps[0].arguments));
   assert.throws(()=>{record.steps[1].outcome='ok';},TypeError);
-  const verdict=await runScorers({record},[scorers.toolCalled('files.list_files'),scorers.noDenials()]);
-  assert.deepEqual(verdict.results.map(r=>r.outcome),['pass','fail']);
-  assert.equal(verdict.recordDigest,record.digest);
-  // A copy is not the engine's record any more: it must not pass as one.
-  await assert.rejects(runScorers({record:structuredClone(record)},[scorers.finished()]),/digest/);
+  assert.throws(()=>{record.digest='e'.repeat(64);},TypeError);
 });
 
 test('a large record is read in pieces, by the engine\'s byte offsets',async()=>{
@@ -89,7 +83,7 @@ test('sub-agent records are converted too',async()=>{
   const child=wire({session_id:'s-2',turn_id:'t-9',agent_id:'cleaner',digest:'c'.repeat(64)});
   const record=await new Observability(engine(wire({sub_runs:[child]})).request).runRecord(q);
   assert.deepEqual([record.subRuns[0].sessionId,record.subRuns[0].agentId,record.subRuns[0].steps[0].qualifiedTool],['s-2','cleaner','files.list_files']);
-  assert.equal(runRecordDigest(record.subRuns[0]),'c'.repeat(64));
+  assert.equal(record.subRuns[0].digest,'c'.repeat(64));
 });
 
 test('a record that changed while it was read is read again; other failures are not retried',async()=>{

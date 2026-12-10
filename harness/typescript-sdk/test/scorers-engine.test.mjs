@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Observability} from '../dist/observability.js';
 import {runRecordFromWire} from '../dist/run-record.js';
-import {scorers,samePath,runScorers,filesDigest} from '../dist/scorers.js';
+import {scorers,samePath,filesDigest} from '../dist/scorers.js';
 
 const tokens=(calls,input=null,output=null)=>({calls,input,output,cache_read:null,reasoning:null});
 const parts=value=>({messages:value,tool_calls:value,tool_content:value,approvals:value,usage:value,limit:value,sub_agents:value});
@@ -58,9 +58,9 @@ test('every ready-made check on the record has a data form, the same in every SD
   for(const [scorer,spec] of cases)assert.deepEqual(scorer.spec,spec,scorer.criterion);
   // The data form survives a new name and "optional".
   assert.deepEqual(scorers.optional(scorers.withName('mine',scorers.finished())).spec,{type:'finished'});
-  // A function has no data form, so that check runs here. File checks and custom code too.
-  for(const here of [scorers.toolCalled('x',{arguments:{path:value=>value==='a'}}),scorers.replyJson({n:value=>value>1}),scorers.noFilesLost(),scorers.fileExists('a'),scorers.custom('mine',()=>true)])
-    assert.equal(here.spec,undefined,here.criterion);
+  // File checks and custom code have no data form: they run here.
+  for(const here of [scorers.noFilesLost(),scorers.fileExists('a'),scorers.custom('mine',()=>true)])
+    assert.deepEqual([here.spec,typeof here.score],[undefined,'function'],here.criterion);
 });
 
 test('runScorers sends ready-made checks as data and local results along, and returns the engine\'s verdict',async()=>{
@@ -73,7 +73,7 @@ test('runScorers sends ready-made checks as data and local results along, and re
     scorers.noFilesLost(),
     scorers.fileExists('text\\cat.txt'),
     scorers.optional(scorers.custom('one_call',({record})=>({outcome:'pass',reason:'One call.',evidenceIds:['tool:call-0'],value:1}))),
-    scorers.toolCalled('move_file',{arguments:{to:value=>value.startsWith('text/')}}),
+    scorers.custom('moved_into_text',({record})=>record.steps.some(s=>String(s.arguments?.to).startsWith('text/')),{needs:['toolCalls','toolContent']}),
   ]);
   assert.equal(calls.length,1);
   const [sent]=calls;
@@ -84,15 +84,15 @@ test('runScorers sends ready-made checks as data and local results along, and re
     {check:{type:'max_duration',max_ms:5},optional:true},
   ]);
   assert.deepEqual(sent.items.slice(3).map(i=>[i.result.criterion,i.result.scored_by,i.result.outcome,i.optional??false]),[
-    ['no_files_lost','rule','pass',false],['file_exists','rule','pass',false],['one_call','rule','pass',true],['tool_called:move_file','rule','pass',false],
+    ['no_files_lost','rule','pass',false],['file_exists','rule','pass',false],['one_call','rule','pass',true],['moved_into_text','rule','pass',false],
   ]);
   assert.deepEqual(sent.items[4].result.settings,{path:'text\\cat.txt'});
   assert.deepEqual([sent.items[5].result.evidence_ids,sent.items[5].result.value],[['tool:call-0'],1]);
-  assert.deepEqual(sent.items[6].result.evidence_ids,['tool:call-0']);
+  assert.deepEqual([sent.items[6].result.needs,sent.items[6].result.evidence_ids],[['tool_calls','tool_content'],[]]);
   // The verdict comes back in this SDK's field names.
   assert.deepEqual([result.schemaVersion,result.recordDigest,result.filesDigest,result.sessionId,result.turnId,result.createdMs,result.outcome],[1,'d'.repeat(64),filesDigest(files),'s-1','t-1',1700000000000,'pass']);
   assert.deepEqual(result.results[2],{criterion:'max_duration#2',scoredBy:'rule',outcome:'pass',reason:'ok',evidenceIds:['tool:call-0'],value:1,optional:true,settings:{max_ms:5}});
-  assert.deepEqual(result.results.map(r=>r.criterion),['finished#0','kept_docs','max_duration#2','no_files_lost','file_exists','one_call','tool_called:move_file']);
+  assert.deepEqual(result.results.map(r=>r.criterion),['finished#0','kept_docs','max_duration#2','no_files_lost','file_exists','one_call','moved_into_text']);
   // Without snapshots nothing is fingerprinted, and a file check says it cannot decide.
   const bare=await observability.runScorers({record:record()},[scorers.finished(),scorers.noFilesLost()]);
   assert.deepEqual([calls[1].files_digest,calls[1].items[1].result.outcome,bare.filesDigest],[null,'insufficient_evidence',null]);
@@ -120,7 +120,7 @@ test('what the engine refuses reaches the caller with its message',async()=>{
   const never=engine(()=>{throw new Error('not reached');});
   await assert.rejects(never.observability.runScorers({},[scorers.finished()]),e=>e.code==='InvalidInput');
   await assert.rejects(never.observability.runScorers(run,'finished'),e=>e.code==='InvalidInput');
-  await assert.rejects(never.observability.runScorers(run,[scorers.noFilesLost(),scorers.noFilesLost()]),e=>e.code==='InvalidInput'&&/both named no_files_lost/.test(e.message));
+  await assert.rejects(never.observability.runScorers(run,[{criterion:'x'}]),e=>e.code==='InvalidInput');
   assert.equal(never.calls.length,0);
 });
 
@@ -140,7 +140,6 @@ test('a check written as data: record checks go to the engine, file checks run h
   assert.equal(result.results.length,8);
   for(const bad of [null,{},{type:''},{type:'file_exists',path:'a',pattern:'a'},{type:'file_exists',path:'a',extra:1},{type:'file_absent',pattern:'('},{type:'no_files_lost',path:'a'},{type:'dir_exists'},{type:'files_unchanged',ignore_case:'yes'}])
     assert.throws(()=>scorers.fromData(bad),e=>e.code==='InvalidInput',JSON.stringify(bad));
-  // Scored without an engine, a record check made from data says where it runs.
-  const local=await runScorers({record:record()},[scorers.fromData({type:'finished'})]);
-  assert.deepEqual([local.outcome,local.results[0].reason],['error','The scorer failed: this check runs in the engine: score it with harness.observability.runScorers']);
+  // Whether a check on the record is written correctly is the engine's call: it is passed on as it is.
+  assert.deepEqual(scorers.fromData({type:'tool_was_nice',tool:'x'}),{criterion:'tool_was_nice',spec:{type:'tool_was_nice',tool:'x'}});
 });

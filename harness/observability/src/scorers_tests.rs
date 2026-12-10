@@ -347,6 +347,19 @@ fn a_pass_from_the_caller_needs_the_parts_it_names() {
     let downgraded = score(&record(json!({}), &[PARTIAL]), careful("pass"));
     assert_eq!(downgraded.outcome, Unsure);
     assert_eq!(downgraded.results[0].reason, "The check found no problem, but the record is incomplete. Tool calls are taken from the timeline instead.");
+    // The result says which parts the check relied on, next to its own settings.
+    assert_eq!(
+        downgraded.results[0].settings,
+        Some(json!({"needs": ["tool_calls"]}))
+    );
+    let with_settings = score(
+        &plain(),
+        json!([{"result": {"criterion": "x", "outcome": "pass", "needs": ["messages", "usage"], "settings": {"min": 2}}}]),
+    );
+    assert_eq!(
+        with_settings.results[0].settings,
+        Some(json!({"min": 2, "needs": ["messages", "usage"]}))
+    );
     // Something found stands.
     assert_eq!(
         score(&record(json!({}), &[PARTIAL]), careful("fail")).outcome,

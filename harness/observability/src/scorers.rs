@@ -1573,10 +1573,19 @@ pub fn run(
                         value: given.value,
                     },
                 };
-                let kept = given
+                let mut kept = given
                     .settings
                     .clone()
                     .filter(|s| s.as_object().is_some_and(|o| !o.is_empty()));
+                if !given.needs.is_empty() {
+                    // The parts the caller's check relied on are part of how it was made.
+                    let mut fields = kept
+                        .take()
+                        .and_then(|s| s.as_object().cloned())
+                        .unwrap_or_default();
+                    fields.insert("needs".into(), serde_json::json!(given.needs));
+                    kept = Some(Value::Object(fields));
+                }
                 (given.scored_by, kept, found)
             }
             _ => continue,
