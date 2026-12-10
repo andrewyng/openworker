@@ -9,6 +9,8 @@ pub mod evaluations;
 #[cfg(feature = "postgres")]
 pub mod postgres;
 pub mod query;
+#[cfg(feature = "evaluations")]
+pub mod run_record;
 pub mod sqlite;
 pub mod summary;
 mod writer;
