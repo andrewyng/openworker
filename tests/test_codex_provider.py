@@ -404,6 +404,160 @@ def test_complete_goes_through_stream_and_reasoning_effort_rides(tmp_path, monke
     assert fake.kwargs["instructions"]  # bare-call fallback instructions present
 
 
+def test_autotitle_no_effort_retries_when_codex_model_rejects_none():
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        if kwargs.get("reasoning", {}).get("effort") == "none":
+            raise _status_error(
+                400,
+                "Unsupported value: 'none' is not supported with the 'gpt-6.2-sol' "
+                "model. Supported values are: 'low', 'medium', 'high', 'xhigh', and 'max'.",
+            )
+        return iter([_completed_event("Meeting Notes Summary")])
+
+    provider = CodexProvider(client=SimpleNamespace(responses=SimpleNamespace(create=create)))
+    turn = provider.complete(
+        model="gpt-6.2-sol",
+        messages=[{"role": "user", "content": "Title these meeting notes"}],
+        max_tokens=64,
+        reasoning_effort="none",
+    )
+
+    assert turn.text == "Meeting Notes Summary"
+    assert len(calls) == 2
+    assert calls[0]["reasoning"] == {"summary": "auto", "effort": "none"}
+    assert calls[1]["reasoning"] == {"summary": "auto"}
+    assert {k: v for k, v in calls[0].items() if k != "reasoning"} == {
+        k: v for k, v in calls[1].items() if k != "reasoning"
+    }
+
+
+@pytest.mark.parametrize(
+    ("status", "effort", "message"),
+    [
+        (400, "high", "Unsupported value: 'none' is not supported with the model"),
+        (400, "none", "Invalid request"),
+        (500, "none", "Unsupported value: 'none' is not supported with the model"),
+    ],
+)
+def test_codex_does_not_retry_unrelated_errors_as_no_effort(status, effort, message):
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        raise _status_error(status, message)
+
+    provider = CodexProvider(client=SimpleNamespace(responses=SimpleNamespace(create=create)))
+    with pytest.raises(Exception, match=message):
+        provider.complete(
+            model="gpt-6.2-sol",
+            messages=[{"role": "user", "content": "hello"}],
+            reasoning_effort=effort,
+        )
+    assert len(calls) == 1
+
+
+def test_codex_no_effort_retry_stops_if_second_attempt_fails():
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        raise _status_error(400, "Unsupported value: 'none' is not supported with the model")
+
+    provider = CodexProvider(client=SimpleNamespace(responses=SimpleNamespace(create=create)))
+    with pytest.raises(Exception, match="Unsupported value"):
+        provider.complete(
+            model="gpt-6.2-sol",
+            messages=[{"role": "user", "content": "hello"}],
+            reasoning_effort="none",
+        )
+    assert len(calls) == 2
+
+
+def test_codex_no_effort_retry_still_translates_rate_limit():
+    fake = _FakeSDKClient(errors=[
+        _status_error(400, "Unsupported value: 'none' is not supported with the model"),
+        _status_error(429),
+    ])
+    provider = CodexProvider(client=fake)
+    with pytest.raises(RuntimeError, match="plan"):
+        provider.complete(
+            model="gpt-6.2-sol",
+            messages=[{"role": "user", "content": "hello"}],
+            reasoning_effort="none",
+        )
+
+
+def test_codex_no_effort_retry_omits_empty_reasoning():
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        if kwargs.get("reasoning", {}).get("effort") == "none":
+            raise _status_error(400, "Unsupported value: 'none' is not supported with the model")
+        return iter([_completed_event("done")])
+
+    provider = CodexProvider(
+        client=SimpleNamespace(responses=SimpleNamespace(create=create)),
+        reasoning_summary=False,
+    )
+    assert provider.complete(
+        model="gpt-6.2-sol",
+        messages=[{"role": "user", "content": "hello"}],
+        reasoning_effort="none",
+    ).text == "done"
+    assert len(calls) == 2
+    assert "reasoning" not in calls[1]
+
+
+def test_codex_no_effort_retry_after_token_refresh(tmp_path, monkeypatch):
+    first = _FakeSDKClient(errors=[_status_error(401, "Unauthorized")])
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        if kwargs.get("reasoning", {}).get("effort") == "none":
+            raise _status_error(400, "Unsupported value: 'none' is not supported with the model")
+        return iter([_completed_event("refreshed title")])
+
+    second = SimpleNamespace(responses=SimpleNamespace(create=create))
+    provider, _, _ = _provider(tmp_path, monkeypatch, [first, second])
+    monkeypatch.setattr(
+        codex_auth,
+        "_token_post",
+        lambda *a, **k: _token_response(body={"access_token": _access(7200)}),
+    )
+    assert provider.complete(
+        model="gpt-6.2-sol",
+        messages=[{"role": "user", "content": "hello"}],
+        reasoning_effort="none",
+    ).text == "refreshed title"
+    assert len(calls) == 2
+
+
+def test_codex_does_not_refresh_twice_after_no_effort_retry(tmp_path, monkeypatch):
+    first = _FakeSDKClient(errors=[
+        _status_error(400, "Unsupported value: 'none' is not supported with the model"),
+        _status_error(401, "Unauthorized"),
+    ])
+    second = _FakeSDKClient(errors=[_status_error(401, "Unauthorized again")])
+    provider, _, built = _provider(tmp_path, monkeypatch, [first, second])
+    monkeypatch.setattr(
+        codex_auth,
+        "_token_post",
+        lambda *a, **k: _token_response(body={"access_token": _access(7200)}),
+    )
+    with pytest.raises(Exception, match="Unauthorized again"):
+        provider.complete(
+            model="gpt-6.2-sol",
+            messages=[{"role": "user", "content": "hello"}],
+            reasoning_effort="none",
+        )
+    assert len(built) == 2
+
+
 def test_401_refreshes_once_and_retries_with_new_bearer(tmp_path, monkeypatch):
     first = _FakeSDKClient(errors=[_status_error(401, "Unauthorized")])
     second = _FakeSDKClient(events=[_completed_event("after refresh")])
