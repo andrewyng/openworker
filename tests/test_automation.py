@@ -478,6 +478,29 @@ async def test_scheduled_run_broadcasts_run_started_event(tmp_path, monkeypatch)
     assert dead not in manager._event_clients  # dropped, not fatal
 
 
+def test_mark_automation_seen_preserves_a_due_run(tmp_path, monkeypatch):
+    from coworker.automation import store as automation_store
+    from coworker.server.manager import SessionManager
+
+    now = 1_800_000_000.0
+    monkeypatch.setattr(automation_store, "_epoch_now", lambda: now)
+    manager = SessionManager(data_dir=tmp_path / "data")
+    task = manager.task_store.save(
+        _task(schedule=Schedule(kind="cron", cron="* * * * *", timezone="UTC"))
+    )
+    due_at = task.next_run
+    assert due_at is not None
+    now = due_at + 1
+    assert [due.id for due in manager.task_store.due()] == [task.id]
+
+    assert manager.mark_automation_seen(task.id)["ok"]
+
+    saved = manager.task_store.get(task.id)
+    assert saved.seen_runs_at > 0
+    assert saved.next_run == due_at
+    assert [due.id for due in manager.task_store.due()] == [task.id]
+
+
 @pytest.mark.asyncio
 async def test_cancelled_scheduled_run_is_not_left_running(tmp_path, monkeypatch):
     from coworker.server.manager import SessionManager

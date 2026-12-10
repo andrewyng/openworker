@@ -123,6 +123,20 @@ class TaskStore:
             ).fetchone()
         return ScheduledTask.from_dict(json.loads(row["data"])) if row else None
 
+    def mark_runs_seen(self, task_id: str, *, at: float) -> bool:
+        """Record the read marker without recomputing the automation's next run."""
+        with self._lock:
+            task = self.get(task_id)
+            if task is None:
+                return False
+            task.seen_runs_at = at
+            self._conn.execute(
+                "UPDATE scheduled_tasks SET data=? WHERE id=?",
+                (json.dumps(task.to_dict()), task_id),
+            )
+            self._conn.commit()
+            return True
+
     def list(self) -> list[ScheduledTask]:
         with self._lock:
             rows = self._conn.execute(
