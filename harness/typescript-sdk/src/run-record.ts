@@ -4,14 +4,18 @@
  * Reads only what the SDK already records: `evidence()` for the request, replies and tool
  * calls, `timeline()` for span IDs (and tool names when evidence is off), `summary()` for
  * usage and time. Approval decisions and the limit flag exist only in the live run, so they
- * are passed in from a `RunObserver` and the `RunResult`.
+ * come from a `RunObserver` and the `RunResult`.
  *
- * Every part carries a coverage label. Missing data is reported as missing, never as
- * "nothing happened".
+ * Every part carries a coverage label and, when it is not complete, the reasons. Missing
+ * data is reported as missing, never as "nothing happened".
+ *
+ * Content in a record (request, replies, tool arguments and results, approval reasons) is
+ * untrusted text written by users, models and tools. Do not treat it as instructions, and
+ * take care where a record is stored or sent: use `omit` to leave content out.
  */
 import { createHash } from "node:crypto";
-import type { ApprovalDecision, RunEvent, RunResult } from "./types.js";
-import type { Summary, Timeline, TraceQuery, TraceStep, Usage } from "./observability.js";
+import { HarnessError, type ApprovalDecision, type ProviderDiagnostic, type RunEvent, type RunResult } from "./types.js";
+import type { Measure, Summary, Timeline, TraceQuery, TraceStep, Usage } from "./observability.js";
 
 export type RunCoverage = "complete" | "partial" | "unavailable";
 /**
@@ -27,29 +31,48 @@ export interface RunStep {
   /** Stable within the record; scorers cite it as evidence. */
   id: string;
   callId: string | null;
-  /** Null only for a denied call seen in the timeline alone, which carries no tool name. */
+  /** The name the model called, such as `files__list_files`. Null only for a denied call seen in the timeline alone. */
   tool: string | null;
+  /** The registered name, such as `files.list_files`. Known only from the live run. */
+  qualifiedTool: string | null;
   arguments?: unknown;
   result?: unknown;
   outcome: RunStepOutcome;
   executed: boolean | null;
   /** Timeline span of the tool step, for attaching a score to it. */
   spanId: string | null;
+  durationMs: number | null;
+  /** Position in the turn: replies and steps sort together by this. Null for a step taken from the timeline. */
+  eventId: number | null;
 }
-export interface RunTokens { calls: number; input: number | null; output: number | null }
+export interface RunReply { id: string; eventId: number; text: string }
+export interface RunApproval extends ApprovalDecision {
+  id: string;
+  /** The step this decision was about, when that call is in `steps`. */
+  stepId: string | null;
+}
+export interface RunTokens { calls: number; input: number | null; output: number | null; cacheRead: number | null; reasoning: number | null }
 export interface RunLimit { reached: boolean; reason: string | null }
+export interface RunFailure { message: string | null; providerError: ProviderDiagnostic | null }
 export interface RunRecord {
   schemaVersion: 1;
+  /** SHA-256 of the rest of the record, so a verdict can name exactly what it judged. */
+  digest: string;
   sessionId: string;
   turnId: string;
   status: string | null;
   /** Null when not known. `status: "completed"` with `limit.reached` is a cut-off run. */
   limit: RunLimit | null;
+  /** Set when the run failed, so a provider outage is not scored as the agent's mistake. */
+  failure: RunFailure | null;
   input: string | null;
+  /** Every reply with text, in order. */
+  replies: RunReply[];
   finalOutput: string | null;
   steps: RunStep[];
-  approvals: ApprovalDecision[];
+  approvals: RunApproval[];
   usage: { agent: RunTokens; reviewer: RunTokens; other: RunTokens };
+  /** Includes time spent waiting for a person to answer. */
   wallMs: number | null;
   config: { agent: string; model: string; bundleDigest: string; toolSchemaDigest: string } | null;
   /** How much of each part was really recorded. */
@@ -65,43 +88,103 @@ export interface RunRecordSource {
   summary(q: TraceQuery): Promise<Summary>;
 }
 
+/** What an observer saw of one turn of one session. */
+export interface ObservedTurn {
+  approvals: ApprovalDecision[];
+  limit: RunLimit | null;
+  /** False when the observer was attached after the turn began, so early decisions may be missing. */
+  sawStart: boolean;
+  /** Call ID to registered tool name. */
+  tools: Map<string, string>;
+}
+
 /**
  * Collects what only the live run shows. Call `observe` for every item of `events()`.
  *
+ * It keeps each turn of each session apart, so one observer can watch several turns, and
+ * events of sub-agents never mix into their parent's record. The stream of a turn can
+ * begin with a late event of the previous turn, so take the turn ID from `turnId()` after
+ * the stream ends, not from the first event.
+ *
  * ```ts
  * const seen = new RunObserver();
- * const stream = (await session.send(text)).events();
- * for await (const event of stream) seen.observe(event);
- * const record = await buildRunRecord(harness.observability, { sessionId, turnId }, { result: await stream.result(), observer: seen });
+ * const run = await session.send(text);
+ * for await (const event of run.events()) seen.observe(event);
+ * const result = await run.result();
+ * const record = await buildRunRecord(harness.observability, { sessionId, turnId: seen.turnId(sessionId)! }, { result, observer: seen });
  * ```
  */
 export class RunObserver {
-  readonly approvals: ApprovalDecision[] = [];
-  limit: RunLimit | null = null;
-  /** False when the observer was attached after the turn began, so early decisions may be missing. */
-  sawStart = false;
+  private readonly turns = new Map<string, ObservedTurn>();
+  private readonly latest = new Map<string, string>();
   observe(event: RunEvent): void {
-    if (event.event?.type === "turn_accepted" || event.event?.type === "turn_started") this.sawStart = true;
-    const decision = event.approvalDecision;
-    if (decision && !this.approvals.some(a => a.interactionId === decision.interactionId && a.origin === decision.origin && a.verdict === decision.verdict))
-      this.approvals.push(decision);
-    if (event.event?.type === "turn_completed") {
+    const sessionId = text(event.sessionId) ?? text(event.event?.session_id);
+    if (!sessionId) return;
+    const turnId = text(event.event?.turn_id) ?? this.latest.get(sessionId);
+    if (!turnId) return;
+    if (text(event.event?.turn_id)) this.latest.set(sessionId, turnId);
+    const key = `${sessionId}\n${turnId}`;
+    let turn = this.turns.get(key);
+    if (!turn) this.turns.set(key, turn = { approvals: [], limit: null, sawStart: false, tools: new Map() });
+    const type = event.event?.type;
+    if (type === "turn_accepted" || type === "turn_started") turn.sawStart = true;
+    if (type === "turn_completed") {
       const data = obj(event.event.data);
-      this.limit = { reached: data.limited === true, reason: typeof data.stop_reason === "string" ? data.stop_reason : null };
+      turn.limit = { reached: data.limited === true, reason: text(data.stop_reason) };
     }
+    const decision = event.approvalDecision;
+    if (decision && !turn.approvals.some(a => a.interactionId === decision.interactionId && a.origin === decision.origin && a.verdict === decision.verdict))
+      turn.approvals.push(decision);
+    const summary = event.summary;
+    if (summary?.type === "tool_started" && summary.callId && summary.qualifiedName) turn.tools.set(summary.callId, summary.qualifiedName);
   }
+  /** The newest turn seen for a session. */
+  turnId(sessionId: string): string | undefined { return this.latest.get(sessionId); }
+  seen(sessionId: string, turnId: string): ObservedTurn | undefined { return this.turns.get(`${sessionId}\n${turnId}`); }
 }
 
-export interface RunRecordLive { result?: RunResult; observer?: RunObserver; maxPages?: number }
+export interface RunRecordLive {
+  result?: RunResult;
+  observer?: RunObserver;
+  /** Upper bound on reads of evidence and of the timeline, each. Default 500. */
+  maxReads?: number;
+  /**
+   * Copy the final reply from the run result when it is not in the recorded evidence.
+   * Off by default: that copy is not redacted, and it bypasses a recording policy that
+   * leaves replies out.
+   */
+  useLiveReply?: boolean;
+  /** Leave content out of the record. The part is then labelled unavailable. */
+  omit?: ("messages" | "toolContent")[];
+}
 
 type Dict = Record<string, unknown>;
+type Ev = { event_id: number; kind: string; data: Dict };
 const obj = (v: unknown): Dict => (v !== null && typeof v === "object" && !Array.isArray(v) ? v as Dict : {});
-const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
+const text = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
 const actionHash = (callId: string): string => createHash("sha256").update(callId).digest("hex");
+const spanOutcome = (outcome: string): RunStepOutcome => outcome === "ok" ? "ok" : outcome === "denied" ? "denied" : outcome === "error" || outcome === "failed" ? "error" : "unknown";
+const ID = /^[a-zA-Z0-9_-]{1,80}$/;
+const ENDED = new Set(["turn_completed", "turn_failed", "turn_cancelled"]);
 
-/** Build the record of one finished turn. Never throws for missing recordings; see `coverage`. */
+/**
+ * A read the engine refuses (recording off, unknown turn) means the data is unavailable.
+ * Anything else, such as a closed or crashed engine, is a real failure and is rethrown.
+ */
+async function tolerant<T>(read: () => Promise<T>): Promise<T | null> {
+  try { return await read(); } catch (e) { if (obj(e).code === "Remote") return null; throw e; }
+}
+
+/**
+ * Build the record of one finished turn.
+ *
+ * Does not throw when recordings are missing; see `coverage`. Throws for invalid IDs and
+ * for a failed engine.
+ */
 export async function buildRunRecord(source: RunRecordSource, query: { sessionId: string; turnId: string }, live: RunRecordLive = {}): Promise<RunRecord> {
-  const maxPages = live.maxPages ?? 50;
+  if (typeof query?.sessionId !== "string" || typeof query.turnId !== "string" || !ID.test(query.sessionId) || !ID.test(query.turnId))
+    throw new HarnessError("InvalidInput", "buildRunRecord needs the session ID and the turn ID of a finished turn");
+  const maxReads = live.maxReads ?? 500;
   const q = { sessionId: query.sessionId, turnId: query.turnId };
   const coverage: Record<RunPart, RunCoverage> = { messages: "complete", toolCalls: "complete", toolContent: "complete", approvals: "complete", usage: "complete", limit: "complete" };
   const coverageReasons: Record<RunPart, string[]> = { messages: [], toolCalls: [], toolContent: [], approvals: [], usage: [], limit: [] };
@@ -110,61 +193,63 @@ export async function buildRunRecord(source: RunRecordSource, query: { sessionId
     if (coverage[part] !== "unavailable") coverage[part] = to;
     if (!coverageReasons[part].includes(reason)) coverageReasons[part].push(reason);
   };
+  const contentParts: RunPart[] = ["messages", "toolCalls", "toolContent"];
 
-  // 1. Evidence: request, replies, tool calls with content. Paged by event ID.
-  const events: { event_id: number; kind: string; data: Dict }[] = [];
+  // 1. Evidence: request, replies, tool calls with content.
+  // The engine gives each read a size budget and drops what does not fit, without saying
+  // which items. A read that starts later gets a fresh budget, so after a read that dropped
+  // something, step forward one delivered event at a time until nothing is dropped.
+  const byId = new Map<number, Ev>();
   let first: Dict | null = null;
-  let omitted = 0;
+  let sizeLimited = false;
   let evidenceCut = false;
-  try {
-    let after = 0;
-    for (let page = 0; ; page++) {
-      if (page === maxPages) { evidenceCut = true; break; }
-      const body = await source.evidence({ ...q, afterEventId: after });
-      first ??= body;
-      omitted += Number(obj(body.coverage).omitted_for_size ?? 0) || 0;
-      for (const e of Array.isArray(body.events) ? body.events : []) {
-        const event = obj(e);
-        if (typeof event.event_id === "number" && typeof event.kind === "string") events.push({ event_id: event.event_id, kind: event.kind, data: obj(event.data) });
-      }
-      const next = body.next_event_id;
-      if (typeof next !== "number" || next <= after) break;
-      after = next;
+  for (let after = 0, reads = 0; ; reads++) {
+    if (reads === maxReads) { evidenceCut = true; break; }
+    const body = await tolerant(() => source.evidence({ ...q, afterEventId: after }));
+    if (body === null) { if (first !== null) evidenceCut = true; break; }
+    first ??= body;
+    let step: number | undefined;
+    for (const e of Array.isArray(body.events) ? body.events : []) {
+      const event = obj(e);
+      if (typeof event.event_id !== "number" || typeof event.kind !== "string") continue;
+      byId.set(event.event_id, { event_id: event.event_id, kind: event.kind, data: obj(event.data) });
+      if (event.event_id > after && (step === undefined || event.event_id < step)) step = event.event_id;
     }
-  } catch {
-    first = null;
+    if ((Number(obj(body.coverage).omitted_for_size) || 0) > 0) {
+      sizeLimited = true;
+      if (step !== undefined) { after = step; continue; }
+    }
+    const next = body.next_event_id;
+    if (typeof next !== "number" || next <= after) break;
+    after = next;
   }
+  const events = [...byId.values()].sort((a, b) => a.event_id - b.event_id);
   const captured = obj(obj(first?.coverage).captured_fields);
   const has = (field: string): boolean => first !== null && captured[field] === true;
-  const NO_EVIDENCE = "Evidence could not be read: recording or its evidence option is off, or the turn is unknown.";
-  const contentParts: RunPart[] = ["messages", "toolCalls", "toolContent"];
-  if (omitted > 0) for (const part of contentParts)
-    lower(part, "partial", `${omitted} recorded item(s) were left out because they exceeded the size limit (evidence.maxBytes). The engine does not say which kind.`);
+  const maxBytes = typeof captured.max_bytes === "number" ? ` (evidence.maxBytes = ${captured.max_bytes})` : "";
+  const NO_EVIDENCE = "The engine refused to return evidence: recording or its evidence option is off, or the turn is unknown. It does not say which.";
   if (evidenceCut) for (const part of contentParts)
-    lower(part, "partial", `Reading stopped after ${maxPages} pages of evidence; later events are missing.`);
+    lower(part, "partial", `Reading stopped after ${maxReads} reads of evidence; later events are missing.`);
 
-  // 2. Timeline: span IDs, and tool names and outcomes when evidence is off. Paged by cursor.
+  // 2. Timeline: span IDs and durations, and tool names and outcomes when evidence is off.
   const trace: TraceStep[] = [];
   let timelineOk = true;
   let timelineCut = false;
-  try {
-    let after = 0;
-    for (let page = 0; ; page++) {
-      if (page === maxPages) { timelineCut = true; break; }
-      const body = await source.timeline({ ...q, after, limit: 200 });
-      for (const item of body.page.steps) trace.push(item.step);
-      const next = body.page.next;
-      if (next === null || next <= after) break;
-      after = next;
-    }
-  } catch {
-    timelineOk = false;
+  for (let after = 0, reads = 0; ; reads++) {
+    if (reads === maxReads) { timelineCut = true; break; }
+    const body = await tolerant(() => source.timeline({ ...q, after, limit: 200 }));
+    if (body === null) { timelineOk = false; break; }
+    for (const item of body.page.steps) trace.push(item.step);
+    const next = body.page.next;
+    if (next === null || next <= after) break;
+    after = next;
   }
   const toolSpans = new Map<string, TraceStep>();
   for (const step of trace) {
     const hash = text((step as unknown as Dict).action_hash);
     if (step.operation === "tool.execute" && hash) toolSpans.set(hash, step);
   }
+  const seen = live.observer?.seen(q.sessionId, q.turnId);
 
   // 3. Steps. One per call ID, in the order the calls first appear.
   const steps: RunStep[] = [];
@@ -177,8 +262,11 @@ export async function buildRunRecord(source: RunRecordSource, query: { sessionId
       let step = byCall.get(callId);
       if (!step) {
         const span = toolSpans.get(actionHash(callId));
-        step = { id: `tool:${callId}`, callId, tool: text(event.data.name), outcome: "unknown", executed: null, spanId: span?.span_id ?? null };
-        if (span) { step.outcome = span.outcome === "ok" ? "ok" : "error"; step.executed = true; }
+        step = {
+          id: `tool:${callId}`, callId, tool: text(event.data.name), qualifiedTool: seen?.tools.get(callId) ?? null,
+          outcome: span ? spanOutcome(span.outcome) : "unknown", executed: span ? true : null,
+          spanId: span?.span_id ?? null, durationMs: span?.duration_us == null ? null : Math.round(span.duration_us / 1000), eventId: event.event_id,
+        };
         byCall.set(callId, step);
         steps.push(step);
       }
@@ -199,39 +287,55 @@ export async function buildRunRecord(source: RunRecordSource, query: { sessionId
       lower("toolContent", "partial", "Tool results are not recorded (evidence.toolResults is off).");
     }
     if (!has("tool_arguments")) lower("toolContent", "partial", "Tool arguments are not recorded (evidence.toolArguments is off).");
+    const tooLarge = sizeLimited ? `Each is larger than the size limit on its own${maxBytes}, or was withheld by the engine.` : "The engine withholds content it blocked.";
     const noOutcome = steps.filter(s => s.outcome === "unknown").length;
     if (noOutcome) lower("toolCalls", "partial", `${noOutcome} call(s) have no recorded outcome.`);
     if (has("tool_results")) {
       const noResult = steps.filter(s => !("result" in s)).length;
-      if (noResult) lower("toolContent", "partial", `${noResult} call(s) have no recorded result. The engine withholds a result it blocked.`);
+      if (noResult) lower("toolContent", "partial", `${noResult} call(s) have no recorded result. ${tooLarge}`);
     }
     if (has("tool_arguments")) {
       const notRun = steps.filter(s => !("arguments" in s) && (s.outcome === "denied" || s.outcome === "not_run")).length;
       const other = steps.filter(s => !("arguments" in s)).length - notRun;
       if (notRun) lower("toolContent", "partial", `${notRun} call(s) that did not run have no recorded arguments. The engine does not keep the arguments of a call it denied or stopped.`);
-      if (other) lower("toolContent", "partial", `${other} call(s) have no recorded arguments.`);
+      if (other) lower("toolContent", "partial", `${other} call(s) have no recorded arguments. ${tooLarge}`);
     }
   } else {
     const why = first === null ? NO_EVIDENCE : "Neither tool arguments nor tool results are recorded (evidence.toolArguments and evidence.toolResults are off).";
     lower("toolContent", "unavailable", why);
     if (timelineOk && trace.length > 0) {
       for (const step of trace) {
-        if (step.operation === "tool.execute")
-          steps.push({ id: `span:${step.span_id}`, callId: null, tool: step.tool, outcome: step.outcome === "ok" ? "ok" : "error", executed: true, spanId: step.span_id });
-        else if (step.operation === "policy.review" && step.outcome === "denied")
-          steps.push({ id: `span:${step.span_id}`, callId: null, tool: null, outcome: "denied", executed: false, spanId: null });
+        const base = { id: `span:${step.span_id}`, callId: null, qualifiedTool: null, durationMs: step.duration_us == null ? null : Math.round(step.duration_us / 1000), eventId: null };
+        if (step.operation === "tool.execute") steps.push({ ...base, tool: step.tool, outcome: spanOutcome(step.outcome), executed: true, spanId: step.span_id });
+        else if (step.operation === "policy.review" && step.outcome === "denied") steps.push({ ...base, tool: null, outcome: "denied", executed: false, spanId: null });
       }
       lower("toolCalls", "partial", why);
-      lower("toolCalls", "partial", "Tool calls are taken from the timeline instead: names and outcomes only, no call IDs, and no tool name for a denied call.");
-      if (timelineCut) lower("toolCalls", "partial", `Reading stopped after ${maxPages} pages of the timeline; later steps are missing.`);
+      lower("toolCalls", "partial", "Tool calls are taken from the timeline instead: names and outcomes only, no call IDs, no tool name for a call the reviewer denied, and a call a person denied is not listed.");
+      if (timelineCut) lower("toolCalls", "partial", `Reading stopped after ${maxReads} reads of the timeline; later steps are missing.`);
     } else {
       lower("toolCalls", "unavailable", why);
-      lower("toolCalls", "unavailable", timelineOk ? "The timeline has no steps for this turn." : "The timeline could not be read either: recording is off or the turn is unknown.");
+      lower("toolCalls", "unavailable", timelineOk ? "The timeline has no steps for this turn." : "The engine refused to return the timeline as well: recording is off or the turn is unknown.");
     }
   }
 
-  // 4. Messages.
-  let lastReply: string | null = null;
+  // 4. How the turn ended.
+  let endStatus: string | null = null;
+  let ended = false;
+  let unknownOutcomes = 0;
+  for (const event of events) {
+    if (!event.kind.startsWith("turn_")) continue;
+    endStatus = text(event.data.status) ?? endStatus;
+    if (ENDED.has(event.kind)) ended = true;
+    if (event.kind === "turn_recovered") unknownOutcomes += Number(event.data.outcome_unknown_count) || 0;
+  }
+  if (unknownOutcomes) lower("toolCalls", "partial", `After a crash recovery, ${unknownOutcomes} tool outcome(s) are unknown: the tool may or may not have run.`);
+  const status = live.result?.status ?? endStatus ?? text(first?.turn_status);
+  const open = live.result ? live.result.status === "interrupted" : first !== null && !ended;
+  if (open) for (const part of ["messages", "toolCalls"] as RunPart[])
+    lower(part, "partial", live.result ? "The run is waiting for an answer. The record covers it only up to this point." : "The turn has no recorded end: it may still be running or waiting for an answer.");
+
+  // 5. Messages. The recorded copies are redacted by the engine; the run result is not.
+  const replies: RunReply[] = [];
   for (const event of events) {
     if (event.kind !== "assistant_message") continue;
     const parts: string[] = [];
@@ -240,70 +344,104 @@ export async function buildRunRecord(source: RunRecordSource, query: { sessionId
         const value = text(obj(part).text);
         if (value) parts.push(value);
       }
-    if (parts.length) lastReply = parts.join("");
+    if (parts.length) replies.push({ id: `reply:${event.event_id}`, eventId: event.event_id, text: parts.join("") });
   }
-  const input = has("user_input") ? text(first?.input) : null;
-  const finalOutput = live.result ? live.result.finalOutput : lastReply;
-  if (first === null) {
-    if (live.result) lower("messages", "partial", `${NO_EVIDENCE} Only the final reply from the run result is known.`);
-    else lower("messages", "unavailable", NO_EVIDENCE);
-  } else {
-    const nothing = !has("user_input") && !has("assistant_output") && !live.result;
-    if (!has("user_input")) lower("messages", nothing ? "unavailable" : "partial", "The request text is not recorded (evidence.userInput is off).");
-    else if (input === null) lower("messages", "partial", "The request text was not returned; it may have exceeded the size limit.");
-    if (!has("assistant_output")) lower("messages", nothing ? "unavailable" : "partial", "The agent's replies are not recorded (evidence.assistantOutput is off).");
+  const lastTool = Math.max(0, ...steps.map(s => s.eventId ?? 0));
+  const last = replies.at(-1);
+  let finalOutput = last && last.eventId > lastTool ? last.text : null;
+  const liveReply = live.result?.finalOutput ?? null;
+  let input = has("user_input") ? text(first?.input) : null;
+  if (first === null) lower("messages", "unavailable", NO_EVIDENCE);
+  else {
+    if (!has("user_input")) lower("messages", "partial", "The request text is not recorded (evidence.userInput is off).");
+    else if (input === null) lower("messages", "partial", obj(first.coverage).input_available === false
+      ? "The engine returns the request text only for the session's latest turn, and this is an earlier one."
+      : `The request text is larger than the size limit${maxBytes}.`);
+    if (!has("assistant_output")) lower("messages", !has("user_input") ? "unavailable" : "partial", "The agent's replies are not recorded (evidence.assistantOutput is off).");
+    else if (finalOutput === null && liveReply !== null)
+      lower("messages", "partial", sizeLimited ? `The run returned a final reply that is not in the recorded evidence: it is larger than the size limit on its own${maxBytes}.` : "The run returned a final reply that is not in the recorded evidence.");
+    else if (sizeLimited && !live.result)
+      lower("messages", "partial", `Some items were over the size limit${maxBytes} and were read again in smaller pieces. A reply larger than the limit on its own cannot be read, so one may be missing. Pass the run result to check.`);
+  }
+  if (finalOutput === null && liveReply !== null) {
+    if (live.useLiveReply) {
+      finalOutput = liveReply;
+      lower("messages", "partial", "The final reply was copied from the run result. It is not redacted.");
+    } else lower("messages", "partial", "The run result has a final reply that was left out because it is not redacted. Set useLiveReply to copy it.");
   }
 
-  // 5. Usage and time. Reviewer calls are kept apart: they share the agent's call limit.
+  // 6. Usage and time. Reviewer calls are kept apart: they share the agent's call limit.
   const usage = { agent: tokens(), reviewer: tokens(), other: tokens() };
   let wallMs: number | null = null;
-  try {
-    const body = (await source.summary(q)).summary;
-    wallMs = body.wall_elapsed_us === null ? null : Math.round(body.wall_elapsed_us / 1000);
+  const summary = (await tolerant(() => source.summary(q)))?.summary;
+  if (!summary) lower("usage", "unavailable", "The engine refused to return the usage summary: recording is off or the turn is unknown.");
+  else {
+    wallMs = summary.wall_elapsed_us === null ? null : Math.round(summary.wall_elapsed_us / 1000);
     let unknown = false;
-    for (const group of body.models) {
+    for (const group of summary.models) {
       const bucket = group.purpose === "main" ? usage.agent : group.purpose === "auto_approver" ? usage.reviewer : usage.other;
       bucket.calls += group.calls;
       unknown = add(bucket, group.usage) || unknown;
     }
     if (unknown) lower("usage", "partial", "Some model calls did not report token usage, so the totals are a lower bound.");
-    if (body.coverage.scan_truncated || body.coverage.group_truncated) lower("usage", "partial", "The engine truncated the usage summary for this turn.");
-  } catch {
-    lower("usage", "unavailable", "The usage summary could not be read: recording is off or the turn is unknown.");
+    if (summary.coverage.scan_truncated || summary.coverage.group_truncated) lower("usage", "partial", "The engine truncated the usage summary for this turn.");
   }
 
-  // 6. What only the live run shows.
+  // 7. What only the live run shows.
   const limit: RunLimit | null = live.result?.limitReached ? { reached: true, reason: live.result.limitReached.reason }
-    : live.observer?.limit ?? (live.result ? { reached: false, reason: null } : null);
+    : seen?.limit ?? (live.result ? { reached: false, reason: null } : null);
   if (!limit) lower("limit", "unavailable", "Stored evidence does not say whether a limit stopped the run. Pass the run result or a RunObserver that watched it.");
   if (!live.observer) lower("approvals", "unavailable", "Approval decisions exist only in the live run and are not stored. Pass a RunObserver that watched it.");
-  else if (!live.observer.sawStart) lower("approvals", "partial", "The observer did not see the start of the turn, so earlier decisions may be missing.");
+  else if (!seen) lower("approvals", "unavailable", "The observer saw no events of this turn.");
+  else if (!seen.sawStart) lower("approvals", "partial", "The observer did not see the start of the turn, so earlier decisions may be missing.");
+  const stepIds = new Set(steps.map(s => s.id));
+  const approvals: RunApproval[] = (seen?.approvals ?? []).map((decision, n) =>
+    ({ ...decision, id: `approval:${n + 1}`, stepId: stepIds.has(`tool:${decision.callId}`) ? `tool:${decision.callId}` : null }));
 
+  // 8. Content left out on request.
+  if (live.omit?.includes("toolContent")) {
+    for (const step of steps) { delete step.arguments; delete step.result; }
+    lower("toolContent", "unavailable", "Left out on request (omit).");
+  }
+  if (live.omit?.includes("messages")) {
+    input = null; finalOutput = null; replies.length = 0;
+    lower("messages", "unavailable", "Left out on request (omit).");
+  }
+
+  const result = live.result;
   const configuration = obj(first?.configuration);
-  const digest = text(configuration.bundle_digest);
-  return {
+  const bundle = text(configuration.bundle_digest);
+  const record: Omit<RunRecord, "digest"> = {
     schemaVersion: 1,
     sessionId: q.sessionId,
     turnId: q.turnId,
-    status: live.result?.status ?? text(first?.turn_status),
+    status,
     limit,
+    failure: result && (result.status === "failed" || result.failure !== undefined || result.providerError !== undefined)
+      ? { message: result.failure ?? null, providerError: result.providerError ?? null } : null,
     input,
+    replies,
     finalOutput,
     steps,
-    approvals: live.observer ? [...live.observer.approvals] : [],
+    approvals,
     usage,
     wallMs,
-    config: digest === null ? null : { agent: text(configuration.agent) ?? "", model: text(configuration.model) ?? "", bundleDigest: digest, toolSchemaDigest: text(configuration.tool_schema_digest) ?? "" },
+    config: bundle === null ? null : { agent: text(configuration.agent) ?? "", model: text(configuration.model) ?? "", bundleDigest: bundle, toolSchemaDigest: text(configuration.tool_schema_digest) ?? "" },
     coverage,
     coverageReasons,
   };
+  const { schemaVersion, ...rest } = record;
+  return { schemaVersion, digest: createHash("sha256").update(JSON.stringify(record)).digest("hex"), ...rest };
 }
 
-function tokens(): RunTokens { return { calls: 0, input: null, output: null }; }
-/** Adds a group's totals; returns true when some calls reported no usage. */
+function tokens(): RunTokens { return { calls: 0, input: null, output: null, cacheRead: null, reasoning: null }; }
+/** Adds a group's totals; returns true when some calls reported no input or output usage. */
 function add(bucket: RunTokens, usage: Usage | null): boolean {
   if (!usage) return true;
-  if (usage.input.total !== null) bucket.input = (bucket.input ?? 0) + usage.input.total;
-  if (usage.output.total !== null) bucket.output = (bucket.output ?? 0) + usage.output.total;
+  const sum = (current: number | null, measure: Measure): number | null => measure.total === null ? current : (current ?? 0) + measure.total;
+  bucket.input = sum(bucket.input, usage.input);
+  bucket.output = sum(bucket.output, usage.output);
+  bucket.cacheRead = sum(bucket.cacheRead, usage.cache_read);
+  bucket.reasoning = sum(bucket.reasoning, usage.reasoning);
   return usage.input.unknown > 0 || usage.output.unknown > 0;
 }
