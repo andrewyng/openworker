@@ -452,6 +452,19 @@
         }
       }
     },
+    "nodecode": {
+      "note": "api.nodecode.ai/v1/models and nodecode.ai/docs/cyber, read 2026-12-10: 1,048,576 context, 131,072 max output, tool calls, reasoning and vision; PDF input unverified over compat.",
+      "models": {
+        "nodecode-cyber-v1": {
+          "label": "Cyber v1 · Nodecode",
+          "tools": true,
+          "vision": true,
+          "pdf": false,
+          "parallel_tool_calls": true,
+          "context": 1048576
+        }
+      }
+    },
     "cerebras": {
       "note": "inference-docs.cerebras.ai/models/openai-oss: tool calling listed; 65k tokens on the free tier, 131k paid. The paid window is stored.",
       "models": {
