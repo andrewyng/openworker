@@ -6535,15 +6535,19 @@ class SessionManager:
 
     def set_model_key(self, api_key: str) -> dict[str, Any]:
         """Persist the model API key to the SecretStore (0600). The new provider client is
-        built lazily on the next turn, so it picks the key up without a restart."""
+        built lazily on the next turn, so it picks the key up without a restart.
+
+        The key goes to OpenRouter — the built-in default's provider, and the one whose key
+        `get_settings()` reports as `has_key`/`source`. Saving it under OpenAI left
+        `has_key` false after a successful save."""
         api_key = (api_key or "").strip()
         if not api_key:
             return {"ok": False, "error": "empty api key"}
         # Merge, don't replace: the profile may also hold a custom endpoint (base_url).
-        profile = dict(self.secrets.get("provider:openai") or {})
+        profile = dict(self.secrets.get("provider:openrouter") or {})
         profile.update({"type": "api_key", "api_key": api_key})
-        self.secrets.put("provider:openai", profile)
-        self._refresh_provider("openai")  # rebuild the OpenAI client with the new key
+        self.secrets.put("provider:openrouter", profile)
+        self._refresh_provider("openrouter")  # rebuild the client with the new key
         return {"ok": True, **self.get_settings()}
 
     def set_default_model(self, model: str) -> dict[str, Any]:
