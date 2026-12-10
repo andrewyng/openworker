@@ -236,6 +236,105 @@ async fn exercise(managed: bool) {
     h.shutdown().await.unwrap();
 }
 
+/// What an app does: run, read the record as soon as the result is there, score it at once.
+/// The engine reports a run as finished a moment before the run's closing step is recorded.
+/// The record must already be the final one: it has the wall time, and the checks accept it.
+async fn read_and_score_at_once(managed: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let runner = PathBuf::from(env!("CARGO_BIN_EXE_sdk-test-host"));
+    let mut recording = RecordingConfig::sqlite(root.join("recording.sqlite"));
+    recording.evaluations = true;
+    let builder = Harness::builder()
+        .state_dir(root.join("state"))
+        .executable(&runner)
+        .session_dir(root.join("sessions"))
+        .scratch_dir(root.join("scratch"))
+        .sandbox(Sandbox::Off)
+        .scripted(true)
+        .recording(recording);
+    let h = if managed {
+        builder
+            .managed(runner.clone(), RestartPolicy::default())
+            .await
+    } else {
+        builder.start().await
+    }
+    .unwrap();
+    h.register_tools(
+        "app",
+        [Tool::new("remove")
+            .description("Remove a folder.")
+            .input_schema(json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}))
+            .handler(|_, _| async { Ok(json!({"removed":true})) })],
+    )
+    .await
+    .unwrap();
+    let agent = h
+        .create_agent(
+            Agent::new("worker")
+                .instructions("Use the tool.")
+                .tool("app.remove")
+                .approvals(Approvals::Never),
+        )
+        .await
+        .unwrap();
+    let list = [
+        Scorer::parse(json!({"type":"finished"})).unwrap(),
+        Scorer::parse(json!({"type":"no_tool_errors"})).unwrap(),
+    ];
+    let session = agent.new_session().await.unwrap();
+    for turn in 0..10 {
+        let result = session
+            .send(format!(
+                "TEST_RESOURCE_GRANTS {}",
+                json!([{"name":"app__remove","arguments":{"path":format!("folder-{turn}")}}])
+            ))
+            .await
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+        assert_eq!(result.status, RunStatus::Completed);
+        let record = h
+            .observability()
+            .run_record(TraceQuery::turn(
+                session.id(),
+                result.turn_id.as_ref().unwrap(),
+            ))
+            .await
+            .unwrap();
+        assert!(
+            record.wall_ms.is_some(),
+            "turn {turn}: the record was read before the run's closing step was stored"
+        );
+        let verdict = h
+            .observability()
+            .run_scorers(&record, None, &list, None)
+            .await
+            .unwrap_or_else(|error| panic!("turn {turn}: {error}"));
+        assert_eq!(
+            verdict
+                .results
+                .iter()
+                .map(|r| r.outcome)
+                .collect::<Vec<_>>(),
+            [O::Pass, O::Pass]
+        );
+    }
+    h.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn embedded_record_read_at_once_is_final() {
+    read_and_score_at_once(false).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn managed_record_read_at_once_is_final() {
+    read_and_score_at_once(true).await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn embedded_tool_outcomes_reach_the_record() {
     exercise(false).await
@@ -335,21 +434,16 @@ async fn recorded_run(mut recording: RecordingConfig) -> (serde_json::Value, Vec
         .await
         .unwrap();
     assert_eq!(result.status, RunStatus::Completed);
-    // The run's closing step can reach the store a moment after the result reaches the app.
-    // Until then the record has no wall time, and it changes once more. Wait for the closed
-    // record, so the two stores are compared on the same footing.
-    let query = TraceQuery::turn(session.id(), result.turn_id.as_ref().unwrap());
-    let mut record = None;
-    for _ in 0..200 {
-        h.observability().flush(5000).await.unwrap();
-        let read = h.observability().run_record(query.clone()).await.unwrap();
-        if read.wall_ms.is_some() {
-            record = Some(read);
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    let record = record.expect("the turn was not closed in the recording store within 2 s");
+    // Read at once, with no flush and no wait: the engine waits for the run's closing step.
+    let record = h
+        .observability()
+        .run_record(TraceQuery::turn(
+            session.id(),
+            result.turn_id.as_ref().unwrap(),
+        ))
+        .await
+        .unwrap();
+    assert!(record.wall_ms.is_some());
     let list = [
         Scorer::parse(json!({"type":"finished"})).unwrap(),
         Scorer::parse(json!({"type":"no_tool_errors"})).unwrap(),

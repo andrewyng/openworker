@@ -16,6 +16,8 @@ const CHUNK_BYTES: usize = 256 * 1024;
 /// A turn whose kept journal entries are larger than this is read up to here and labelled.
 const MAX_JOURNAL_BYTES: usize = 32 * 1024 * 1024;
 const MAX_SUB_RUNS: usize = 64;
+/// How long a read waits for a finished turn's closing step to reach the recording store.
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -189,7 +191,54 @@ impl Host {
         Ok(run_record::build(turn, policy))
     }
 
+    /// One turn, as it will stay. The engine core reports a turn as finished first and closes
+    /// the turn's own recorded step after its cleanup, and the recorder writes on its own
+    /// thread. A record read in between has no wall time and changes once more, so a check
+    /// that names its digest is refused. When that step is still missing, wait for it and
+    /// read once more. The wait is bounded; after it the record is built from what is there.
     async fn load_turn(&self, sid: &str, tid: &str, agent_id: Option<String>) -> Result<TurnData> {
+        let (turn, closing_step_missing) = self.read_turn(sid, tid, agent_id.clone()).await?;
+        if !closing_step_missing {
+            return Ok(turn);
+        }
+        self.settle(sid).await;
+        Ok(self.read_turn(sid, tid, agent_id).await?.0)
+    }
+
+    /// Waits until the session's turn task has ended and what it recorded is written.
+    async fn settle(&self, sid: &str) {
+        let until = std::time::Instant::now() + SETTLE;
+        while std::time::Instant::now() < until
+            && self.runtimes().iter().any(|runtime| runtime.is_busy(sid))
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let telemetry = self.instrumentation.clone();
+        let recording = self.recording.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let left = until
+                .saturating_duration_since(std::time::Instant::now())
+                .max(std::time::Duration::from_millis(50));
+            telemetry.flush(left);
+            if let Some(recording) = recording {
+                while recording.statistics.snapshot().pending > 0
+                    && std::time::Instant::now() < until
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        })
+        .await;
+    }
+
+    /// The turn as the stores hold it now, and whether a finished turn's closing step has
+    /// not reached the recording store yet.
+    async fn read_turn(
+        &self,
+        sid: &str,
+        tid: &str,
+        agent_id: Option<String>,
+    ) -> Result<(TurnData, bool)> {
         let (session, entries, entries_truncated, approvals) = {
             let store = self.store.lock().unwrap();
             ensure!(
@@ -255,6 +304,7 @@ impl Host {
             |t| Input::Text(t.text.clone()),
         );
         let status = current.map(|t| t.status.clone());
+        let mut closing_step_missing = false;
         let (steps, steps_truncated, summary) = match self.recording.clone() {
             None => (None, false, None),
             Some(recording) => {
@@ -263,6 +313,10 @@ impl Host {
                     summary,
                 };
                 let canonical = super::observability::canonical(&session, tid);
+                let closing_step = canonical
+                    .terminal
+                    .then(|| canonical.last_span_id.clone())
+                    .flatten();
                 let read = Query {
                     deployment: recording.options.deployment.clone(),
                     scopes: vec![Scope {
@@ -285,6 +339,9 @@ impl Host {
                 .await??;
                 let summary = summary::build(&page, canonical);
                 let truncated = page.next.is_some();
+                closing_step_missing = !truncated
+                    && closing_step
+                        .is_some_and(|id| !page.steps.iter().any(|s| s.step.span_id == id));
                 (
                     Some(page.steps.into_iter().map(|s| s.step).collect()),
                     truncated,
@@ -292,7 +349,7 @@ impl Host {
                 )
             }
         };
-        Ok(TurnData {
+        let turn = TurnData {
             session_id: sid.into(),
             turn_id: tid.into(),
             agent_id,
@@ -311,6 +368,7 @@ impl Host {
                 tool_schema_digest: session.schema_digest.clone().unwrap_or_default(),
             }),
             sub_runs: SubRuns::default(),
-        })
+        };
+        Ok((turn, closing_step_missing))
     }
 }
