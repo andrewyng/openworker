@@ -139,6 +139,10 @@ impl Host {
         if method == "observability/run-record" {
             return self.run_record_dispatch(p).await;
         }
+        #[cfg(feature = "evaluations")]
+        if method == "observability/score" {
+            return self.score_dispatch(p).await;
+        }
         #[cfg(feature = "recording")]
         if method == "observability/evidence" {
             return self.evidence_dispatch(p);

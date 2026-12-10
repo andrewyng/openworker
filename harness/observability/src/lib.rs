@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::time::UNIX_EPOCH;
 #[cfg(feature = "evaluations")]
 pub mod evaluations;
+#[cfg(feature = "evaluations")]
+pub mod file_scorers;
 #[cfg(feature = "postgres")]
 pub mod postgres;
 pub mod query;

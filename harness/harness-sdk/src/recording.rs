@@ -217,7 +217,7 @@ mod tests {
 /// Query adapter shared by embedded and managed-process SDK clients.
 #[derive(Clone)]
 pub struct Observability {
-    client: crate::HarnessClient,
+    pub(crate) client: crate::HarnessClient,
 }
 impl Observability {
     pub(crate) fn new(client: crate::HarnessClient) -> Self {

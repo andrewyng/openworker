@@ -322,7 +322,7 @@ pub fn digest(record: &RunRecord) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
-fn canonical(value: &Value, out: &mut String) {
+pub(crate) fn canonical(value: &Value, out: &mut String) {
     match value {
         Value::Array(items) => {
             out.push('[');

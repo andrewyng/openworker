@@ -33,6 +33,8 @@ pub const SCHEMA_VERSION: u8 = 1;
 pub const MAX_ITEMS: usize = 200;
 const MAX_PATTERN: usize = 1000;
 const MAX_REASON: usize = 2000;
+/// Most evidence IDs one result lists; a check that cites more says how many were left out.
+const MAX_EVIDENCE: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -278,14 +280,14 @@ impl std::fmt::Display for Invalid {
     }
 }
 impl std::error::Error for Invalid {}
-fn need(ok: bool, message: impl FnOnce() -> String) -> Result<(), Invalid> {
+pub(crate) fn need(ok: bool, message: impl FnOnce() -> String) -> Result<(), Invalid> {
     if ok {
         Ok(())
     } else {
         Err(Invalid(message()))
     }
 }
-fn words(value: &str, what: &str) -> Result<(), Invalid> {
+pub(crate) fn words(value: &str, what: &str) -> Result<(), Invalid> {
     need(!value.is_empty(), || {
         format!("{what} must be a non-empty text")
     })
@@ -323,7 +325,7 @@ fn unsure(reason: String, evidence_ids: Vec<String>) -> Answer {
 }
 
 /// Removes control and text-direction characters and caps the length.
-fn clean(value: &str, max: usize) -> String {
+pub(crate) fn clean(value: &str, max: usize) -> String {
     let mut out = String::with_capacity(value.len().min(max + 4));
     let (mut gap, mut kept) = (false, 0);
     for c in value.chars() {
@@ -345,7 +347,7 @@ fn clean(value: &str, max: usize) -> String {
     }
     out
 }
-fn list(items: &[String], max: usize) -> String {
+pub(crate) fn list(items: &[String], max: usize) -> String {
     let shown: Vec<String> = items.iter().take(max).map(|i| clean(i, 120)).collect();
     let more = if items.len() > max {
         format!(", and {} more", items.len() - max)
@@ -400,7 +402,19 @@ fn gap_text(record: &RunRecord, parts: &[Part]) -> String {
 
 // ---- patterns and matchers ----
 
-fn compile(pattern: &str, ignore_case: bool) -> Result<Regex, Invalid> {
+/// A compiled pattern, for callers that match names themselves (the ignore rules of a file
+/// listing). The same syntax and limits as the patterns inside checks.
+pub struct Pattern(Regex);
+impl Pattern {
+    pub fn new(pattern: &str, ignore_case: bool) -> Result<Self, Invalid> {
+        compile(pattern, ignore_case).map(Self)
+    }
+    pub fn is_match(&self, text: &str) -> bool {
+        self.0.is_match(text)
+    }
+}
+
+pub(crate) fn compile(pattern: &str, ignore_case: bool) -> Result<Regex, Invalid> {
     need(!pattern.is_empty() && pattern.len() <= MAX_PATTERN, || {
         format!("a pattern must be 1 to {MAX_PATTERN} bytes long")
     })?;
@@ -415,14 +429,14 @@ fn compile(pattern: &str, ignore_case: bool) -> Result<Regex, Invalid> {
             ))
         })
 }
-fn slashes(pattern: &str, ignore_case: bool) -> String {
+pub(crate) fn slashes(pattern: &str, ignore_case: bool) -> String {
     format!(
         "/{}/{}",
         clean(pattern, 200),
         if ignore_case { "i" } else { "" }
     )
 }
-fn normal(path: &str) -> String {
+pub(crate) fn normal(path: &str) -> String {
     let mut out: Vec<&str> = vec![];
     for part in path.split(['/', '\\']) {
         if part.is_empty() || part == "." {
@@ -1583,6 +1597,7 @@ pub fn run(
             .filter(|id| known.contains(id))
             .collect();
         let dropped = cited - real.len();
+        let unlisted = real.len().saturating_sub(MAX_EVIDENCE);
         results.push(ScoreResult {
             criterion: name,
             scored_by,
@@ -1594,8 +1609,13 @@ pub fn run(
                     )
                 } else {
                     String::new()
+                }
+                + &if unlisted > 0 {
+                    format!(" (Only the first {MAX_EVIDENCE} evidence IDs are listed; {unlisted} more are not.)")
+                } else {
+                    String::new()
                 },
-            evidence_ids: real,
+            evidence_ids: real.into_iter().take(MAX_EVIDENCE).collect(),
             value: found.value.filter(|v| v.is_finite()),
             optional: item.optional,
             settings: kept,

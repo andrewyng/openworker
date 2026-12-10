@@ -31,6 +31,26 @@ struct Query {
     digest: Option<String>,
 }
 
+/// One scoring call: the turn to judge and the checks, as data.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Score {
+    session_id: String,
+    turn_id: String,
+    /// Checked one by one, so a wrong check is answered with its position and its message.
+    items: Vec<Value>,
+    /// Fingerprint of the file listings the caller's own file checks were made on.
+    #[serde(default)]
+    files_digest: Option<String>,
+    /// The digest of the record the caller's own results were made on. When the turn has
+    /// changed since, the answer is `changed: true`: results for two versions of a turn are
+    /// never combined into one verdict.
+    #[serde(default)]
+    record_digest: Option<String>,
+}
+/// A verdict is one answer, so it stays below the 1 MiB frame limit.
+const MAX_VERDICT_BYTES: usize = 512 * 1024;
+
 /// The entry kinds the builder reads. Streaming deltas and progress are left in the store.
 fn kept(kind: &str) -> bool {
     kind.starts_with("turn_")
@@ -70,6 +90,55 @@ impl Host {
         Ok(
             json!({"version":1,"digest":record.digest,"bytes":text.len(),"offset":q.offset,"next_offset":(end<text.len()).then_some(end),"chunk":&text[q.offset..end]}),
         )
+    }
+
+    /// Runs ready-made checks on one turn and combines them, with results the caller
+    /// computed itself, into one verdict. The rules are in `openworker-observability`.
+    ///
+    /// A request the caller wrote wrongly (an unknown check, a bad pattern, a duplicate name)
+    /// is answered with `invalid` and a message. It is an answer, not an error: clients do
+    /// not show error texts to apps, and this text is for the person who wrote the check.
+    pub(super) async fn score_dispatch(&self, p: Value) -> Result<Value> {
+        use openworker_observability::scorers;
+        let q: Score = serde_json::from_value(p)?;
+        crate::TraceQuery::turn(&q.session_id, &q.turn_id).validate()?;
+        let invalid = |message: String| Ok(json!({"version":1,"invalid":message}));
+        let mut items = Vec::with_capacity(q.items.len().min(scorers::MAX_ITEMS));
+        if q.items.len() <= scorers::MAX_ITEMS {
+            for (n, item) in q.items.into_iter().enumerate() {
+                match serde_json::from_value::<scorers::Item>(item) {
+                    Ok(item) => items.push(item),
+                    Err(error) => return invalid(format!("check {}: {error}", n + 1)),
+                }
+            }
+        } else {
+            return invalid(format!(
+                "one scoring call takes at most {} checks, and this one has {}",
+                scorers::MAX_ITEMS,
+                q.items.len()
+            ));
+        }
+        let record = self.run_record(&q.session_id, &q.turn_id).await?;
+        if q.record_digest
+            .as_ref()
+            .is_some_and(|d| *d != record.digest)
+        {
+            return Ok(json!({"version":1,"changed":true,"digest":record.digest}));
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let verdict = match scorers::run(&record, &items, q.files_digest, now) {
+            Ok(verdict) => verdict,
+            Err(scorers::Invalid(message)) => return invalid(message),
+        };
+        let bytes = serde_json::to_vec(&verdict)?.len();
+        if bytes > MAX_VERDICT_BYTES {
+            return invalid(format!(
+                "the verdict is too large for one answer ({bytes} bytes); score fewer checks in one call"
+            ));
+        }
+        Ok(json!({"version":1,"verdict":verdict}))
     }
 
     async fn run_record(&self, sid: &str, tid: &str) -> Result<RunRecord> {

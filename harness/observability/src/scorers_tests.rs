@@ -307,6 +307,21 @@ fn a_result_from_the_caller_cannot_cite_what_is_not_there_or_smuggle_control_tex
             &Some(json!({"min": 0.5}))
         )
     );
+    // A check that cites hundreds of calls lists the first 200 and says so.
+    let many: Vec<Value> = (0..250)
+        .map(|n| step(n, "files__move_file", "ok", None))
+        .collect();
+    let crowded = one(
+        &record(json!({"steps": many}), &[]),
+        json!({"type": "max_tool_calls", "max": 1}),
+    );
+    assert_eq!(
+        (crowded.evidence_ids.len(), crowded.value),
+        (200, Some(250.0))
+    );
+    assert!(crowded
+        .reason
+        .ends_with("(Only the first 200 evidence IDs are listed; 50 more are not.)"));
     let bare = score(
         &plain(),
         json!([{"result": {"criterion": "a", "outcome": "pass"}}, {"result": {"criterion": "b", "outcome": "fail"}}]),

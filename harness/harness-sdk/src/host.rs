@@ -1202,6 +1202,7 @@ impl Host {
                 );
                 c.insert("compliance".into(), json!(cfg!(feature = "compliance")));
                 c.insert("run_record".into(), json!(cfg!(feature = "evaluations")));
+                c.insert("scorers".into(), json!(cfg!(feature = "evaluations")));
                 c.insert(
                     "evaluation_export".into(),
                     json!(cfg!(feature = "evaluation-export")),

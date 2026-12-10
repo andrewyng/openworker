@@ -181,6 +181,212 @@ async fn exercise(managed: bool) {
             whole["chunk"].as_str().unwrap().len()
         );
         assert!(whole["next_offset"].is_null());
+
+        // Scoring: ready-made checks run in the engine, file checks and code run here, and
+        // the engine combines all of them into one verdict.
+        use openworker_sdk::file_scorers::{snapshot, Files, SnapshotOptions};
+        use openworker_sdk::scorers::{Check, ScoreOutcome as O};
+        use openworker_sdk::scoring::{Answer, Scorer};
+        assert_eq!(h.client().info()["capabilities"]["scorers"], true);
+        let folder = root.join("scored");
+        std::fs::create_dir_all(folder.join("photos")).unwrap();
+        std::fs::write(folder.join("photos/cat.txt"), "a cat").unwrap();
+        let before = snapshot(&folder, &SnapshotOptions::default()).unwrap();
+        std::fs::create_dir(folder.join("text")).unwrap();
+        std::fs::rename(folder.join("photos/cat.txt"), folder.join("text/cat.txt")).unwrap();
+        let files = Files {
+            before,
+            after: snapshot(&folder, &SnapshotOptions::default()).unwrap(),
+        };
+        let reply = record.final_output.clone().unwrap();
+        let list = [
+            Scorer::check(Check::Finished {}),
+            Scorer::parse(json!({"type":"tool_not_called","tool":"files.delete_directory"}))
+                .unwrap(),
+            Scorer::parse(json!({"type":"reply_equals","text":reply})).unwrap(),
+            Scorer::parse(json!({"type":"no_files_lost"})).unwrap(),
+            Scorer::parse(json!({"type":"file_exists","path":"text\\cat.txt"}))
+                .unwrap()
+                .named("cat_filed"),
+            Scorer::custom("one_reply", &[Part::Messages], |record, files| {
+                let moved = files.is_some_and(|f| f.after.dirs.contains(&"text".to_owned()));
+                Ok::<_, std::io::Error>(if record.replies.len() == 1 && moved {
+                    Answer::pass("One reply.")
+                        .evidence([record.replies[0].id.clone(), "tool:invented".to_owned()])
+                        .value(1.0)
+                } else {
+                    Answer::fail("Not one reply.")
+                })
+            }),
+            // Tool arguments are not recorded under this policy, so a pass cannot be trusted.
+            Scorer::custom("careful", &[Part::ToolContent], |_, _| {
+                Ok::<_, std::io::Error>(Answer::pass("Nothing wrong."))
+            }),
+            Scorer::custom("broken", &[], |_, _| {
+                Err::<Answer, _>(std::io::Error::other("no such table"))
+            })
+            .optional(),
+            Scorer::custom("panics", &[], |record, _| {
+                let nothing: Option<Answer> = record.agent_id.as_ref().map(|_| unreachable!());
+                Ok::<_, std::io::Error>(nothing.expect("an answer"))
+            })
+            .optional(),
+            Scorer::parse(json!({"type":"max_duration","max_ms":0}))
+                .unwrap()
+                .optional(),
+        ];
+        let verdict = h
+            .observability()
+            .run_scorers(&record, Some(&files), &list, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            verdict
+                .results
+                .iter()
+                .map(|r| (r.criterion.as_str(), r.outcome, r.optional))
+                .collect::<Vec<_>>(),
+            [
+                ("finished", O::Pass, false),
+                ("tool_not_called:files.delete_directory", O::Pass, false),
+                ("reply_equals", O::Pass, false),
+                ("no_files_lost", O::Pass, false),
+                ("cat_filed", O::Pass, false),
+                ("one_reply", O::Pass, false),
+                ("careful", O::InsufficientEvidence, false),
+                ("broken", O::Error, true),
+                ("panics", O::Error, true),
+                ("max_duration", O::Fail, true),
+            ]
+        );
+        assert_eq!(verdict.outcome, O::InsufficientEvidence);
+        assert_eq!(
+            (
+                verdict.record_digest.as_str(),
+                verdict.files_digest.as_deref(),
+                verdict.session_id.as_str(),
+                verdict.turn_id.as_str()
+            ),
+            (
+                record.digest.as_str(),
+                Some(openworker_sdk::file_scorers::files_digest(&files).as_str()),
+                sid.as_str(),
+                tid.as_str()
+            )
+        );
+        let one_reply = &verdict.results[5];
+        assert_eq!(one_reply.evidence_ids, [record.replies[0].id.clone()]);
+        assert_eq!(one_reply.value, Some(1.0));
+        assert!(one_reply
+            .reason
+            .contains("1 cited evidence ID(s) are not in the record"));
+        assert!(verdict.results[6]
+            .reason
+            .contains("the record is incomplete"));
+        assert_eq!(
+            verdict.results[7].reason,
+            "The scorer failed: no such table"
+        );
+        assert_eq!(verdict.results[8].reason, "The scorer failed: it panicked");
+        assert_eq!(verdict.results[9].settings, Some(json!({"max_ms":0})));
+        // Without listings a file check cannot decide; without the careful check all pass.
+        let without = h
+            .observability()
+            .run_scorers(&record, None, &list[3..4], None)
+            .await
+            .unwrap();
+        assert_eq!(
+            (without.outcome, &without.files_digest),
+            (O::InsufficientEvidence, &None)
+        );
+        let good = h
+            .observability()
+            .run_scorers(&record, Some(&files), &list[..6], None)
+            .await
+            .unwrap();
+        assert_eq!(good.outcome, O::Pass);
+        // Code that does not answer in time is given up on.
+        let slow = [Scorer::custom("slow", &[], |_, _| {
+            std::thread::sleep(Duration::from_millis(600));
+            Ok::<_, std::io::Error>(Answer::pass("late"))
+        })];
+        let late = h
+            .observability()
+            .run_scorers(&record, None, &slow, Some(Duration::from_millis(50)))
+            .await
+            .unwrap();
+        assert_eq!(
+            (late.outcome, late.results[0].reason.as_str()),
+            (
+                O::Error,
+                "The scorer failed: it did not answer within 50 ms"
+            )
+        );
+        // A check written wrongly comes back with a message for the person who wrote it.
+        let refused = |list: Vec<Scorer>| {
+            let (h, record) = (&h, &record);
+            async move {
+                match h
+                    .observability()
+                    .run_scorers(record, None, &list, None)
+                    .await
+                {
+                    Err(openworker_sdk::Error::InvalidInput(message)) => message,
+                    other => panic!("expected InvalidInput, got {other:?}"),
+                }
+            }
+        };
+        let finished = || Scorer::check(Check::Finished {});
+        assert!(refused(vec![finished(), finished()])
+            .await
+            .contains("both named finished"));
+        assert!(refused(vec![]).await.contains("at least one check"));
+        assert!(refused(vec![Scorer::parse(
+            json!({"type":"reply_matches","pattern":"(?=x)"})
+        )
+        .unwrap()])
+        .await
+        .contains("no look-around"));
+        assert!(refused(vec![Scorer::file(
+            serde_json::from_value(json!({"type":"file_exists"})).unwrap()
+        )])
+        .await
+        .contains("`path` or `pattern`"));
+        assert!(Scorer::parse(json!({"type":"tool_called"})).is_err());
+        assert!(Scorer::parse(json!({"type":"file_moved","path":"a"})).is_err());
+        let raw = |items: serde_json::Value| {
+            h.client().request(
+                "observability/score",
+                json!({"session_id":sid,"turn_id":tid,"items":items}),
+            )
+        };
+        let wrong = raw(json!([{"check":{"type":"finished"}},{"check":{"type":"no_such_check"}}]))
+            .await
+            .unwrap();
+        assert!(wrong["invalid"]
+            .as_str()
+            .unwrap()
+            .starts_with("check 2: unknown variant"));
+        assert!(wrong.get("verdict").is_none());
+        // The engine scores the turn it has stored. A record that was altered, or read
+        // before the turn went on, is refused instead of being scored as something else.
+        let mut altered = record.clone();
+        altered.final_output = Some("All files are safe.".into());
+        altered.digest = digest(&altered);
+        assert!(matches!(
+            h.observability()
+                .run_scorers(&altered, None, &[finished()], None)
+                .await,
+            Err(openworker_sdk::Error::Remote(message)) if message.contains("not the turn's current record")
+        ));
+        assert!(h
+            .client()
+            .request(
+                "observability/score",
+                json!({"session_id":"missing-session","turn_id":tid,"items":[{"check":{"type":"finished"}}]})
+            )
+            .await
+            .is_err());
     }
     #[cfg(feature = "evaluations")]
     {
