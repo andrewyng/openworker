@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { shouldStartWindowDrag } from "./windowDrag";
+import capabilities from "../src-tauri/capabilities/default.json";
 
 const press = (target: EventTarget | null, button = 0) => ({ button, target });
 
@@ -34,5 +35,13 @@ describe("shouldStartWindowDrag", () => {
   it("tolerates targets without closest", () => {
     expect(shouldStartWindowDrag(press(null))).toBe(true);
     expect(shouldStartWindowDrag(press(document.createTextNode("title")))).toBe(true);
+  });
+});
+
+describe("desktop window capabilities", () => {
+  // data-tauri-drag-region (sidebar brand row, boot splash) calls Tauri's
+  // plugin:window|start_dragging, which core:default does not grant.
+  it("allows data-tauri-drag-region to start a window drag", () => {
+    expect(capabilities.permissions).toContain("core:window:allow-start-dragging");
   });
 });
