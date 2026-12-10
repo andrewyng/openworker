@@ -496,3 +496,6 @@
     font-size: 11px;
   }
 }
+
+.ev-session-reason{white-space:pre-line;line-height:1.6;margin:10px 0 2px;max-width:84ch}.ev-session-verdict{background:#f6f9ff}
+.ev-rubric-criterion{display:flex;align-items:baseline;gap:12px;padding:10px 0;border-top:1px solid #dfe6f1}.ev-rubric-criterion:first-of-type{margin-top:10px}.ev-rubric-criterion p{margin:3px 0;color:#45546b}.ev-rubric-criterion .ev-pill{flex:none}.ev-session-verdict .ev-session-reason{margin-bottom:12px}

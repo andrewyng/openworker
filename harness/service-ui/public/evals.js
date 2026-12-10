@@ -1,12 +1,13 @@
 import { esc } from "./observability-data.js";
+import { bindCheckFields, checkExpected, checkFields, checkLabel, readCheck } from "./eval-checks.js";
 
 import { datasetHref, evalEndpoint as endpoint, evalTabs, jobHref, mountEvalList, runStatus } from "./eval-lists.js";
 import { evalOutcome as outcome, evalSelectionLink, mountEvalSelection } from "./eval-selection.js";
 import { bindReplayForm, mountReplays, replayForm } from "./eval-replay.js";
 import { mountSchedules } from "./eval-schedule.js";
 const id = encodeURIComponent;
-const traceLink = ({ session_id, turn_id }) =>
-  `#observability/${id(session_id)}/${id(turn_id)}`;
+const traceLink = ({ session_id, turn_id }, action) =>
+  `#observability/${id(session_id)}/${id(turn_id)}${action ? "?tool=" + id(action) : ""}`;
 const count = (n, item) => `${n} ${item}${n === 1 ? "" : "s"}`;
 const date = (ms) => new Date(ms).toLocaleString(undefined, {
   dateStyle: "medium", timeStyle: "short",
@@ -15,7 +16,6 @@ const pathFor = (dataset) => `${endpoint}/datasets/${id(dataset)}`;
 const textBlock = (text) => text == null
   ? '<p class="ev-muted">Unavailable for capture.</p>'
   : `<pre>${esc(text)}</pre>`;
-const checkLabel = ({ comparison }) => comparison === "equals" ? "Exact match" : "Contains text";
 const fixtureEditor = () => `<details class="ev-disclosure ev-fixture-editor">
   <summary>Replay workspace files</summary>
   <p class="ev-muted">Add small UTF-8 files to restore in each sandbox. Paths are relative to its workspace.</p>
@@ -59,12 +59,13 @@ function errorText(error) {
 
 export async function captureEvalCase(root, api, turn, signal, batch) {
   if (root.querySelector(".ev-dialog")) return;
+  const whole = turn.scope === "session";
   const dialog = document.createElement("dialog");
   dialog.className = "ev-dialog";
   dialog.setAttribute("aria-labelledby", "ev-capture-title");
   dialog.innerHTML = `
     <header class="ev-dialog-header">
-      <div><h2 id="ev-capture-title">Add to dataset</h2><p>Save the final response and an expectation to check.</p></div>
+      <div><h2 id="ev-capture-title">${whole ? "Save session as test case" : "Add to dataset"}</h2><p>${whole ? "Pin the conversation and tool receipts through Turn " + esc(turn.turn_number) + ". Later messages won’t change this case." : "Save the final response and an expectation to check."}</p></div>
       <button class="ev-close" type="button" aria-label="Close">×</button>
     </header>
     <div class="ev-dialog-body"><p class="ev-muted" role="status">Loading evidence…</p></div>`;
@@ -88,21 +89,20 @@ export async function captureEvalCase(root, api, turn, signal, batch) {
       <form class="ev-capture">
         <label>Dataset<input name="dataset" list="ev-dataset-names" maxlength="100" placeholder="Choose or name a dataset" required></label>
         <datalist id="ev-dataset-names"></datalist>
-        <label>Expected response<textarea name="expected" rows="3" maxlength="4000" placeholder="Enter the text the response should include" required></textarea></label>
+        ${checkFields(whole ? "Expected text for the final-answer check" : "Expected response", {textOnly: whole})}
         <details class="ev-disclosure">
           <summary>${evidence.output == null ? "Evidence unavailable" : "Review captured evidence"}</summary>
           <h3>Final response</h3>
           ${textBlock(evidence.output)}
-          ${evidence.input == null ? "" : `<label class="ev-check"><input type="checkbox" name="include_input"> Include request in the saved case</label>
+          ${whole || evidence.input == null ? "" : `<label class="ev-check"><input type="checkbox" name="include_input"> Include request in the saved case</label>
             <details class="ev-input-preview"><summary>Preview request</summary>${textBlock(evidence.input)}</details>`}
         </details>
         <details class="ev-disclosure">
           <summary>Case settings</summary>
           <label>Case name<input name="name" maxlength="100" placeholder="${esc(evidence.name || "Agent response")}"></label>
-          <label>Text comparison<select name="comparison"><option value="contains">Contains expected text</option><option value="equals">Matches expected text exactly</option></select></label>
         </details>
-        ${fixtureEditor()}
-        ${evidence.output == null ? '<p class="ev-muted">The evaluator will record an error for this case because the final response is unavailable.</p>' : ""}
+        ${whole ? '<label class="ev-check"><input type="checkbox" name="consent" required> Include user requests, assistant replies, and tool arguments and results in this dataset.</label>' : fixtureEditor()}
+        ${evidence.output == null ? '<p class="ev-muted">The final response is unavailable for text checks.</p>' : ""}
         <p class="ev-error" role="alert"></p>
         <footer class="ev-actions">
           <button class="button" type="button" data-ev-cancel>Cancel</button>
@@ -110,11 +110,8 @@ export async function captureEvalCase(root, api, turn, signal, batch) {
         </footer>
       </form>`;
     const form = body.querySelector("form");
-    const workspaceFiles = bindFixtureEditor(form);
-    if (batch?.evaluator.check) {
-      form.elements.expected.value = batch.evaluator.check.expected;
-      form.elements.comparison.value = batch.evaluator.check.comparison;
-    }
+    const workspaceFiles = whole ? () => [] : bindFixtureEditor(form);
+    bindCheckFields(form, batch?.evaluator.check);
     form.querySelector("[data-ev-cancel]").addEventListener("click", cancel);
     const datasetInput = form.elements.dataset;
     const suggestions = form.querySelector("datalist");
@@ -151,20 +148,24 @@ export async function captureEvalCase(root, api, turn, signal, batch) {
       const submit = form.querySelector("[type=submit]");
       if (submit.disabled) return;
       const data = new FormData(form);
+      const error = form.querySelector(".ev-error");
+      error.textContent = "";
+      let check;
+      try { check = readCheck(data); }
+      catch (failure) { error.textContent = failure.message; return; }
       const fixture = workspaceFiles();
       const payload = {
         dataset: data.get("dataset").trim(),
         name: data.get("name").trim() || null,
         turn: { session_id, turn_id },
-        include_input: data.has("include_input"),
-        check: { expected: data.get("expected"), comparison: data.get("comparison") },
+        include_input: whole || data.has("include_input"),
+        ...(whole ? { session_snapshot: true } : {}),
+        check,
         ...(batch ? { batch_id: batch.id } : {}),
         ...(fixture.length ? { workspace_fixture: fixture } : {}),
       };
       const snapshot = JSON.stringify(payload);
       if (previous?.snapshot !== snapshot) previous = { snapshot, key: crypto.randomUUID() };
-      const error = form.querySelector(".ev-error");
-      error.textContent = "";
       submit.disabled = true;
       submit.textContent = "Saving…";
       try {
@@ -187,6 +188,7 @@ export async function captureEvalCase(root, api, turn, signal, batch) {
 }
 
 const pill = (kind, name) => `<span class="ev-pill ev-${kind}"><i></i>${esc(name)}</span>`;
+const sessionCases = dataset => dataset.cases.filter(entry => entry.turn.scope === "session");
 const caseName = (entry) => esc(entry.turn.name || "Agent response");
 function renderIndex(root, view, canRun) {
   root.innerHTML = `
@@ -204,10 +206,16 @@ function renderDataset(root, dataset, canRun, view) {
     <header class="ev-heading">
       <div><h1>${esc(dataset.name)}</h1><p>${count(dataset.cases.length, "case")} · Version ${dataset.version}</p></div>
       ${canRun && dataset.cases.length ? `<div class="ev-actions"><a class="button" href="#evals/schedules?${new URLSearchParams({dataset:dataset.id,version:dataset.version})}">Schedule</a>
-        <button class="button primary" type="button" data-ev-run>Run eval</button></div>` : ""}
+        <button class="button primary" type="button" data-ev-run>${sessionCases(dataset).length ? "Run saved checks" : "Run eval"}</button></div>` : ""}
     </header>
     <p class="ev-error ev-run-error" role="alert"></p>
-    ${canRun && dataset.cases.length ? replayForm() : ""}
+    ${canRun && sessionCases(dataset).length ? `<section class="ev-section" data-session-rubric><h2>Evaluate a session</h2><form class="ev-capture">
+      <label>Saved session<select name="case">${sessionCases(dataset).map(e => `<option value="${esc(e.id)}">${caseName(e)}</option>`).join("")}</select></label>
+      <label>Judge model<select name="profile" required></select></label>
+      <label>Rubric<textarea name="instructions" rows="4" maxlength="4000" placeholder="Enter one criterion per line, up to eight. The judge checks each against the saved conversation and tool results." required></textarea></label>
+      <div class="ev-actions"><span role="alert" class="ev-error"></span><button class="button primary" disabled>Run session rubric</button></div>
+      </form></section>` : ""}
+    ${canRun && dataset.cases.length && !sessionCases(dataset).length ? replayForm() : ""}
     ${evalTabs(view, dataset.id)}
     ${view === "runs" ? '<section class="ev-section" data-eval-list></section>' : `<section class="ev-section" aria-labelledby="ev-cases">
       <div class="ev-section-head"><h2 id="ev-cases">Cases</h2><a href="#observability">Add from trace ↗</a></div>
@@ -217,7 +225,7 @@ function renderDataset(root, dataset, canRun, view) {
       <div class="ev-list">
         ${dataset.cases.map((entry) => `
           <details class="ev-case" data-case="${esc(entry.id)}">
-            <summary><span>${caseName(entry)}</span><small>${checkLabel(entry.check)}</small></summary>
+            <summary><span>${caseName(entry)}</span><small>${entry.turn.scope === "session" ? "Session snapshot" : checkLabel(entry.check)}</small></summary>
             <div class="ev-case-detail"><div data-ev-evidence><p class="ev-muted" role="status">Loading captured evidence…</p></div></div>
           </details>`).join("")}
       </div>
@@ -228,19 +236,19 @@ function renderCase(target, item, editable) {
   const fixture = item.evidence.workspace_fixture || [];
   target.innerHTML = `
     <dl><dt>Check</dt><dd>${checkLabel(item.check)}</dd>
-        <dt>Expected</dt><dd>${textBlock(item.check.expected)}</dd>
+        <dt>Expected</dt><dd>${textBlock(checkExpected(item.check))}</dd>
         <dt>Captured response</dt><dd>${textBlock(item.evidence.output)}</dd>
         ${item.evidence.input == null ? "" : `<dt>Captured request</dt><dd>${textBlock(item.evidence.input)}</dd>`}</dl>
-    <a href="${traceLink(item.turn)}">Open source turn ↗</a>
+    ${item.evidence.session ? `<details class="ev-disclosure"><summary>Session snapshot · ${count(item.evidence.session.turns.length, "turn")}</summary>${textBlock(JSON.stringify(item.evidence.session.turns, null, 2))}</details>` : ""}
+    <a href="${traceLink(item.turn)}">Open source ${item.evidence.session ? "session" : "turn"} ↗</a>
     ${item.turn.batch_id ? `<a href="${jobHref(null, item.turn.batch_id)}">Open source evaluation ↗</a>` : ""}
     ${fixture.length ? `<details class="ev-disclosure ev-case-edit"><summary>Workspace fixture · ${fixture.length} ${fixture.length === 1 ? "file" : "files"}</summary>
       <dl>${fixture.map(({ path, text }) => `<dt><code>${esc(path)}</code></dt><dd>${textBlock(text)}</dd>`).join("")}</dl></details>` : ""}
     ${editable ? `<details class="ev-disclosure ev-case-edit"><summary>Edit or archive case</summary>
       <form class="ev-capture">
         <label>Case name<input name="name" maxlength="100" value="${esc(item.turn.name)}" required></label>
-        <label>Expected response<textarea name="expected" rows="3" maxlength="4000" required></textarea></label>
-        <label>Text comparison<select name="comparison"><option value="contains">Contains text</option><option value="equals">Exact match</option></select></label>
-        ${fixtureEditor()}
+        ${checkFields("Expected response", {textOnly: Boolean(item.evidence.session)})}
+        ${item.evidence.session ? "" : fixtureEditor()}
         <p class="ev-error" role="alert"></p>
         <footer class="ev-actions"><button class="button" type="submit" value="archive" formnovalidate>Archive case</button>
           <button class="button primary" type="submit">Save revision</button></footer>
@@ -250,6 +258,18 @@ function renderCase(target, item, editable) {
 function renderJob(root, dataset, job, canRun) {
   const cases = new Map((dataset?.cases || []).map((entry) => [entry.id, entry]));
   const results = job.results || [];
+  if (dataset && job.evaluator?.judge && job.status === "completed" && results.length === 1) {
+    const {turn,result,criteria=[]} = results[0];
+    const [kind,label] = outcome(result);
+    root.innerHTML = `<nav class="ev-breadcrumb"><a href="#evals">Evals</a> / <a href="${datasetHref(dataset.id)}">${esc(dataset.name)}</a> / Run</nav>
+      <header class="ev-heading"><div><h1>${esc(turn.name || dataset.name)}</h1><p>Session evaluation · ${esc(date(job.created_ms))}</p></div>${pill(kind,label)}</header>
+      <section class="ev-section ev-session-verdict"><div class="ev-section-head"><h2>Judge’s assessment</h2><span class="ev-muted">${esc(job.resolved_model)}</span></div>
+      <p class="ev-session-reason"><strong>${esc(result.explanation || "The judge returned no explanation.")}</strong></p>
+      ${criteria.map(c=>`<div class="ev-rubric-criterion">${pill(c.passed?"passed":"failed",c.passed?"Pass":"Fail")}<div><strong>${esc(c.criterion)}</strong><p>${esc(c.reason)}</p></div></div>`).join("")}</section>
+      ${criteria.length ? "" : `<section class="ev-section"><h2>Grading rubric</h2><p class="ev-session-reason">${esc(job.evaluator.judge.instructions)}</p></section>`}
+      <section class="ev-section"><div class="ev-section-head"><h2>Evidence</h2><a href="${traceLink(turn)}">Open trace ↗</a></div><p>Dataset v${esc(job.dataset_version)} · ${count(turn.turn_count, "turn")} · ${esc(turn.tool_calls)} completed tool calls</p><div data-session-answer></div></section>`;
+    return;
+  }
   const states = results.map(({ result }) => outcome(result)[0]);
   root.innerHTML = `
     <nav class="ev-breadcrumb" aria-label="Evaluation breadcrumb"><a href="#evals?view=runs">Evals</a><span aria-hidden="true">/</span>
@@ -264,7 +284,7 @@ function renderJob(root, dataset, job, canRun) {
     ${dataset ? "" : `<section class="ev-section ev-run-selection">
       <details class="ev-disclosure"><summary>${job.targets.length} ${job.targets.length === 1 ? "turn" : "turns"} · ${esc(job.selection.tag)}</summary>
         ${job.evaluator.judge ? `<p>Judge model · ${esc(job.resolved_model)}</p>${textBlock(job.evaluator.judge.instructions)}`
-          : `<p>Check: ${checkLabel(job.evaluator.check)}</p>${textBlock(job.evaluator.check.expected)}`}
+          : `<p>Check: ${checkLabel(job.evaluator.check)}</p>${textBlock(checkExpected(job.evaluator.check))}`}
         ${job.selection.from_ms == null ? "" : `<p>Tag applied since ${esc(date(job.selection.from_ms))}</p>`}
         ${job.status === "completed" ? "" : `<ul>${job.targets.map((turn) =>
           `<li><a href="${traceLink(turn)}">${esc(turn.name || "Agent turn")}</a> · ${esc(turn.status)}</li>`).join("")}</ul>`}
@@ -277,12 +297,13 @@ function renderJob(root, dataset, job, canRun) {
         <div class="ev-section-head"><h2 id="ev-results">Results</h2>
           ${canRun && job.evaluator?.judge && states.includes("error") ? '<button type="button" class="button" data-retry-judge>Retry evaluator errors</button>' : ""}</div>
         <p class="ev-error" role="alert" data-retry-message></p>
-        <div class="ev-list">${results.map(({ turn, result }, index) => {
+        <div class="ev-list">${results.map(({ turn, result, tool_event_cursor, tool_action_hash }, index) => {
           const entry = cases.get(result.dataset_case);
           return `<details class="ev-case" ${entry ? `data-case="${esc(entry.id)}"` : ""}>
-            <summary><span>${entry ? caseName(entry) : esc(turn.name || "Agent turn")}</span>${pill(...outcome(result))}</summary>
+            <summary><span>${entry ? caseName(entry) : esc(turn.name || "Agent turn")}</span>${result.name === "tool-check" && result.status === "error" ? pill("error", "Couldn’t score") : pill(...outcome(result))}</summary>
             <div class="ev-case-detail">
               ${result.explanation ? `<p class="ev-result-note">${esc(result.explanation)}</p>` : ""}
+              ${tool_event_cursor == null ? "" : `<a href="${traceLink(turn, tool_action_hash)}">Inspect tool evidence · event ${esc(tool_event_cursor)} ↗</a>`}
               ${result.evaluator.model ? `<p class="ev-muted">Judge · ${esc(result.evaluator.model)} · ${result.evaluator.usage ?
                 `${result.evaluator.usage.input ?? "—"} input tokens · ${result.evaluator.usage.output ?? "—"} output tokens` : "Usage unavailable"}</p>` : ""}
               ${turn.status ? `<p class="ev-muted">Turn status · ${esc(turn.status)}</p>` : ""}
@@ -319,19 +340,24 @@ export function mountEvals(root, { api, datasetId, jobId, canRun, query }) {
           renderCase(detail, item, editable);
           const editor = detail.querySelector("form");
           if (!editor) return;
-          editor.elements.expected.value = item.check.expected;
-          editor.elements.comparison.value = item.check.comparison;
-          const workspaceFiles = bindFixtureEditor(editor, item.evidence.workspace_fixture);
+          bindCheckFields(editor, item.check);
+          const workspaceFiles = item.evidence.session ? null : bindFixtureEditor(editor, item.evidence.workspace_fixture);
           let previous;
           editor.addEventListener("submit", async (event) => {
             event.preventDefault();
             const archive = event.submitter.value === "archive";
             const data = new FormData(editor);
-            const body = archive ? { archive: true } : {
-              name: data.get("name").trim(),
-              check: { expected: data.get("expected"), comparison: data.get("comparison") },
-              workspace_fixture: workspaceFiles(),
-            };
+            let body;
+            try {
+              body = archive ? { archive: true } : {
+                name: data.get("name").trim(),
+                check: readCheck(data),
+                ...(workspaceFiles ? { workspace_fixture: workspaceFiles() } : {}),
+              };
+            } catch (error) {
+              editor.querySelector("[role=alert]").textContent = error.message;
+              return;
+            }
             const snapshot = JSON.stringify(body);
             if (previous?.snapshot !== snapshot) previous = { snapshot, key: crypto.randomUUID() };
             const buttons = [...editor.querySelectorAll("button")];
@@ -389,6 +415,11 @@ export function mountEvals(root, { api, datasetId, jobId, canRun, query }) {
             renderJob(root, snapshot, job, canRun);
             if (job.status === "completed") {
               loadCaseEvidence(snapshot);
+              const answer = root.querySelector("[data-session-answer]");
+              if (answer && job.results[0]?.turn.dataset_case) {
+                const item = await get(pathFor(datasetId) + "/cases/" + id(job.results[0].turn.dataset_case));
+                if (!signal.aborted) answer.innerHTML = '<details><summary>Final assistant reply</summary>' + textBlock(item.evidence.output) + '</details>';
+              }
               root.querySelectorAll("[data-promote]").forEach((button) => button.addEventListener("click", () => {
                 captureEvalCase(root, api, job.results[Number(button.dataset.promote)].turn, signal, job);
               }, { signal }));
@@ -411,6 +442,27 @@ export function mountEvals(root, { api, datasetId, jobId, canRun, query }) {
         return;
       }
       renderDataset(root, dataset, canRun, view);
+      const sessionForm=root.querySelector("[data-session-rubric] form");
+      if(sessionForm) {
+        const profiles=await get(endpoint+"/judge-profiles");
+        if(signal.aborted) return;
+        sessionForm.elements.profile.innerHTML=profiles.profiles.map(p=>`<option>${esc(p)}</option>`).join("");
+        const submit=sessionForm.querySelector("button"), alert=sessionForm.querySelector("[role=alert]");
+        submit.disabled=!profiles.profiles.length;
+        if(submit.disabled) alert.textContent="Enable a registered judge model on the cluster to run a session rubric.";
+        let previous;
+        sessionForm.onsubmit=async event=>{
+          event.preventDefault();
+          if(submit.disabled) return;
+          submit.disabled=true;alert.textContent="";
+          const body={dataset_version:dataset.version,session_case:sessionForm.elements.case.value,rubric:{profile:sessionForm.elements.profile.value,instructions:sessionForm.elements.instructions.value.trim(),max_cases:1}};
+          const fingerprint=JSON.stringify(body);
+          if(previous?.fingerprint!==fingerprint) previous={fingerprint,key:crypto.randomUUID()};
+          try{const job=await api(pathFor(datasetId)+"/jobs","POST",body,previous.key,signal);if(!signal.aborted)location.hash=jobHref(datasetId,job.id)}
+          catch(e){if(!signal.aborted)alert.textContent=errorText(e)}
+          finally{submit.disabled=false}
+        };
+      }
       bindReplayForm(root.querySelector("[data-replay-config]"),{api,dataset,signal});
       if (view === "runs") loadList();
       else loadCaseEvidence(dataset, canRun && dataset.version === dataset.latest_version);
@@ -432,7 +484,7 @@ export function mountEvals(root, { api, datasetId, jobId, canRun, query }) {
           if (!signal.aborted) message.textContent = errorText(error);
         } finally {
           run.disabled = false;
-          run.textContent = "Run eval";
+          run.textContent = sessionCases(dataset).length ? "Run saved checks" : "Run eval";
         }
       });
     } catch (error) { showError(error); }

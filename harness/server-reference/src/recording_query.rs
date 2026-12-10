@@ -52,7 +52,7 @@ pub(crate) fn authority(method: &str, path: &str) -> bool {
             _,
             "observability",
             _,
-            "timeline" | "summary" | "children" | "subtree-summary"
+            "timeline" | "summary" | "children" | "subtree-summary" | "tool-call"
         ]
     )
 }
@@ -73,6 +73,10 @@ pub(crate) fn router(prefix: &str) -> Router<App> {
         .route(
             &format!("{prefix}/observability/guardrails"),
             get(guardrails),
+        )
+        .route(
+            &format!("{prefix}/sessions/:sid/observability/:turn/tool-call"),
+            get(tool_call),
         )
         .route(
             &format!("{prefix}/sessions/:sid/observability/:turn/timeline"),
@@ -148,6 +152,8 @@ async fn guardrails(
 #[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Search {
+    #[serde(default)]
+    view: run_query::View,
     q: Option<String>,
     agent: Option<String>,
     from_ms: Option<i64>,
@@ -173,7 +179,8 @@ fn run_search(app: &App, q: &Search) -> Result<Value, ApiError> {
             q.q,
             q.agent,
             q.from_ms,
-            q.to_ms
+            q.to_ms,
+            q.view
         ])
         .to_string()
         .as_bytes(),
@@ -195,6 +202,7 @@ fn run_search(app: &App, q: &Search) -> Result<Value, ApiError> {
         .transpose()
         .map_err(|e| ApiError(e.into()))?;
     let page = app.store.search_runs(run_query::Search {
+        view: q.view,
         text: q.q.clone().unwrap_or_default(),
         agent: q.agent.clone(),
         from_ms: q.from_ms,
@@ -273,6 +281,18 @@ struct Page {
     after: Option<u64>,
     through: Option<u64>,
     limit: Option<u16>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CallQuery {
+    hash: String,
+}
+async fn tool_call(
+    Extension(app): Extension<App>,
+    Path((sid, turn)): Path<(String, String)>,
+    Query(q): Query<CallQuery>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(app.store.tool_call_detail(sid, turn, q.hash)?))
 }
 async fn timeline(
     Extension(app): Extension<App>,

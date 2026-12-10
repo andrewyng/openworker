@@ -195,12 +195,45 @@ then narrow by status and date. The catalogs load one page at a time.
 Open a run to see its case results and links to the source turns. An unavailable
 final response shows up as an evaluator error.
 
+### Tracing and session rubrics
+
+Tracing lists sessions. Expand a turn to see its calls, waits, and waterfall.
+Select a tool call to inspect its recorded input and output.
+
+**Save session as test case** pins the text conversation and tool receipts
+through the latest completed turn. Find **Save turn as test case** in a turn's
+actions. On a saved session case, choose a registered judge model and enter up
+to eight rubric criteria, one per line. The run shows the judge's decision and
+reason for each criterion. The result links back to the source trace.
+
+### Tool checks
+
+Choose **Tool call** to require a named tool to finish successfully. Optionally
+match selected top-level argument fields, such as a document ID or revision, and
+require completion before the final committed reply. Other calls are allowed.
+
+Choose **Strict tool sequence** to require every recorded tool call, in order,
+with no extras or omissions. List tools one per line in the editor. Append a JSON
+object to a line to match selected arguments for that call. For example:
+
+```text
+support.load_document {"documentId":"refund-policy","version":"v1"}
+support.open_ticket
+```
+
+The checks use the turn's execution journal. A denied or failed call cannot
+satisfy a required step. Missing, uncertain or over-limit evidence appears as
+an evaluator error. Dataset cases and tagged jobs retain the verdict and an
+event cursor where available. The result links to the matching trace step when
+its span was recorded. Turn cases for deterministic tool checks save the assessment and exclude raw tool
+arguments and results. Replays score each new execution independently.
+
 ### Evaluate tagged turns
 
 Use **Session tags** or **Turn tags** in Tracing. A session tag selects its finished
 turns. A turn tag selects that specific turn, including a failed attempt that was
 later retried. **Evaluate tagged turns** filters by when the tag was applied.
-Preview the matches, select up to 100 turns, and choose a saved text evaluator.
+Preview the matches, select up to 100 turns, and choose a saved evaluator.
 Saving an evaluator under the same name creates a new version.
 
 The queued job saves the chosen turn IDs, their available final responses, and the

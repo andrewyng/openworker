@@ -18,9 +18,15 @@ test("recording proxy accepts encoded literal search and exact bounded read rout
     "/v1/sessions/s_1/observability/t_1/timeline?after=0&through=9223372036854775807&limit=200",
     "/v1/sessions/s_1/observability/t_1/summary?through=0",
     "/v1/observability/health",
+    "/v1/observability/runs?view=sessions",
+    "/v1/observability/runs?view=session_turns&q=s_one",
+    "/v1/sessions/s_one/observability/t_one/tool-call?hash=" + "a".repeat(64),
   ])
     assert(allowed("GET", p), p);
   for (const p of [
+    "/v1/observability/runs?view=raw",
+    "/v1/observability/summary?view=sessions",
+    "/v1/sessions/s_one/observability/t_one/tool-call?hash=short",
     "/v1/observability/runs?q=%",
     "/v1/observability/runs?q=%FF",
     "/v1/observability/runs?q=%00",
@@ -136,6 +142,7 @@ test("session tracing transport preserves authorized cursors and exact scope", a
   const q = new URL(paths[0], "https://fixture").searchParams;
   assert.equal(q.get("q"), "s_one");
   assert.equal(q.get("after"), "prior");
+  assert.equal(q.get("view"), "session_turns");
   await adapter.timeline(
     { sessionId: "s_one", turnId: "t1", after: 100, through: 450 },
     controller.signal,
