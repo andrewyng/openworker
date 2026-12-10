@@ -21,8 +21,9 @@ export type RunCoverage = "complete" | "partial" | "unavailable";
 /**
  * The parts of a record that carry a coverage label.
  * `toolCalls` is tool names, order and outcomes; `toolContent` is arguments and results.
+ * `subAgents` is the runs of sub-agents this run started: their calls are in `subRuns`, not in `steps`.
  */
-export type RunPart = "messages" | "toolCalls" | "toolContent" | "approvals" | "usage" | "limit";
+export type RunPart = "messages" | "toolCalls" | "toolContent" | "approvals" | "usage" | "limit" | "subAgents";
 /** `denied`: an approval decision stopped it. `not_run`: something else stopped it, such as a turn limit. */
 export type RunStepOutcome = "ok" | "error" | "denied" | "not_run" | "unknown";
 
@@ -60,6 +61,8 @@ export interface RunRecord {
   digest: string;
   sessionId: string;
   turnId: string;
+  /** The sub-agent's name when this is the record of a sub-agent's run; null for the main run. */
+  agentId: string | null;
   status: string | null;
   /** Null when not known. `status: "completed"` with `limit.reached` is a cut-off run. */
   limit: RunLimit | null;
@@ -70,6 +73,11 @@ export interface RunRecord {
   replies: RunReply[];
   finalOutput: string | null;
   steps: RunStep[];
+  /**
+   * One record per run of a sub-agent that this run started, at any depth. A sub-agent's
+   * tool calls, approvals and tokens are here and nowhere else in the record.
+   */
+  subRuns: RunRecord[];
   approvals: RunApproval[];
   usage: { agent: RunTokens; reviewer: RunTokens; other: RunTokens };
   /** Includes time spent waiting for a person to answer. */
@@ -96,13 +104,18 @@ export interface ObservedTurn {
   sawStart: boolean;
   /** Call ID to registered tool name. */
   tools: Map<string, string>;
+  /** The engine's own words for why the turn failed, when it did. */
+  error: string | null;
+  agentId: string | null;
+  /** Runs of sub-agents that happened inside this turn. */
+  children: { sessionId: string; turnId: string; agentId: string | null }[];
 }
 
 /**
  * Collects what only the live run shows. Call `observe` for every item of `events()`.
  *
- * It keeps each turn of each session apart, so one observer can watch several turns, and
- * events of sub-agents never mix into their parent's record. The stream of a turn can
+ * It keeps each turn of each session apart, so one observer can watch several turns. Runs
+ * of sub-agents are remembered under the turn that started them, and become `subRuns`. The stream of a turn can
  * begin with a late event of the previous turn, so take the turn ID from `turnId()` after
  * the stream ends, not from the first event.
  *
@@ -125,8 +138,15 @@ export class RunObserver {
     if (text(event.event?.turn_id)) this.latest.set(sessionId, turnId);
     const key = `${sessionId}\n${turnId}`;
     let turn = this.turns.get(key);
-    if (!turn) this.turns.set(key, turn = { approvals: [], limit: null, sawStart: false, tools: new Map() });
+    if (!turn) {
+      this.turns.set(key, turn = { approvals: [], limit: null, sawStart: false, tools: new Map(), error: null, agentId: text(event.agentId), children: [] });
+      // A sub-agent's events arrive in its parent's stream, marked with the parent's session.
+      const parent = text(event.parentSessionId);
+      const parentTurn = parent && parent !== sessionId ? this.turns.get(`${parent}\n${this.latest.get(parent)}`) : undefined;
+      parentTurn?.children.push({ sessionId, turnId, agentId: text(event.agentId) });
+    }
     const type = event.event?.type;
+    if (typeof type === "string" && type.startsWith("turn_")) turn.error = text(obj(event.event.data).error) ?? turn.error;
     if (type === "turn_accepted" || type === "turn_started") turn.sawStart = true;
     if (type === "turn_completed") {
       const data = obj(event.event.data);
@@ -166,6 +186,8 @@ const actionHash = (callId: string): string => createHash("sha256").update(callI
 const spanOutcome = (outcome: string): RunStepOutcome => outcome === "ok" ? "ok" : outcome === "denied" ? "denied" : outcome === "error" || outcome === "failed" ? "error" : "unknown";
 const ID = /^[a-zA-Z0-9_-]{1,80}$/;
 const ENDED = new Set(["turn_completed", "turn_failed", "turn_cancelled"]);
+/** Tools through which an agent starts or talks to a sub-agent. */
+const SUB_AGENT_TOOLS = new Set(["create_sub_agent", "send_message", "wait_agent"]);
 
 /**
  * A read the engine refuses (recording off, unknown turn) means the data is unavailable.
@@ -182,12 +204,17 @@ async function tolerant<T>(read: () => Promise<T>): Promise<T | null> {
  * for a failed engine.
  */
 export async function buildRunRecord(source: RunRecordSource, query: { sessionId: string; turnId: string }, live: RunRecordLive = {}): Promise<RunRecord> {
+  return build(source, query, live, null);
+}
+
+/** `child` is set when building the record of a sub-agent's run, which is never given sub-runs of its own. */
+async function build(source: RunRecordSource, query: { sessionId: string; turnId: string }, live: RunRecordLive, child: { agentId: string | null } | null): Promise<RunRecord> {
   if (typeof query?.sessionId !== "string" || typeof query.turnId !== "string" || !ID.test(query.sessionId) || !ID.test(query.turnId))
     throw new HarnessError("InvalidInput", "buildRunRecord needs the session ID and the turn ID of a finished turn");
   const maxReads = live.maxReads ?? 500;
   const q = { sessionId: query.sessionId, turnId: query.turnId };
-  const coverage: Record<RunPart, RunCoverage> = { messages: "complete", toolCalls: "complete", toolContent: "complete", approvals: "complete", usage: "complete", limit: "complete" };
-  const coverageReasons: Record<RunPart, string[]> = { messages: [], toolCalls: [], toolContent: [], approvals: [], usage: [], limit: [] };
+  const coverage: Record<RunPart, RunCoverage> = { messages: "complete", toolCalls: "complete", toolContent: "complete", approvals: "complete", usage: "complete", limit: "complete", subAgents: "complete" };
+  const coverageReasons: Record<RunPart, string[]> = { messages: [], toolCalls: [], toolContent: [], approvals: [], usage: [], limit: [], subAgents: [] };
   /** Lowers a part and records why. `unavailable` is never raised back to `partial`. */
   const lower = (part: RunPart, to: "partial" | "unavailable", reason: string): void => {
     if (coverage[part] !== "unavailable") coverage[part] = to;
@@ -244,11 +271,17 @@ export async function buildRunRecord(source: RunRecordSource, query: { sessionId
     if (next === null || next <= after) break;
     after = next;
   }
+  // A call that waits (for a sub-agent, say) has two spans with one fingerprint: keep the last
+  // one for its outcome and the first one's place for its order.
   const toolSpans = new Map<string, TraceStep>();
-  for (const step of trace) {
+  const spanAt = new Map<string, number>();
+  trace.forEach((step, index) => {
     const hash = text((step as unknown as Dict).action_hash);
-    if (step.operation === "tool.execute" && hash) toolSpans.set(hash, step);
-  }
+    if (step.operation !== "tool.execute" || !hash) return;
+    toolSpans.set(hash, step);
+    if (!spanAt.has(hash)) spanAt.set(hash, index);
+  });
+  const ms = (step: TraceStep): number | null => step.duration_us == null ? null : Math.round(step.duration_us / 1000);
   const seen = live.observer?.seen(q.sessionId, q.turnId);
 
   // 3. Steps. One per call ID, in the order the calls first appear.
@@ -265,7 +298,7 @@ export async function buildRunRecord(source: RunRecordSource, query: { sessionId
         step = {
           id: `tool:${callId}`, callId, tool: text(event.data.name), qualifiedTool: seen?.tools.get(callId) ?? null,
           outcome: span ? spanOutcome(span.outcome) : "unknown", executed: span ? true : null,
-          spanId: span?.span_id ?? null, durationMs: span?.duration_us == null ? null : Math.round(span.duration_us / 1000), eventId: event.event_id,
+          spanId: span?.span_id ?? null, durationMs: span ? ms(span) : null, eventId: event.event_id,
         };
         byCall.set(callId, step);
         steps.push(step);
@@ -280,6 +313,21 @@ export async function buildRunRecord(source: RunRecordSource, query: { sessionId
           : result.outcome === "unknown" ? "unknown"
           : result.isError === true ? "error" : "ok";
       }
+    }
+    // Tools the engine runs itself, such as create_sub_agent, are in the timeline and not in
+    // evidence. Add them in their place: after the recorded call that precedes them there.
+    const inEvidence = new Set(steps.map(s => actionHash(s.callId!)));
+    const extra = [...toolSpans].filter(([hash]) => !inEvidence.has(hash));
+    if (extra.length) {
+      let at = -1;
+      const placed = steps.map((step, n) => ({ step, at: at = spanAt.get(actionHash(step.callId!)) ?? at, n }));
+      for (const [hash, span] of extra) placed.push({
+        step: { id: `span:${span.span_id}`, callId: null, tool: span.tool, qualifiedTool: null, outcome: spanOutcome(span.outcome), executed: true, spanId: span.span_id, durationMs: ms(span), eventId: null },
+        at: spanAt.get(hash)!, n: -1,
+      });
+      placed.sort((a, b) => a.at - b.at || a.n - b.n);
+      steps.splice(0, steps.length, ...placed.map(p => p.step));
+      lower("toolContent", "partial", `${extra.length} call(s) to tools the engine runs itself (${[...new Set(extra.map(([, span]) => span.tool ?? "unnamed"))].join(", ")}) are known from the timeline only, without arguments or results.`);
     }
     // A call that did not run has a finished event and no started event. Without results it is invisible.
     if (!has("tool_results")) {
@@ -304,11 +352,14 @@ export async function buildRunRecord(source: RunRecordSource, query: { sessionId
     const why = first === null ? NO_EVIDENCE : "Neither tool arguments nor tool results are recorded (evidence.toolArguments and evidence.toolResults are off).";
     lower("toolContent", "unavailable", why);
     if (timelineOk && trace.length > 0) {
-      for (const step of trace) {
-        const base = { id: `span:${step.span_id}`, callId: null, qualifiedTool: null, durationMs: step.duration_us == null ? null : Math.round(step.duration_us / 1000), eventId: null };
+      trace.forEach((first, index) => {
+        const hash = text((first as unknown as Dict).action_hash);
+        if (first.operation === "tool.execute" && hash && spanAt.get(hash) !== index) return;
+        const step = first.operation === "tool.execute" && hash ? toolSpans.get(hash)! : first;
+        const base = { id: `span:${step.span_id}`, callId: null, qualifiedTool: null, durationMs: ms(step), eventId: null };
         if (step.operation === "tool.execute") steps.push({ ...base, tool: step.tool, outcome: spanOutcome(step.outcome), executed: true, spanId: step.span_id });
         else if (step.operation === "policy.review" && step.outcome === "denied") steps.push({ ...base, tool: null, outcome: "denied", executed: false, spanId: null });
-      }
+      });
       lower("toolCalls", "partial", why);
       lower("toolCalls", "partial", "Tool calls are taken from the timeline instead: names and outcomes only, no call IDs, no tool name for a call the reviewer denied, and a call a person denied is not listed.");
       if (timelineCut) lower("toolCalls", "partial", `Reading stopped after ${maxReads} reads of the timeline; later steps are missing.`);
@@ -330,6 +381,13 @@ export async function buildRunRecord(source: RunRecordSource, query: { sessionId
   }
   if (unknownOutcomes) lower("toolCalls", "partial", `After a crash recovery, ${unknownOutcomes} tool outcome(s) are unknown: the tool may or may not have run.`);
   const status = live.result?.status ?? endStatus ?? text(first?.turn_status);
+  // The run result says only "failed"; the live stream carries the engine's reason.
+  const result = live.result;
+  const why = seen?.error ?? (result?.failure && result.failure !== "failed" ? result.failure : null) ?? result?.failure ?? null;
+  const failure: RunFailure | null = status === "failed" || why !== null || result?.providerError !== undefined
+    ? { message: why, providerError: result?.providerError ?? null } : null;
+  if (status === "failed" && !failure?.providerError)
+    lower("toolCalls", "partial", `The run failed${why && why !== "failed" ? ` (${why})` : ""}. A tool call the model asked for at that moment, such as a call to a tool the agent does not have, is not recorded.`);
   const open = live.result ? live.result.status === "interrupted" : first !== null && !ended;
   if (open) for (const part of ["messages", "toolCalls"] as RunPart[])
     lower(part, "partial", live.result ? "The run is waiting for an answer. The record covers it only up to this point." : "The turn has no recorded end: it may still be running or waiting for an answer.");
@@ -408,21 +466,40 @@ export async function buildRunRecord(source: RunRecordSource, query: { sessionId
     lower("messages", "unavailable", "Left out on request (omit).");
   }
 
-  const result = live.result;
+  // 9. Sub-agents. Their events are in the live stream only, under the turn that started them.
+  const subRuns: RunRecord[] = [];
+  if (!child) {
+    for (const run of seen?.children ?? [])
+      subRuns.push(await build(source, { sessionId: run.sessionId, turnId: run.turnId }, { observer: live.observer, maxReads: live.maxReads, omit: live.omit }, { agentId: run.agentId }));
+    const used = [...new Set(steps.map(s => s.tool).filter(tool => tool !== null && SUB_AGENT_TOOLS.has(tool)))];
+    if (!seen) {
+      if (used.length) lower("subAgents", "unavailable", `This run used sub-agents (${used.join(", ")}). Their runs can be found only from the live stream. Pass a RunObserver that watched it.`);
+      else if (coverage.toolCalls !== "complete") lower("subAgents", "partial", "Whether this run started sub-agents is not known, because its list of tool calls is incomplete.");
+    } else {
+      if (!seen.sawStart) lower("subAgents", "partial", "The observer did not see the start of the turn, so sub-agents started earlier may be missing.");
+      for (const run of subRuns) {
+        const name = run.agentId ?? run.sessionId;
+        if (run.coverage.toolCalls !== "complete") lower("subAgents", "partial", `Sub-agent ${name}: ${run.coverageReasons.toolCalls[0] ?? "its list of tool calls is incomplete."}`);
+        if (run.coverage.usage !== "complete") lower("subAgents", "partial", `Sub-agent ${name}: ${run.coverageReasons.usage[0] ?? "its usage is incomplete."}`);
+      }
+    }
+  }
+
   const configuration = obj(first?.configuration);
   const bundle = text(configuration.bundle_digest);
   const record: Omit<RunRecord, "digest"> = {
     schemaVersion: 1,
     sessionId: q.sessionId,
     turnId: q.turnId,
+    agentId: child ? child.agentId : seen?.agentId ?? null,
     status,
     limit,
-    failure: result && (result.status === "failed" || result.failure !== undefined || result.providerError !== undefined)
-      ? { message: result.failure ?? null, providerError: result.providerError ?? null } : null,
+    failure,
     input,
     replies,
     finalOutput,
     steps,
+    subRuns,
     approvals,
     usage,
     wallMs,
@@ -432,6 +509,12 @@ export async function buildRunRecord(source: RunRecordSource, query: { sessionId
   };
   const { schemaVersion, ...rest } = record;
   return { schemaVersion, digest: createHash("sha256").update(JSON.stringify(record)).digest("hex"), ...rest };
+}
+
+/** The fingerprint a record should carry. It differs from `record.digest` when the record was changed after it was built. */
+export function runRecordDigest(record: RunRecord): string {
+  const { digest: _, ...rest } = record;
+  return createHash("sha256").update(JSON.stringify(rest)).digest("hex");
 }
 
 function tokens(): RunTokens { return { calls: 0, input: null, output: null, cacheRead: null, reasoning: null }; }

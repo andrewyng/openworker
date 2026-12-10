@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {buildRunRecord,RunObserver} from '../dist/run-record.js';
+import {buildRunRecord,RunObserver,runRecordDigest} from '../dist/run-record.js';
 
 const q={sessionId:'s-1',turnId:'t-1'};
 const hash=id=>createHash('sha256').update(id).digest('hex');
@@ -13,8 +13,8 @@ const finished=(event_id,call_id,name,result,executed=true)=>({event_id,kind:'to
 const reply=(event_id,text)=>({event_id,kind:'assistant_message',data:{messages:[{role:'assistant',content:[{type:'output_text',text}]}]}});
 const completed=event_id=>({event_id,kind:'turn_completed',data:{status:'completed'}});
 const all={user_input:true,assistant_output:true,tool_arguments:true,tool_results:true,max_bytes:65536};
-const complete={messages:'complete',toolCalls:'complete',toolContent:'complete',approvals:'complete',usage:'complete',limit:'complete'};
-const noReasons={messages:[],toolCalls:[],toolContent:[],approvals:[],usage:[],limit:[]};
+const complete={messages:'complete',toolCalls:'complete',toolContent:'complete',approvals:'complete',usage:'complete',limit:'complete',subAgents:'complete'};
+const noReasons={messages:[],toolCalls:[],toolContent:[],approvals:[],usage:[],limit:[],subAgents:[]};
 const refused=()=>Object.assign(new Error('Harness rejected the request'),{code:'Remote'});
 /** A live event of the given turn, as `events()` yields it. */
 const live=(type,data={},extra={},turnId='t-1',sessionId='s-1')=>({sessionId,event:{session_id:sessionId,turn_id:turnId,type,data},summary:null,...extra});
@@ -85,7 +85,11 @@ test('joins evidence, timeline and summary into one record',async()=>{
   assert.deepEqual(record.limit,{reached:false,reason:null});
   assert.deepEqual(record.coverage,complete);
   assert.deepEqual(record.coverageReasons,noReasons);
+  assert.deepEqual([record.agentId,record.subRuns],[null,[]]);
   assert.match(record.digest,/^[0-9a-f]{64}$/);
+  assert.equal(runRecordDigest(record),record.digest);
+  assert.equal(runRecordDigest(JSON.parse(JSON.stringify(record))),record.digest);
+  assert.notEqual(runRecordDigest({...record,steps:[]}),record.digest);
   assert.equal((await buildRunRecord(s,q,{result:{status:'completed',finalOutput:'Done.'},observer})).digest,record.digest);
   assert.notEqual((await buildRunRecord(s,q,{result:{status:'completed',finalOutput:'Done.'}})).digest,record.digest);
 });
@@ -293,7 +297,7 @@ test('omit leaves content out and labels the part',async()=>{
 test('recording off: nothing throws, every part is unavailable and says why',async()=>{
   const record=await buildRunRecord(source({recordingOff:true}),q);
   assert.deepEqual(record.steps,[]);
-  assert.deepEqual(record.coverage,{messages:'unavailable',toolCalls:'unavailable',toolContent:'unavailable',approvals:'unavailable',usage:'unavailable',limit:'unavailable'});
+  assert.deepEqual(record.coverage,{messages:'unavailable',toolCalls:'unavailable',toolContent:'unavailable',approvals:'unavailable',usage:'unavailable',limit:'unavailable',subAgents:'partial'});
   for(const part of Object.keys(record.coverage))assert.ok(record.coverageReasons[part].length>0,part);
   assert.equal(record.wallMs,null);
 });
@@ -318,4 +322,55 @@ test('stops at the read budget and says so',async()=>{
   assert.equal(record.steps.length,2);
   assert.equal(record.coverage.toolCalls,'partial');
   assert.match(record.coverageReasons.toolCalls[0],/stopped after 2 reads/);
+});
+
+test('a sub-agent run becomes a sub-run; its calls are not hidden',async()=>{
+  const parent=source({events:[reply(1,'All tidy.'),completed(2)],steps:[toolStep('create-1','create_sub_agent','waiting'),toolStep('create-1','create_sub_agent')],models:[{name:'worker',purpose:'main',calls:2,usage:usage(120,40)}]});
+  const child=source({events:[started(1,'c-0','files__delete_directory',{path:'photos'}),finished(2,'c-0','files__delete_directory',{isError:false}),reply(3,'Child done.'),completed(4)],steps:[toolStep('c-0','files__delete_directory')],models:[{name:'worker',purpose:'main',calls:2,usage:usage(180,60)}]});
+  const both={evidence:x=>(x.sessionId==='s-child'?child:parent).evidence(x),timeline:x=>(x.sessionId==='s-child'?child:parent).timeline(x),summary:x=>(x.sessionId==='s-child'?child:parent).summary(x)};
+  const observer=watching();
+  const sub=(type,data={},extra={})=>live(type,data,{agentId:'cleaner',parentSessionId:'s-1',...extra},'t-child','s-child');
+  observer.observe(sub('turn_started'));
+  observer.observe(sub('interaction_resolved',{},{approvalDecision:{interactionId:'i-c',callId:'c-0',tool:'files__delete_directory',origin:'bypass',verdict:'allow'}}));
+  observer.observe(sub('turn_completed',{status:'completed'}));
+  observer.observe(live('turn_completed',{status:'completed'}));
+  const record=await buildRunRecord(both,q,{result:{status:'completed',finalOutput:'All tidy.'},observer});
+  // The parent's own call to create the sub-agent is known from the timeline only, once.
+  assert.deepEqual(record.steps.map(x=>[x.id,x.tool,x.outcome,x.callId]),[['span:span-create-1','create_sub_agent','ok',null]]);
+  assert.equal(record.coverage.toolContent,'partial');
+  assert.match(record.coverageReasons.toolContent[0],/tools the engine runs itself \(create_sub_agent\)/);
+  assert.equal(record.subRuns.length,1);
+  const run=record.subRuns[0];
+  assert.deepEqual([run.sessionId,run.turnId,run.agentId,run.status,run.finalOutput],['s-child','t-child','cleaner','completed','Child done.']);
+  assert.deepEqual(run.steps.map(x=>[x.tool,x.outcome]),[['files__delete_directory','ok']]);
+  assert.deepEqual([run.approvals.length,run.usage.agent.input,run.subRuns.length],[1,180,0]);
+  assert.deepEqual([record.coverage.subAgents,record.coverage.toolCalls],['complete','complete']);
+  // Without the live stream the sub-agent's run cannot be found, and the record says so.
+  const stored=await buildRunRecord(both,q);
+  assert.equal(stored.subRuns.length,0);
+  assert.equal(stored.coverage.subAgents,'unavailable');
+  assert.match(stored.coverageReasons.subAgents[0],/used sub-agents \(create_sub_agent\)/);
+  // An observer that came late may have missed a sub-agent.
+  const late=new RunObserver();late.observe(live('turn_completed',{status:'completed'}));
+  assert.equal((await buildRunRecord(both,q,{observer:late})).coverage.subAgents,'partial');
+});
+
+test('a failed run carries the engine\'s reason, and its list of calls is not called complete',async()=>{
+  const s=source({events:[{event_id:2,kind:'turn_completed',data:{status:'failed'}}]});
+  const observer=watching();
+  observer.observe(live('turn_completed',{status:'failed',error:'Model requested an unbound tool',provider_error:null}));
+  const record=await buildRunRecord(s,q,{result:{status:'failed',finalOutput:null,failure:'failed'},observer});
+  assert.deepEqual(record.failure,{message:'Model requested an unbound tool',providerError:null});
+  assert.equal(record.coverage.toolCalls,'partial');
+  assert.match(record.coverageReasons.toolCalls[0],/^The run failed \(Model requested an unbound tool\)\. A tool call the model asked for at that moment/);
+  const stored=await buildRunRecord(s,q);
+  assert.deepEqual([stored.status,stored.failure,stored.coverage.toolCalls],['failed',{message:null,providerError:null},'partial']);
+  // A provider outage hides no tool call.
+  const outage=await buildRunRecord(s,q,{result:{status:'failed',finalOutput:null,failure:'failed',providerError:{status:503}}});
+  assert.equal(outage.coverage.toolCalls,'complete');
+});
+
+test('evidence off: a call that waited is one step, not two',async()=>{
+  const record=await buildRunRecord(source({evidenceOff:true,steps:[toolStep('call-0','create_sub_agent','waiting'),toolStep('call-1','files__list_files'),toolStep('call-0','create_sub_agent')]}),q);
+  assert.deepEqual(record.steps.map(x=>[x.tool,x.outcome]),[['create_sub_agent','ok'],['files__list_files','ok']]);
 });
