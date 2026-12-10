@@ -617,8 +617,11 @@ def test_once_the_list_is_in_only_the_catalog_rows_it_carries_stay_ticked(manage
     assert "openrouter:openai/gpt-6-astra" not in picker  # listed, not a catalog row, not ticked
     rows = {r["id"]: r["in_picker"] for r in manager.provider_catalog("openrouter")["rows"]}
     assert rows[OPENROUTER_REC] is True and rows["openai/gpt-6-astra"] is False  # the page's boxes say the same
-    # tick one, untick the catalog row: the picker follows the boxes
+    # tick one, untick the catalog row: the picker follows the boxes. The recommended row is
+    # also the built-in default, and the active default always stays selectable — so move
+    # the default off it first, or unticking it could never take it out of the picker.
     manager.add_model("openrouter:openai/gpt-6-astra")
+    manager.set_default_model("openrouter:openai/gpt-6-astra")
     manager.remove_model(f"openrouter:{OPENROUTER_REC}")
     picker = _picker(manager)
     assert "openrouter:openai/gpt-6-astra" in picker and f"openrouter:{OPENROUTER_REC}" not in picker

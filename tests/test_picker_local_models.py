@@ -288,7 +288,7 @@ def test_a_fresh_install_with_no_key_and_ollama_up_starts_on_an_ollama_model(tmp
     five Ollama models could run. The built-in default is a guess; a settings read
     replaces it with a model that runs here, without writing it down as a choice."""
     manager, _ = _manager(tmp_path, monkeypatch)
-    assert manager.model == "gpt-5.6-sol"  # the built-in default, nobody's choice
+    assert manager.model == "openrouter:z-ai/glm-5.2"  # the built-in default, nobody's choice
     settings = manager.get_settings()
     assert settings["model"] == "ollama:qwen3:0.6b" and settings["model_ready"] is True
     assert "default_model" not in manager._prefs
@@ -299,7 +299,7 @@ def test_the_guess_falls_back_to_the_built_in_default_when_nothing_runs(tmp_path
     assert manager.get_settings()["model"] == "ollama:qwen3:0.6b"
     live["alive"] = False
     settings = manager.get_settings()
-    assert settings["model"] == "gpt-5.6-sol" and settings["model_ready"] is False
+    assert settings["model"] == "openrouter:z-ai/glm-5.2" and settings["model_ready"] is False
     live["alive"] = True
     assert manager.get_settings()["model"] == "ollama:qwen3:0.6b"
 

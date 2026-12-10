@@ -36,6 +36,13 @@ def test_cloud_status_signed_out(client):
         "account": "",
         "user_id": "",
         "telemetry_enabled": True,  # local default; nothing is sent while signed out
+        # No Cloudflare Access header, no OpenRouter account connected.
+        "cloudflare_email": "",
+        "openrouter_connected": False,
+        "openrouter_key_label": "",
+        "openrouter_creator_user_id": "",
+        "openrouter_credits_remaining": None,
+        "openrouter_credits_total": None,
     }
 
 

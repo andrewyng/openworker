@@ -734,14 +734,14 @@ def test_anthropic_gemini_provider_config(tmp_path, monkeypatch):
 
 def test_first_configured_provider_wins_default(tmp_path, monkeypatch):
     monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "state"))
-    for var in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
+    for var in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"):
         monkeypatch.delenv(var, raising=False)
     from coworker.server.manager import SessionManager
 
     mgr = SessionManager(data_dir=tmp_path)
     assert (
-        mgr.model == "gpt-5.6-sol"
-    )  # fresh install: built-in default, openai unconfigured
+        mgr.model == "openrouter:z-ai/glm-5.2"
+    )  # fresh install: built-in default, openrouter unconfigured
 
     # the first provider that gets a key takes over the default
     mgr.set_provider("anthropic", {"api_key": "sk-ant-x"})

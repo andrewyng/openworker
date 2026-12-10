@@ -35,6 +35,7 @@ def test_settings_rest_roundtrip(tmp_path, monkeypatch):
     from coworker.server.manager import SessionManager
 
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "state"))
     manager = SessionManager(data_dir=tmp_path / "data")
     client = TestClient(create_app(manager))
@@ -43,7 +44,7 @@ def test_settings_rest_roundtrip(tmp_path, monkeypatch):
     assert (
         before["has_key"] is False
         and before["source"] is None
-        and before["provider"] == "openai"
+        and before["provider"] == "openrouter"  # the built-in default's provider
     )
     assert before["onboarded"] is False and before["model"] in before["models"]
 
@@ -240,7 +241,7 @@ def test_ollama_adopts_first_pulled_model(tmp_path, monkeypatch):
 
 def test_ollama_adoption_never_steals_a_working_default(tmp_path, monkeypatch):
     manager = _ollama_manager(tmp_path, monkeypatch)
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-env-123")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-env-123")  # the built-in default's provider
     before = manager.get_settings()["model"]
     assert manager.adopt_provider_default("ollama") is None
     assert manager.get_settings()["model"] == before
