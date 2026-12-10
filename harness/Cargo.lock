@@ -1890,6 +1890,7 @@ dependencies = [
  "openworker-telemetry",
  "postgres",
  "postgres-native-tls",
+ "regex",
  "rusqlite",
  "rustls-pemfile",
  "serde",

@@ -11,7 +11,7 @@ description = "Optional bounded recording, trace queries and evaluation storage 
 
 [features]
 default = []
-evaluations = ["dep:openworker-compliance", "dep:sha2"]
+evaluations = ["dep:openworker-compliance", "dep:regex", "dep:sha2"]
 postgres = ["dep:postgres", "dep:postgres-native-tls", "dep:native-tls", "dep:rustls-pemfile", "dep:zeroize"]
 otlp = ["openworker-telemetry/otlp"]
 
@@ -19,6 +19,7 @@ otlp = ["openworker-telemetry/otlp"]
 openworker-compliance = { path = "../compliance", version = "=0.1.0-beta.6", optional = true }
 openworker-telemetry = { path = "../telemetry", version = "=0.1.0-beta.6" }
 anyhow = "1"
+regex = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = { version = "0.10", optional = true }
