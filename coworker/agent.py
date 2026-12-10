@@ -625,6 +625,7 @@ def build_engine(
         risk_overrides=override_store.resolver(),
         trust_overrides=override_store.trusted,
         grant_trust=override_store.set_trust,
+        block_overrides=override_store.blocked,
         inert_writes=str(config.auto_approve_inert_writes),
         readonly_commands=str(config.auto_approve_readonly_commands),
     )
