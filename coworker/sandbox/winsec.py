@@ -26,6 +26,7 @@ import ctypes
 import os
 import random
 import sys
+import threading
 from functools import lru_cache
 from typing import Optional, Sequence
 
@@ -102,6 +103,8 @@ if sys.platform == "win32":
     _adv.GetNamedSecurityInfoW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
     _adv.SetNamedSecurityInfoW.argtypes = [wintypes.LPWSTR, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
     _adv.SetEntriesInAclW.argtypes = [wintypes.ULONG, ctypes.POINTER(EXPLICIT_ACCESS_W), ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    _adv.GetSecurityInfo.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    _adv.SetSecurityInfo.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
     _u32.CreateWindowStationW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
     _u32.CreateWindowStationW.restype = wintypes.HANDLE
     _u32.CreateDesktopW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
@@ -110,12 +113,21 @@ if sys.platform == "win32":
     _u32.SetProcessWindowStation.argtypes = [wintypes.HANDLE]
     _u32.CloseWindowStation.argtypes = [wintypes.HANDLE]
     _u32.CloseDesktop.argtypes = [wintypes.HANDLE]
+    _u32.GetUserObjectInformationW.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
 
 _TOKEN_ALL_ACCESS = 0xF01FF
 _TOKEN_QUERY = 0x0008
 _TokenUser, _TokenDefaultDacl, _TokenLogonSid = 1, 6, 28
 _SDDL_REVISION_1 = 1
 _WINSTA_ALL_ACCESS = 0x37F
+# The least the sandbox account needs on a station not ours; without any one of these its
+# processes fail to start or its shells print nothing.
+_READ_CONTROL, _WRITE_DAC = 0x00020000, 0x00040000
+_WINSTA_READATTRIBUTES, _WINSTA_ACCESSGLOBALATOMS, _WINSTA_EXITWINDOWS = 0x2, 0x20, 0x40
+_STATION_GUEST_ACCESS = _READ_CONTROL | _WINSTA_READATTRIBUTES | _WINSTA_ACCESSGLOBALATOMS | _WINSTA_EXITWINDOWS
+_SE_WINDOW_OBJECT = 7
+_UOI_NAME = 2
+_ERROR_ACCESS_DENIED = 5
 _DESKTOP_ALL_ACCESS = 0x1FF | 0x000F0000
 CREATE_SUSPENDED = 0x4
 CREATE_NEW_PROCESS_GROUP = 0x200
@@ -221,34 +233,116 @@ def _descriptor(sddl: str) -> ctypes.c_void_p:
     return descriptor
 
 
+def _object_name(handle: int) -> str:
+    buffer = ctypes.create_unicode_buffer(256)
+    if not _u32.GetUserObjectInformationW(handle, _UOI_NAME, buffer, ctypes.sizeof(buffer), None):
+        raise _fail("GetUserObjectInformation")
+    return buffer.value
+
+
+def _change_station_dacl(station: int, sid_text: str, mode: int) -> None:
+    """Add or remove the SID's entry on a window station. Never writes a NULL DACL: that
+    would open the station to everyone."""
+    sid = _Sid(sid_text)
+    old = ctypes.c_void_p()
+    descriptor = ctypes.c_void_p()
+    status = _adv.GetSecurityInfo(station, _SE_WINDOW_OBJECT, _DACL_SECURITY_INFORMATION, None, None, ctypes.byref(old), None, ctypes.byref(descriptor))
+    if status:
+        raise OSError(status, f"GetSecurityInfo (window station): {ctypes.FormatError(status).strip()}")
+    try:
+        new = ctypes.c_void_p()
+        entry = _explicit(sid, mode, _STATION_GUEST_ACCESS, inherit=False)
+        status = _adv.SetEntriesInAclW(1, ctypes.byref(entry), old, ctypes.byref(new))
+        if status or not new.value:
+            raise OSError(status, f"SetEntriesInAcl (window station): {ctypes.FormatError(status).strip()}")
+        try:
+            status = _adv.SetSecurityInfo(station, _SE_WINDOW_OBJECT, _DACL_SECURITY_INFORMATION, None, None, new, None)
+            if status:
+                raise OSError(status, f"SetSecurityInfo (window station): {ctypes.FormatError(status).strip()}")
+        finally:
+            _k32.LocalFree(new)
+    finally:
+        _k32.LocalFree(descriptor)
+
+
+# (station, SID) -> open sandboxes: they share the account, so the entry goes with the last.
+_station_guests: dict[tuple[str, str], int] = {}
+_station_guests_lock = threading.Lock()
+
+
+def _admit_to_station(station: int, station_name: str, sid_text: str) -> None:
+    with _station_guests_lock:
+        key = (station_name, sid_text)
+        if not _station_guests.get(key):
+            _change_station_dacl(station, sid_text, _GRANT_ACCESS)
+        _station_guests[key] = _station_guests.get(key, 0) + 1
+
+
+def _dismiss_from_station(station: int, station_name: str, sid_text: str) -> None:
+    with _station_guests_lock:
+        key = (station_name, sid_text)
+        left = _station_guests.get(key, 0) - 1
+        if left > 0:
+            _station_guests[key] = left
+            return
+        _station_guests.pop(key, None)
+        _change_station_dacl(station, sid_text, _REVOKE_ACCESS)
+
+
 class Desktop:
     """A window station and desktop of our own that the user, the session SID and this
-    logon may open. `name` is what goes into STARTUPINFO.lpDesktop."""
+    logon may open. `name` is what goes into STARTUPINFO.lpDesktop.
+
+    A standard user on recent Windows 11 may not create a named station. Then the station
+    is the logon's shared unnamed one, whose DACL is not ours: the desktop gets a name of
+    its own, and the session SID an entry on the station while the desktop is open."""
 
     def __init__(self, session: str) -> None:
         sddl = f"D:(A;;GA;;;{current_user_sid()})(A;;GA;;;{session})(A;;GA;;;{logon_sid()})"
         self._descriptor = _descriptor(sddl)
         attributes = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), self._descriptor, False)
-        self.station_name = "owsb-%08x" % random.SystemRandom().getrandbits(32)
-        self.station = _u32.CreateWindowStationW(self.station_name, 0, _WINSTA_ALL_ACCESS, ctypes.byref(attributes))
+        tag = "owsb-%08x" % random.SystemRandom().getrandbits(32)
+        desktop_name = "default"
+        self._guest: Optional[str] = None
+        self.station = _u32.CreateWindowStationW(tag, 0, _WINSTA_ALL_ACCESS, ctypes.byref(attributes))
+        if not self.station and ctypes.get_last_error() == _ERROR_ACCESS_DENIED:
+            access = _WINSTA_ALL_ACCESS | _READ_CONTROL | _WRITE_DAC
+            self.station = _u32.CreateWindowStationW(None, 0, access, ctypes.byref(attributes))
+            desktop_name = tag
         if not self.station:
             raise _fail("CreateWindowStation")
+        try:
+            self.station_name = _object_name(self.station)
+            if desktop_name == tag:
+                _admit_to_station(self.station, self.station_name, session)
+                self._guest = session
+        except OSError:
+            _u32.CloseWindowStation(self.station)
+            raise
         previous = _u32.GetProcessWindowStation()
         _u32.SetProcessWindowStation(self.station)  # CreateDesktop works on the process's station
         try:
-            self.desktop = _u32.CreateDesktopW("default", None, None, 0, _DESKTOP_ALL_ACCESS, ctypes.byref(attributes))
+            self.desktop = _u32.CreateDesktopW(desktop_name, None, None, 0, _DESKTOP_ALL_ACCESS, ctypes.byref(attributes))
+            error = ctypes.get_last_error()
         finally:
             _u32.SetProcessWindowStation(previous)
         if not self.desktop:
-            _u32.CloseWindowStation(self.station)
+            self.close()
+            ctypes.set_last_error(error)
             raise _fail("CreateDesktop")
-        self.name = f"{self.station_name}\\default"
+        self.name = f"{self.station_name}\\{desktop_name}"
 
     def close(self) -> None:
         if getattr(self, "desktop", None):
             _u32.CloseDesktop(self.desktop)
             self.desktop = None
         if getattr(self, "station", None):
+            if self._guest:
+                guest, self._guest = self._guest, None
+                try:
+                    _dismiss_from_station(self.station, self.station_name, guest)
+                except OSError:
+                    pass  # the station, and the entry, end with the logon
             _u32.CloseWindowStation(self.station)
             self.station = None
 
