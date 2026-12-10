@@ -18,6 +18,7 @@ import { Transport } from "./transport.js";
 import { agentWire, validateCompactionTokenCount } from "./config.js";
 import {sandboxWire} from "./team-placement.js";
 import {
+  ToolFailure,
   ToolImageResult,
   checkMemberErrors,
   record,
@@ -321,13 +322,17 @@ export class Harness {
               }
             : {}),
         });
-    } catch {
+    } catch (error) {
       if (!controller.signal.aborted)
         await this.transport
           .callbackMessage("application/result", {
             owner: this.callbackOwner,
             invocation_id: id,
-            error: { code: "application_error" },
+            // Only a failure the tool declared carries its message to the engine.
+            error:
+              error instanceof ToolFailure
+                ? { kind: "failed", message: String(error.message).slice(0, 4000) }
+                : { code: "application_error" },
           })
           .catch(() => {});
     } finally {

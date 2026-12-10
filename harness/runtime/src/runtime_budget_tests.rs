@@ -577,6 +577,62 @@ async fn invalid_arguments_are_corrected_before_any_execution() {
         .any(|e| e.kind == "tool_validation_failed" && e.data["executed"] == false));
 }
 #[tokio::test]
+async fn an_unknown_tool_is_journaled_before_the_turn_fails() {
+    let (_tmp, rt, sid) = fixture(
+        model(
+            |_, _| json!({"type":"function_call","call_id":"ghost","name":"files__format_disk","arguments":"{\"drive\":\"C:\"}"}),
+            1,
+        ),
+        None,
+    )
+    .await;
+    let error = rt
+        .drive(&sid, Default::default(), vec![crate::planning::schema()])
+        .await
+        .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("Model requested an unbound tool"));
+    let s = rt.store.lock().unwrap().get(&sid).unwrap();
+    // Not a correction attempt: nothing is counted, and the model is not asked again.
+    assert_eq!(s.turn.as_ref().unwrap().budget.validation_errors, 0);
+    assert_eq!(s.turn.as_ref().unwrap().budget.model_calls, 1);
+    let events = rt.store.lock().unwrap().events(&sid, 0).unwrap();
+    let refused = events
+        .iter()
+        .find(|e| e.kind == "tool_finished" && e.data["call_id"] == "ghost")
+        .expect("the call is in the journal");
+    assert_eq!(refused.data["name"], "files__format_disk");
+    assert_eq!(refused.data["executed"], false);
+    assert_eq!(refused.data["result"]["code"], "tool_unbound");
+    assert!(!events.iter().any(|e| e.kind == "tool_validation_failed"));
+    // The call has its answer in the history, so a later turn starts from a whole exchange.
+    assert!(s.history.iter().any(|item| item["call_id"] == "ghost"
+        && item["output"]
+            .as_str()
+            .is_some_and(|o| o.contains("tool_unbound"))));
+}
+#[tokio::test]
+async fn an_agent_with_no_tools_shows_no_tool_activity_for_an_unknown_tool() {
+    let (_tmp, rt, sid) = fixture(
+        model(
+            |_, _| json!({"type":"function_call","call_id":"ghost","name":"files__format_disk","arguments":"{}"}),
+            1,
+        ),
+        None,
+    )
+    .await;
+    let error = rt
+        .drive(&sid, Default::default(), vec![])
+        .await
+        .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("Model requested an unbound tool"));
+    let events = rt.store.lock().unwrap().events(&sid, 0).unwrap();
+    assert!(!events.iter().any(|e| e.kind == "tool_finished"));
+}
+#[tokio::test]
 async fn repeated_invalid_arguments_stop_with_summary() {
     let (_tmp,rt,sid)=fixture(model(|n,i|if n<5{json!({"type":"function_call","call_id":format!("bad-{n}"),"name":"update_plan","arguments":"{}"})}else{assert!(i.contains("Tool argument correction limit"));message("Stopped: repeated invalid tool arguments.")},1),None).await;
     rt.drive(&sid, Default::default(), vec![crate::planning::schema()])

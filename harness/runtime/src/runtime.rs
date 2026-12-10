@@ -3770,10 +3770,22 @@ impl Runtime {
             if let Some(call) = t.queue.first() {
                 let alias = call["name"].as_str().context("Missing tool name")?;
                 let Some(schema) = tools.iter().find(|v| v["name"] == alias) else {
-                    ensure!(
-                        self.bundle.tools.bindings.contains_key(alias),
-                        "Model requested an unbound tool"
-                    );
+                    if !self.bundle.tools.bindings.contains_key(alias) {
+                        // A tool this agent does not have ends the turn, as it always has.
+                        // The call is journaled first as not executed, so a record of the
+                        // turn shows what the model asked for. An agent that was offered
+                        // no tools shows no tool activity at all.
+                        if !tools.is_empty() {
+                            self.reject_unexecuted(
+                                sid,
+                                call,
+                                "tool_unbound",
+                                "This agent has no tool with that name.",
+                                false,
+                            )?;
+                        }
+                        bail!("Model requested an unbound tool");
+                    }
                     self.reject_unexecuted(
                         sid,
                         call,
@@ -4352,7 +4364,13 @@ impl Runtime {
                         }
                     }
                 }
-                self.update(sid,"tool_finished",json!({"name":alias,"call_id":call["call_id"],"result":output,"interaction_id":interaction.id,"executed":response!="deny","outputBlocked":output["outputBlocked"].as_bool().unwrap_or(false)}),|s|{if alias=="load_skill"&&output.get("skill_digest").is_some(){s.loaded_skills.insert(args["name"].as_str().context("Missing skill name")?.into());}s.history.push(json!({"type":"function_call_output","call_id":call["call_id"],"output":output.to_string()}));let t=s.turn.as_mut().unwrap();t.queue.remove(0);t.status="running".into();Ok(())})?;
+                let mut finished = json!({"name":alias,"call_id":call["call_id"],"result":output,"interaction_id":interaction.id,"executed":response!="deny","outputBlocked":output["outputBlocked"].as_bool().unwrap_or(false)});
+                // An answer that was lost, or a call that was never sent, is an error for the model
+                // and a state of its own in the journal.
+                if let Some(state) = crate::environment_client::lost_outcome(&output) {
+                    finished["outcome"] = json!(state);
+                }
+                self.update(sid,"tool_finished",finished,|s|{if alias=="load_skill"&&output.get("skill_digest").is_some(){s.loaded_skills.insert(args["name"].as_str().context("Missing skill name")?.into());}s.history.push(json!({"type":"function_call_output","call_id":call["call_id"],"output":output.to_string()}));let t=s.turn.as_mut().unwrap();t.queue.remove(0);t.status="running".into();Ok(())})?;
                 if output["safetyUnavailable"] == true {
                     return Err(safety::Unavailable.into());
                 }

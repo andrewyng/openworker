@@ -107,6 +107,21 @@ export class ToolImageResult {
     },
   ) {}
 }
+/**
+ * Throw this from an application tool when the tool ran and could not do what was asked,
+ * and the model should be told why: `throw new ToolFailure("Folder not found")`.
+ *
+ * The model receives the message as the error result of the call and the run goes on. The
+ * engine cuts the message to 500 characters and masks common credential shapes. Any other
+ * error thrown by a tool stays hidden from the model and ends the run, because nobody can
+ * say whether the action happened.
+ */
+export class ToolFailure extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ToolFailure";
+  }
+}
 export interface ApplicationTools {
   namespace: string;
   tools: Record<string, ApplicationTool>;

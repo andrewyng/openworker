@@ -685,7 +685,13 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
         message: error.as_deref().map(openworker_telemetry::redact),
         provider_error: provider_error.clone(),
     });
-    if failed && provider_error.is_none() {
+    // An engine that journals a call to a tool the agent does not have, before it fails the
+    // turn, leaves nothing out: the call that ended the turn is one of the steps.
+    let cause_recorded = turn
+        .entries
+        .iter()
+        .any(|e| e.kind == "tool_finished" && e.data["result"]["code"] == "tool_unbound");
+    if failed && provider_error.is_none() && !cause_recorded {
         labels.lower(Part::ToolCalls, Partial, format!(
             "The run failed{}. A tool call the model asked for at that moment, such as a call to a tool the agent does not have, is not recorded.",
             error.as_deref().map(|e| format!(" ({})", openworker_telemetry::redact(e))).unwrap_or_default()));

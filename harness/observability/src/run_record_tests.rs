@@ -568,6 +568,35 @@ fn a_failed_run_keeps_the_engines_reason() {
 }
 
 #[test]
+fn an_unknown_tool_the_engine_wrote_down_leaves_the_list_of_calls_complete() {
+    let record = build(
+        turn(vec![
+            entry(
+                4,
+                "tool_finished",
+                json!({"name":"files__format_disk","call_id":"ghost","executed":false,
+                    "result":{"isError":true,"executed":false,"code":"tool_unbound","message":"This agent has no tool with that name."}}),
+            ),
+            entry(
+                5,
+                "turn_completed",
+                json!({"error":"Model requested an unbound tool","provider_error":null,"status":"failed"}),
+            ),
+        ]),
+        Policy::ALL,
+    );
+    assert_eq!(record.status.as_deref(), Some("failed"));
+    assert_eq!(record.steps.len(), 1);
+    assert_eq!(record.steps[0].tool.as_deref(), Some("files__format_disk"));
+    assert_eq!(
+        (record.steps[0].outcome, record.steps[0].executed),
+        (Outcome::NotRun, Some(false))
+    );
+    // The call that ended the turn is a step, so nothing is missing from the list.
+    assert_eq!(record.coverage[&Part::ToolCalls], Coverage::Complete);
+}
+
+#[test]
 fn a_provider_outage_is_kept_apart_from_an_agent_mistake() {
     let record = build(
         turn(vec![entry(

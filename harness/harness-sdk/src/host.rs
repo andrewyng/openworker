@@ -1251,6 +1251,7 @@ impl Host {
                 c.insert("session_validate_resume".into(), json!(true));
                 c.insert("application_callbacks".into(), json!(true));
                 c.insert("application_tool_images".into(), json!(true));
+                c.insert("application_tool_failures".into(), json!(true));
                 c.insert("provider_access_tokens".into(), json!(true));
                 c.insert(
                     "guardrails".into(),
