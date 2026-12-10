@@ -10,6 +10,13 @@ from typing import Optional
 
 from .base import MemoryItem, MemoryStore, Scope
 
+# Chinese and Japanese are written without spaces, so FTS5's default tokenizer indexes a
+# whole run of them as one token and a prefix query only matches at the start of the run.
+_UNSEGMENTED = re.compile(
+    "[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f"
+    "\U00020000-\U0003ffff]"
+)
+
 
 class SQLiteMemoryStore(MemoryStore):
     def __init__(self, path: str | Path) -> None:
@@ -199,10 +206,15 @@ class SQLiteMemoryStore(MemoryStore):
         scope: Optional[Scope] = None,
         workspace: Optional[str] = None,
     ) -> list[MemoryItem]:
-        """Search memories using FTS5 full-text index with fallback to LIKE matching."""
+        """Search memories using FTS5 full-text index with fallback to LIKE matching.
+
+        Chinese and Japanese text can't be searched by word through the index, so
+        queries in those scripts use LIKE, and LIKE also supplements index results
+        from memories written in them.
+        """
         if not query or not query.strip():
             return []
-        if not getattr(self, "_fts_enabled", False):
+        if not getattr(self, "_fts_enabled", False) or _UNSEGMENTED.search(query):
             return self._search_like(
                 query, limit=limit, scope=scope, workspace=workspace
             )
@@ -235,11 +247,25 @@ class SQLiteMemoryStore(MemoryStore):
         with self._lock:
             try:
                 rows = self._conn.execute(sql, params).fetchall()
-                return [_row_to_item(row) for row in rows]
             except sqlite3.OperationalError:
                 return self._search_like(
                     query, limit=limit, scope=scope, workspace=workspace
                 )
+        items = [_row_to_item(row) for row in rows]
+
+        # A Latin word inside Chinese text ("使用PostgreSQL数据库") is part of a longer
+        # token too, so top up with substring matches from such memories.
+        if 0 <= len(items) < limit:
+            found = {item.id for item in items}
+            items += [
+                item
+                for item in self._search_like(
+                    query, limit=-1, scope=scope, workspace=workspace
+                )
+                if item.id not in found
+                and _UNSEGMENTED.search(f"{item.content} {item.summary or ''}")
+            ][: limit - len(items)]
+        return items
 
     def _search_like(
         self,
@@ -249,9 +275,15 @@ class SQLiteMemoryStore(MemoryStore):
         scope: Optional[Scope] = None,
         workspace: Optional[str] = None,
     ) -> list[MemoryItem]:
-        like_pattern = f"%{query.strip()}%"
-        sql = "SELECT * FROM memories WHERE (content LIKE ? OR summary LIKE ?)"
-        params: list[object] = [like_pattern, like_pattern]
+        # Every term must appear, in any order. "_" is a word character but also a
+        # LIKE wildcard, so escape it.
+        terms = re.findall(r"\w+", query) or [query.strip()]
+        sql = "SELECT * FROM memories WHERE 1 = 1"
+        params: list[object] = []
+        for term in terms:
+            pattern = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            sql += " AND (content LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\')"
+            params += [f"%{pattern}%", f"%{pattern}%"]
         if scope is not None:
             sql += " AND scope = ?"
             params.append(Scope(scope).value)
