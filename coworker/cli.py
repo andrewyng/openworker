@@ -61,11 +61,30 @@ def _moved(typed: str, now: str) -> None:
     raise SystemExit(2)
 
 
+def _never_crash_on_unencodable_output() -> None:
+    """Help and progress text carry characters such as an em dash. Piped or redirected on
+    a Windows box whose ANSI code page cannot spell them (cp949 on Korean Windows, cp1252,
+    …), Python's default `errors="strict"` turned `openworker run --help` into a
+    UnicodeEncodeError. Keep the stream's encoding and substitute what it cannot encode.
+    (`strict` and `surrogateescape` both raise on such characters; UTF streams never do.)"""
+    import sys
+
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        encoding = (getattr(stream, "encoding", "") or "").lower().replace("-", "")
+        if callable(reconfigure) and not encoding.startswith("utf"):
+            try:
+                reconfigure(errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv: Optional[list[str]] = None) -> None:
     import sys
 
     from .remote.joiner import MACHINE_COMMANDS, TOP_COMMANDS
 
+    _never_crash_on_unencodable_output()
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help", "help"):
         print(HELP, end="")
