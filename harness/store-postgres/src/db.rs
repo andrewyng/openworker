@@ -886,6 +886,7 @@ impl Database {
                 );
                 if s.turn.as_ref().is_none_or(|t| t.id != tid) {
                     s.turn = Some(Turn {
+                        steering: vec![],
                         provider_error: None,
                         instruction_addendum: context.instruction_addendum.clone(),
                         auto_approver_context: context.auto_approver_context.clone(),
@@ -978,6 +979,7 @@ impl Database {
         }
         openworker_runtime::safety::reconcile_pending_result(&mut s);
         s.turn = Some(Turn {
+            steering: vec![],
             provider_error: None,
             instruction_addendum: context.instruction_addendum.clone(),
             auto_approver_context: context.auto_approver_context.clone(),

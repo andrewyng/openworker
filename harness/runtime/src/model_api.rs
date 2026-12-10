@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "kebab-case")]
 pub enum Api {
     Responses,
+    ChatgptPlan,
     ChatCompletions,
+    Gemini,
     Anthropic,
 }
 impl Api {
@@ -18,13 +20,15 @@ impl Api {
     }
     pub fn default_url(self) -> &'static str {
         match self {
+            Self::Gemini => "https://generativelanguage.googleapis.com/v1beta",
             Self::Anthropic => "https://api.anthropic.com/v1",
             _ => "https://api.openai.com/v1",
         }
     }
     pub fn path(self) -> &'static str {
         match self {
-            Self::Responses => "responses",
+            Self::Gemini => "models",
+            Self::Responses | Self::ChatgptPlan => "responses",
             Self::ChatCompletions => "chat/completions",
             Self::Anthropic => "messages",
         }

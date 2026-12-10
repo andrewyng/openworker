@@ -16,7 +16,7 @@ async function until(fn) {
   for(let i=0;i<300;i++) { if(await fn()) return; await new Promise(r=>setTimeout(r,50)); }
   assert.fail("Timed out waiting for process lifecycle");
 }
-test("coding files, question policy and Linux process recovery", {
+test("coding files, question policy and managed process lifecycle", {
   timeout:180000,
 }, async(t)=> {
   const root=await mkdtemp(join(tmpdir(),"ow-coding-ts-")); const work=join(root,"work"); await mkdir(work);
@@ -40,16 +40,23 @@ test("coding files, question policy and Linux process recovery", {
   await gs.send({type:"approval",interactionId:r.interruptions[0].id,decision:"deny"});
   assert.equal((await gr.result()).status,"completed");
   await assert.rejects(readFile(join(work,"denied.txt")));
-  if(process.platform!=="linux") {
-    const unsupported=await s.send(plan([call("coding__process_start",{command:"echo no"})]));
-    assert.equal((await unsupported.result()).status,"completed");
-    assert.match(JSON.stringify(await history(h,s)),/Managed coding processes currently require Linux/);
-    return;
-  }
-  const start=await s.send(plan([call("coding__process_start",{command:"echo $$ > preview.pid; printf started >> launches; exec sleep 120"})]));
-  assert.equal((await start.result()).status,"completed"); const id=(await output(h,s)).process_id;
+  assert.equal(h.capabilities.coding_processes,true);
+  const command=process.platform==="win32"
+    ? "[Console]::WriteLine('started'); Start-Sleep -Seconds 120"
+    : "echo $$ > preview.pid; printf started; exec sleep 120";
+  const start=await s.send(plan([call("coding__process_start",{command,log_file:true})]));
+  assert.equal((await start.result()).status,"completed");
+  const launched=await output(h,s);
+  const id=launched.process_id;
+  await until(async()=> (await readFile(join(work,launched.log_file),"utf8")).includes("started"));
   const status=await s.send(plan([call("coding__process_status",{process_id:id})]));
   assert.equal((await status.result()).status,"completed"); assert.equal((await output(h,s)).status,"running");
+  if(process.platform==="win32") {
+    const stop=await s.send(plan([call("coding__process_stop",{process_id:id})]));
+    assert.equal((await stop.result()).status,"completed");
+    assert.equal((await output(h,s)).status,"stopped");
+    return;
+  }
   const pid=Number((await readFile(join(work,"preview.pid"),"utf8")).trim());
   const old=h.pid; process.kill(old,"SIGKILL");
   await until(()=>h.state==="ready"&&h.pid!==old);
@@ -59,5 +66,5 @@ test("coding files, question policy and Linux process recovery", {
   const stale=await recovered.send(plan([call("coding__process_status",{process_id:id})]));
   assert.equal((await stale.result()).status,"completed");
   assert.match(JSON.stringify(await history(h,recovered)),/Unknown process/);
-  assert.equal(await readFile(join(work,"launches"),"utf8"),"started");
+  assert.equal(await readFile(join(work,launched.log_file),"utf8"),"started");
 });

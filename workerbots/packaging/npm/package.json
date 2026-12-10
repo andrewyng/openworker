@@ -1,0 +1,23 @@
+{
+  "name": "workerbots",
+  "version": "0.1.0-beta.6",
+  "description": "Install WorkerBots by OpenWorker",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "bots": "bin.js",
+    "workerbots": "bin.js"
+  },
+  "dependencies": {
+    "@openworkerai/bots": "0.1.0-beta.6"
+  },
+  "files": [
+    "bin.js",
+    "README.md",
+    "LICENSE"
+  ]
+}

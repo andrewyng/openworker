@@ -53,6 +53,8 @@ pub struct Interaction {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steering: Vec<SteeringNotice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_error: Option<crate::provider::Diagnostic>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,6 +89,12 @@ pub struct Turn {
     pub continuations: u32,
     #[serde(default)]
     pub reviewer_denials: u32,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SteeringNotice {
+    pub id: String,
+    pub digest: String,
+    pub text: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TurnObservation {
@@ -936,6 +944,7 @@ impl Store {
             let event: Value = serde_json::from_str(&raw)?;
             // Return the original durable identity without altering current session state.
             s.turn = Some(Turn {
+                steering: vec![],
                 provider_error: None,
                 instruction_addendum: context.instruction_addendum.clone(),
                 auto_approver_context: context.auto_approver_context.clone(),
@@ -999,6 +1008,7 @@ impl Store {
             member.waiting = None;
         }
         s.turn = Some(Turn {
+            steering: vec![],
             provider_error: None,
             instruction_addendum: context.instruction_addendum.clone(),
             auto_approver_context: context.auto_approver_context.clone(),

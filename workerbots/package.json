@@ -1,0 +1,50 @@
+{
+  "name": "@openworkerai/bots",
+  "version": "0.1.0-beta.6",
+  "description": "Interactive OpenWorker coding agent for the terminal, built on the Harness SDK",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "bin": {
+    "bots": "dist/main.js",
+    "workerbots": "dist/main.js",
+    "openworker-rust": "dist/main.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "dist",
+    "assets/agent-portraits.webp",
+    "assets/providers",
+    "assets/avatars",
+    "skills",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && esbuild src/native-acp-agent.ts --bundle --platform=node --target=node20 --format=esm --banner:js=\"import {createRequire as __owRequire} from 'node:module'; const require = __owRequire(import.meta.url);\" --outfile=dist/native-acp-agent.bundle.mjs",
+    "test": "npm run build && node --test --test-concurrency=1 test/unit.test.mjs test/team-mode.test.mjs test/attempt-journal.test.mjs",
+    "test:integration": "npm run build && node --test --test-concurrency=1 test/oneshot.test.mjs test/interactive.test.mjs test/tty.test.mjs test/chatgpt-plan.test.mjs test/worker-join.test.mjs test/worker-channels.test.mjs",
+    "test:live": "npm run build && node --test --test-concurrency=1 test/live.test.mjs"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.12.0",
+    "@openworkerai/harness-sdk": "file:../harness/typescript-sdk",
+    "better-sqlite3": "12.11.1",
+    "jose": "^6.3.1",
+    "playwright-core": "1.61.1",
+    "proper-lockfile": "^4.1.2",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "9.6.0",
+    "@types/node": "^22.0.0",
+    "@types/proper-lockfile": "^4.1.4",
+    "@types/ws": "8.18.2",
+    "esbuild": "^0.25.12",
+    "typescript": "~5.9.3"
+  },
+  "exports": {
+    "./cli": "./dist/main.js"
+  }
+}

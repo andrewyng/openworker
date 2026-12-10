@@ -22,6 +22,7 @@ pub struct Model {
         std::sync::Arc<crate::connections::Manager>,
         crate::connections::Selection,
     )>,
+    sandbox_roots: std::sync::Arc<[reqwest::Certificate]>,
     #[cfg(test)]
     pub sample_hook: Option<SampleHook>,
     #[cfg(test)]
@@ -154,6 +155,7 @@ impl Model {
             stream_reasoning: false,
             budget_summary: false,
             connection: None,
+            sandbox_roots: Default::default(),
             #[cfg(test)]
             sample_hook: None,
             #[cfg(test)]
@@ -161,6 +163,22 @@ impl Model {
             #[cfg(test)]
             review_hook: None,
         }
+    }
+    /// Trust the CA bundle installed by the sandbox supervisor for intercepted HTTPS.
+    pub fn with_sandbox_trust(mut self) -> Result<Self> {
+        let Some(path) = std::env::var_os("SSL_CERT_FILE").filter(|path| !path.is_empty()) else {
+            return Ok(self);
+        };
+        let path = std::path::PathBuf::from(path)
+            .canonicalize()
+            .context("Sandbox TLS trust bundle is unavailable")?;
+        let pem = crate::bundle::read_limited(&path, 1024 * 1024)
+            .context("Could not read sandbox TLS trust bundle")?;
+        let roots = reqwest::Certificate::from_pem_bundle(&pem)
+            .context("Invalid sandbox TLS trust bundle")?;
+        anyhow::ensure!(!roots.is_empty(), "Sandbox TLS trust bundle is empty");
+        self.sandbox_roots = roots.into();
+        Ok(self)
     }
     pub async fn next_limited(
         &self,
@@ -569,6 +587,9 @@ impl Model {
         } else {
             builder = builder.no_proxy();
         }
+        for root in self.sandbox_roots.iter() {
+            builder = builder.add_root_certificate(root.clone());
+        }
         let client = builder
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(15))
@@ -618,6 +639,37 @@ impl Model {
                     .transpose()
                     .map(|attempt| attempt.map(crate::provider_adapters::track))
             };
+        if api == crate::model_api::Api::Gemini {
+            let binding = crate::chat_completions::replay_binding(
+                &endpoint,
+                &self.name,
+                self.connection.as_ref().map(|(_, s)| s.identity.as_str()),
+            );
+            let history = crate::chat_completions::body_with_binding(
+                &self.name,
+                instructions,
+                history,
+                tools,
+                max_tokens,
+                format.as_ref(),
+                Some(&binding),
+            )?;
+            let mut body = crate::gemini::body(&history)?;
+            options.extend(&mut body)?;
+            let adapter = prepare(&mut body)?;
+            crate::provider::request_decoded(
+                &client,
+                &request_url,
+                key,
+                body,
+                tx,
+                crate::gemini::Decoder::new(binding),
+                adapter,
+            )
+            .await
+            .map_err(provider_error)?;
+            return Ok(());
+        }
         if api == crate::model_api::Api::ChatCompletions {
             let binding = crate::chat_completions::replay_binding(
                 endpoint,
@@ -716,6 +768,21 @@ impl Model {
             })
             .collect::<Vec<_>>();
         let mut body = json!({"model":self.name,"instructions":instructions,"input":input,"tools":tools,"stream":true,"store":false,"include":["reasoning.encrypted_content"],"parallel_tool_calls":false,"max_output_tokens":max_tokens});
+        if api == crate::model_api::Api::ChatgptPlan {
+            body.as_object_mut().unwrap().remove("max_output_tokens");
+            body["tools"] = if tools.is_empty() {
+                json!([])
+            } else {
+                json!([{"type":"namespace","name":"openworker","description":"Local OpenWorker tools","tools":tools}])
+            };
+            for item in body["input"].as_array_mut().unwrap() {
+                if item["role"] == "system" {
+                    item["role"] = json!("developer");
+                } else if item["type"] == "function_call" {
+                    item["namespace"] = json!("openworker");
+                }
+            }
+        }
         if self.stream_reasoning {
             body["reasoning"] = json!({"summary":"auto"});
         }
@@ -925,7 +992,7 @@ impl Model {
                 v["role"] == "user"
                     && !matches!(
                         v["_runtime_notice"].as_str(),
-                        Some("agent_inbox" | "agent_wait")
+                        Some("agent_inbox" | "agent_wait" | "steering")
                     )
             })
             .unwrap_or(0);

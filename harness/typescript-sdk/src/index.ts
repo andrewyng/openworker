@@ -419,12 +419,16 @@ export class Harness {
         "InvalidInput",
         "Supply either apiKey or apiKeyEnv",
       );
-    const apiKey =
-      credentials?.apiKeyEnv !== undefined
-        ? process.env[credentials.apiKeyEnv]
-        : credentials?.apiKey;
-    if (credentials && !apiKey)
-      throw new HarnessError("InvalidInput", "Provider key is unavailable");
+    let credentialWire;
+    if (this.capabilities.sandbox_owned_runner === true) {
+      if (provider.auth || (credentials && (!credentials.apiKeyEnv || credentials.storage === "secure")))
+        throw new HarnessError("InvalidInput", "OpenShell providers use a sandbox environment variable in memory");
+      if (credentials) credentialWire = { api_key_env: credentials.apiKeyEnv };
+    } else if (credentials) {
+      const apiKey = credentials.apiKeyEnv === undefined ? credentials.apiKey : process.env[credentials.apiKeyEnv];
+      if (!apiKey) throw new HarnessError("InvalidInput", "Provider key is unavailable");
+      credentialWire = { api_key: apiKey, storage: credentials.storage ?? "secure" };
+    }
     await this.request("provider/set", {
       name: provider.name,
       inference_options: provider.inferenceOptions,
@@ -435,9 +439,7 @@ export class Harness {
       prompt_caching: provider.promptCaching,
       thinking: provider.thinking,
       access_token_auth: provider.auth ? true : undefined,
-      credentials: credentials
-        ? { api_key: apiKey, storage: credentials.storage ?? "secure" }
-        : undefined,
+      credentials: credentialWire,
     });
     if (provider.auth) {
       const binding = {
@@ -595,6 +597,8 @@ export class Harness {
     return team;
   }
   async session(agent: string, options: SessionOptions = {}): Promise<Session> {
+    if (options.contextLimits && !this.capabilities.session_context_limits)
+      throw new HarnessError("InvalidInput", "Update the runtime to set per-session context limits");
     validateIntegrationOptions(options.integrations);
     if (options.integrations !== undefined && !this.capabilities.integrations)
       throw new HarnessError("Setup", "Update the host to configure session integrations");
@@ -623,6 +627,7 @@ export class Harness {
         safety: await this.safetyOptions(options),
         compliance: options.compliance,
         auto_skip_questions: options.autoSkipQuestions,
+        context_limits: options.contextLimits && {context_window: options.contextLimits.contextWindow, threshold_pct: options.contextLimits.compactAtPercent / 100},
         auto_approver_context: options.autoApproverContext,
         compaction: options.compaction === undefined ? undefined : { additional_instructions: options.compaction.additionalInstructions },
         integrations: options.integrations,
@@ -792,6 +797,31 @@ export class Session {
   snapshot(): Promise<unknown> {
     return this.harness.read("session/attach", { session_id: this.id });
   }
+  /** Change the current session's tool approval policy between turns. */
+  async setLocalApprovalMode(mode: "ask" | "auto-approve" | "bypass"): Promise<void> {
+    if (this.harness.capabilities.session_approval_mode !== true)
+      throw new HarnessError("Setup", "Update the harness host to change approval mode in place");
+    await this.harness.request("session/approval-mode", { session_id: this.id, mode });
+  }
+  /** Before starting local tools, register the base repository for built-in Git inspection of this linked worktree. */
+  async registerLocalWorktree(projectRoot: string): Promise<void> {
+    if (this.harness.capabilities.local_worktree_registration !== true)
+      throw new HarnessError("Setup", "Update the host to register local Git worktrees");
+    if (!isAbsolute(projectRoot))
+      throw new HarnessError("InvalidInput", "The Git project root must be an absolute directory");
+    await this.harness.request("session/worktree/register", {
+      session_id: this.id,
+      project_root: projectRoot,
+    });
+  }
+  /** Queue a collaborator update for the next model step of this exact active submission. */
+  async steer(text: string, options: { submissionId: string; noticeId: string }): Promise<{ accepted: boolean; delivered: boolean }> {
+    if (this.harness.capabilities.session_steering !== true) return { accepted: false, delivered: false };
+    const result = record(await this.harness.request("session/steer", {
+      session_id: this.id, submission_id: options.submissionId, notice_id: options.noticeId, text,
+    }));
+    return { accepted: result.accepted === true, delivered: result.delivered === true };
+  }
   async state(): Promise<SessionState> {
     const value = record(
       await this.harness.request("session/state", { session_id: this.id }),
@@ -813,7 +843,7 @@ export class Session {
           })
         : null,
       capabilities: {
-        steering: false,
+        steering: record(value.capabilities ?? {}).steering === true,
         timers: record(value.capabilities ?? {}).timers === true,
       },
       ...(typeof compaction.enabled === "boolean" &&
@@ -869,7 +899,7 @@ export class Session {
     }
     const allowed = control
       ? value.type === "approval"
-        ? ["type", "interactionId", "targetSessionId", "decision"]
+        ? ["type", "interactionId", "targetSessionId", "decision", "reason"]
         : ["type", "interactionId", "targetSessionId", "text"]
       : ["type", "text", "content"];
     if (Object.keys(value).some((key) => !allowed.includes(key)))
@@ -1057,8 +1087,8 @@ export class Session {
         target_session_id: interruption.session_id,
         interaction_id: interruption.id,
         ...("decision" in response
-          ? { decision: response.decision }
-          : { text: response.answer }),
+          ? { decision: response.decision, ...(response.reason !== undefined ? { reason: response.reason } : {}) }
+          : { text: response.answer, ...(response.customAnswer ? { custom_answer: true } : {}) }),
       },
     });
   }
@@ -1473,5 +1503,12 @@ export class AgentTeam {
   }
 }
 
-export { resolveRuntimeExecutable } from "./runtime-package.js";
+export { resolveOpenShellRuntime, resolveRuntimeExecutable } from "./runtime-package.js";
+export { LocalOpenShell } from "./local-openshell.js";
+export type { OpenShellProvider, OpenShellSandboxClaim, OpenShellSandboxRef, OpenShellSetupOptions, OpenShellTarget, OpenShellTargetOptions } from "./local-openshell.js";
+export { Mailroom } from "./mailroom.js";
+export type {
+  MailroomAgent, MailroomMessage, MailroomSnapshot, MailroomState, MailroomTask,
+  MailroomTraceEvent, MailroomWorker, MailroomWorkerControl,
+} from "./mailroom.js";
 export { SDK_VERSION } from "./version.js";

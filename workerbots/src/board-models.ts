@@ -1,0 +1,191 @@
+import { randomBytes, createHash } from "node:crypto";
+import { createServer } from "node:http";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { join } from "node:path";
+import { homedir } from "node:os";
+import type { Json } from "@openworkerai/harness-sdk";
+import { readJson, writeJsonAtomic, UsageError } from "./config.js";
+import type { Engine, Conversation } from "./engine.js";
+import { listModels, registerProvider, saveProviderKey, usable, protocols, geminiEndpoint, storeEndpoint, type ProviderSpec, type ProviderProtocol } from "./providers.js";
+
+export interface BoardModels {
+  providers:{id:string;label:string;configured:boolean;endpoint:string;protocol:ProviderProtocol;models:string[];canSave:boolean}[];
+  vendorLogins:Record<string,string>;vendors:Record<string,string[]>;
+  lead:{runtime:string;model:string;limits?:import("./model-limits.js").ModelLimits;editable:boolean};
+  customLimits:string[];
+  storage:string;
+}
+
+/** Operator-only writes. Public snapshots contain connection metadata and model names. */
+export class BoardModelSettings {
+  private pending?:{state:string;verifier:string;expires:number};
+  private readonly catalogPath:string;
+  private readonly catalogs:Record<string,string[]>;
+  private readonly entered=new Map<string,string>();
+  private readonly codex:string[];
+  private readonly vendorLogins:Record<string,string>={codex:"Unchecked",claude:"Unchecked"};
+  constructor(private engine:Engine,private conversation?:Conversation){
+    this.catalogPath=join(engine.options.paths.dir,"model-catalogs.json");
+    this.catalogs=readJson(this.catalogPath,{});
+    const cache=readJson<{models?:{slug?:string;visibility?:string}[]}>(join(engine.options.env.CODEX_HOME ?? join(homedir(),".codex"),"models_cache.json"),{});
+    this.codex=(Array.isArray(cache.models)?cache.models:[]).filter(m=>m && m.visibility!=="hide" && typeof m.slug==="string").map(m=>m.slug!);
+  }
+  read():BoardModels {
+    const {specs,env,openshell,leadRuntime}=this.engine.options;
+    const runtime=leadRuntime ?? "openworker";
+    const model=this.conversation?.entry?.leadModel ?? (leadRuntime==="codex"?env.OPENWORKER_CODEX_MODEL:undefined) ?? this.conversation?.entry?.vendorModel ?? (leadRuntime?"":this.conversation?.entry?.model ?? "");
+    return {providers:specs.map(s=>({id:s.id,label:s.label,configured:usable(s,env),protocol:s.protocol ?? s.api,endpoint:new URL(s.baseUrl ?? (s.api==="anthropic"?"https://api.anthropic.com":s.api==="gemini"?geminiEndpoint:"https://api.openai.com")).origin,
+      canSave:!!s.keyEnv && !openshell,models:this.catalogs[s.id] ?? (s.defaultModel?[s.defaultModel]:[])})),
+      vendorLogins:{...this.vendorLogins},vendors:{codex:[...new Set([...this.codex,...(runtime==="codex" && model?[model]:[])])],claude:["sonnet","opus","haiku"]},
+      customLimits:[...(!openshell && this.engine.options.teamProtocol!=="acp"?["codex","claude"]:[]),...(!openshell && this.engine.harness?.capabilities?.session_context_limits?["openworker"]:[])],
+      lead:{runtime,model,limits:this.conversation?.entry?.leadLimits,editable:!!leadRuntime && !openshell},storage:process.platform==="linux"?"This process":"System credential store"};
+  }
+  async connectLocal(id: "ollama" | "vllm", address: string) {
+    if (this.engine.options.openshell) throw new UsageError("Connect local models on the host.");
+    const endpoint = new URL(address || (id === "ollama" ? "http://127.0.0.1:11434/v1" : "http://127.0.0.1:8000/v1"));
+    if (!["127.0.0.1","localhost","[::1]"].includes(endpoint.hostname) || !["http:","https:"].includes(endpoint.protocol) ||
+        endpoint.username || endpoint.password || endpoint.search || endpoint.hash) throw new UsageError("Use a loopback model server URL.");
+    const {env, specs, paths} = this.engine.options;
+    const keyEnv = id === "vllm" && env.VLLM_API_KEY ? "VLLM_API_KEY" : undefined;
+    const spec:ProviderSpec = {id, label:id==="ollama"?"Ollama":"vLLM", api:"chat-completions", baseUrl:endpoint.href.replace(/\/+$/,""), keyEnv};
+    const models = await listModels(spec,env);
+    if (!models.length) throw new UsageError("Start a tool-capable model on this server and reconnect.");
+    await registerProvider(this.engine.harness,spec);
+    const current = specs.find(p=>p.id===id);
+    if (current) Object.assign(current,spec); else specs.push(spec);
+    this.catalogs[id]=models;
+    writeJsonAtomic(this.catalogPath,this.catalogs);
+    storeEndpoint(paths.dir,spec);
+    return models;
+  }
+
+  startAccount(callback?:string){
+    if(this.engine.options.openshell)throw new UsageError("Connect model accounts on the sandbox host.");
+    const verifier=randomBytes(48).toString("base64url"),state=randomBytes(24).toString("base64url");
+    this.pending={verifier,state,expires:Date.now()+600000};
+    const url=new URL("https://openrouter.ai/auth");
+    if (callback) {
+      const target = new URL(callback);
+      target.searchParams.set("state",state);
+      url.searchParams.set("callback_url",target.href);
+    }
+    url.searchParams.set("state",state);url.searchParams.set("key_label","OpenWorker");
+    url.searchParams.set("code_challenge_method","S256");
+    url.searchParams.set("code_challenge",createHash("sha256").update(verifier).digest("base64url"));
+    return url.href;
+  }
+  async connectOpenRouter(show: (url:string)=>void) {
+    let expected = "";
+    let finish!: (code:string)=>void;
+    const callback=new Promise<string>(resolve=>{finish=resolve;});
+    const server=createServer((req,res)=>{
+      const url=new URL(req.url ?? "/", "http://127.0.0.1");
+      if (req.method!=="GET" || url.pathname!=="/openrouter-callback" || !expected || url.searchParams.get("state")!==expected) {
+        res.writeHead(400).end(); return;
+      }
+      res.writeHead(200,{"Cache-Control":"no-store","Referrer-Policy":"no-referrer"}).end("Return to WorkerBots.");
+      finish(url.searchParams.get("code") ?? "");
+    });
+    let timer:ReturnType<typeof setTimeout> | undefined;
+    try {
+      await new Promise<void>((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+      const address=server.address();
+      if (!address || typeof address==="string") throw new UsageError("Could not start the OpenRouter callback.");
+      const url=new URL(this.startAccount("http://127.0.0.1:"+address.port+"/openrouter-callback"));
+      expected=url.searchParams.get("state")!;
+      show(url.href);
+      const code=await Promise.race([callback,new Promise<never>((_,reject)=>{
+        timer=setTimeout(()=>reject(new UsageError("OpenRouter sign-in timed out.")),300_000);
+      })]);
+      await this.finishAccount(code,expected);
+    } finally {
+      clearTimeout(timer);
+      server.close();
+      server.closeAllConnections();
+    }
+  }
+  async finishAccount(code:string,state:string){
+    const pending=this.pending;
+    if(!pending || pending.state!==state || Date.now()>pending.expires || !code || code.length>2048)throw new UsageError("Expired or invalid authorization. Start sign-in again.");
+    this.pending=undefined;
+    const response=await fetch("https://openrouter.ai/api/v1/auth/keys",{method:"POST",redirect:"error",signal:AbortSignal.timeout(20000),headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({code,code_verifier:pending.verifier,code_challenge_method:"S256"})});
+    if(!response.ok)throw new UsageError("OpenRouter declined the authorization code.");
+    const info=await response.json() as {key?:string};
+    if(!info.key)throw new UsageError("OpenRouter returned no credential.");
+    const spec=this.engine.options.specs.find(p=>p.id==="openrouter-account");
+    if(!spec || spec.baseUrl!=="https://openrouter.ai/api/v1" || spec.api!=="chat-completions")throw new UsageError("Unexpected OpenRouter account endpoint.");
+    await this.change({action:"save",provider:spec.id,key:info.key});
+  }
+  async change(args:Record<string,Json>){
+    if (args.action==="local" && (args.provider==="ollama" || args.provider==="vllm") && typeof args.endpoint==="string") {
+      await this.connectLocal(args.provider,args.endpoint);
+      return;
+    }
+    if(args.action==="login-status"){
+      const vendor=args.vendor;
+      if(this.engine.options.openshell || (vendor!=="codex" && vendor!=="claude"))throw new UsageError("Choose a managed local runtime.");
+      try{
+        const result=await promisify(execFile)(vendor,vendor==="codex"?["login","status"]:["auth","status","--json"],{env:this.engine.options.env,timeout:10000,maxBuffer:16384});
+        if(vendor==="claude"){
+          const status=JSON.parse(result.stdout);
+          this.vendorLogins[vendor]=status.loggedIn!==true?"Sign-in required":/api.?key/i.test(String(status.authMethod))?"CLI uses API key":"Signed in to Claude Code";
+        }else this.vendorLogins[vendor]=/api key/i.test(result.stdout+" "+result.stderr)?"CLI uses API key":"Signed in to Codex";
+      }catch{this.vendorLogins[vendor]="Check installation and login";}
+      return;
+    }
+    if(args.action==="lead"){
+      if(!this.conversation || !this.read().lead.editable)throw new UsageError("This Lead uses its session model.");
+      this.conversation.setLeadModel(args.model,args.limits);return;
+    }
+    const existing=this.engine.options.specs.find(s=>s.id===args.provider);
+    let spec=existing;
+    const setup=args.action==="configure";
+    if(setup){
+      if(this.engine.options.openshell || typeof args.provider!=="string" || !/^[a-z][a-z0-9_-]{0,31}$/.test(args.provider) || (args.provider==="openrouter-account" || args.provider==="chatgpt" || Object.hasOwn(Object.prototype,args.provider)) || !protocols.includes(args.protocol as ProviderProtocol))
+        throw new UsageError("Choose a valid provider and protocol.");
+      const protocol=args.protocol as ProviderProtocol;
+      const currentEndpoint=existing?.baseUrl || (existing?.id==="anthropic"?"https://api.anthropic.com/v1":existing?.id==="openai"?"https://api.openai.com/v1":"");
+      const googleCompatibility=existing?.id==="gemini" && protocol==="chat-completions" && currentEndpoint===geminiEndpoint;
+      const address=String(args.endpoint || (googleCompatibility?geminiEndpoint+"/openai":currentEndpoint));
+      let endpoint:URL;try{endpoint=new URL(address);}catch{throw new UsageError("Enter the provider’s HTTPS endpoint.");}
+      if(endpoint.username || endpoint.password || endpoint.hash || endpoint.search || (endpoint.protocol!=="https:" && !(endpoint.protocol==="http:" && ["127.0.0.1","localhost","[::1]"].includes(endpoint.hostname))))throw new UsageError("Use HTTPS or loopback HTTP without URL credentials.");
+      if(existing){
+        const original=new URL(existing.baseUrl ?? (existing.api==="anthropic"?"https://api.anthropic.com":"https://api.openai.com"));
+        if(endpoint.origin!==original.origin)throw new UsageError("Add a new provider ID to use a different host.");
+      }
+      if(protocol==="gemini" && !this.engine.harness.capabilities.gemini_api)throw new UsageError("Update the OpenWorker runtime to use the native Gemini API.");
+      spec={id:args.provider,label:existing?.label ?? args.provider,protocol,api:protocol,baseUrl:endpoint.href.replace(/\/$/,""),keyEnv:existing?.keyEnv ?? "OW_PROVIDER_"+args.provider.toUpperCase().replaceAll("-","_")+"_KEY",defaultModel:existing?.defaultModel};
+    }
+    if(!spec || this.engine.options.openshell || !["configure","save","test"].includes(String(args.action)))throw new UsageError("Choose a configured local provider.");
+    const saving=setup || args.action==="save",key=saving?args.key:this.entered.get(spec.id);
+    if(saving && (!spec.keyEnv || typeof key!=="string" || !key.trim() || /[\s\x00-\x1f]/.test(key) || key.length>4096))throw new UsageError("Enter a valid provider credential.");
+    const env=key && spec.keyEnv?{...this.engine.options.env,[spec.keyEnv]:String(key)}:this.engine.options.env;
+    if(spec.keyEnv && !env[spec.keyEnv]){
+      const name=this.catalogs[spec.id]?.[0] ?? spec.defaultModel;
+      if(!spec.savedKey || !name)throw new UsageError("Enter the key to discover models for this provider.");
+      try{await this.engine.harness.testModelProvider({provider:spec.id,name});}
+      catch{throw new UsageError("Connection test failed. Check the stored credential and provider endpoint.");}
+      return;
+    }
+    let models:string[];
+    try{
+      if(spec.baseUrl==="https://openrouter.ai/api/v1" && key){
+        const auth=await fetch(spec.baseUrl+"/key",{headers:{authorization:"Bearer "+key},signal:AbortSignal.timeout(15000),redirect:"error"});
+        if(!auth.ok)throw new Error("Invalid credential");
+      }
+      models=await listModels(spec,env);
+    }catch{throw new UsageError("Connection test failed. Check the key and provider endpoint.");}
+    if(saving){
+      try{
+        if(process.platform==="linux")await this.engine.harness.setModelProvider({name:spec.id,api:spec.api,baseUrl:spec.baseUrl,credentials:{apiKey:String(key),storage:"memory"}});
+        else await saveProviderKey(this.engine.harness,spec,String(key));
+      }catch{throw new UsageError("The host could not store this credential.");}
+      this.entered.set(spec.id,String(key));spec.savedKey=true;
+    }
+    if(setup){storeEndpoint(this.engine.options.paths.dir,spec);if(existing)Object.assign(existing,spec);else this.engine.options.specs.push(spec);}
+    this.catalogs[spec.id]=models.filter(m=>typeof m==="string" && m.length<=200).slice(0,5000);
+    writeJsonAtomic(this.catalogPath,this.catalogs);
+  }
+}

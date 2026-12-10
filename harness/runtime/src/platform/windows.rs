@@ -231,6 +231,7 @@ pub fn spawn_in_job(
     workspace: &Path,
     command: &[String],
     handles: [HANDLE; 3],
+    path: Option<&OsStr>,
 ) -> Result<Handle> {
     if command.is_empty() || !Path::new(&command[0]).is_absolute() {
         bail!("Absolute executable required");
@@ -248,11 +249,15 @@ pub fn spawn_in_job(
     let mut vars = std::collections::BTreeMap::new();
     for name in ["SystemRoot", "WINDIR", "SystemDrive"] {
         if let Ok(value) = std::env::var(name) {
-            vars.insert(name, value);
+            vars.insert(name, std::ffi::OsString::from(value));
         }
     }
-    if let Some(root) = vars.get("SystemRoot") {
-        vars.insert("PATH", format!("{root}\\System32"));
+    if let Some(path) = path {
+        vars.insert("PATH", path.to_owned());
+    } else if let Some(root) = vars.get("SystemRoot") {
+        let mut path = root.clone();
+        path.push(r"\System32");
+        vars.insert("PATH", path);
     }
     for name in ["HOME", "USERPROFILE", "TEMP", "TMP"] {
         vars.insert(
@@ -264,7 +269,9 @@ pub fn spawn_in_job(
         );
     }
     for (name, value) in vars {
-        environment.extend(wide(format!("{name}={value}")));
+        let mut entry = std::ffi::OsString::from(format!("{name}="));
+        entry.push(value);
+        environment.extend(wide(entry));
     }
     environment.push(0);
     let mut inherited = Vec::new();
@@ -342,8 +349,13 @@ pub fn spawn_in_job(
     }
 }
 
-pub async fn shell(workspace: &Path, command: &str) -> Result<serde_json::Value> {
-    use std::{io::Read, os::windows::io::FromRawHandle, time::Duration};
+/// Spawn the system PowerShell with untrusted command text inside an owned Job.
+pub(crate) fn spawn_shell(
+    workspace: &Path,
+    command: &str,
+    path: Option<&OsStr>,
+) -> Result<(Job, Handle, std::fs::File, std::fs::File)> {
+    use std::os::windows::io::FromRawHandle;
     fn pipe() -> Result<(std::fs::File, std::fs::File)> {
         let (mut read, mut write) = (ptr::null_mut(), ptr::null_mut());
         unsafe {
@@ -358,14 +370,6 @@ pub async fn shell(workspace: &Path, command: &str) -> Result<serde_json::Value>
                 std::fs::File::from_raw_handle(write),
             ))
         }
-    }
-    fn read(mut file: std::fs::File) -> Result<Vec<u8>> {
-        let mut data = Vec::new();
-        (&mut file).take(64001).read_to_end(&mut data)?;
-        if data.len() > 64000 {
-            bail!("Tool output exceeds 64 KB");
-        }
-        Ok(data)
     }
     let shell =
         std::path::PathBuf::from(std::env::var_os("SystemRoot").context("SystemRoot missing")?)
@@ -390,9 +394,24 @@ pub async fn shell(workspace: &Path, command: &str) -> Result<serde_json::Value>
             out_write.as_raw_handle(),
             err_write.as_raw_handle(),
         ],
+        path,
     )?;
     drop(out_write);
     drop(err_write);
+    Ok((job, child, out, err))
+}
+
+pub async fn shell(workspace: &Path, command: &str) -> Result<serde_json::Value> {
+    use std::{io::Read, time::Duration};
+    fn read(mut file: std::fs::File) -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        (&mut file).take(64001).read_to_end(&mut data)?;
+        if data.len() > 64000 {
+            bail!("Tool output exceeds 64 KB");
+        }
+        Ok(data)
+    }
+    let (job, child, out, err) = spawn_shell(workspace, command, None)?;
     let stdout = tokio::task::spawn_blocking(move || read(out));
     let stderr = tokio::task::spawn_blocking(move || read(err));
     let result=tokio::time::timeout(Duration::from_secs(60),async {

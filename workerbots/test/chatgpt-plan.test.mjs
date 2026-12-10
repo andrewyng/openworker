@@ -1,0 +1,105 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createServer} from "node:http";
+import {once} from "node:events";
+import {createHash,randomUUID} from "node:crypto";
+import {execFileSync} from "node:child_process";
+import {stat} from "node:fs/promises";
+import {join} from "node:path";
+import {SignJWT,generateKeyPair,exportJWK} from "jose";
+import {cli,sandbox,skipWithoutHost,until,privateBoard} from "./helpers.mjs";
+
+test("one ChatGPT sign-in powers a native Lead, a native Implementer and a completed Board ticket", {skip:skipWithoutHost,timeout:160000}, async t=>{
+  const f=await sandbox(t);
+  const git=(...args)=>execFileSync("git",["-C",f.work,...args]);
+  git("init","-q");
+  git("-c","user.name=Fixture","-c","user.email=test@localhost","commit","--allow-empty","-qm","Start");
+  const {publicKey,privateKey}=await generateKeyPair("RS256",{extractable:true});
+  const jwk={...await exportJWK(publicKey),kid:"fixture",alg:"RS256"};
+  let login, failure, exchanges=0, submitted, workerStep=0, leadStep=0;
+  const call=(name,args)=>({type:"function_call",namespace:"openworker",name,call_id:randomUUID(),arguments:JSON.stringify(args)});
+  const say=text=>({type:"message",role:"assistant",content:[{type:"output_text",text}]});
+  const server=createServer(async(req,res)=>{
+    try {
+      const parts=[];for await(const part of req)parts.push(part);
+      const body=Buffer.concat(parts).toString();
+      if(req.url==="/.well-known/jwks.json")return res.end(JSON.stringify({keys:[jwk]}));
+      if(req.url==="/api/accounts/oauth/token"){
+        exchanges++;
+        const form=new URLSearchParams(body);
+        assert.equal(form.get("code"),"fixture-code");
+        assert.equal(form.get("client_id"),"oaiapp_fixture");
+        assert.equal(createHash("sha256").update(form.get("code_verifier")).digest("base64url"),login.get("code_challenge"));
+        const id=await new SignJWT({nonce:login.get("nonce")}).setProtectedHeader({alg:"RS256",kid:"fixture"}).setIssuer("https://auth.openai.com").setAudience("oaiapp_fixture").setSubject("fixture-account").setExpirationTime("1h").sign(privateKey);
+        return res.end(JSON.stringify({token_type:"Bearer",id_token:id,access_token:"fixture-plan-only",refresh_token:"fixture-refresh",scope:"chatgpt.tokens.use.direct",expires_in:3600}));
+      }
+      assert.equal(req.headers.authorization,"Bearer fixture-plan-only");
+      if(req.url==="/v1/models")return res.end(JSON.stringify({models:[{slug:"fixture-model",visibility:"list"}]}));
+      assert.equal(req.url,"/v1/responses");
+      const payload=JSON.parse(body);
+      assert.equal(payload.model,"fixture-model");
+      assert.equal(payload.store,false);
+      assert.equal(payload.stream,true);
+      assert.equal(payload.max_output_tokens,undefined);
+      assert.equal(payload.tools[0]?.type,"namespace");
+      const names=payload.tools[0].tools.map(tool=>tool.name);
+      const output=payload.input.filter(i=>i.type==="function_call_output").at(-1);
+      const raw=output && JSON.parse(output.output);
+      const prior=raw?.structuredContent ?? (raw?.content?.[0]?.text ? JSON.parse(raw.content[0].text) : raw);
+      let reply;
+      if(names.includes("work__assign")){
+        if(leadStep===0)reply=call("work__create",{title:"Add a welcome file",criteria:"hello.txt contains Hello",role:"implementer"});
+        else if(leadStep===1)reply=call("work__assign",{id:prior.item.id,revision:prior.item.revision,worker:"implementer-1"});
+        else if(submitted && payload.input.some(i=>i.role==="user" && JSON.stringify(i).includes("Integrate the ticket"))){
+          if (prior?.item?.status === "done") reply=say("Integrated and accepted.");
+          else if (prior?.item?.integrated) reply=call("work__review",{id:"work-1", revision:prior.item.revision, outcome:"accept", note:"Verified the submitted welcome file."});
+          else if (prior?.item?.status === "review") reply=call("workspace__integrate",{id:"work-1",revision:prior.item.revision});
+          else reply=call("work__get",{id:"work-1"});
+        }else reply=say("Assigned.");
+        leadStep++;
+      }else {
+        const steps=[
+          ()=>call("coding__write_file",{path:"hello.txt",content:"Hello\n"}),
+          ()=>call("coding__run_shell",{command:"git add hello.txt && git -c user.name=Fixture -c user.email=fixture@localhost commit -qm Welcome"}),
+          ()=>call("workspace__submit",{}),
+          ()=>{submitted=prior.submission.commit;return call("work__report",{id:"work-1",expected_ticket_revision:prior.item.revision,outcome:"ready_for_review",summary:"Added hello.txt.",commit:submitted,details:"Checked that hello.txt contains Hello."});},
+          ()=>say("Completed the assignment."),
+        ];
+        reply=(steps[workerStep++] ?? steps.at(-1))();
+      }
+      res.writeHead(200,{"content-type":"text/event-stream"});
+      res.end("data: "+JSON.stringify({type:"response.completed",response:{status:"completed",output:[reply],usage:{input_tokens:20,output_tokens:5}}})+"\n\n");
+    }catch(error){failure=error;res.writeHead(500).end();}
+  });
+  server.listen(0,"127.0.0.1");await once(server,"listening");
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const env={...f.env,OPENWORKER_CLI_SCRIPTED:"",ANTHROPIC_API_KEY:"",PLAN_TEST_ORIGIN:"http://127.0.0.1:"+server.address().port,
+    NODE_OPTIONS:"--import="+new URL("./fixtures/chatgpt-plan.mjs",import.meta.url)};
+  let loginText="";
+  const signin=cli(["providers","chatgpt"],{cwd:f.work,env,onStderr:s=>{loginText=s;}});
+  t.after(()=>signin.child.kill());
+  const link=await until(()=>loginText.match(/https:\/\/auth.openai.com\/\S+/)?.[0]);
+  login=new URL(link).searchParams;
+  const callback=new URL(login.get("redirect_uri"));
+  callback.search=new URLSearchParams({code:"fixture-code",state:login.get("state"),client_id:"oaiapp_fixture"}).toString();
+  await fetch(callback);
+  const result=await signin;assert.equal(result.code,0,result.stderr);
+  assert.equal((await stat(join(f.home,"chatgpt-plan.json"))).mode & 0o077,0);
+  let log="";
+  const team=cli(["team","--approval-mode","bypass-approvals"],{cwd:f.work,env,onStdout:s=>{log=s;}});
+  t.after(()=>team.child.kill());
+  team.child.stdin.write("/board-links\n");
+  const board=await until(()=>privateBoard(log));
+  const snapshot=async()=>(await fetch(new URL("snapshot.json",board.url))).json();
+  const check=fn=>until(async()=>{if(failure)throw failure;return fn(await snapshot());},50000);
+  team.child.stdin.write("Assign the welcome file to implementer-1.\n");
+  const item=await check(s=>s.workBoard.items.find(i=>i.status==="review"));
+  assert.equal(item.assignee,"implementer-1");
+  assert.equal(item.execution.runtime,"openworker");
+  team.child.stdin.write("Integrate the ticket.\n");
+  await check(s=>s.workBoard.items.find(i=>i.status==="done" || i.status==="completed"));
+  assert.equal(git("show",submitted+":hello.txt").toString(),"Hello\n");
+  assert.equal(exchanges,1);
+  team.child.stdin.end("/exit\n");
+  assert.equal((await team).code,0);
+});

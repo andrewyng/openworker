@@ -195,6 +195,11 @@ pub fn supervise(owner: u32, workspace: &Path, command: &[String], token: &str) 
     use std::os::unix::process::CommandExt;
     launch.process_group(0);
     crate::platform::clean_environment(&mut launch, workspace);
+    if is_coding_runner(command) {
+        if let Some(path) = std::env::var_os("OPENWORKER_CODING_PATH") {
+            launch.env("PATH", path);
+        }
+    }
     let mut child = launch
         .args(&command[1..])
         .current_dir(workspace)
@@ -220,6 +225,15 @@ pub fn supervise(owner: u32, workspace: &Path, command: &[String], token: &str) 
             || identity(child.id(), "").is_err()
         {
             break;
+        }
+    }
+    // The coding runner owns separate command groups. Let it stop them before
+    // the supervisor cleans up the MCP group's remaining processes.
+    if is_coding_runner(command) && identity(child.id(), "").is_ok() {
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while identity(child.id(), "").is_ok() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
     // Do not reap the child until cleanup finishes: its allocated PID reserves
