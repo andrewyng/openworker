@@ -1,6 +1,7 @@
 /** Optional trace queries. This module neither starts a server nor installs an exporter. */
 import { HarnessError, type Telemetry } from "./types.js";
 import { runRecordFromWire, type RunRecord } from "./run-record.js";
+import { scoreItems, verdictFromWire, type RunVerdict, type ScoredRun, type Scorer } from "./scorers.js";
 export interface TraceQuery { sessionId:string; turnId:string; after?:number; through?:number; limit?:number }
 export interface TraceStep {
   version:number; deployment:string; role:string; trace_id:string; span_id:string;
@@ -83,6 +84,33 @@ export class Observability implements ObservabilityAdapter {
       if (wire!==CHANGED) return runRecordFromWire(wire);
     }
     throw new HarnessError("Remote","The run record kept changing while it was being read; is the turn still running?");
+  }
+  /**
+   * Run checks on one finished run and get one verdict.
+   *
+   * `run.record` comes from `runRecord()`. `run.files` are two snapshots of a folder, taken
+   * with `snapshotFiles()` before the run and after it; the file checks need them.
+   *
+   * The ready-made checks on the record run in the engine, by the rules every SDK shares.
+   * File checks and your own `scorers.custom` code run here. The engine combines all of
+   * them: `fail` if any check failed, else `error`, else `insufficient_evidence`, else `pass`,
+   * over the checks that are not optional.
+   *
+   * A RegExp is sent as its source. The engine's patterns have no look-around and no
+   * back-references; a pattern that uses them is refused with `InvalidInput`.
+   *
+   * Throws `InvalidInput` when a check is written wrongly, and `Remote` when the record is
+   * not the turn's current record (the turn went on, or the record was not read from this engine).
+   */
+  async runScorers(run:ScoredRun,list:Scorer[],options:{timeoutMs?:number}={}):Promise<RunVerdict> {
+    const {items,filesDigest}=await scoreItems(run,list,options);
+    checked({sessionId:run.record.sessionId,turnId:run.record.turnId});
+    const answer=await this.request("observability/score",{session_id:run.record.sessionId,turn_id:run.record.turnId,items,files_digest:filesDigest,record_digest:run.record.digest}) as Record<string,unknown>|null;
+    if (typeof answer?.invalid==="string") throw new HarnessError("InvalidInput",answer.invalid);
+    if (answer?.changed===true) throw new HarnessError("Remote","The run record is not the turn's current record: the turn went on after it was read, or the record was not read from this engine. Read it again with runRecord() and score that.");
+    const verdict=verdictFromWire(answer?.verdict);
+    if (verdict.recordDigest!==run.record.digest) throw new HarnessError("Remote","The engine returned a verdict for another run record");
+    return verdict;
   }
   /** A record larger than one message arrives in pieces; offsets are the engine's, in bytes. */
   private async readRunRecord(q:{sessionId:string;turnId:string}):Promise<unknown> {

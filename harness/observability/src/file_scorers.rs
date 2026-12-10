@@ -1031,6 +1031,16 @@ mod tests {
         let mut other = moved();
         other.after.files[0].size += 1;
         assert_ne!(digest, files_digest(&other));
+        // The same listings and the same value as in the TypeScript SDK's tests.
+        let fixed: Files = serde_json::from_value(json!({
+            "before": {"files": [{"path": "a.txt", "size": 1, "sha256": null}], "dirs": [], "truncated": false, "unreadable": [], "ignored": []},
+            "after": {"files": [{"path": "b/\u{e9} a.txt", "size": 1, "sha256": "00"}], "dirs": ["b"], "truncated": false, "unreadable": [], "ignored": ["node_modules"]},
+        }))
+        .unwrap();
+        assert_eq!(
+            files_digest(&fixed),
+            "e6db52a121afe35c8d040f3680fb6aab75341ee0c5f119a2c5b361f6c4f38d2c"
+        );
         assert_eq!(
             fingerprint(&mut "abc".as_bytes()).unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
