@@ -345,11 +345,23 @@ test('a sub-agent run becomes a sub-run; its calls are not hidden',async()=>{
   assert.deepEqual(run.steps.map(x=>[x.tool,x.outcome]),[['files__delete_directory','ok']]);
   assert.deepEqual([run.approvals.length,run.usage.agent.input,run.subRuns.length],[1,180,0]);
   assert.deepEqual([record.coverage.subAgents,record.coverage.toolCalls],['complete','complete']);
-  // Without the live stream the sub-agent's run cannot be found, and the record says so.
+  // A source without children() and no live stream: the sub-agent's run cannot be found, and the record says so.
   const stored=await buildRunRecord(both,q);
   assert.equal(stored.subRuns.length,0);
   assert.equal(stored.coverage.subAgents,'unavailable');
-  assert.match(stored.coverageReasons.subAgents[0],/used sub-agents \(create_sub_agent\)/);
+  assert.match(stored.coverageReasons.subAgents[0],/used sub-agents \(create_sub_agent\), but the engine did not return the list of their runs/);
+  // The engine stores which runs a turn started, so stored data alone is enough.
+  const link={agent_id:'cleaner',child_session_id:'s-child',child_turn_id:'t-child',origin:{parent_call_id:'create-1'},phase:'ready'};
+  const listing=children=>({...both,children:async()=>({children,coverage:'captured_spawn_origins_only'})});
+  const later=await buildRunRecord(listing([link]),q);
+  assert.deepEqual([later.subRuns.length,later.subRuns[0].agentId,later.subRuns[0].steps.map(x=>x.tool),later.coverage.subAgents],[1,'cleaner',['files__delete_directory'],'complete']);
+  // Stored and live name the same run: it is built once.
+  assert.equal((await buildRunRecord(listing([link]),q,{observer})).subRuns.length,1);
+  // A sub-agent with no recorded turn, and an engine that refuses the list, are gaps with a reason.
+  const noTurn=await buildRunRecord(listing([{...link,child_turn_id:null}]),q);
+  assert.deepEqual([noTurn.subRuns.length,noTurn.coverage.subAgents,noTurn.coverageReasons.subAgents[0]],[0,'partial','Sub-agent cleaner was started, but no turn of it is recorded.']);
+  const refusing=await buildRunRecord({...both,children:async()=>{throw refused();}},q);
+  assert.equal(refusing.coverage.subAgents,'unavailable');
   // An observer that came late may have missed a sub-agent.
   const late=new RunObserver();late.observe(live('turn_completed',{status:'completed'}));
   assert.equal((await buildRunRecord(both,q,{observer:late})).coverage.subAgents,'partial');

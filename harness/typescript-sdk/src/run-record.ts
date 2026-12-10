@@ -94,6 +94,8 @@ export interface RunRecordSource {
   evidence(q: { sessionId: string; turnId: string; afterEventId?: number }): Promise<Record<string, unknown>>;
   timeline(q: TraceQuery): Promise<Timeline>;
   summary(q: TraceQuery): Promise<Summary>;
+  /** The runs of sub-agents a turn started, from stored data. Optional: without it only a RunObserver can find them. */
+  children?(q: TraceQuery): Promise<{ children?: unknown }>;
 }
 
 /** What an observer saw of one turn of one session. */
@@ -466,22 +468,33 @@ async function build(source: RunRecordSource, query: { sessionId: string; turnId
     lower("messages", "unavailable", "Left out on request (omit).");
   }
 
-  // 9. Sub-agents. Their events are in the live stream only, under the turn that started them.
+  // 9. Sub-agents. The engine stores which runs a turn started (`children()`), with the first turn of each.
+  // The live stream shows the same runs, and also later turns of a sub-agent that was sent more work.
   const subRuns: RunRecord[] = [];
   if (!child) {
-    for (const run of seen?.children ?? [])
+    const runs = new Map<string, { sessionId: string; turnId: string; agentId: string | null }>();
+    const stored = source.children ? await tolerant(() => source.children!({ ...q, after: 0, limit: 200 })) : null;
+    for (const item of Array.isArray(stored?.children) ? stored.children : []) {
+      const link = obj(item), sessionId = text(link.child_session_id), turnId = text(link.child_turn_id), agentId = text(link.agent_id);
+      if (sessionId && turnId && ID.test(sessionId) && ID.test(turnId)) runs.set(`${sessionId}\n${turnId}`, { sessionId, turnId, agentId });
+      else lower("subAgents", "partial", `Sub-agent ${agentId ?? sessionId ?? "(unnamed)"} was started, but no turn of it is recorded.`);
+    }
+    for (const run of seen?.children ?? []) if (!runs.has(`${run.sessionId}\n${run.turnId}`)) runs.set(`${run.sessionId}\n${run.turnId}`, run);
+    for (const run of runs.values())
       subRuns.push(await build(source, { sessionId: run.sessionId, turnId: run.turnId }, { observer: live.observer, maxReads: live.maxReads, omit: live.omit }, { agentId: run.agentId }));
-    const used = [...new Set(steps.map(s => s.tool).filter(tool => tool !== null && SUB_AGENT_TOOLS.has(tool)))];
-    if (!seen) {
-      if (used.length) lower("subAgents", "unavailable", `This run used sub-agents (${used.join(", ")}). Their runs can be found only from the live stream. Pass a RunObserver that watched it.`);
+    const used = [...new Set(steps.map(s => s.tool).filter((tool): tool is string => tool !== null && SUB_AGENT_TOOLS.has(tool)))];
+    if (!stored && !seen) {
+      if (used.length) lower("subAgents", "unavailable", `This run used sub-agents (${used.join(", ")}), but the engine did not return the list of their runs (children()) and no RunObserver watched the run.`);
       else if (coverage.toolCalls !== "complete") lower("subAgents", "partial", "Whether this run started sub-agents is not known, because its list of tool calls is incomplete.");
-    } else {
-      if (!seen.sawStart) lower("subAgents", "partial", "The observer did not see the start of the turn, so sub-agents started earlier may be missing.");
-      for (const run of subRuns) {
-        const name = run.agentId ?? run.sessionId;
-        if (run.coverage.toolCalls !== "complete") lower("subAgents", "partial", `Sub-agent ${name}: ${run.coverageReasons.toolCalls[0] ?? "its list of tool calls is incomplete."}`);
-        if (run.coverage.usage !== "complete") lower("subAgents", "partial", `Sub-agent ${name}: ${run.coverageReasons.usage[0] ?? "its usage is incomplete."}`);
-      }
+    } else if (!stored && seen && !seen.sawStart) {
+      lower("subAgents", "partial", "The observer did not see the start of the turn, so sub-agents started earlier may be missing.");
+    } else if (stored && !seen && used.includes("send_message")) {
+      lower("subAgents", "partial", "A sub-agent was sent more work (send_message). Stored data lists only the first turn of each sub-agent; later turns are found only by a RunObserver that watched the run.");
+    }
+    for (const run of subRuns) {
+      const name = run.agentId ?? run.sessionId;
+      if (run.coverage.toolCalls !== "complete") lower("subAgents", "partial", `Sub-agent ${name}: ${run.coverageReasons.toolCalls[0] ?? "its list of tool calls is incomplete."}`);
+      if (run.coverage.usage !== "complete") lower("subAgents", "partial", `Sub-agent ${name}: ${run.coverageReasons.usage[0] ?? "its usage is incomplete."}`);
     }
   }
 
