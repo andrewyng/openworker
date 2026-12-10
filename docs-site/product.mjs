@@ -11,7 +11,7 @@ export function docsProduct(env=process.env) {
  const desktop=id==='desktop';
  return {
   id,
-  label:desktop?'Desktop App':'Harness SDK',
+  label:desktop?'Desktop App':'OpenWorker harness SDK',
   title:desktop?'OpenWorker Desktop':'OpenWorker SDK',
   base:env.OW_DOCS_BASE??`/docs/${id}`,
   content:desktop?'desktop':'docs',

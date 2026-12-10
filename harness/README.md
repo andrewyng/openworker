@@ -1,4 +1,4 @@
-<h1 align="center">OpenWorker Harness SDK</h1>
+<h1 align="center">OpenWorker harness SDK</h1>
 
 <p align="center"><strong>Build your app. OpenWorker handles the agents.</strong></p>
 

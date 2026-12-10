@@ -38,4 +38,4 @@ Service connectors run outside the tool sandbox. Their account permissions and a
 
 Check that the container runtime and gateway are running, the required networking is enabled and disk space is available. Follow the app's reported prerequisite failure before retrying. Avoid repeated container recreation when a host prerequisite is still missing.
 
-This page covers the Desktop App integration. Deploying a Harness SDK service cluster is a separate [developer workflow](https://openworker.com/docs/sdk/openshell/).
+This page covers the Desktop App integration. Deploying an OpenWorker harness SDK service cluster is a separate [developer workflow](https://openworker.com/docs/sdk/openshell/).

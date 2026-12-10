@@ -1,16 +1,16 @@
 <h1 align="center">OpenWorker</h1>
 
-<p align="center"><strong>A Desktop App for everyday work.<br>A Harness SDK to power your AI ideas.</strong></p>
+<p align="center"><strong>A Desktop App for everyday work.<br>OpenWorker harness SDK to power your AI ideas.</strong></p>
 
-<p align="center"><strong><a href="https://openworker.com">openworker.com</a></strong> · <a href="#use-the-openworker-desktop-app">Desktop App</a> · <a href="#build-agentic-apps-using-openworker-harness-sdk">Harness SDK</a> · <a href="https://github.com/andrewyng/openworker/issues">Issues</a></p>
+<p align="center"><strong><a href="https://openworker.com">openworker.com</a></strong> · <a href="#use-the-openworker-desktop-app">Desktop App</a> · <a href="#build-agentic-apps-using-openworker-harness-sdk">OpenWorker harness SDK</a> · <a href="https://github.com/andrewyng/openworker/issues">Issues</a></p>
 
 <p align="center"><a href="https://trendshift.io/repositories/91434?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-91434" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/91434/daily" alt="andrewyng%2Fopenworker | Trendshift" width="250" height="55"/></a></p>
 
-Use the **OpenWorker Desktop App** to research, write, review code, and carry out tasks across the tools you already use. Or build your own agentic desktop and web apps with the **OpenWorker Harness SDK**.
+Use the **OpenWorker Desktop App** to research, write, review code, and carry out tasks across the tools you already use. Or build your own agentic desktop and web apps with the **OpenWorker harness SDK**.
 
 Bring your choice of cloud or local models. Set permissions for your agents and decide which actions need your approval.
 
-> This README mainly covers the **OpenWorker Desktop App**. For SDK setup, examples and architecture, see the [**OpenWorker Harness SDK README**](harness/README.md).
+> This README mainly covers the **OpenWorker Desktop App**. For SDK setup, examples and architecture, see the [**OpenWorker harness SDK README**](harness/README.md).
 
 ## Use the OpenWorker Desktop App
 
@@ -34,7 +34,7 @@ The OpenWorker Desktop App is in open beta and supports automatic updates. [Issu
 
 <a id="build-with-the-openworker-harness-sdk"></a>
 
-## Build agentic apps using OpenWorker Harness SDK
+## Build agentic apps using OpenWorker harness SDK
 
 Bring agentic capabilities to your own desktop app, web app or local utility. Build the product experience while OpenWorker handles the agent loop, tool calls, approvals, streaming and durable sessions.
 
@@ -44,12 +44,12 @@ Use the TypeScript SDK from npm, or embed the Rust engine in your application. S
 npm install @openworkerai/harness-sdk
 ```
 
-[**Explore the Harness SDK →**](harness/README.md) ·
+[**Explore the OpenWorker harness SDK →**](harness/README.md) ·
 [Desktop guide](docs/harness/guides/desktop.md) ·
 [Web guide](docs/harness/guides/server.md) ·
 [Build with your coding agent](skills/README.md)
 
-The rest of this README focuses on the OpenWorker Desktop App. For SDK documentation, continue with the [Harness SDK README](harness/README.md).
+The rest of this README focuses on the OpenWorker Desktop App. For SDK documentation, continue with the [OpenWorker harness SDK README](harness/README.md).
 
 <a id="use-cases"></a>
 <a id="desktop-app-use-cases"></a>
@@ -125,7 +125,7 @@ The OpenWorker Desktop App is local-first. Everything lives on your machine: the
 | [Local models](docs/local-servers.md) | Connect models running on your own hardware. |
 | [Approvals and safety](#governed-by-design) | How the Desktop App handles permissions and records actions. |
 | [NVIDIA OpenShell](docs/openshell.md) | Set up sandboxed command and file execution for the Desktop App. |
-| [Harness SDK](harness/README.md) | SDK installation, architecture and examples. |
+| [OpenWorker harness SDK](harness/README.md) | SDK installation, architecture and examples. |
 | [Build a desktop app](docs/harness/guides/desktop.md) · [Build a web app](docs/harness/guides/server.md) | Learn the SDK through working applications. |
 | [App-building skill](skills/README.md) | Build with OpenWorker, Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI, OpenCode or Windsurf. |
 | [SDK troubleshooting](docs/harness/guides/troubleshooting.md) | Diagnose SDK setup and runtime problems. |
@@ -137,7 +137,7 @@ The OpenWorker Desktop App is local-first. Everything lives on your machine: the
 <details>
 <summary>Development setup and architecture</summary>
 
-The Desktop App uses a Python agent engine. The Harness SDK provides a separate Rust engine for applications you build.
+The Desktop App uses a Python agent engine. The OpenWorker harness SDK provides a separate Rust engine for applications you build.
 
 Under the hood:
 

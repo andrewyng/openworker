@@ -2,7 +2,7 @@
 
 This is the optional, local Grafana reference for the native server harness.
 It is not a new product UI, an audit store, an SLA, or a production monitoring
-deployment. Desktop, stdio and Harness SDK defaults remain unchanged.
+deployment. Desktop, stdio and OpenWorker harness SDK defaults remain unchanged.
 
 ## Enable
 

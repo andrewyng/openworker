@@ -16,7 +16,7 @@ App selects output → register pending ID in PostgreSQL
                    download through any API
 ```
 
-This server slice does not alter Desktop, local SQLite, stdio or Harness SDK
+This server slice does not alter Desktop, local SQLite, stdio or OpenWorker harness SDK
 protocols. The byte-store crate can be embedded independently. It does not scan
 the workspace, upload every tool result, or automatically give a model an upload
 tool. A trusted application or explicitly authorized custom tool chooses the
