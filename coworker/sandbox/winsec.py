@@ -98,6 +98,11 @@ if sys.platform == "win32":
     _adv.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
     _adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.ULONG)]
     _adv.GetSecurityDescriptorDacl.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL), ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
+    _adv.GetSecurityDescriptorControl.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.WORD), ctypes.POINTER(wintypes.DWORD)]
+    _adv.InitializeSecurityDescriptor.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    _adv.SetSecurityDescriptorDacl.argtypes = [ctypes.c_void_p, wintypes.BOOL, ctypes.c_void_p, wintypes.BOOL]
+    _adv.SetSecurityDescriptorControl.argtypes = [ctypes.c_void_p, wintypes.WORD, wintypes.WORD]
+    _adv.SetFileSecurityW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p]
     _adv.CreateProcessAsUserW.argtypes = [wintypes.HANDLE, wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p, wintypes.BOOL, wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR, ctypes.POINTER(STARTUPINFOW), ctypes.POINTER(PROCESS_INFORMATION)]
     _adv.GetNamedSecurityInfoW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
     _adv.SetNamedSecurityInfoW.argtypes = [wintypes.LPWSTR, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
@@ -126,6 +131,8 @@ _JobObjectExtendedLimitInformation = 9
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _SE_FILE_OBJECT = 1
 _DACL_SECURITY_INFORMATION = 0x4
+_SE_DACL_AUTO_INHERIT_REQ, _SE_DACL_AUTO_INHERITED, _SE_DACL_PROTECTED = 0x100, 0x400, 0x1000
+_SECURITY_DESCRIPTOR_REVISION = 1
 _TRUSTEE_IS_SID = 0
 _GRANT_ACCESS, _REVOKE_ACCESS = 1, 4
 _CONTAINER_INHERIT_ACE, _OBJECT_INHERIT_ACE = 0x2, 0x1
@@ -354,7 +361,27 @@ def _explicit(sid: _Sid, mode: int, permissions: int = 0, inherit: bool = True) 
     return entry
 
 
-def _change_dacl(folder: str, sid_text: str, mode: int, permissions: int = 0, inherit: bool = True) -> None:
+def _write_dacl_here(folder: str, dacl, old_descriptor) -> None:
+    """Write the folder's own list only. SetNamedSecurityInfo would also walk everything under
+    it to redo inheritance, minutes on a profile, for an entry that nothing inherits."""
+    control, revision = wintypes.WORD(), wintypes.DWORD()
+    descriptor = ctypes.create_string_buffer(64)
+    if not _adv.GetSecurityDescriptorControl(old_descriptor, ctypes.byref(control), ctypes.byref(revision)):
+        raise _fail(f"GetSecurityDescriptorControl {folder}")
+    flags = control.value & (_SE_DACL_AUTO_INHERITED | _SE_DACL_PROTECTED)
+    if flags & _SE_DACL_AUTO_INHERITED:
+        flags |= _SE_DACL_AUTO_INHERIT_REQ  # else Windows drops the flag
+    mask = _SE_DACL_AUTO_INHERIT_REQ | _SE_DACL_AUTO_INHERITED | _SE_DACL_PROTECTED
+    if not (
+        _adv.InitializeSecurityDescriptor(descriptor, _SECURITY_DESCRIPTOR_REVISION)
+        and _adv.SetSecurityDescriptorDacl(descriptor, True, dacl, False)
+        and _adv.SetSecurityDescriptorControl(descriptor, mask, flags)
+        and _adv.SetFileSecurityW(folder, _DACL_SECURITY_INFORMATION, descriptor)
+    ):
+        raise _fail(f"SetFileSecurity {folder}")
+
+
+def _change_dacl(folder: str, sid_text: str, mode: int, permissions: int = 0, inherit: bool = True, propagate: bool = True) -> None:
     sid = _Sid(sid_text)
     old = ctypes.c_void_p()
     descriptor = ctypes.c_void_p()
@@ -368,6 +395,9 @@ def _change_dacl(folder: str, sid_text: str, mode: int, permissions: int = 0, in
         if status:
             raise OSError(status, f"SetEntriesInAcl {folder}: {ctypes.FormatError(status).strip()}")
         try:
+            if not propagate:
+                _write_dacl_here(folder, new, descriptor)
+                return
             status = _adv.SetNamedSecurityInfoW(folder, _SE_FILE_OBJECT, _DACL_SECURITY_INFORMATION, None, None, new, None)
             if status:
                 raise OSError(status, f"SetNamedSecurityInfo {folder}: {ctypes.FormatError(status).strip()}")
@@ -390,7 +420,7 @@ def grant_traverse(folder: str, sid_text: str) -> None:
     profile root: PowerShell resolves a path by reading each parent's attributes, and
     "bypass traverse checking" does not cover that, so without it a shell cannot enter
     a granted folder under the person's profile (found 2026-09-28)."""
-    _change_dacl(folder, sid_text, _GRANT_ACCESS, _FILE_TRAVERSE_ONLY, inherit=False)
+    _change_dacl(folder, sid_text, _GRANT_ACCESS, _FILE_TRAVERSE_ONLY, inherit=False, propagate=False)
 
 
 def grant_read(folder: str, sid_text: str) -> None:
@@ -398,9 +428,10 @@ def grant_read(folder: str, sid_text: str) -> None:
     _change_dacl(folder, sid_text, _GRANT_ACCESS, _FILE_GENERIC_READ_EXECUTE)
 
 
-def revoke(folder: str, sid_text: str) -> None:
-    """Remove every entry for the SID from the folder (the children inherit the removal)."""
-    _change_dacl(folder, sid_text, _REVOKE_ACCESS)
+def revoke(folder: str, sid_text: str, *, propagate: bool = True) -> None:
+    """Remove every entry for the SID from the folder (the children inherit the removal).
+    `propagate=False` when the folder had only a traverse entry, which nothing inherited."""
+    _change_dacl(folder, sid_text, _REVOKE_ACCESS, propagate=propagate)
 
 
 def private_acl(path: str) -> None:
