@@ -51,6 +51,10 @@ def _isolated_state_dir(tmp_path, monkeypatch):
     # tests would mkdir under the developer's real ~/OpenWorker.
     monkeypatch.setenv("COWORKER_SCRATCH_BASE", str(tmp_path / "coworker-scratch"))
     monkeypatch.delenv("COWORKER_API_TOKEN", raising=False)
+    # Bundled skills (coworker/skills/builtin + cloned vendor packs) vary by checkout, so
+    # skill tests would see a different catalog on every machine. Tests that cover the
+    # bundled set opt back in (tests/test_bundled_skills.py).
+    monkeypatch.setenv("COWORKER_BUNDLED_SKILLS", "0")
 
 
 @pytest.fixture(autouse=True)

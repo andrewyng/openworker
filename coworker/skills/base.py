@@ -10,6 +10,7 @@ into the agent's context; the full body is loaded on demand via the `load_skill`
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import sys
 from typing import Callable, Optional, Union
@@ -20,7 +21,12 @@ import aisuite as ai
 def bundled_skill_dirs() -> list[Path]:
     """Platform-bundled skill directories shipped with weOpenWorker (built-ins + cloned
     vendor open-source skill packs). Returned in precedence order before user/project
-    skills so user customizations always win on name collision."""
+    skills so user customizations always win on name collision.
+
+    `COWORKER_BUNDLED_SKILLS=0` turns them off (the test suite does, so skill tests see
+    only the skills they create — not whatever vendor packs this checkout has cloned)."""
+    if os.environ.get("COWORKER_BUNDLED_SKILLS", "").strip().lower() in ("0", "false", "no", "off"):
+        return []
     pkg_dir = Path(__file__).resolve().parent
     repo_root = pkg_dir.parent.parent
     candidates = [
