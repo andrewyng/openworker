@@ -105,6 +105,7 @@ fn turn(entries: Vec<Entry>) -> TurnData {
         status: None,
         input: Input::Text("Sort the files".into()),
         entries,
+        entries_truncated: false,
         approvals: Some(vec![]),
         steps: Some(vec![]),
         steps_truncated: false,
@@ -478,7 +479,7 @@ fn a_denied_call_is_listed_with_its_decision() {
     assert_eq!(record.approvals[0].step_id.as_deref(), Some("tool:call-2"));
     assert_eq!(record.approvals[1].step_id, None);
     assert_eq!(record.coverage[&Part::Approvals], Coverage::Complete);
-    // The engine does not keep the arguments of a call it denied.
+    // The tool entries of a denied call carry no arguments.
     assert_eq!(record.coverage[&Part::ToolContent], Coverage::Partial);
     // The decision is flat in JSON, next to its id.
     let json = serde_json::to_value(&record.approvals[0]).unwrap();
@@ -835,4 +836,66 @@ fn a_record_survives_json_and_uses_snake_case_names() {
     let back: RunRecord = serde_json::from_value(json).unwrap();
     assert_eq!(back, record);
     assert_eq!(digest(&back), record.digest);
+}
+
+#[test]
+fn a_denied_call_gets_its_arguments_and_registered_name_from_the_approval_entry() {
+    let entries = || {
+        vec![
+            entry(
+                1,
+                "interaction_resolved",
+                json!({"kind":"approval","origin":"reviewer","response":"deny","interaction_id":"i_1",
+                "call":{"arguments":"{\"path\":\"photos\"}","call_id":"call-2","name":"files__delete_directory","type":"function_call"},
+                "remote_tool":"files.delete_directory","review":{"reason":"Fixture reviewer says deny.","verdict":"deny"}}),
+            ),
+            entry(
+                2,
+                "tool_finished",
+                json!({"call_id":"call-2","name":"files__delete_directory","executed":false,"outputBlocked":false,
+                "result":{"denied":true,"executed":false,"message":"Action denied.","reason":"Fixture reviewer says deny."}}),
+            ),
+            done(),
+        ]
+    };
+    let record = build(turn(entries()), Policy::ALL);
+    let step = &record.steps[0];
+    assert_eq!(step.outcome, Outcome::Denied);
+    assert_eq!(step.arguments, Some(json!({"path":"photos"})));
+    assert_eq!(
+        step.qualified_tool.as_deref(),
+        Some("files.delete_directory")
+    );
+    assert_eq!(record.coverage[&Part::ToolContent], Coverage::Complete);
+    // The policy still decides.
+    let record = build(
+        turn(entries()),
+        Policy {
+            tool_arguments: false,
+            ..Policy::ALL
+        },
+    );
+    assert_eq!(record.steps[0].arguments, None);
+    assert_eq!(
+        record.steps[0].qualified_tool.as_deref(),
+        Some("files.delete_directory")
+    );
+}
+
+#[test]
+fn a_journal_that_was_not_read_to_the_end_is_partial() {
+    let mut data = turn(vec![
+        started(2, "c", "files__list_files", json!({})),
+        ok(3, "c", "files__list_files", json!([])),
+    ]);
+    data.entries_truncated = true;
+    let record = build(data, Policy::ALL);
+    for part in [
+        Part::Messages,
+        Part::ToolCalls,
+        Part::ToolContent,
+        Part::Approvals,
+    ] {
+        assert_eq!(record.coverage[&part], Coverage::Partial, "{part:?}");
+    }
 }

@@ -54,6 +54,8 @@ async fn exercise(managed: bool) {
     let sid = session.id().to_string();
     let turns = h.observability().turns(&sid, 0, 25).await.unwrap();
     let tid = turns["turns"][0]["turn_id"].as_str().unwrap().to_string();
+    // The run result names its turn, so an app need not list turns or watch the stream.
+    assert_eq!(result.turn_id.as_deref(), Some(tid.as_str()));
     let q = TraceQuery::turn(&sid, &tid);
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -102,6 +104,84 @@ async fn exercise(managed: bool) {
         .unwrap()
         .contains("Collaborator input"));
     assert!(!evidence.to_string().contains("provider_private"));
+    #[cfg(feature = "evaluations")]
+    {
+        use openworker_sdk::run_record::{digest, Coverage, Part};
+        assert_eq!(h.client().info()["capabilities"]["run_record"], true);
+        let record = h.observability().run_record(q.clone()).await.unwrap();
+        assert_eq!(
+            (record.session_id.as_str(), record.turn_id.as_str()),
+            (sid.as_str(), tid.as_str())
+        );
+        assert_eq!(record.status.as_deref(), Some("completed"));
+        assert_eq!(record.limit.as_ref().map(|l| l.reached), Some(false));
+        assert!(record.failure.is_none());
+        assert!(record
+            .input
+            .as_deref()
+            .unwrap()
+            .contains("Collaborator input"));
+        assert!(record.final_output.is_some());
+        assert_eq!(
+            record.replies.last().map(|r| &r.text),
+            record.final_output.as_ref()
+        );
+        assert!(record.usage.agent.calls >= 1);
+        assert!(record.wall_ms.is_some());
+        assert_eq!(record.config.as_ref().unwrap().agent, "guide");
+        assert_eq!(digest(&record), record.digest);
+        assert!(!serde_json::to_string(&record)
+            .unwrap()
+            .contains("provider_private"));
+        // The policy above records the request and the replies, not tool content.
+        assert_eq!(record.coverage[&Part::Messages], Coverage::Complete);
+        assert_eq!(record.coverage[&Part::ToolContent], Coverage::Unavailable);
+        assert_eq!(record.coverage[&Part::ToolCalls], Coverage::Complete);
+        assert_eq!(record.coverage[&Part::Approvals], Coverage::Complete);
+        // The scripted model reports no token counts, and the record says so.
+        assert_eq!(record.coverage[&Part::Usage], Coverage::Partial);
+        assert!(record.coverage_reasons[&Part::Usage][0].contains("did not report token usage"));
+        assert!(record.steps.is_empty());
+        assert_eq!(record.coverage[&Part::Limit], Coverage::Complete);
+        // The same stored turn gives the same record.
+        assert_eq!(
+            h.observability()
+                .run_record(q.clone())
+                .await
+                .unwrap()
+                .digest,
+            record.digest
+        );
+        // An unknown turn and a later read without the first digest are refused.
+        assert!(h
+            .observability()
+            .run_record(TraceQuery::turn("missing-session", &tid))
+            .await
+            .is_err());
+        let request = |extra: serde_json::Value| {
+            let mut body = json!({"session_id":sid,"turn_id":tid});
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            h.client().request("observability/run-record", body)
+        };
+        assert!(request(json!({"offset":1})).await.is_err());
+        // A stale digest is answered with "changed", so the client starts again.
+        let stale = request(json!({"digest":"0".repeat(64)})).await.unwrap();
+        assert_eq!(
+            (stale["changed"].as_bool(), stale["digest"].as_str()),
+            (Some(true), Some(record.digest.as_str()))
+        );
+        assert!(stale.get("chunk").is_none());
+        assert!(request(json!({"session_hash":"bypass"})).await.is_err());
+        let whole = request(json!({})).await.unwrap();
+        assert_eq!(whole["digest"], record.digest.as_str());
+        assert_eq!(
+            whole["bytes"].as_u64().unwrap() as usize,
+            whole["chunk"].as_str().unwrap().len()
+        );
+        assert!(whole["next_offset"].is_null());
+    }
     #[cfg(feature = "evaluations")]
     {
         use openworker_sdk::evaluations::*;

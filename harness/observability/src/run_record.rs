@@ -122,6 +122,8 @@ pub struct TurnData {
     pub input: Input,
     /// The journal entries of this turn, oldest first.
     pub entries: Vec<Entry>,
+    /// True when the front door stopped reading the journal before the end of the turn.
+    pub entries_truncated: bool,
     /// Decisions projected from the journal by the engine's own rule. `None` when the front
     /// door did not project them.
     pub approvals: Option<Vec<Approval>>,
@@ -487,6 +489,43 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
             }
         }
     }
+    // A call that was denied or stopped has no start entry. Its arguments and its registered
+    // name are in the approval entry of the same call.
+    for entry in &turn.entries {
+        if entry.kind != "interaction_required" && entry.kind != "interaction_resolved" {
+            continue;
+        }
+        let call = &entry.data["call"];
+        let Some(step) = call["call_id"]
+            .as_str()
+            .and_then(|id| steps.iter_mut().find(|s| s.call_id.as_deref() == Some(id)))
+        else {
+            continue;
+        };
+        if step.qualified_tool.is_none() {
+            step.qualified_tool = text(&entry.data["remote_tool"]);
+        }
+        if step.arguments.is_none() && policy.tool_arguments {
+            // The model's own text: an object when it parses, otherwise kept as written.
+            step.arguments = match &call["arguments"] {
+                Value::String(raw) => Some(redact(
+                    &serde_json::from_str::<Value>(raw).unwrap_or_else(|_| json!(raw)),
+                )),
+                Value::Null => None,
+                other => Some(redact(other)),
+            };
+        }
+    }
+    if turn.entries_truncated {
+        for part in [
+            Part::Messages,
+            Part::ToolCalls,
+            Part::ToolContent,
+            Part::Approvals,
+        ] {
+            labels.lower(part, Partial, "Reading of the journal stopped before the end of the turn; later entries are missing.");
+        }
+    }
     let in_journal: BTreeSet<String> = steps
         .iter()
         .filter_map(|s| s.call_id.as_deref().map(action_hash))
@@ -579,8 +618,11 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
                 })
                 .count();
             if not_run > 0 {
-                labels.lower(Part::ToolContent, Partial, format!(
-                    "{not_run} call(s) that did not run have no arguments: the tool entries of a call that was denied or stopped do not carry them."));
+                labels.lower(
+                    Part::ToolContent,
+                    Partial,
+                    format!("{not_run} call(s) that did not run have no recorded arguments."),
+                );
             }
         }
         if !policy.tool_results {

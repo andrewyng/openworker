@@ -16,6 +16,38 @@ struct Turns {
 fn limit() -> usize {
     25
 }
+/// What the session's own state says about a turn, for the summary of its recorded steps.
+/// Known only for the session's latest turn.
+#[cfg(feature = "recording")]
+pub(super) fn canonical(
+    session: &openworker_runtime::store::Session,
+    turn_id: &str,
+) -> openworker_observability::summary::Canonical {
+    let current = session.turn.as_ref().filter(|t| t.id == turn_id);
+    openworker_observability::summary::Canonical {
+        terminal: current.is_some_and(|t| openworker_runtime::store::terminal(&t.status)),
+        expected_segments: current
+            .and_then(|t| t.observation.as_ref())
+            .map(|o| o.segments),
+        first_started_ms: current
+            .and_then(|t| t.observation.as_ref())
+            .map(|o| o.first_started_at_ms),
+        last_span_id: current.and_then(|t| t.observation.as_ref()).map(|o| {
+            o.last_segment
+                .span
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        }),
+        pending_waits: current.map(|t| {
+            session
+                .interactions
+                .iter()
+                .filter(|i| i.turn_id == t.id && i.response.is_none())
+                .count() as u64
+        }),
+    }
+}
 impl Host {
     pub(super) async fn observation_dispatch(&self, method: &str, p: Value) -> Result<Value> {
         ensure!(!self.stop.is_cancelled(), "Host stopped");
@@ -103,6 +135,10 @@ impl Host {
         if method.starts_with("observability/evaluation-") {
             return self.evaluation_dispatch(method, p).await;
         }
+        #[cfg(feature = "evaluations")]
+        if method == "observability/run-record" {
+            return self.run_record_dispatch(p).await;
+        }
         #[cfg(feature = "recording")]
         if method == "observability/evidence" {
             return self.evidence_dispatch(p);
@@ -189,7 +225,7 @@ impl Host {
         if matches!(method, "observability/timeline" | "observability/summary") {
             use openworker_observability::{
                 query::{Query, Scope, MAX_SUMMARY_STEPS},
-                summary::{self, Canonical},
+                summary,
             };
             let q: crate::TraceQuery = serde_json::from_value(p)?;
             q.validate()?;
@@ -201,30 +237,7 @@ impl Host {
                 "Trace target turn unavailable"
             );
             let session = self.store.lock().unwrap().metadata(&q.session_id)?;
-            let current = session.turn.as_ref().filter(|t| t.id == q.turn_id);
-            let canonical = Canonical {
-                terminal: current.is_some_and(|t| openworker_runtime::store::terminal(&t.status)),
-                expected_segments: current
-                    .and_then(|t| t.observation.as_ref())
-                    .map(|o| o.segments),
-                first_started_ms: current
-                    .and_then(|t| t.observation.as_ref())
-                    .map(|o| o.first_started_at_ms),
-                last_span_id: current.and_then(|t| t.observation.as_ref()).map(|o| {
-                    o.last_segment
-                        .span
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect()
-                }),
-                pending_waits: current.map(|t| {
-                    session
-                        .interactions
-                        .iter()
-                        .filter(|i| i.turn_id == t.id && i.response.is_none())
-                        .count() as u64
-                }),
-            };
+            let canonical = canonical(&session, &q.turn_id);
             let recording = self
                 .recording
                 .clone()

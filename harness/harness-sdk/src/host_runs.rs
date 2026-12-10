@@ -1100,6 +1100,14 @@ impl Host {
                     "cursor": lead["cursor"],
                     "board": board.as_ref().map(|b| b.get("board").cloned().unwrap_or(b.clone())),
                 }));
+                // Which turn this run was: the turn the engine admitted for this submission,
+                // not whatever turn the session is on when the result is read.
+                if out["turn_id"].is_null() {
+                    out["turn_id"] = match record.as_ref().map(|r| &r["turn"]["id"]) {
+                        Some(id) => id.clone(),
+                        None => lead_turn["id"].clone(),
+                    };
+                }
                 if status == "failed" && cached.is_none() {
                     out["failure"] = lead_turn["status"].clone();
                     out["provider_error"] = lead_turn["provider_error"].clone();

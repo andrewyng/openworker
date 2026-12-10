@@ -98,6 +98,7 @@ function resultOf(value: unknown): RunResult {
     limitReached: (v.limit_reached ?? undefined) as RunResult["limitReached"],
     interruptions: v.interruptions.map(interruptionOf),
     submissionId: v.submission_id as string | null,
+    turnId: typeof v.turn_id === "string" ? v.turn_id : null,
     failure: typeof v.failure === "string" ? v.failure : undefined,
     providerError: providerDiagnostic(v.provider_error),
     cursor: Number(v.cursor),

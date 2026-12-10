@@ -540,6 +540,8 @@ pub use openworker_runtime::compliance_export::Sink as ComplianceSink;
 
 #[cfg(feature = "evaluations")]
 pub use openworker_observability::evaluations;
+#[cfg(feature = "evaluations")]
+pub use openworker_observability::run_record;
 
 mod attachments;
 pub use attachments::{Attachment, InputContent, UserInput};

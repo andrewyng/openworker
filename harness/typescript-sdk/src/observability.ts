@@ -1,5 +1,6 @@
 /** Optional trace queries. This module neither starts a server nor installs an exporter. */
 import { HarnessError, type Telemetry } from "./types.js";
+import { runRecordFromWire, type RunRecord } from "./run-record.js";
 export interface TraceQuery { sessionId:string; turnId:string; after?:number; through?:number; limit?:number }
 export interface TraceStep {
   version:number; deployment:string; role:string; trace_id:string; span_id:string;
@@ -45,6 +46,7 @@ export interface ObservabilityAdapter {
   timeline(query:TraceQuery):Promise<Timeline>;
   summary(query:TraceQuery):Promise<Summary>;
 }
+const CHANGED=Symbol("changed");
 function checked(q:TraceQuery):void {
   if (![q.sessionId,q.turnId].every(s=>typeof s==="string"&&/^[a-zA-Z0-9_-]{1,80}$/.test(s)) ||
       ![q.after??0,q.through??0,q.limit??100].every(n=>Number.isSafeInteger(n)&&n>=0) ||
@@ -62,6 +64,42 @@ export class Observability implements ObservabilityAdapter {
   async evidence(q:{sessionId:string;turnId:string;afterEventId?:number}):Promise<Record<string,unknown>> {
     checked({sessionId:q.sessionId,turnId:q.turnId});
     return await this.request("observability/evidence",{session_id:q.sessionId,turn_id:q.turnId,after_event_id:q.afterEventId??0}) as Record<string,unknown>;
+  }
+  /**
+   * The record of one turn, for evals: replies, tool calls with outcomes, approval decisions,
+   * usage, and a label saying how much of each part was really recorded.
+   *
+   * The engine builds it from what it stored, so it is the same for every SDK and can be read
+   * long after the run. Content follows the recording's `evidence` options; without them the
+   * record has names, order, outcomes and cost only. Recorded steps are written in the
+   * background: call `flush()` first when the turn has just ended. The record is frozen.
+   */
+  async runRecord(q:{sessionId:string;turnId:string}):Promise<RunRecord> {
+    checked({sessionId:q.sessionId,turnId:q.turnId});
+    // A turn that is still running can change between two reads of a large record. The
+    // engine says so instead of mixing them, and the read starts again.
+    for (let attempt=0;attempt<3;attempt++) {
+      const wire=await this.readRunRecord(q);
+      if (wire!==CHANGED) return runRecordFromWire(wire);
+    }
+    throw new HarnessError("Remote","The run record kept changing while it was being read; is the turn still running?");
+  }
+  /** A record larger than one message arrives in pieces; offsets are the engine's, in bytes. */
+  private async readRunRecord(q:{sessionId:string;turnId:string}):Promise<unknown> {
+    let text="",offset=0,digest:string|null=null;
+    for (;;) {
+      const part=await this.request("observability/run-record",{session_id:q.sessionId,turn_id:q.turnId,offset,digest}) as Record<string,unknown>;
+      if (part?.changed===true) return CHANGED;
+      if (typeof part?.chunk!=="string"||typeof part.digest!=="string") throw new HarnessError("Remote","The engine returned a malformed run record answer");
+      text+=part.chunk; digest=part.digest;
+      if (part.next_offset===null||part.next_offset===undefined) break;
+      if (typeof part.next_offset!=="number"||part.next_offset<=offset) throw new HarnessError("Remote","The engine returned a malformed run record answer");
+      offset=part.next_offset;
+    }
+    let value:unknown;
+    try { value=JSON.parse(text); } catch { throw new HarnessError("Remote","The engine returned a run record that is not valid JSON"); }
+    if ((value as Record<string,unknown>|null)?.digest!==digest) throw new HarnessError("Remote","The run record does not match the digest the engine announced");
+    return value;
   }
   async recordEvaluation(q:TraceQuery,input:EvaluationInput,spanId?:string):Promise<{result:Evaluation;duplicate:boolean}> {
     checked(q);

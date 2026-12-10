@@ -1,0 +1,247 @@
+//! Run record for evals. The host loads one turn from its own stores, applies the app's
+//! evidence policy, and hands plain data to the shared builder in `openworker-observability`.
+//! The rules live there; nothing here decides what a tool call's outcome was.
+//!
+//! Trusted host query boundary, like the other observability reads: no model tool can call it.
+use super::Host;
+use anyhow::{ensure, Result};
+use openworker_observability::run_record::{
+    self, Approval, Config, Entry, Input, Policy, RunRecord, SubRuns, TurnData,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+/// One answer stays far below the 1 MiB frame limit, also after JSON escaping doubles it.
+const CHUNK_BYTES: usize = 256 * 1024;
+/// A turn whose kept journal entries are larger than this is read up to here and labelled.
+const MAX_JOURNAL_BYTES: usize = 32 * 1024 * 1024;
+const MAX_SUB_RUNS: usize = 64;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Query {
+    session_id: String,
+    turn_id: String,
+    #[serde(default)]
+    offset: usize,
+    /// The digest the first answer carried. Required after the first read. When the record
+    /// has changed since, the answer is `changed: true` and the client starts again, so two
+    /// versions are never glued together.
+    #[serde(default)]
+    digest: Option<String>,
+}
+
+/// The entry kinds the builder reads. Streaming deltas and progress are left in the store.
+fn kept(kind: &str) -> bool {
+    kind.starts_with("turn_")
+        || matches!(
+            kind,
+            "tool_started"
+                | "tool_finished"
+                | "assistant_message"
+                | "interaction_required"
+                | "interaction_resolved"
+        )
+}
+
+impl Host {
+    pub(super) async fn run_record_dispatch(&self, p: Value) -> Result<Value> {
+        let q: Query = serde_json::from_value(p)?;
+        crate::TraceQuery::turn(&q.session_id, &q.turn_id).validate()?;
+        ensure!(
+            q.offset == 0 || q.digest.is_some(),
+            "A later read of a run record needs the digest of the first"
+        );
+        let record = self.run_record(&q.session_id, &q.turn_id).await?;
+        // A turn that is still running can change between two reads. Say so as an answer,
+        // not as an error: clients do not show error texts to apps.
+        if q.digest.as_ref().is_some_and(|d| *d != record.digest) {
+            return Ok(json!({"version":1,"changed":true,"digest":record.digest}));
+        }
+        let text = serde_json::to_string(&record)?;
+        ensure!(
+            q.offset <= text.len() && text.is_char_boundary(q.offset),
+            "Invalid run record offset"
+        );
+        let mut end = (q.offset + CHUNK_BYTES).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        Ok(
+            json!({"version":1,"digest":record.digest,"bytes":text.len(),"offset":q.offset,"next_offset":(end<text.len()).then_some(end),"chunk":&text[q.offset..end]}),
+        )
+    }
+
+    async fn run_record(&self, sid: &str, tid: &str) -> Result<RunRecord> {
+        // Without an evidence policy the app has not opted into content: names, order,
+        // outcomes and cost only.
+        let policy = self
+            .config
+            .recording
+            .as_ref()
+            .and_then(|r| r.evidence.as_ref())
+            .map_or(Policy::NO_CONTENT, |e| Policy {
+                user_input: e.user_input,
+                assistant_output: e.assistant_output,
+                tool_arguments: e.tool_arguments,
+                tool_results: e.tool_results,
+            });
+        let mut turn = self.load_turn(sid, tid, None).await?;
+        // A store that cannot list sub-agent runs says so; the builder labels the gap.
+        let links = self.store.lock().unwrap().observation_children(sid, tid);
+        let mut sub = SubRuns::default();
+        if let Ok(links) = links {
+            sub.listed = true;
+            let mut seen = std::collections::BTreeSet::new();
+            for link in links.into_iter().take(MAX_SUB_RUNS) {
+                let child_turn = link.child_turn_id.filter(|turn| {
+                    self.store
+                        .lock()
+                        .unwrap()
+                        .has_turn(&link.child_session_id, turn)
+                        .unwrap_or(false)
+                });
+                let Some(child_turn) = child_turn else {
+                    sub.without_turn.push(link.agent_id);
+                    continue;
+                };
+                if !seen.insert((link.child_session_id.clone(), child_turn.clone())) {
+                    continue;
+                }
+                let mut child = self
+                    .load_turn(&link.child_session_id, &child_turn, Some(link.agent_id))
+                    .await?;
+                // A sub-agent's record is not given sub-runs of its own.
+                child.sub_runs.listed = true;
+                sub.records.push(run_record::build(child, policy));
+            }
+        }
+        turn.sub_runs = sub;
+        Ok(run_record::build(turn, policy))
+    }
+
+    async fn load_turn(&self, sid: &str, tid: &str, agent_id: Option<String>) -> Result<TurnData> {
+        let (session, entries, entries_truncated, approvals) = {
+            let store = self.store.lock().unwrap();
+            ensure!(
+                store.has_turn(sid, tid)?,
+                "Run record target turn unavailable"
+            );
+            let session = store.metadata(sid)?;
+            let through = store.cursor(sid)?;
+            let mut entries = Vec::new();
+            let mut approvals: Vec<Approval> = Vec::new();
+            let mut bytes = 0usize;
+            let mut truncated = false;
+            let mut after = 0;
+            // Journal reads are bounded pages; walk them to the end of the session.
+            'pages: while after < through {
+                let page = store.events(sid, after)?;
+                if page.is_empty() {
+                    break;
+                }
+                for event in page {
+                    after = event.event_id;
+                    if event.turn_id.as_deref() != Some(tid) {
+                        continue;
+                    }
+                    // The engine's own rule for what an approval entry means.
+                    if let Some(decision) =
+                        openworker_runtime::permissions::approval_decision(&event)
+                    {
+                        let decision: Approval =
+                            serde_json::from_value(serde_json::to_value(decision)?)?;
+                        if !approvals.iter().any(|a| {
+                            a.interaction_id == decision.interaction_id
+                                && a.origin == decision.origin
+                                && a.verdict == decision.verdict
+                        }) {
+                            approvals.push(decision);
+                        }
+                    }
+                    if !kept(&event.kind) {
+                        continue;
+                    }
+                    bytes += serde_json::to_vec(&event.data)?.len();
+                    if bytes > MAX_JOURNAL_BYTES {
+                        truncated = true;
+                        break 'pages;
+                    }
+                    entries.push(Entry {
+                        id: event.event_id,
+                        kind: event.kind,
+                        data: event.data,
+                    });
+                }
+            }
+            (session, entries, truncated, approvals)
+        };
+        let current = session.turn.as_ref().filter(|t| t.id == tid);
+        let input = current.map_or_else(
+            || {
+                Input::Unavailable(
+                    "The engine keeps the request text only for the session's latest turn, and this is an earlier one.".into(),
+                )
+            },
+            |t| Input::Text(t.text.clone()),
+        );
+        let status = current.map(|t| t.status.clone());
+        let (steps, steps_truncated, summary) = match self.recording.clone() {
+            None => (None, false, None),
+            Some(recording) => {
+                use openworker_observability::{
+                    query::{Query, Scope, MAX_SUMMARY_STEPS},
+                    summary,
+                };
+                let canonical = super::observability::canonical(&session, tid);
+                let read = Query {
+                    deployment: recording.options.deployment.clone(),
+                    scopes: vec![Scope {
+                        session_hash: openworker_runtime::bundle::digest(sid.as_bytes()),
+                        turn_hash: openworker_runtime::bundle::digest(tid.as_bytes()),
+                    }],
+                    after: 0,
+                    through: None,
+                    limit: MAX_SUMMARY_STEPS,
+                };
+                let permit = self
+                    .recording_readers
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| anyhow::anyhow!("Recording readers busy"))?;
+                let page = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    recording.options.open()?.timeline(&read)
+                })
+                .await??;
+                let summary = summary::build(&page, canonical);
+                let truncated = page.next.is_some();
+                (
+                    Some(page.steps.into_iter().map(|s| s.step).collect()),
+                    truncated,
+                    Some(summary),
+                )
+            }
+        };
+        Ok(TurnData {
+            session_id: sid.into(),
+            turn_id: tid.into(),
+            agent_id,
+            status,
+            input,
+            entries,
+            entries_truncated,
+            approvals: Some(approvals),
+            steps,
+            steps_truncated,
+            summary,
+            config: Some(Config {
+                agent: session.coworker.clone(),
+                model: session.model.clone(),
+                bundle_digest: session.bundle_digest.clone(),
+                tool_schema_digest: session.schema_digest.clone().unwrap_or_default(),
+            }),
+            sub_runs: SubRuns::default(),
+        })
+    }
+}

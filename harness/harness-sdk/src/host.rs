@@ -23,6 +23,9 @@ mod catalog;
 #[path = "host_development_tools.rs"]
 mod development_tools;
 #[cfg(feature = "evaluations")]
+#[path = "host_evals.rs"]
+mod evals;
+#[cfg(feature = "evaluations")]
 #[path = "host_evaluations.rs"]
 mod evaluations;
 #[cfg(feature = "recording")]
@@ -1198,6 +1201,7 @@ impl Host {
                     json!(cfg!(feature = "security-adapters")),
                 );
                 c.insert("compliance".into(), json!(cfg!(feature = "compliance")));
+                c.insert("run_record".into(), json!(cfg!(feature = "evaluations")));
                 c.insert(
                     "evaluation_export".into(),
                     json!(cfg!(feature = "evaluation-export")),

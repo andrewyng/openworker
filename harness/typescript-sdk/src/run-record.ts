@@ -526,6 +526,8 @@ async function build(source: RunRecordSource, query: { sessionId: string; turnId
 
 /** The fingerprint a record should carry. It differs from `record.digest` when the record was changed after it was built. */
 export function runRecordDigest(record: RunRecord): string {
+  // A record from the engine carries the engine's digest and is frozen, so it cannot have changed.
+  if (ENGINE_BUILT.has(record)) return record.digest;
   const { digest: _, ...rest } = record;
   return createHash("sha256").update(JSON.stringify(rest)).digest("hex");
 }
@@ -540,4 +542,83 @@ function add(bucket: RunTokens, usage: Usage | null): boolean {
   bucket.cacheRead = sum(bucket.cacheRead, usage.cache_read);
   bucket.reasoning = sum(bucket.reasoning, usage.reasoning);
   return usage.input.unknown > 0 || usage.output.unknown > 0;
+}
+
+const ENGINE_BUILT = new WeakSet<object>();
+const WIRE_PARTS: [string, RunPart][] = [["messages", "messages"], ["tool_calls", "toolCalls"], ["tool_content", "toolContent"], ["approvals", "approvals"], ["usage", "usage"], ["limit", "limit"], ["sub_agents", "subAgents"]];
+const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === "object" && !Object.isFrozen(value)) { Object.freeze(value); Object.values(value).forEach(deepFreeze); }
+  return value;
+}
+function wireTokens(v: unknown): RunTokens {
+  const t = obj(v);
+  return { calls: num(t.calls) ?? 0, input: num(t.input), output: num(t.output), cacheRead: num(t.cache_read), reasoning: num(t.reasoning) };
+}
+function convert(wire: unknown): RunRecord {
+  const w = obj(wire);
+  if (w.schema_version !== 1 || typeof w.digest !== "string" || typeof w.session_id !== "string" || typeof w.turn_id !== "string" || !Array.isArray(w.steps))
+    throw new HarnessError("Remote", "The engine returned a run record this SDK version cannot read");
+  const limit = w.limit == null ? null : { reached: obj(w.limit).reached === true, reason: text(obj(w.limit).reason) };
+  const failure = w.failure == null ? null : { message: text(obj(w.failure).message), providerError: (obj(w.failure).provider_error ?? null) as ProviderDiagnostic | null };
+  const config = w.config == null ? null : { agent: text(obj(w.config).agent) ?? "", model: text(obj(w.config).model) ?? "", bundleDigest: text(obj(w.config).bundle_digest) ?? "", toolSchemaDigest: text(obj(w.config).tool_schema_digest) ?? "" };
+  const coverage = {} as Record<RunPart, RunCoverage>;
+  const coverageReasons = {} as Record<RunPart, string[]>;
+  for (const [from, to] of WIRE_PARTS) {
+    coverage[to] = (text(obj(w.coverage)[from]) ?? "unavailable") as RunCoverage;
+    coverageReasons[to] = list(obj(w.coverage_reasons)[from]).filter((r): r is string => typeof r === "string");
+  }
+  const usage = obj(w.usage);
+  const record: RunRecord = {
+    schemaVersion: 1,
+    digest: w.digest,
+    sessionId: w.session_id,
+    turnId: w.turn_id,
+    agentId: text(w.agent_id),
+    status: text(w.status),
+    limit,
+    failure,
+    input: typeof w.input === "string" ? w.input : null,
+    replies: list(w.replies).map(r => ({ id: String(obj(r).id), eventId: num(obj(r).entry_id) ?? 0, text: String(obj(r).text ?? "") })),
+    finalOutput: typeof w.final_output === "string" ? w.final_output : null,
+    // Arguments and results are content: they are copied as they are, never renamed.
+    steps: w.steps.map(item => {
+      const s = obj(item);
+      const step: RunStep = {
+        id: String(s.id), callId: text(s.call_id), tool: text(s.tool), qualifiedTool: text(s.qualified_tool),
+        outcome: (text(s.outcome) ?? "unknown") as RunStepOutcome, executed: typeof s.executed === "boolean" ? s.executed : null,
+        spanId: text(s.span_id), durationMs: num(s.duration_ms), eventId: num(s.entry_id),
+      };
+      if ("arguments" in s) step.arguments = s.arguments;
+      if ("result" in s) step.result = s.result;
+      return step;
+    }),
+    subRuns: list(w.sub_runs).map(convert),
+    approvals: list(w.approvals).map(item => {
+      const a = obj(item);
+      return {
+        interactionId: String(a.interaction_id), callId: String(a.call_id ?? ""), tool: String(a.tool ?? ""),
+        origin: a.origin as ApprovalDecision["origin"], verdict: a.verdict as ApprovalDecision["verdict"],
+        ...(typeof a.reason === "string" ? { reason: a.reason } : {}),
+        id: String(a.id), stepId: text(a.step_id),
+      };
+    }),
+    usage: { agent: wireTokens(usage.agent), reviewer: wireTokens(usage.reviewer), other: wireTokens(usage.other) },
+    wallMs: num(w.wall_ms),
+    config,
+    coverage,
+    coverageReasons,
+  };
+  ENGINE_BUILT.add(record);
+  return record;
+}
+
+/**
+ * Turns a record as the engine sends it into this SDK's shape. The engine built it and
+ * computed its digest; this only renames fields. The result is frozen, so `digest` keeps
+ * naming exactly this record. `observability.runRecord()` calls this for you.
+ */
+export function runRecordFromWire(wire: unknown): RunRecord {
+  return deepFreeze(convert(wire));
 }
