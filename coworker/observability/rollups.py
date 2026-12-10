@@ -266,4 +266,7 @@ def parse_days(raw: Any) -> list[tuple[str, int, int]]:
         if int(b) <= int(a):
             raise ValueError("a day must end after it starts")
         out.append((str(label), int(a), int(b)))
+    ranges = sorted((start, end) for _, start, end in out)
+    if any(next_start < end for (_, end), (next_start, _) in zip(ranges, ranges[1:])):
+        raise ValueError("day ranges must not overlap")
     return out
