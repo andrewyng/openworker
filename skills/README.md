@@ -1,7 +1,7 @@
 # Build apps with the OpenWorker skill
 
 One `openworker-harness-builder` skill helps your coding agent build Desktop, Web and Node.js
-applications with the OpenWorker Harness SDK. It works in the OpenWorker desktop app, Claude Code,
+applications with the OpenWorker harness SDK. It works in the OpenWorker desktop app, Claude Code,
 Codex, Cursor, GitHub Copilot, Gemini CLI, OpenCode, Windsurf and other agents that read the
 shared `SKILL.md` format. It includes version-matched SDK
 snippets, a scoped file-organizer example, a complete streaming approval loop and separate track references. No OpenWorker checkout is required

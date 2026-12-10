@@ -1,6 +1,6 @@
 ---
 name: openworker-harness-builder
-description: Build or adapt desktop apps, web apps and Node.js scripts using the OpenWorker Harness SDK, including custom tools, approvals, streamed sessions, model configuration, application packaging and Railway deployment. Use for OpenWorker integrations, not general website design or unrelated agent frameworks.
+description: Build or adapt desktop apps, web apps and Node.js scripts using the OpenWorker harness SDK, including custom tools, approvals, streamed sessions, model configuration, application packaging and Railway deployment. Use for OpenWorker integrations, not general website design or unrelated agent frameworks.
 ---
 
 # Build apps with OpenWorker

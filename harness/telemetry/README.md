@@ -163,7 +163,7 @@ observations. Missing telemetry never authorizes replay of an uncertain tool.
 ## Embedded integration
 
 The core crate has no OTel SDK/exporter dependency unless `otel`/`otlp` is enabled.
-Existing runtime/stdio/Harness SDK defaults stay off; no new high-level SDK API.
+Existing runtime/stdio/OpenWorker harness SDK defaults stay off; no new high-level SDK API.
 Trusted hosts can pass `Telemetry` to `Runtime::open_instrumented` and PostgreSQL
 `Config.telemetry`. `otlp::Config::start(role)` builds instance-owned exporters;
 construct it on a blocking thread when embedding in Tokio.

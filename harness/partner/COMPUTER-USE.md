@@ -38,7 +38,7 @@ or forward a model's request as evidence of human consent. Trusted stdio callers
 can grant access; this is not cryptographic proof that a human clicked a button.
 The registry's optional `Tool::control`, `revoke`, `turn_finished`,
 `model_context`, and `images_allowed` hooks are
-tools-SDK extension points, not a new stable embedded-harness SDK.
+tools-SDK extension points, not a new stable embedded OpenWorker harness SDK.
 
 One conversation can hold access in a runtime process. Lease: five minutes by default,
 primary display only, memory-only; no automatic renewal. The app may supply an

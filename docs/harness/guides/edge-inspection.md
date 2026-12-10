@@ -1,6 +1,6 @@
 # An inspection app for the edge
 
-InspectionBuddy is a complete sample built with the OpenWorker Harness SDK.
+InspectionBuddy is a complete sample built with the OpenWorker harness SDK.
 An inspector uploads a part photo, reviews visible findings and suggested checks,
 asks follow-up questions, and records a human decision. Six synthetic part photos
 provide a starting point.

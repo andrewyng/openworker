@@ -2,7 +2,7 @@
 #
 # What this file is. Every check on the Issues tab (OB-3), in one place: what it looks at,
 # when it fires, its numbers, and the words it shows. Both engines (the desktop's Python
-# engine now, the Rust harness SDK later) read the same file, so the same recording gets
+# engine now, the OpenWorker harness SDK for Rust later) read the same file, so the same recording gets
 # the same issues in both. The numbers in a rule ("3 times", "80%") are settings here, not
 # code.
 #

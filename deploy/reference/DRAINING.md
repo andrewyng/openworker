@@ -39,7 +39,7 @@ additive `Worker::run_with_drain(drain, abort_token, timeout)`. The one-shot han
 has `request`, `is_requested`, `acknowledged` and `is_acknowledged`. Race the
 acknowledgement against the worker result: a failure may exit without acknowledging.
 Existing `Worker::run(shutdown_token)` retains immediate-stop semantics. No remote
-drain route or high-level Harness SDK protocol change is introduced.
+drain route or high-level OpenWorker harness SDK protocol change is introduced.
 
 Telemetry: advertised new-work capacity becomes zero on request; occupied slots
 stay visible and `openworker.worker.draining=1` marks acknowledgement. Heartbeats

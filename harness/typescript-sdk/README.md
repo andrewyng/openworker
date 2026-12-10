@@ -1,4 +1,4 @@
-# OpenWorker Harness SDK for TypeScript
+# OpenWorker harness SDK for TypeScript
 
 Build a desktop app, web app or Node.js utility with an agent that can use your
 tools and keep its conversation across restarts. Your app owns the interface;
