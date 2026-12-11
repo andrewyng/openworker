@@ -91,17 +91,9 @@ impl Scorer {
     /// `json!({"type": "tool_not_called", "tool": "files.delete_directory"})`. The same data
     /// works in every SDK, so a list of checks can be kept in a file and shared.
     pub fn parse(value: Value) -> Result<Self> {
-        const FILE: [&str; 6] = [
-            "file_exists",
-            "file_absent",
-            "dir_exists",
-            "dir_absent",
-            "no_files_lost",
-            "files_unchanged",
-        ];
         let invalid = |e: serde_json::Error| Error::InvalidInput(e.to_string());
         Ok(match value["type"].as_str() {
-            Some(kind) if FILE.contains(&kind) => {
+            Some(kind) if openworker_observability::file_scorers::is_file_check(kind) => {
                 Self::file(serde_json::from_value(value).map_err(invalid)?)
             }
             _ => Self::check(serde_json::from_value(value).map_err(invalid)?),
@@ -123,6 +115,25 @@ impl Scorer {
             needs: needs.to_vec(),
             code: Arc::new(move |record, files| code(record, files).map_err(Into::into)),
         })
+    }
+    /// The ready-made checks of one dataset case (see [`crate::dataset`]), to put in the
+    /// list for [`crate::recording::Observability::run_scorers`] next to your own.
+    pub fn of_case(case: &crate::dataset::Case) -> Vec<Self> {
+        case.checks
+            .iter()
+            .filter_map(|item| {
+                let kind = match (&item.check, &item.file_check) {
+                    (Some(check), _) => Kind::Check(check.clone()),
+                    (_, Some(check)) => Kind::File(check.clone()),
+                    _ => return None,
+                };
+                Some(Self {
+                    kind,
+                    name: item.name.clone(),
+                    optional: item.optional,
+                })
+            })
+            .collect()
     }
     fn of(kind: Kind) -> Self {
         Self {

@@ -82,8 +82,37 @@ const MAX_UPLOADS: usize = 4;
 const UPLOAD_KEPT: Duration = Duration::from_secs(600);
 
 enum Listings {
-    Arriving { text: String, pieces: usize },
+    Arriving {
+        text: String,
+        pieces: usize,
+    },
     Whole(Box<Files>),
+    /// The text of a dataset file, read: the answer, as JSON text, waiting to be fetched.
+    Dataset(String),
+}
+/// What the pieces of one upload add up to.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Sent {
+    /// Two folder listings, for the file checks of a scoring call.
+    Listings,
+    /// The text of a dataset file.
+    Dataset,
+}
+
+/// One read of a dataset answer that was made from uploaded text.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DatasetQuery {
+    /// The name the text was sent under.
+    upload: String,
+    #[serde(default)]
+    offset: usize,
+}
+fn upload_name_ok(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 pub(super) struct Upload {
     listings: Listings,
@@ -211,21 +240,20 @@ impl Host {
         Ok(json!({"version":1,"verdict":verdict}))
     }
 
-    /// Takes one piece of two folder listings that are too large for one message. After the
-    /// last piece the listings are read; a scoring call then names them with `files_upload`.
+    /// Takes one piece of a text that is too large for one message: two folder listings for
+    /// a scoring call, or the text of a dataset file. After the last piece the text is read.
+    /// A scoring call then names the listings with `files_upload`; a dataset is fetched with
+    /// `observability/dataset`.
     ///
     /// Like a wrong check, a wrong piece is answered with `invalid` and a message.
-    pub(super) fn score_files_dispatch(&self, p: Value) -> Result<Value> {
+    pub(super) fn pieces_dispatch(&self, p: Value, sent: Sent) -> Result<Value> {
         let piece: Piece = serde_json::from_value(p)?;
-        ensure!(
-            (1..=64).contains(&piece.upload.len())
-                && piece
-                    .upload
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
-            "Invalid upload name"
-        );
+        ensure!(upload_name_ok(&piece.upload), "Invalid upload name");
         let invalid = |message: &str| Ok(json!({"version":1,"invalid":message}));
+        let say = |listings: &'static str, dataset: &'static str| match sent {
+            Sent::Listings => listings,
+            Sent::Dataset => dataset,
+        };
         let mut uploads = self.score_files.lock().unwrap();
         uploads.retain(|_, u| u.touched.elapsed() < UPLOAD_KEPT);
         if piece.index == 0 {
@@ -252,18 +280,30 @@ impl Host {
             );
         }
         let Some(upload) = uploads.get_mut(&piece.upload) else {
-            return invalid("this piece belongs to listings that are not here: their first piece never arrived, or they were dropped. Send them again from the first piece");
+            return invalid(say(
+                "this piece belongs to listings that are not here: their first piece never arrived, or they were dropped. Send them again from the first piece",
+                "this piece belongs to a dataset text that is not here: its first piece never arrived, or it was dropped. Send it again from the first piece",
+            ));
         };
         let Listings::Arriving { text, pieces } = &mut upload.listings else {
-            return invalid("these listings are already whole. Start again from the first piece to replace them");
+            return invalid(say(
+                "these listings are already whole. Start again from the first piece to replace them",
+                "this dataset text is already whole. Start again from the first piece to replace it",
+            ));
         };
         if piece.index != *pieces {
             uploads.remove(&piece.upload);
-            return invalid("the pieces of the listings did not arrive in order. Send them again from the first piece");
+            return invalid(say(
+                "the pieces of the listings did not arrive in order. Send them again from the first piece",
+                "the pieces of the dataset text did not arrive in order. Send them again from the first piece",
+            ));
         }
         if text.len() + piece.chunk.len() > MAX_FILES_BYTES {
             uploads.remove(&piece.upload);
-            return invalid("the two listings are larger than 16 MiB together. List fewer files: lower the limit of entries, or leave folders out");
+            return invalid(say(
+                "the two listings are larger than 16 MiB together. List fewer files: lower the limit of entries, or leave folders out",
+                "the dataset is larger than 16 MiB. Split it into several files, or move inline workspace files into folders (workspace.dir)",
+            ));
         }
         text.push_str(&piece.chunk);
         *pieces += 1;
@@ -273,17 +313,65 @@ impl Host {
             let whole = openworker_observability::file_scorers::fingerprint(&mut text.as_bytes())?;
             if piece.sha256.as_deref() != Some(whole.as_str()) {
                 uploads.remove(&piece.upload);
-                return invalid("the pieces do not add up to the listings that were sent: the fingerprint of the whole text is missing or differs. Send them again from the first piece");
+                return invalid(say(
+                    "the pieces do not add up to the listings that were sent: the fingerprint of the whole text is missing or differs. Send them again from the first piece",
+                    "the pieces do not add up to the dataset text that was sent: the fingerprint of the whole text is missing or differs. Send them again from the first piece",
+                ));
             }
-            match serde_json::from_str::<Files>(text) {
-                Ok(files) => upload.listings = Listings::Whole(Box::new(files)),
-                Err(error) => {
-                    uploads.remove(&piece.upload);
-                    return Ok(json!({"version":1,"invalid":format!("files: {error}")}));
+            match sent {
+                Sent::Listings => match serde_json::from_str::<Files>(text) {
+                    Ok(files) => upload.listings = Listings::Whole(Box::new(files)),
+                    Err(error) => {
+                        uploads.remove(&piece.upload);
+                        return Ok(json!({"version":1,"invalid":format!("files: {error}")}));
+                    }
+                },
+                // A dataset with problems is an answer too: the problems are what is fetched.
+                Sent::Dataset => {
+                    let answer = match openworker_observability::dataset::parse(text) {
+                        Ok(dataset) => json!({"dataset":dataset}),
+                        Err(problems) => {
+                            json!({"text":openworker_observability::dataset::report(&problems),"problems":problems})
+                        }
+                    };
+                    upload.listings = Listings::Dataset(serde_json::to_string(&answer)?);
                 }
             }
         }
         Ok(json!({"version":1,"received":received}))
+    }
+
+    /// Gives what reading an uploaded dataset text came to: `{"dataset": ...}` with every
+    /// case, or `{"problems": [...]}`. The answer is JSON text, given in pieces like a run
+    /// record, because it can be larger than one message. After its last piece it is dropped.
+    pub(super) fn dataset_dispatch(&self, p: Value) -> Result<Value> {
+        let q: DatasetQuery = serde_json::from_value(p)?;
+        ensure!(upload_name_ok(&q.upload), "Invalid upload name");
+        let mut uploads = self.score_files.lock().unwrap();
+        uploads.retain(|_, u| u.touched.elapsed() < UPLOAD_KEPT);
+        let Some(Upload {
+            listings: Listings::Dataset(text),
+            touched,
+        }) = uploads.get_mut(&q.upload)
+        else {
+            return Ok(
+                json!({"version":1,"invalid":"the dataset named by `upload` is not here: its last piece never arrived, it was already fetched, or it was sent more than 10 minutes ago. Send it again"}),
+            );
+        };
+        ensure!(
+            q.offset <= text.len() && text.is_char_boundary(q.offset),
+            "Invalid dataset offset"
+        );
+        let mut end = (q.offset + CHUNK_BYTES).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        *touched = Instant::now();
+        let answer = json!({"version":1,"bytes":text.len(),"offset":q.offset,"next_offset":(end<text.len()).then_some(end),"chunk":&text[q.offset..end]});
+        if end == text.len() {
+            uploads.remove(&q.upload);
+        }
+        Ok(answer)
     }
 
     async fn run_record(&self, sid: &str, tid: &str) -> Result<RunRecord> {

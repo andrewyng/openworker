@@ -107,6 +107,21 @@ pub enum FileCheck {
     },
 }
 
+/// The `type` names of the file checks. A check written as data with one of these is a
+/// [`FileCheck`]; with any other name it is a check on the run record.
+pub const TYPES: [&str; 6] = [
+    "file_exists",
+    "file_absent",
+    "dir_exists",
+    "dir_absent",
+    "no_files_lost",
+    "files_unchanged",
+];
+/// Whether a check written as data with this `type` is made on the folder listings.
+pub fn is_file_check(kind: &str) -> bool {
+    TYPES.contains(&kind)
+}
+
 const NO_FILES: &str =
     "No file listings were given. Take one before the run and one after, and pass both.";
 

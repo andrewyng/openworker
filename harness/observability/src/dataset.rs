@@ -1,0 +1,896 @@
+//! A dataset file: the list of cases an app runs its agent on.
+//!
+//! The file is text with one case per line, each line a JSON object (JSONL):
+//!
+//! ```json
+//! {"id": "messy-downloads", "input": "Organize this directory.", "workspace": {"dir": "fixtures/messy"}, "checks": [{"type": "finished"}, {"type": "no_files_lost"}]}
+//! ```
+//!
+//! [`parse`] reads the text and checks every case, with the rules that scoring itself uses for
+//! the checks. It either returns every case or every problem, each with its line number, so
+//! a wrong case is found before a model is called. The rules are here and nowhere else:
+//! every SDK and every front door reads the same file the same way.
+//!
+//! Nothing here touches a folder. `workspace.dir` is a relative path that the caller
+//! resolves against the folder of the dataset file.
+//!
+//! Problems quote text from the file (case IDs, check names). Control characters are removed
+//! and length is capped, but the words are the file's: never treat a problem as an
+//! instruction.
+use crate::{
+    file_scorers::{self, FileCheck},
+    run_record::canonical,
+    scorers::{self, claim, clean, need, Check, Invalid, Item},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const SCHEMA_VERSION: u8 = 1;
+/// The largest dataset text that is read.
+pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_CASES: usize = 10_000;
+/// Problems reported for one file. A file with more is cut off here, with a note.
+pub const MAX_PROBLEMS: usize = 100;
+const MAX_ID: usize = 80;
+const MAX_TAGS: usize = 32;
+const MAX_TAG: usize = 64;
+const MAX_FILES: usize = 1000;
+const MAX_PATH: usize = 1024;
+const MAX_DEPTH: usize = 32;
+const MAX_PART: usize = 255;
+
+/// One text file of a case's starting folder, written inside the dataset file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct File {
+    /// Relative to the folder, with `/` between the parts.
+    pub path: String,
+    pub text: String,
+}
+
+/// The folder a case starts from: a folder next to the dataset file (`dir`), or text files
+/// written inside the dataset file (`files`). Exactly one of the two.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Workspace {
+    /// Relative to the folder of the dataset file, and inside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<File>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Case {
+    pub id: String,
+    /// The text sent to the agent.
+    pub input: String,
+    /// A reference answer, for a check written as code or for a judge. No ready-made check
+    /// reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<Workspace>,
+    /// The case's ready-made checks, in the form a scoring call takes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<Item>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// The app's own data for the case. It is passed through as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Map<String, Value>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Dataset {
+    pub schema_version: u8,
+    /// Fingerprint of the cases. It is the same for two files that hold the same cases in
+    /// the same order, however their lines are spaced or their fields are ordered.
+    pub digest: String,
+    pub cases: Vec<Case>,
+}
+
+/// One thing wrong in a dataset file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Problem {
+    /// The line, counted from 1. 0 when the problem is about the file as a whole.
+    pub line: usize,
+    /// The case's `id`, when the line got far enough to have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub message: String,
+}
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self.line, &self.id) {
+            (0, None) => write!(f, "{}", self.message),
+            (0, Some(id)) => write!(f, "case {id}: {}", self.message),
+            (line, Some(id)) => write!(f, "line {line} (case {id}): {}", self.message),
+            (line, None) => write!(f, "line {line}: {}", self.message),
+        }
+    }
+}
+
+/// The problems of one file as text for a person: a count, then one problem per line.
+pub fn report(problems: &[Problem]) -> String {
+    let mut text = match problems.len() {
+        1 => "The dataset has 1 problem:".to_owned(),
+        n => format!("The dataset has {n} problems:"),
+    };
+    for problem in problems {
+        text.push_str("\n  ");
+        text.push_str(&problem.to_string());
+    }
+    text
+}
+
+/// A case as it is written in the file. `checks` are still plain data here.
+struct Written {
+    id: String,
+    input: String,
+    expected: Option<String>,
+    workspace: Option<Workspace>,
+    checks: Vec<Value>,
+    tags: Vec<String>,
+    metadata: Option<Map<String, Value>>,
+}
+const FIELDS: [&str; 7] = [
+    "id",
+    "input",
+    "expected",
+    "workspace",
+    "checks",
+    "tags",
+    "metadata",
+];
+/// Reads the fields of one case. Every message names the field it is about.
+fn written(mut fields: Map<String, Value>) -> Result<Written, Invalid> {
+    if let Some(unknown) = fields.keys().find(|key| !FIELDS.contains(&key.as_str())) {
+        return Err(Invalid(format!(
+            "`{}` is not a field of a case. The fields are: {}",
+            clean(unknown, 80),
+            FIELDS.join(", ")
+        )));
+    }
+    fn text(fields: &mut Map<String, Value>, name: &str) -> Result<Option<String>, Invalid> {
+        match fields.remove(name) {
+            None => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text)),
+            Some(_) => Err(Invalid(format!("`{name}` must be a text"))),
+        }
+    }
+    let id = text(&mut fields, "id")?
+        .ok_or_else(|| Invalid("a case needs an `id`: its own name in this file".into()))?;
+    let input = text(&mut fields, "input")?
+        .ok_or_else(|| Invalid("a case needs an `input`: the text sent to the agent".into()))?;
+    let expected = text(&mut fields, "expected")?;
+    let workspace = match fields.remove("workspace") {
+        None => None,
+        Some(value @ Value::Object(_)) => Some(
+            serde_json::from_value(value)
+                .map_err(|error| Invalid(format!("workspace: {error}")))?,
+        ),
+        Some(_) => {
+            return Err(Invalid(
+                "`workspace` must be an object with `dir` or `files`".into(),
+            ))
+        }
+    };
+    let checks = match fields.remove("checks") {
+        None => vec![],
+        Some(Value::Array(checks)) => checks,
+        Some(_) => return Err(Invalid("`checks` must be a list of checks".into())),
+    };
+    let tags = match fields.remove("tags") {
+        None => vec![],
+        Some(Value::Array(tags)) => tags
+            .into_iter()
+            .map(|tag| match tag {
+                Value::String(tag) => Ok(tag),
+                _ => Err(Invalid("`tags` must be a list of texts".into())),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(Invalid("`tags` must be a list of texts".into())),
+    };
+    let metadata = match fields.remove("metadata") {
+        None => None,
+        Some(Value::Object(metadata)) => Some(metadata),
+        Some(_) => return Err(Invalid("`metadata` must be an object".into())),
+    };
+    Ok(Written {
+        id,
+        input,
+        expected,
+        workspace,
+        checks,
+        tags,
+        metadata,
+    })
+}
+
+/// One ready-made check as a dataset file writes it: the check's own data, such as
+/// `{"type": "tool_not_called", "tool": "files.delete_directory"}`, and beside it two
+/// optional fields: `name` (your own name for the result) and `optional` (reported, but not
+/// counted). Returns it in the form a scoring call takes, checked.
+pub fn check_item(written: Value) -> Result<Item, Invalid> {
+    let Value::Object(mut fields) = written else {
+        return Err(Invalid(
+            "a check is an object with a `type`, such as {\"type\": \"finished\"}".into(),
+        ));
+    };
+    let name = match fields.remove("name") {
+        None => None,
+        Some(Value::String(name)) => Some(name),
+        Some(_) => return Err(Invalid("a check's `name` must be a text".into())),
+    };
+    let optional = match fields.remove("optional") {
+        None => false,
+        Some(Value::Bool(optional)) => optional,
+        Some(_) => return Err(Invalid("a check's `optional` must be true or false".into())),
+    };
+    let kind = match fields.get("type") {
+        Some(Value::String(kind)) => kind.clone(),
+        _ => {
+            return Err(Invalid(
+                "a check needs a `type`, such as {\"type\": \"finished\"}".into(),
+            ))
+        }
+    };
+    let wrong = |error: serde_json::Error| Invalid(format!("{}: {error}", clean(&kind, 80)));
+    need(
+        file_scorers::is_file_check(&kind) || scorers::is_check(&kind),
+        || {
+            format!(
+                "`{}` is not a check. The checks are: {}, {}",
+                clean(&kind, 80),
+                scorers::TYPES.join(", "),
+                file_scorers::TYPES.join(", ")
+            )
+        },
+    )?;
+    let data = Value::Object(fields);
+    let mut item = Item {
+        name,
+        optional,
+        ..Item::default()
+    };
+    if file_scorers::is_file_check(&kind) {
+        let check: FileCheck = serde_json::from_value(data).map_err(wrong)?;
+        // A wrong setting is refused even when there are no listings to check it on.
+        file_scorers::file_check(None, &check)?;
+        item.file_check = Some(check);
+    } else {
+        let check: Check = serde_json::from_value(data).map_err(wrong)?;
+        scorers::validate(&check)?;
+        item.check = Some(check);
+    }
+    Ok(item)
+}
+
+/// The name an entry's result will carry.
+fn result_name(item: &Item) -> String {
+    if let Some(name) = &item.name {
+        return name.clone();
+    }
+    match (&item.check, &item.file_check) {
+        (Some(check), _) => scorers::criterion(check),
+        (_, Some(check)) => file_scorers::file_check(None, check)
+            .map(|given| given.criterion)
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// Names Windows keeps for devices. A file or folder cannot have one, with or without an
+/// extension, so a dataset that uses one would not run on every machine.
+const DEVICES: [&str; 22] = [
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// A relative path that names the same place on every machine, with `/` between its parts.
+/// Either slash is accepted in the file.
+fn portable(path: &str, what: &str) -> Result<String, Invalid> {
+    need(!path.is_empty() && path.len() <= MAX_PATH, || {
+        format!("{what} must be 1 to {MAX_PATH} bytes long")
+    })?;
+    let path = path.replace('\\', "/");
+    need(!path.starts_with('/'), || {
+        format!("{what} must be a relative path, and this one starts at the root")
+    })?;
+    let parts: Vec<&str> = path.split('/').collect();
+    need(parts.len() <= MAX_DEPTH, || {
+        format!("{what} may be at most {MAX_DEPTH} folders deep")
+    })?;
+    for part in &parts {
+        let shown = || clean(part, 80);
+        need(!part.is_empty() && *part != "." && *part != "..", || {
+            format!(
+                "{what} must not have an empty part, `.` or `..`: it has to stay inside its folder"
+            )
+        })?;
+        need(part.len() <= MAX_PART, || {
+            format!("{what} has a part longer than {MAX_PART} bytes")
+        })?;
+        need(
+            !part
+                .chars()
+                .any(|c| c.is_control() || r#":*?"<>|"#.contains(c)),
+            || {
+                format!(
+                    "{what} has the part `{}`, which holds a character that file names cannot have on every system (one of : * ? \" < > | or a control character)",
+                    shown()
+                )
+            },
+        )?;
+        need(!part.ends_with(' ') && !part.ends_with('.'), || {
+            format!(
+                "{what} has the part `{}`, which ends in a space or a dot; Windows cannot keep such a name",
+                shown()
+            )
+        })?;
+        let stem = part.split('.').next().unwrap_or_default().to_lowercase();
+        need(!DEVICES.contains(&stem.as_str()), || {
+            format!(
+                "{what} has the part `{}`, which is a device name on Windows and cannot be a file or folder there",
+                shown()
+            )
+        })?;
+    }
+    Ok(parts.join("/"))
+}
+
+fn workspace(written: Workspace) -> Result<Workspace, Invalid> {
+    match (written.dir, written.files) {
+        (Some(dir), None) => Ok(Workspace {
+            dir: Some(portable(&dir, "workspace.dir")?),
+            files: None,
+        }),
+        (None, Some(files)) => {
+            need(files.len() <= MAX_FILES, || {
+                format!(
+                    "workspace.files takes at most {MAX_FILES} files, and this case has {}; use workspace.dir for a larger folder",
+                    files.len()
+                )
+            })?;
+            // File names differ by case on some systems and not on others, so two paths
+            // that differ only by case are refused: the folder would not be the same everywhere.
+            let mut taken: BTreeMap<String, bool> = BTreeMap::new();
+            let mut out = Vec::with_capacity(files.len());
+            for file in files {
+                let path = portable(&file.path, "a workspace file's path")?;
+                let folded = path.to_lowercase();
+                let twice = || {
+                    format!(
+                        "workspace.files names `{}` twice (file names are compared without regard to case)",
+                        clean(&path, 200)
+                    )
+                };
+                need(taken.get(&folded) != Some(&true), twice)?;
+                let mut end = 0;
+                while let Some(at) = folded[end..].find('/') {
+                    end += at;
+                    let folder = &folded[..end];
+                    need(taken.get(folder) != Some(&true), || {
+                        format!(
+                            "workspace.files has `{}` both as a file and as a folder",
+                            clean(folder, 200)
+                        )
+                    })?;
+                    taken.insert(folder.to_owned(), false);
+                    end += 1;
+                }
+                need(taken.get(&folded) != Some(&false), || {
+                    format!(
+                        "workspace.files has `{}` both as a file and as a folder",
+                        clean(&path, 200)
+                    )
+                })?;
+                taken.insert(folded, true);
+                out.push(File {
+                    path,
+                    text: file.text,
+                });
+            }
+            Ok(Workspace {
+                dir: None,
+                files: Some(out),
+            })
+        }
+        _ => Err(Invalid(
+            "workspace takes `dir` (a folder next to the dataset file) or `files` (text files written here), and exactly one of them".into(),
+        )),
+    }
+}
+
+fn case(written: Written) -> Result<Case, Invalid> {
+    need(!written.input.trim().is_empty(), || {
+        "`input` must not be empty: it is the text sent to the agent".into()
+    })?;
+    let workspace = written.workspace.map(workspace).transpose()?;
+    need(written.checks.len() <= scorers::MAX_ITEMS, || {
+        format!(
+            "a case takes at most {} checks, and this one has {}",
+            scorers::MAX_ITEMS,
+            written.checks.len()
+        )
+    })?;
+    let mut checks = Vec::with_capacity(written.checks.len());
+    let mut names = Vec::with_capacity(written.checks.len());
+    for (n, check) in written.checks.into_iter().enumerate() {
+        let at = |Invalid(message): Invalid| Invalid(format!("check {}: {message}", n + 1));
+        let item = check_item(check).map_err(at)?;
+        claim(&mut names, result_name(&item)).map_err(at)?;
+        checks.push(item);
+    }
+    need(written.tags.len() <= MAX_TAGS, || {
+        format!("a case takes at most {MAX_TAGS} tags")
+    })?;
+    let mut seen = BTreeSet::new();
+    for tag in &written.tags {
+        need(
+            !tag.is_empty() && tag.len() <= MAX_TAG && !tag.chars().any(char::is_control),
+            || format!("a tag must be 1 to {MAX_TAG} bytes of text without control characters"),
+        )?;
+        need(seen.insert(tag), || {
+            format!("the tag `{}` is given twice", clean(tag, MAX_TAG))
+        })?;
+    }
+    Ok(Case {
+        id: written.id,
+        input: written.input,
+        expected: written.expected,
+        workspace,
+        checks,
+        tags: written.tags,
+        metadata: written.metadata,
+    })
+}
+
+/// A case ID is 1 to 80 letters, digits, `.`, `_` or `-`, and starts with a letter or a
+/// digit. It becomes part of the IDs of saved results, so it is kept to these.
+fn id_ok(id: &str) -> bool {
+    (1..=MAX_ID).contains(&id.len())
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// Fingerprint of a list of cases, over JSON with sorted keys.
+pub fn digest(cases: &[Case]) -> String {
+    let mut text = String::new();
+    canonical(
+        &serde_json::to_value(cases).unwrap_or(Value::Null),
+        &mut text,
+    );
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Reads the text of a dataset file. Returns every case, or every problem found (up to
+/// [`MAX_PROBLEMS`]), never a part of each.
+pub fn parse(text: &str) -> Result<Dataset, Vec<Problem>> {
+    let whole = |message: String| {
+        vec![Problem {
+            line: 0,
+            id: None,
+            message,
+        }]
+    };
+    if text.len() > MAX_BYTES {
+        return Err(whole(format!(
+            "the dataset is {} bytes, and at most {MAX_BYTES} are read. Split it into several files, or move inline workspace files into folders (workspace.dir)",
+            text.len()
+        )));
+    }
+    let mut cases: Vec<Case> = Vec::new();
+    let mut problems: Vec<Problem> = Vec::new();
+    // The line each ID was first seen on.
+    let mut ids: BTreeMap<String, usize> = BTreeMap::new();
+    let mut lines = 0usize;
+    let mut more = false;
+    for (n, line) in text.trim_start_matches('\u{feff}').split('\n').enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if problems.len() == MAX_PROBLEMS {
+            more = true;
+            break;
+        }
+        lines += 1;
+        let line_number = n + 1;
+        let mut problem = |id: Option<&str>, message: String| {
+            problems.push(Problem {
+                line: line_number,
+                id: id.map(|id| clean(id, MAX_ID)),
+                message,
+            })
+        };
+        if lines > MAX_CASES {
+            problem(
+                None,
+                format!("a dataset holds at most {MAX_CASES} cases; split it into several files"),
+            );
+            break;
+        }
+        let fields = match serde_json::from_str::<Value>(line) {
+            Ok(Value::Object(fields)) => fields,
+            Ok(_) => {
+                problem(
+                    None,
+                    "a case is a JSON object, such as {\"id\": \"first\", \"input\": \"...\"}"
+                        .into(),
+                );
+                continue;
+            }
+            Err(error) => {
+                // The JSON reader counts lines inside the text it is given, which is always
+                // one line here. Only the position in the line is of use.
+                let said = error.to_string();
+                let what = said.split(" at line ").next().unwrap_or_default();
+                problem(
+                    None,
+                    format!(
+                        "this line is not valid JSON ({what}, at character {}). Every case is one JSON object on one line",
+                        error.column()
+                    ),
+                );
+                continue;
+            }
+        };
+        let id = fields.get("id").and_then(Value::as_str).map(str::to_owned);
+        let written = match written(fields) {
+            Ok(written) => written,
+            Err(Invalid(message)) => {
+                problem(id.as_deref(), message);
+                continue;
+            }
+        };
+        let id = written.id.clone();
+        if !id_ok(&id) {
+            problem(
+                Some(&id),
+                format!("`id` must be 1 to {MAX_ID} letters, digits, `.`, `_` or `-`, and start with a letter or a digit"),
+            );
+            continue;
+        }
+        if let Some(first) = ids.get(&id) {
+            problem(
+                Some(&id),
+                format!("this `id` is already used on line {first}; every case needs its own"),
+            );
+            continue;
+        }
+        ids.insert(id.clone(), line_number);
+        match case(written) {
+            Ok(case) => cases.push(case),
+            Err(Invalid(message)) => problem(Some(&id), message),
+        }
+    }
+    if more {
+        problems.push(Problem {
+            line: 0,
+            id: None,
+            message: format!(
+                "there are more problems; only the first {MAX_PROBLEMS} are listed. Fix these and load the file again"
+            ),
+        });
+    }
+    if problems.is_empty() && cases.is_empty() {
+        return Err(whole(
+            "the dataset has no cases. Every case is one JSON object on its own line".into(),
+        ));
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    Ok(Dataset {
+        schema_version: SCHEMA_VERSION,
+        digest: digest(&cases),
+        cases,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn problems(text: &str) -> Vec<Problem> {
+        parse(text).expect_err("the text should be refused")
+    }
+
+    #[test]
+    fn a_small_file_gives_its_cases_in_order() {
+        let text = concat!(
+            "\u{feff}",
+            r#"{"id":"a","input":"Sort.","checks":[{"type":"finished"},{"type":"no_files_lost","optional":true},{"type":"tool_called","tool":"files.move_file","name":"moved"}],"tags":["smoke"]}"#,
+            "\r\n\r\n",
+            r#"{"input":"Sort again.","id":"b","expected":"Done.","workspace":{"dir":"fixtures\\b"},"metadata":{"kinds":3}}"#,
+            "\n"
+        );
+        let dataset = parse(text).unwrap();
+        assert_eq!(dataset.schema_version, 1);
+        assert_eq!(dataset.cases.len(), 2);
+        let a = &dataset.cases[0];
+        assert_eq!((a.id.as_str(), a.input.as_str()), ("a", "Sort."));
+        assert_eq!(a.checks[0].check, Some(Check::Finished {}));
+        assert_eq!(a.checks[1].file_check, Some(FileCheck::NoFilesLost {}));
+        assert!(a.checks[1].optional && !a.checks[0].optional);
+        assert_eq!(a.checks[2].name.as_deref(), Some("moved"));
+        let b = &dataset.cases[1];
+        assert_eq!(
+            b.workspace.as_ref().unwrap().dir.as_deref(),
+            Some("fixtures/b")
+        );
+        assert_eq!(b.expected.as_deref(), Some("Done."));
+        assert_eq!(b.metadata.as_ref().unwrap()["kinds"], 3);
+        // A scoring call takes the checks as they are.
+        assert_eq!(
+            serde_json::to_value(&a.checks).unwrap(),
+            json!([{"check":{"type":"finished"}},{"file_check":{"type":"no_files_lost"},"optional":true},{"check":{"type":"tool_called","tool":"files.move_file"},"name":"moved"}])
+        );
+    }
+
+    #[test]
+    fn the_fingerprint_follows_the_cases_and_not_the_spelling_of_the_file() {
+        let one = parse("{\"id\":\"a\",\"input\":\"x\",\"tags\":[\"t\"]}\n").unwrap();
+        let other =
+            parse("\n  { \"tags\": [\"t\"], \"input\": \"x\", \"id\": \"a\" }  \r\n\n").unwrap();
+        assert_eq!(one.digest, other.digest);
+        assert_eq!(one.digest.len(), 64);
+        assert_eq!(one.digest, digest(&one.cases));
+        let changed = parse("{\"id\":\"a\",\"input\":\"y\",\"tags\":[\"t\"]}").unwrap();
+        assert_ne!(one.digest, changed.digest);
+    }
+
+    #[test]
+    fn every_problem_is_reported_with_its_line() {
+        let text = [
+            r#"{"id":"ok","input":"x"}"#,
+            r#"{"id":"ok","input":"again"}"#,
+            r#"not json"#,
+            r#"["a list"]"#,
+            r#"{"id":"no-input"}"#,
+            r#"{"id":"typo","input":"x","chek":[]}"#,
+            r#"{"id":"bad id!","input":"x"}"#,
+            r#"{"id":"empty","input":"  "}"#,
+            r#"{"id":"check","input":"x","checks":[{"type":"finished"},{"type":"tool_caled","tool":"t"}]}"#,
+            r#"{"id":"pattern","input":"x","checks":[{"type":"reply_matches","pattern":"("}]}"#,
+            r#"{"id":"twice","input":"x","checks":[{"type":"finished"},{"type":"finished"}]}"#,
+            r#"{"id":"both","input":"x","workspace":{"dir":"a","files":[]}}"#,
+            r#"{"id":"out","input":"x","workspace":{"dir":"../secrets"}}"#,
+        ]
+        .join("\n");
+        let found = problems(&text);
+        let lines: Vec<usize> = found.iter().map(|p| p.line).collect();
+        assert_eq!(lines, (2..=13).collect::<Vec<_>>(), "{found:#?}");
+        let message = |line: usize| found.iter().find(|p| p.line == line).unwrap();
+        assert!(message(2).message.contains("already used on line 1"));
+        assert_eq!(message(2).id.as_deref(), Some("ok"));
+        assert!(message(3).message.contains("not valid JSON"));
+        assert!(message(5).message.contains("needs an `input`"));
+        assert!(message(6)
+            .message
+            .contains("`chek` is not a field of a case"));
+        assert!(message(9)
+            .message
+            .starts_with("check 2: `tool_caled` is not a check. The checks are: reply_contains, "));
+        assert!(message(9).message.ends_with(", files_unchanged"));
+        assert!(message(10).message.starts_with("check 1: "));
+        assert!(message(11)
+            .message
+            .starts_with("check 2: two checks are both named finished"));
+        assert!(message(12).message.contains("exactly one"));
+        assert!(message(13).message.contains("stay inside its folder"));
+        assert_eq!(
+            message(9).to_string(),
+            format!("line 9 (case check): {}", message(9).message)
+        );
+        let said = report(&found[..2]);
+        assert!(said.starts_with("The dataset has 2 problems:\n  line 2 (case ok): this `id`"));
+        assert!(said.contains("\n  line 3: this line is not valid JSON"));
+        let folder = Problem {
+            line: 0,
+            id: Some("a".into()),
+            message: "no folder".into(),
+        };
+        assert_eq!(
+            report(&[folder]),
+            "The dataset has 1 problem:\n  case a: no folder"
+        );
+    }
+
+    #[test]
+    fn inline_files_must_make_one_folder_on_every_system() {
+        let with = |files: Value| {
+            parse(&json!({"id":"a","input":"x","workspace":{"files":files}}).to_string())
+        };
+        let ok =
+            with(json!([{"path":"notes\\a.txt","text":"one"},{"path":"notes/b.txt","text":""}]))
+                .unwrap();
+        let files = ok.cases[0]
+            .workspace
+            .as_ref()
+            .unwrap()
+            .files
+            .as_ref()
+            .unwrap();
+        assert_eq!(files[0].path, "notes/a.txt");
+        assert!(
+            with(json!([])).is_ok(),
+            "an empty folder is a starting point too"
+        );
+        for (files, part) in [
+            (
+                json!([{"path":"a.txt","text":""},{"path":"A.TXT","text":""}]),
+                "twice",
+            ),
+            (
+                json!([{"path":"a","text":""},{"path":"a/b.txt","text":""}]),
+                "both as a file and as a folder",
+            ),
+            (
+                json!([{"path":"a/b.txt","text":""},{"path":"A","text":""}]),
+                "both as a file and as a folder",
+            ),
+            (json!([{"path":"/etc/passwd","text":""}]), "relative path"),
+            (json!([{"path":"a/../b","text":""}]), "stay inside"),
+            (
+                json!([{"path":"c:/x","text":""}]),
+                "cannot have on every system",
+            ),
+            (json!([{"path":"nul.txt","text":""}]), "device name"),
+            (
+                json!([{"path":"a./b","text":""}]),
+                "ends in a space or a dot",
+            ),
+            (json!([{"path":"","text":""}]), "1 to 1024 bytes"),
+        ] {
+            let found = with(files.clone()).expect_err(&files.to_string());
+            assert!(
+                found[0].message.contains(part),
+                "{files}: {}",
+                found[0].message
+            );
+        }
+    }
+
+    #[test]
+    fn limits_and_empty_files_are_said_plainly() {
+        assert!(problems("")[0].message.contains("no cases"));
+        assert!(problems("\n \n")[0].message.contains("no cases"));
+        assert_eq!(problems("")[0].line, 0);
+        let many: String = (0..MAX_PROBLEMS + 5).map(|_| "x\n").collect();
+        let found = problems(&many);
+        assert_eq!(found.len(), MAX_PROBLEMS + 1);
+        assert!(found.last().unwrap().message.contains("more problems"));
+        let tags = json!({"id":"a","input":"x","tags":["t","t"]}).to_string();
+        assert!(problems(&tags)[0].message.contains("given twice"));
+        let checks: Vec<Value> = (0..=scorers::MAX_ITEMS)
+            .map(|n| json!({"type":"finished","name":format!("c{n}")}))
+            .collect();
+        let found = problems(&json!({"id":"a","input":"x","checks":checks}).to_string());
+        assert!(found[0].message.contains("at most 200 checks"));
+    }
+
+    #[test]
+    fn a_check_keeps_its_own_fields_strict() {
+        assert!(check_item(json!({"type":"finished","extra":1})).is_err());
+        assert!(check_item(json!({"type":"finished","name":7})).is_err());
+        assert!(check_item(json!({"type":"finished","optional":"yes"})).is_err());
+        assert!(check_item(json!("finished")).is_err());
+        assert!(check_item(json!({"tool":"t"})).is_err());
+        assert!(check_item(json!({"type":"file_exists"})).is_err());
+        assert!(check_item(json!({"type":"file_exists","path":"a.txt"})).is_ok());
+    }
+
+    #[test]
+    fn a_field_of_the_wrong_kind_is_named() {
+        for (case, part) in [
+            (json!({"id":7,"input":"x"}), "`id` must be a text"),
+            (json!({"id":"a","input":["x"]}), "`input` must be a text"),
+            (
+                json!({"id":"a","input":"x","expected":1}),
+                "`expected` must be a text",
+            ),
+            (
+                json!({"id":"a","input":"x","workspace":"dir"}),
+                "`workspace` must be an object",
+            ),
+            (
+                json!({"id":"a","input":"x","workspace":{"dir":7}}),
+                "workspace: invalid type",
+            ),
+            (
+                json!({"id":"a","input":"x","workspace":{"files":[{"path":"a"}]}}),
+                "workspace: missing field `text`",
+            ),
+            (
+                json!({"id":"a","input":"x","checks":{"type":"finished"}}),
+                "`checks` must be a list",
+            ),
+            (
+                json!({"id":"a","input":"x","tags":"smoke"}),
+                "`tags` must be a list of texts",
+            ),
+            (
+                json!({"id":"a","input":"x","tags":[1]}),
+                "`tags` must be a list of texts",
+            ),
+            (
+                json!({"id":"a","input":"x","metadata":[]}),
+                "`metadata` must be an object",
+            ),
+        ] {
+            let found = problems(&case.to_string());
+            assert!(
+                found[0].message.contains(part),
+                "{case}: {}",
+                found[0].message
+            );
+        }
+    }
+
+    /// The two lists of type names are what tells a file check from a check on the record,
+    /// so each must name every variant of its enum and nothing else.
+    #[test]
+    fn the_type_lists_name_every_check() {
+        let variants = |said: String| -> Vec<String> {
+            let listed = said.split("expected one of ").nth(1).unwrap().to_owned();
+            listed
+                .split(", ")
+                .map(|name| name.trim_matches('`').to_owned())
+                .collect()
+        };
+        let unknown = json!({"type": "no such check"});
+        let record = serde_json::from_value::<Check>(unknown.clone()).unwrap_err();
+        assert_eq!(variants(record.to_string()), scorers::TYPES);
+        let files = serde_json::from_value::<FileCheck>(unknown).unwrap_err();
+        assert_eq!(variants(files.to_string()), file_scorers::TYPES);
+    }
+
+    /// The cases every SDK runs (`harness/evals-conformance/dataset-cases.json`).
+    #[test]
+    fn the_shared_cases_hold() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../evals-conformance/dataset-cases.json"
+        );
+        let shared: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let cases = shared["cases"].as_array().unwrap();
+        assert!(cases.len() >= 20);
+        for case in cases {
+            let (name, expect) = (&case["name"], &case["expect"]);
+            let text = case["text"].as_str().unwrap();
+            match parse(text) {
+                Ok(dataset) => {
+                    assert!(
+                        expect["problems"].is_null(),
+                        "{name}: read, but problems were expected"
+                    );
+                    assert_eq!(
+                        serde_json::to_value(&dataset.cases).unwrap(),
+                        expect["cases"],
+                        "{name}"
+                    );
+                    assert_eq!(json!(dataset.digest), expect["digest"], "{name}");
+                }
+                Err(found) => {
+                    assert!(!expect["problems"].is_null(), "{name}: refused, {found:?}");
+                    assert_eq!(
+                        serde_json::to_value(&found).unwrap(),
+                        expect["problems"],
+                        "{name}"
+                    );
+                }
+            }
+        }
+    }
+}

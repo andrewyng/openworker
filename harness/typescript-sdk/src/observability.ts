@@ -4,6 +4,9 @@ import { HarnessError, type Telemetry } from "./types.js";
 import { hostJson } from "./transport.js";
 import { runRecordFromWire, type RunRecord } from "./run-record.js";
 import { scoreItems, verdictFromWire, type RunVerdict, type ScoredRun, type Scorer } from "./scorers.js";
+import { readFile, stat } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { DatasetError, datasetFromWire, type Dataset } from "./dataset.js";
 /** Snapshots up to this size, as JSON text, travel inside the scoring call; larger ones go first, in pieces of this size. */
 const FILES_PIECE_BYTES=256*1024;
 export interface TraceQuery { sessionId:string; turnId:string; after?:number; through?:number; limit?:number }
@@ -131,17 +134,70 @@ export class Observability implements ObservabilityAdapter {
     const bytes=Buffer.from(hostJson(files));
     if (bytes.length<=FILES_PIECE_BYTES) return {files};
     const upload=`files-${randomUUID()}`;
-    for (let start=0,index=0;start<bytes.length;index++) {
+    await this.sendPieces("observability/score-files",upload,bytes);
+    return {files_upload:upload};
+  }
+  /** Sends a text that may be larger than one message, in pieces, under a name. */
+  private async sendPieces(method:string,upload:string,bytes:Buffer):Promise<void> {
+    for (let start=0,index=0;;index++) {
       let end=Math.min(start+FILES_PIECE_BYTES,bytes.length);
       // Never cut inside a character.
       while (end<bytes.length&&(bytes[end]!&0xc0)===0x80) end--;
       const last=end===bytes.length;
       // With the last piece goes the fingerprint of the whole text: the engine checks that the pieces add up to it.
-      const answer=await this.request("observability/score-files",{upload,index,chunk:bytes.subarray(start,end).toString("utf8"),last,...(last?{sha256:createHash("sha256").update(bytes).digest("hex")}:{})}) as Record<string,unknown>|null;
+      const answer=await this.request(method,{upload,index,chunk:bytes.subarray(start,end).toString("utf8"),last,...(last?{sha256:createHash("sha256").update(bytes).digest("hex")}:{})}) as Record<string,unknown>|null;
       if (typeof answer?.invalid==="string") throw new HarnessError("InvalidInput",answer.invalid);
+      if (last) return;
       start=end;
     }
-    return {files_upload:upload};
+  }
+  /**
+   * Reads the text of a dataset file: one case per line, each a JSON object (see `Dataset`).
+   * The engine checks every case and every check in it, by the rules every SDK shares.
+   *
+   * Throws `DatasetError` (code `InvalidInput`) when anything is written wrongly. Its
+   * message lists every problem with its line, and `problems` has them as data.
+   * A `workspace.dir` of a case is not looked at here; `loadDataset` does that.
+   */
+  async parseDataset(text:string):Promise<Dataset> {
+    if (typeof text!=="string") throw new HarnessError("InvalidInput","parseDataset needs the text of a dataset file");
+    return datasetFromWire(await this.readDataset(text),null);
+  }
+  /**
+   * Reads a dataset file, like `parseDataset`, and also checks that every `workspace.dir`
+   * is a folder next to the file. `dir` of the result is the folder of the file.
+   */
+  async loadDataset(path:string):Promise<Dataset> {
+    if (typeof path!=="string"||path==="") throw new HarnessError("InvalidInput","loadDataset needs the path of a dataset file");
+    let text:string;
+    try { text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(await readFile(path)); }
+    catch (e) { throw new HarnessError("InvalidInput",`The dataset file ${path} cannot be read: ${e instanceof TypeError?"it is not valid UTF-8 text":e instanceof Error?e.message:String(e)}`); }
+    const dir=dirname(resolve(path));
+    const dataset=datasetFromWire(await this.readDataset(text),dir);
+    const missing=[];
+    for (const c of dataset.cases) {
+      if (c.workspace===undefined||!("dir" in c.workspace)) continue;
+      const found=await stat(join(dir,...c.workspace.dir.split("/"))).then(s=>s.isDirectory(),()=>false);
+      if (!found) missing.push({line:0,id:c.id,message:`the workspace folder \`${c.workspace.dir}\` was not found next to the dataset file`});
+    }
+    if (missing.length) throw new DatasetError([`The dataset has ${missing.length} problem${missing.length===1?"":"s"}:`,...missing.map(p=>`  case ${p.id}: ${p.message}`)].join("\n"),missing);
+    return dataset;
+  }
+  /** Sends a dataset text to the engine and fetches what reading it came to. Both can be larger than one message. */
+  private async readDataset(text:string):Promise<unknown> {
+    const upload=`dataset-${randomUUID()}`;
+    await this.sendPieces("observability/dataset-text",upload,Buffer.from(text));
+    let answer="",offset=0;
+    for (;;) {
+      const part=await this.request("observability/dataset",{upload,offset}) as Record<string,unknown>|null;
+      if (typeof part?.invalid==="string") throw new HarnessError("Remote",part.invalid);
+      if (typeof part?.chunk!=="string") throw new HarnessError("Remote","The engine returned a malformed dataset answer");
+      answer+=part.chunk;
+      if (part.next_offset===null||part.next_offset===undefined) break;
+      if (typeof part.next_offset!=="number"||part.next_offset<=offset) throw new HarnessError("Remote","The engine returned a malformed dataset answer");
+      offset=part.next_offset;
+    }
+    try { return JSON.parse(answer); } catch { throw new HarnessError("Remote","The engine returned a dataset answer that is not valid JSON"); }
   }
   /** A record larger than one message arrives in pieces; offsets are the engine's, in bytes. */
   private async readRunRecord(q:{sessionId:string;turnId:string}):Promise<unknown> {

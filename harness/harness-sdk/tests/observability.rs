@@ -623,6 +623,89 @@ async fn exercise(managed: bool) {
         );
         assert!(Scorer::parse(json!({"type":"tool_called"})).is_err());
         assert!(Scorer::parse(json!({"type":"file_moved","path":"a"})).is_err());
+
+        // A dataset file is read by the same engine. Its text goes in pieces, like the
+        // listings, and what reading it came to is fetched in pieces, like a run record.
+        assert_eq!(h.client().info()["capabilities"]["datasets"], true);
+        let dataset_piece = |upload: &str, index: usize, chunk: &str, last: bool, text: &str| {
+            h.client().request(
+                "observability/dataset-text",
+                json!({"upload":upload,"index":index,"chunk":chunk,"last":last,"sha256":last.then(|| sum(text))}),
+            )
+        };
+        let fetch = |upload: &str| {
+            h.client()
+                .request("observability/dataset", json!({"upload":upload,"offset":0}))
+        };
+        let cases = concat!(
+            r#"{"id":"first","input":"Sort.","checks":[{"type":"finished"},{"type":"file_exists","path":"résumé.txt","name":"kept","optional":true}]}"#,
+            "\n",
+            r#"{"id":"second","input":"Again.","workspace":{"dir":"fixtures\\two"}}"#,
+            "\n"
+        );
+        let (head, tail) = cases.split_at(cases.find("sumé").unwrap());
+        assert_eq!(
+            dataset_piece("d-1", 0, head, false, cases).await.unwrap()["received"],
+            1
+        );
+        // Not whole yet, so there is nothing to fetch.
+        assert!(invalid(fetch("d-1").await.unwrap()).contains("is not here"));
+        assert_eq!(
+            dataset_piece("d-1", 1, tail, true, cases).await.unwrap()["received"],
+            2
+        );
+        let answer = fetch("d-1").await.unwrap();
+        assert!(answer["next_offset"].is_null());
+        let read: serde_json::Value =
+            serde_json::from_str(answer["chunk"].as_str().unwrap()).unwrap();
+        let parsed = openworker_sdk::dataset::parse(cases).unwrap();
+        assert_eq!(read["dataset"], serde_json::to_value(&parsed).unwrap());
+        assert_eq!(
+            read["dataset"]["cases"][1]["workspace"]["dir"],
+            "fixtures/two"
+        );
+        // Fetched once, then gone.
+        assert!(invalid(fetch("d-1").await.unwrap()).contains("already fetched"));
+        // A file with problems is an answer too: the problems, and the same text for a
+        // person that this SDK gives.
+        let wrong = "{\"id\":\"first\"}\nnot json\n";
+        dataset_piece("d-2", 0, wrong, true, wrong).await.unwrap();
+        let answer = fetch("d-2").await.unwrap();
+        let read: serde_json::Value =
+            serde_json::from_str(answer["chunk"].as_str().unwrap()).unwrap();
+        let problems = openworker_sdk::dataset::parse(wrong).unwrap_err();
+        assert_eq!(read["problems"], serde_json::to_value(&problems).unwrap());
+        assert_eq!(read["text"], openworker_sdk::dataset::report(&problems));
+        assert!(read.get("dataset").is_none());
+        // Listings are not a dataset, and a dataset is not listings.
+        assert_eq!(
+            piece("d-3", 0, text.clone(), true).await.unwrap()["received"],
+            1
+        );
+        assert!(invalid(fetch("d-3").await.unwrap()).contains("is not here"));
+        dataset_piece("d-4", 0, cases, true, cases).await.unwrap();
+        assert!(invalid(
+            score(json!({"files_upload":"d-4","items":finished_item}))
+                .await
+                .unwrap()
+        )
+        .contains("are not here"));
+        assert!(dataset_piece("../d", 0, cases, true, cases).await.is_err());
+        // The checks of a case go into a scoring call as they are.
+        let of_case = h
+            .observability()
+            .run_scorers(
+                &record,
+                Some(&files),
+                &Scorer::of_case(&parsed.cases[0]),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(of_case.results.len(), 2);
+        assert_eq!(of_case.results[0].criterion, "finished");
+        assert_eq!(of_case.results[1].criterion, "kept");
+        assert!(of_case.results[1].optional);
         let raw = |items: serde_json::Value| {
             h.client().request(
                 "observability/score",
@@ -772,6 +855,27 @@ async fn disabled_recording_does_not_create_a_database() {
         .timeline(TraceQuery::turn("s", "t"))
         .await
         .is_err());
+    // A dataset file is read without a recording: nothing is taken from a store.
+    #[cfg(feature = "evaluations")]
+    {
+        let text = "{\"id\":\"a\",\"input\":\"Sort.\"}\n";
+        let sum = openworker_sdk::file_scorers::fingerprint(&mut text.as_bytes()).unwrap();
+        let sent = h
+            .client()
+            .request(
+                "observability/dataset-text",
+                json!({"upload":"d","index":0,"chunk":text,"last":true,"sha256":sum}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sent["received"], 1);
+        let answer = h
+            .client()
+            .request("observability/dataset", json!({"upload":"d","offset":0}))
+            .await
+            .unwrap();
+        assert!(answer["chunk"].as_str().unwrap().contains("\"id\":\"a\""));
+    }
     assert!(!state.join("recording.sqlite").exists());
     h.shutdown().await.unwrap();
 }

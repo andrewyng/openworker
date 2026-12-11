@@ -239,6 +239,29 @@ pub enum Check {
     MaxDuration { max_ms: u64 },
 }
 
+/// The `type` names of the checks on the run record, in the order of [`Check`].
+pub const TYPES: [&str; 15] = [
+    "reply_contains",
+    "reply_equals",
+    "reply_matches",
+    "reply_not_contains",
+    "reply_json",
+    "tool_called",
+    "tool_not_called",
+    "tool_order",
+    "max_tool_calls",
+    "no_tool_errors",
+    "no_refused_calls",
+    "no_denials",
+    "finished",
+    "max_tokens",
+    "max_duration",
+];
+/// Whether a check written as data with this `type` is a check on the run record.
+pub fn is_check(kind: &str) -> bool {
+    TYPES.contains(&kind)
+}
+
 /// A result the caller computed itself (a check written as code, a check on files). It goes
 /// through the same cleaning, evidence check and verdict rule as the ready-made checks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1519,7 +1542,22 @@ fn settings(check: &Check) -> Option<Value> {
     }
     (!fields.is_empty()).then_some(value)
 }
-fn validate(check: &Check) -> Result<(), Invalid> {
+/// Takes a name for one result of a list. Two results of one list cannot share a name.
+pub(crate) fn claim(names: &mut Vec<String>, name: String) -> Result<(), Invalid> {
+    need(!name.is_empty() && name.len() <= 200, || {
+        "a check's name must be 1 to 200 bytes long".into()
+    })?;
+    need(!names.contains(&name), || {
+        format!(
+            "two checks are both named {}; give one of them its own name",
+            clean(&name, 200)
+        )
+    })?;
+    names.push(name);
+    Ok(())
+}
+/// Refuses a check whose settings cannot be used, before there is a record to check.
+pub(crate) fn validate(check: &Check) -> Result<(), Invalid> {
     let texts = |text: &[String], what: &str| -> Result<(), Invalid> {
         need(!text.is_empty(), || {
             format!("{what} needs at least one text")
@@ -1642,16 +1680,7 @@ pub fn run(
             )),
         };
         on_files.push(made);
-        need(!name.is_empty() && name.len() <= 200, || {
-            "a check's name must be 1 to 200 bytes long".into()
-        })?;
-        need(!names.contains(&name), || {
-            format!(
-                "two checks are both named {}; give one of them its own name",
-                clean(&name, 200)
-            )
-        })?;
-        names.push(name);
+        claim(&mut names, name)?;
     }
 
     let mut known = BTreeSet::new();
