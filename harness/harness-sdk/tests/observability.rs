@@ -1027,6 +1027,204 @@ async fn exercise(managed: bool) {
             );
             assert!(twice.cases[1].trials[0].results.is_empty());
 
+            // Run control: some cases by tag, a pass mark, progress after every trial, a
+            // results file, and a second run that goes on where the first one left off.
+            let tagged = evals_dir.join("tagged.jsonl");
+            let inbox =
+                "Continue from the agent inbox. Collaborator input is not human authorization.";
+            std::fs::write(
+                &tagged,
+                ["one", "two", "three"]
+                    .iter()
+                    .zip(["smoke", "smoke", "slow"])
+                    .map(|(id, tag)| {
+                        json!({"id":id,"input":inbox,"tags":[tag],"checks":[{"type":"finished"}]})
+                            .to_string()
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+            .unwrap();
+            let tagged = openworker_sdk::dataset::load(&tagged).unwrap();
+            let results_file = evals_dir.join("results.jsonl");
+            let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let heard = told.clone();
+            let control = Options {
+                experiment: "control".into(),
+                trials: 2,
+                only: Some(evals::Only {
+                    ids: vec![],
+                    tags: vec!["smoke".into()],
+                }),
+                pass_mark: Some(0.5),
+                results_file: Some(results_file.clone()),
+                on_trial: Some(std::sync::Arc::new(move |p: &evals::Progress| {
+                    heard.lock().unwrap().push((
+                        p.case_id.clone(),
+                        p.trial,
+                        p.outcome,
+                        p.done,
+                        p.total,
+                    ));
+                })),
+                ..Options::default()
+            };
+            let sessions = std::sync::Mutex::new(Vec::new());
+            let sessions_ref = &sessions;
+            let control_run = |fail_two: bool| {
+                let options = control.clone();
+                let tagged = &tagged;
+                async move {
+                    h_ref
+                        .observability()
+                        .run_evals(tagged, &options, |trial| async move {
+                            if fail_two && trial.case.id == "two" {
+                                return Err("the model could not be reached".to_owned());
+                            }
+                            let session = h_ref
+                                .session("guide", &trial.dir)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            let result = session
+                                .send(&trial.case.input)
+                                .await
+                                .map_err(|e| e.to_string())?
+                                .result()
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            let ran = Ran {
+                                session_id: session.id().to_string(),
+                                turn_id: result.turn_id.ok_or("the run has no turn")?,
+                            };
+                            sessions_ref.lock().unwrap().push(session);
+                            Ok::<_, String>(ran)
+                        })
+                        .await
+                }
+            };
+            let first = control_run(true).await.unwrap();
+            // Case `three` is not tagged smoke, so it is not run. Half the trials failed,
+            // which is the pass mark.
+            assert_eq!(
+                first
+                    .cases
+                    .iter()
+                    .map(|c| c.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["one", "two"]
+            );
+            assert_eq!(first.cases_in_dataset, Some(3));
+            assert_eq!(
+                (first.totals.trials_passed, first.totals.trials_errored),
+                (2, 2)
+            );
+            assert!(first.passed, "{}", evals::summary(&first));
+            assert!(evals::summary(&first)
+                .contains("Ran 2 of the dataset's 3 case(s), picked by tags smoke."));
+            assert!(evals::summary(&first).contains("Pass mark 50%: reached."));
+            // The trials' time, and the tokens their records hold.
+            assert!(first.totals.duration_ms.is_some());
+            assert_eq!(first.slowest.len(), 3);
+            let ran = &first.cases[0].trials[0];
+            assert!(
+                ran.input_tokens.is_some() || first.totals.trials_without_tokens == 2,
+                "{ran:?}"
+            );
+            assert_eq!(
+                told.lock()
+                    .unwrap()
+                    .iter()
+                    .map(|t| (t.0.as_str(), t.1, t.3, t.4))
+                    .collect::<Vec<_>>(),
+                [
+                    ("one", 1, 1, 4),
+                    ("one", 2, 2, 4),
+                    ("two", 1, 3, 4),
+                    ("two", 2, 4, 4)
+                ]
+            );
+            assert_eq!(told.lock().unwrap()[2].2, evals::ScoreOutcome::Error);
+            // Every trial is in the file, one line each.
+            let written = std::fs::read_to_string(&results_file).unwrap();
+            assert_eq!(written.lines().count(), 4);
+            // The runner closed each trial's session once it was scored.
+            let closed: Vec<_> = sessions.lock().unwrap().drain(..).collect();
+            for session in closed {
+                let state = h
+                    .client()
+                    .request("session/state", json!({"session_id": session.id()}))
+                    .await
+                    .unwrap();
+                assert_eq!(state["status"], "closed");
+            }
+
+            // The run stopped while writing a line. Started again with the same file, it
+            // runs only the trials that ended in an error.
+            std::fs::write(&results_file, format!("{written}{{\"case_id\":\"tw")).unwrap();
+            told.lock().unwrap().clear();
+            let second = control_run(false).await.unwrap();
+            assert_eq!(second.totals.trials_resumed, 2);
+            assert_eq!(second.totals.trials_passed, 4);
+            assert!(second.cases[0].trials.iter().all(|t| t.resumed));
+            assert!(second.cases[1].trials.iter().all(|t| !t.resumed));
+            assert_eq!(
+                told.lock()
+                    .unwrap()
+                    .iter()
+                    .map(|t| (t.0.as_str(), t.1, t.3))
+                    .collect::<Vec<_>>(),
+                [("two", 1, 3), ("two", 2, 4)]
+            );
+            assert_eq!(
+                std::fs::read_to_string(&results_file)
+                    .unwrap()
+                    .lines()
+                    .count(),
+                6
+            );
+            // Nothing is left to run a third time.
+            let third = control_run(true).await.unwrap();
+            assert_eq!(third.totals.trials_resumed, 4);
+            assert_eq!(sessions.lock().unwrap().len(), 2);
+            // The file belongs to this experiment: another one refuses it before running.
+            let Err(openworker_sdk::Error::InvalidInput(other)) = h
+                .observability()
+                .run_evals(
+                    &tagged,
+                    &Options {
+                        experiment: "another".into(),
+                        ..control.clone()
+                    },
+                    |_| async move { Err::<Ran, _>("not reached") },
+                )
+                .await
+            else {
+                panic!("a results file of another experiment must be refused")
+            };
+            assert!(
+                other.contains("is from the experiment `control`, and this is `another`"),
+                "{other}"
+            );
+            let Err(openworker_sdk::Error::InvalidInput(typo)) = h
+                .observability()
+                .run_evals(
+                    &tagged,
+                    &Options {
+                        only: Some(evals::Only {
+                            ids: vec![],
+                            tags: vec!["smok".into()],
+                        }),
+                        results_file: None,
+                        ..control.clone()
+                    },
+                    |_| async move { Err::<Ran, _>("not reached") },
+                )
+                .await
+            else {
+                panic!("a tag no case has must be refused")
+            };
+            assert!(typo.contains("`only` names the tag `smok`, and no case of the dataset has it"));
+
             // The engine counts the same results the same way for an SDK that asks it.
             let asked = serde_json::to_string(&json!({
                 "experiment":"scripted-baseline","dataset_digest":loaded.dataset.digest,

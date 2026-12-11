@@ -27,6 +27,7 @@
  * ```
  */
 import { lstat, mkdir, mkdtemp, readdir, copyFile, rm, writeFile } from "node:fs/promises";
+import type { RunRecord } from "./run-record.js";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { HarnessError } from "./types.js";
@@ -64,6 +65,21 @@ export interface EvalTrial {
   /** Aborted when the trial takes longer than `trialTimeoutMs`. Pass it on to stop work that would go on after the runner has moved to the next trial. */
   signal: AbortSignal;
 }
+/** What `onTrial` is told after every trial. */
+export interface EvalProgress {
+  caseId: string;
+  trial: number;
+  /** From the trial's own checks, or `error`. The report can still count the trial as an error: when it answered with a turn an earlier trial already used. */
+  outcome: ScoreOutcome;
+  /** Why the trial has no results, when it has none. */
+  error?: string;
+  /** Trials finished so far, those taken from a results file included, and all of them. */
+  done: number;
+  total: number;
+}
+/** Which cases to run: by ID, by tag, or both (a case must then match both). */
+export interface EvalOnly { ids?: string[]; tags?: string[] }
+
 /** What your function answers: the turn that was the run. */
 export interface EvalRan { sessionId: string; turnId: string }
 export interface EvalOptions {
@@ -87,6 +103,22 @@ export interface EvalOptions {
   trialTimeoutMs?: number;
   /** Your notes on what is being run, such as the model, the agent's version or the commit. The report keeps them, so two reports can be told apart. */
   labels?: Record<string, string>;
+  /** Run only some of the cases. An ID or tag that matches no case is refused, so a typo does not run nothing. */
+  only?: EvalOnly;
+  /** The share of trials, from 0 to 1, that must pass for the report to pass: 0.9 is 90%. Without it, every case must pass every trial. */
+  passMark?: number;
+  /**
+   * A file the runner writes each trial to, one line each, as soon as it is scored. When the
+   * file already holds trials of this experiment, from a run that stopped part way, those
+   * trials are not run again; a trial that ended in an error is. A file of another
+   * experiment, another version of the dataset or other picked cases is refused. Use one
+   * file per experiment, and remove it to start again.
+   */
+  resultsFile?: string;
+  /** Keep each trial's session open. By default the runner closes it once the trial is scored, so sessions do not pile up over a long run. */
+  keepSessions?: boolean;
+  /** Called after every trial. */
+  onTrial?: (progress: EvalProgress) => void;
 }
 
 export interface EvalCheckResult {
@@ -111,6 +143,11 @@ export interface EvalTrialReport {
   durationMs?: number;
   /** The trial's folder, when it could not be removed. It still holds the case's files. */
   leftFolder?: string;
+  /** Tokens the run's model calls used, when the run record has them. */
+  inputTokens?: number;
+  outputTokens?: number;
+  /** True when the trial was taken from the results file of an earlier run. */
+  resumed: boolean;
 }
 /** How one check did over the trials of one case. */
 export interface EvalCheckTally { criterion: string; optional: boolean; passed: number; failed: number; undecided: number; errored: number }
@@ -122,6 +159,10 @@ export interface EvalCaseReport {
   passedEveryTrial: boolean;
   trials: EvalTrialReport[];
   checks: EvalCheckTally[];
+  /** Over the trials that have them. */
+  inputTokens?: number;
+  outputTokens?: number;
+  durationMs?: number;
 }
 export interface EvalReport {
   schemaVersion: 1;
@@ -130,8 +171,14 @@ export interface EvalReport {
   datasetDigest: string;
   /** How many times each case was run. */
   trials: number;
-  /** True when every case passed in every trial. */
+  /** With a pass mark: true when the pass rate reaches it. Without one: true when every case passed in every trial. */
   passed: boolean;
+  passMark?: number;
+  /** When only some cases were run: which, and how many cases the dataset has. */
+  only?: EvalOnly;
+  casesInDataset?: number;
+  /** The slowest trials, slowest first. */
+  slowest: { caseId: string; trial: number; durationMs: number }[];
   totals: {
     cases: number;
     casesPassedEveryTrial: number;
@@ -147,6 +194,14 @@ export interface EvalReport {
     standardError: number;
     /** `casesPassedEveryTrial` over `cases`: the stricter number when there are several trials. */
     everyTrialRate: number;
+    /** Over the trials that have them. */
+    inputTokens?: number;
+    outputTokens?: number;
+    durationMs?: number;
+    /** Trials that were scored and whose run record has no token counts. */
+    trialsWithoutTokens: number;
+    /** Trials taken from the results file of an earlier run. */
+    trialsResumed: number;
   };
   cases: EvalCaseReport[];
   /** When the experiment began and ended, in milliseconds since 1970. */
@@ -236,6 +291,12 @@ export async function trialFolder(dataset: Dataset, testCase: EvalCase): Promise
   return dir;
 }
 
+/** A run record's `usage` in the engine's field names, as a trial hands it over. */
+export function usageWire(usage: RunRecord["usage"]): Record<string, unknown> {
+  const tokens = (t: RunRecord["usage"]["agent"]) => ({ calls: t.calls, input: t.input, output: t.output, cache_read: t.cacheRead, reasoning: t.reasoning });
+  return { agent: tokens(usage.agent), reviewer: tokens(usage.reviewer), other: tokens(usage.other) };
+}
+
 const malformed = (): HarnessError => new HarnessError("Remote", "The engine returned a malformed report");
 /** The engine's report, in this SDK's field names. */
 export function reportFromWire(wire: unknown, text: unknown): EvalReport {
@@ -247,14 +308,19 @@ export function reportFromWire(wire: unknown, text: unknown): EvalReport {
     totals: {
       cases: t.cases!, casesPassedEveryTrial: t.cases_passed_every_trial!, trials: t.trials!, trialsPassed: t.trials_passed!, trialsFailed: t.trials_failed!,
       trialsUndecided: t.trials_undecided!, trialsErrored: t.trials_errored!, passRate: t.pass_rate!, standardError: t.standard_error!, everyTrialRate: t.every_trial_rate!,
+      ...given({ inputTokens: t.input_tokens, outputTokens: t.output_tokens, durationMs: t.duration_ms }),
+      trialsWithoutTokens: t.trials_without_tokens ?? 0, trialsResumed: t.trials_resumed ?? 0,
     },
+    ...given({ passMark: wire.pass_mark, only: wire.only, casesInDataset: wire.cases_in_dataset }),
+    slowest: (Array.isArray(wire.slowest) ? wire.slowest as Record<string, unknown>[] : []).map(s => ({ caseId: String(s.case_id), trial: Number(s.trial), durationMs: Number(s.duration_ms) })),
     cases: (wire.cases as Record<string, unknown>[]).map(c => {
       if (!isObject(c) || !Array.isArray(c.trials) || !Array.isArray(c.checks)) throw malformed();
       return {
         id: String(c.id), passed: Number(c.passed), passRate: Number(c.pass_rate), passedEveryTrial: c.passed_every_trial === true,
         trials: (c.trials as Record<string, unknown>[]).map(trial => ({
           trial: Number(trial.trial), outcome: trial.outcome as ScoreOutcome,
-          ...given({ error: trial.error, sessionId: trial.session_id, turnId: trial.turn_id, recordDigest: trial.record_digest, durationMs: trial.duration_ms, leftFolder: trial.left_folder }),
+          ...given({ error: trial.error, sessionId: trial.session_id, turnId: trial.turn_id, recordDigest: trial.record_digest, durationMs: trial.duration_ms, leftFolder: trial.left_folder, inputTokens: trial.input_tokens, outputTokens: trial.output_tokens }),
+          resumed: trial.resumed === true,
           results: (Array.isArray(trial.results) ? trial.results as Record<string, unknown>[] : []).map(r => ({
             criterion: String(r.criterion), outcome: r.outcome as ScoreOutcome, optional: r.optional === true, evaluationId: String(r.evaluation_id),
           })),
@@ -262,6 +328,7 @@ export function reportFromWire(wire: unknown, text: unknown): EvalReport {
         checks: (c.checks as Record<string, unknown>[]).map(k => ({
           criterion: String(k.criterion), optional: k.optional === true, passed: Number(k.passed), failed: Number(k.failed), undecided: Number(k.undecided), errored: Number(k.errored),
         })),
+        ...given({ inputTokens: c.input_tokens, outputTokens: c.output_tokens, durationMs: c.duration_ms }),
       };
     }),
     ...given({ startedMs: wire.started_ms, finishedMs: wire.finished_ms }),

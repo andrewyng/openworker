@@ -113,8 +113,10 @@ test('experiments, counted by the engine',{skip:!process.env.OW_TS_TEST_HOST,tim
     assert.equal(report.experiment,'scripted-baseline');
     assert.equal(report.datasetDigest,dataset.digest);
     assert.equal(report.passed,false);
-    const {standardError,...totals}=report.totals;
-    assert.deepEqual(totals,{cases:3,casesPassedEveryTrial:1,trials:6,trialsPassed:3,trialsFailed:2,trialsUndecided:0,trialsErrored:1,passRate:0.5,everyTrialRate:1/3});
+    const {standardError,durationMs,...totals}=report.totals;
+    // This model reports no token counts, so the five scored trials have none.
+    assert.deepEqual(totals,{cases:3,casesPassedEveryTrial:1,trials:6,trialsPassed:3,trialsFailed:2,trialsUndecided:0,trialsErrored:1,passRate:0.5,everyTrialRate:1/3,trialsWithoutTokens:5,trialsResumed:0});
+    assert.ok(durationMs>=0);
     assert.ok(Math.abs(standardError-Math.sqrt(0.25/6))<1e-12);
     const [inline,folder,broken]=report.cases;
     assert.equal(inline.passedEveryTrial,true,report.text);
@@ -238,6 +240,78 @@ test('experiments, counted by the engine',{skip:!process.env.OW_TS_TEST_HOST,tim
     assert.match(swapped.cases[0].trials[0].error,/^The trial's folder could not be made: `fixtures\/plain` is a link to another place/);
     assert.equal(ran,false);
     assert.equal(await exists(join(outside,'keys','id')),true);
+  });
+
+  await t.test('run control: picked cases, a pass mark, progress, a results file and a resumed run',async()=>{
+    const path=join(root,'tagged.jsonl');
+    await writeFile(path,[['one','smoke'],['two','smoke'],['three','slow']].map(([id,tag])=>JSON.stringify({id,input:'Say hello.',tags:[tag],checks:[{type:'finished'}]})).join('\n'));
+    const tagged=await h.observability.loadDataset(path);
+    const resultsFile=join(root,'results.jsonl');
+    const told=[];
+    const sessions=[];
+    const run=failTwo=>h.observability.runEvals(tagged,async({case:testCase,dir})=>{
+      if(failTwo&&testCase.id==='two') throw new Error('the model could not be reached');
+      const session=await agent.newSession({workspace:dir,scratch:false});
+      sessions.push(session);
+      const result=await(await session.send(testCase.input)).result();
+      return {sessionId:session.reference().session_id,turnId:result.turnId};
+    },{experiment:'control',trials:2,only:{tags:['smoke']},passMark:0.5,resultsFile,onTrial:p=>told.push(p)});
+    const first=await run(true);
+    assert.deepEqual(first.cases.map(c=>c.id),['one','two']);
+    assert.equal(first.casesInDataset,3);
+    assert.deepEqual(first.only,{tags:['smoke']});
+    assert.equal(first.passMark,0.5);
+    assert.deepEqual([first.totals.trialsPassed,first.totals.trialsErrored,first.passed],[2,2,true]);
+    assert.match(first.text,/Ran 2 of the dataset's 3 case\(s\), picked by tags smoke\.\nPass mark 50%: reached\./);
+    // Time for every trial, and the tokens the records hold.
+    assert.ok(first.totals.durationMs>=0);
+    assert.equal(first.slowest.length,3);
+    assert.ok(first.cases[0].trials[0].inputTokens!==undefined||first.totals.trialsWithoutTokens===2);
+    assert.deepEqual(told.map(p=>[p.caseId,p.trial,p.outcome,p.done,p.total]),[['one',1,'pass',1,4],['one',2,'pass',2,4],['two',1,'error',3,4],['two',2,'error',4,4]]);
+    assert.match(told[2].error,/the model could not be reached/);
+    const written=await readFile(resultsFile,'utf8');
+    assert.equal(written.trim().split('\n').length,4);
+    // The runner closed each trial's session once it was scored.
+    const status=async session=>(await h.observability.request('session/state',{session_id:session.reference().session_id})).status;
+    for(const session of sessions.splice(0)) assert.equal(await status(session),'closed');
+
+    // The run stopped while writing a line. Started again with the same file, it runs only the trials that ended in an error.
+    await writeFile(resultsFile,written+'{"case_id":"tw');
+    told.length=0;
+    const second=await run(false);
+    assert.deepEqual([second.totals.trialsResumed,second.totals.trialsPassed],[2,4]);
+    assert.deepEqual(second.cases.map(c=>c.trials.map(t=>t.resumed)),[[true,true],[false,false]]);
+    assert.deepEqual(told.map(p=>[p.caseId,p.trial,p.done]),[['two',1,3],['two',2,4]]);
+    assert.equal((await readFile(resultsFile,'utf8')).trim().split('\n').length,6);
+    assert.match(second.text,/2 trial\(s\) were taken from the results file of an earlier run\./);
+    const third=await run(true);
+    assert.equal(third.totals.trialsResumed,4);
+    assert.equal(sessions.length,2);
+    // The file belongs to this experiment.
+    const refused=part=>e=>e instanceof HarnessError&&e.code==='InvalidInput'&&e.message.includes(part);
+    const never=()=>{throw new Error('not reached');};
+    await assert.rejects(h.observability.runEvals(tagged,never,{experiment:'another',resultsFile}),refused('is from the experiment `control`, and this is `another`'));
+    await assert.rejects(h.observability.runEvals(tagged,never,{experiment:'x',only:{tags:['smok']}}),refused('`only` names the tag `smok`, and no case of the dataset has it'));
+    await assert.rejects(h.observability.runEvals(tagged,never,{experiment:'x',passMark:90}),refused('pass_mark must be a share of the trials'));
+    // Sessions are kept when asked.
+    const kept=await h.observability.runEvals(tagged,async({case:testCase,dir})=>{
+      const session=await agent.newSession({workspace:dir,scratch:false});
+      sessions.push(session);
+      const result=await(await session.send(testCase.input)).result();
+      return {sessionId:session.reference().session_id,turnId:result.turnId};
+    },{experiment:'kept',only:{ids:['three']},keepSessions:true});
+    assert.equal(kept.totals.trialsPassed,1);
+    assert.notEqual(await status(sessions.at(-1)),'closed');
+  });
+
+  await t.test('a busy engine is asked again before that is an error',async()=>{
+    // Eight uploads that nobody fetches fill the engine's places.
+    for(let n=0;n<8;n++) await h.observability.sendPieces('observability/dataset-text',`busy-${n}`,Buffer.from('{"id":"a","input":"x"}'));
+    const started=Date.now();
+    const read=await h.observability.parseDataset('{"id":"a","input":"x"}');
+    assert.equal(read.cases[0].id,'a');
+    // It waited until the unused uploads were old enough to make room.
+    assert.ok(Date.now()-started>=4000,`${Date.now()-started} ms`);
   });
 
   await t.test('a case without checks, and an answer that is not a turn, are errors of their trials',async()=>{

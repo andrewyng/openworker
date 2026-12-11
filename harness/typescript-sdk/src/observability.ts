@@ -3,9 +3,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { HarnessError, type Telemetry } from "./types.js";
 import { hostJson } from "./transport.js";
 import { runRecordFromWire, type RunRecord } from "./run-record.js";
-import { scoreItems, verdictFromWire, type RunVerdict, type ScoredRun, type Scorer } from "./scorers.js";
-import { readFile, rm, stat } from "node:fs/promises";
-import { caseScorers, checkNames, linkIn, reportFromWire, trialFolder, type EvalChecks, type EvalOptions, type EvalRan, type EvalReport, type EvalTrial } from "./evals.js";
+import { scoreItems, verdictFromWire, type RunVerdict, type ScoreOutcome, type ScoredRun, type Scorer } from "./scorers.js";
+import { appendFile, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { caseScorers, checkNames, linkIn, reportFromWire, trialFolder, usageWire, type EvalChecks, type EvalOptions, type EvalRan, type EvalReport, type EvalTrial } from "./evals.js";
 import { snapshotFiles } from "./scorers.js";
 import { dirname, join, resolve } from "node:path";
 import { DatasetError, datasetFromWire, type Dataset } from "./dataset.js";
@@ -57,6 +57,26 @@ export interface ObservabilityAdapter {
   summary(query:TraceQuery):Promise<Summary>;
 }
 const CHANGED=Symbol("changed");
+/**
+ * Reads a results file, or nothing when it is not there yet. A last line cut short when an
+ * earlier run stopped is cut off the file, so the lines written now start on a line of their own.
+ */
+async function readResultsFile(path:string):Promise<string> {
+  let bytes:Buffer;
+  try { bytes=await readFile(path); }
+  catch (e) {
+    if ((e as NodeJS.ErrnoException).code==="ENOENT") return "";
+    throw new HarnessError("InvalidInput",`The results file ${path} cannot be read: ${e instanceof Error?e.message:String(e)}`);
+  }
+  let text:string;
+  try { text=new TextDecoder("utf-8",{fatal:true}).decode(bytes); }
+  catch { throw new HarnessError("InvalidInput",`The results file ${path} cannot be read: it is not UTF-8 text`); }
+  if (text!==""&&!text.endsWith("\n")) {
+    text=text.slice(0,text.lastIndexOf("\n")+1);
+    await writeFile(path,text);
+  }
+  return text;
+}
 function checked(q:TraceQuery):void {
   if (![q.sessionId,q.turnId].every(s=>typeof s==="string"&&/^[a-zA-Z0-9_-]{1,80}$/.test(s)) ||
       ![q.after??0,q.through??0,q.limit??100].every(n=>Number.isSafeInteger(n)&&n>=0) ||
@@ -141,6 +161,17 @@ export class Observability implements ObservabilityAdapter {
   }
   /** Sends a text that may be larger than one message, in pieces, under a name. */
   private async sendPieces(method:string,upload:string,bytes:Buffer,withLast:Record<string,unknown>={}):Promise<void> {
+    // The engine holds a few uploads at a time. When all of them are in use it refuses a new
+    // one; it is tried again a few times, over about 8 seconds, before that is an error.
+    for (let attempt=0;;attempt++) {
+      try { return await this.sendPiecesOnce(method,upload,bytes,withLast); }
+      catch (e) {
+        if (attempt>=5||!(e instanceof HarnessError)||!e.message.includes("holding as many uploads as it can")) throw e;
+        await new Promise(resolve=>setTimeout(resolve,250*2**attempt));
+      }
+    }
+  }
+  private async sendPiecesOnce(method:string,upload:string,bytes:Buffer,withLast:Record<string,unknown>):Promise<void> {
     for (let start=0,index=0;;index++) {
       let end=Math.min(start+FILES_PIECE_BYTES,bytes.length);
       // Never cut inside a character.
@@ -224,20 +255,33 @@ export class Observability implements ObservabilityAdapter {
       if (c.workspace!==undefined&&"dir" in c.workspace&&dataset.dir===null) throw new HarnessError("InvalidInput",`Case \`${c.id}\` starts from the folder \`${c.workspace.dir}\`, and the dataset was read from text, so there is no folder to look in. Read the file with loadDataset`);
       return [...caseScorers(c,options.checks),...(options.scorers??[])];
     });
+    if (options.onTrial!==undefined&&typeof options.onTrial!=="function") throw new HarnessError("InvalidInput","onTrial must be a function");
+    if (options.resultsFile!==undefined&&(typeof options.resultsFile!=="string"||options.resultsFile==="")) throw new HarnessError("InvalidInput","resultsFile must be the path of a file");
+    const earlier=options.resultsFile===undefined?undefined:await readResultsFile(options.resultsFile);
     const startedMs=Date.now();
-    const planned=typeof trials==="number"?lists.reduce((sum,list)=>sum+list.length*trials,0):0;
-    const input=(results:unknown[],finishedMs?:number)=>({experiment:options.experiment,dataset_digest:dataset.digest,case_ids:dataset.cases.map(c=>c.id),trials,results,started_ms:startedMs,...(finishedMs===undefined?{}:{finished_ms:finishedMs}),...(options.labels?{labels:options.labels}:{}),planned_checks:planned});
-    // The engine's rules refuse a name, a count or a label they cannot use, or an experiment
-    // too large to count, before anything runs.
-    await this.countTrials(input([]));
+    const input=(results:unknown[],finishedMs?:number)=>({
+      experiment:options.experiment,dataset_digest:dataset.digest,case_ids:dataset.cases.map(c=>c.id),case_tags:dataset.cases.map(c=>c.tags),case_checks:lists.map(l=>l.length),
+      trials,results,started_ms:startedMs,...(finishedMs===undefined?{}:{finished_ms:finishedMs}),...(options.labels?{labels:options.labels}:{}),
+      ...(options.only===undefined?{}:{only:options.only}),...(options.passMark===undefined?{}:{pass_mark:options.passMark}),...(earlier===undefined?{}:{results_file_text:earlier}),
+    });
+    // The engine's rules refuse what they cannot use (a name, a count, a label, an experiment
+    // too large to count, a results file of another experiment) and say, before anything
+    // runs, which cases and trials are still to be run.
+    const plan=await this.countTrials(input([]));
+    const at=new Map(dataset.cases.map((c,n)=>[c.id,n]));
+    const todo=plan.cases.flatMap(c=>c.trials.filter(t=>!t.resumed).map(t=>[at.get(c.id)!,t.trial] as const));
+    const total=plan.totals.trials;
+    let done=plan.totals.trialsResumed;
     const said=(e:unknown):string=>e instanceof Error?e.message:String(e);
     const results:Record<string,unknown>[]=[];
-    for (const [n,testCase] of dataset.cases.entries()) {
-      for (let trial=1;trial<=trials;trial++) {
+    for (const [n,trial] of todo) {
+      const testCase=dataset.cases[n]!;
+      {
         const started=Date.now();
         const result:Record<string,unknown>={case_id:testCase.id,trial};
         const stage=async<T>(what:string,work:()=>T|Promise<T>):Promise<T>=>{try{return await work();}catch(e){throw new Error(`${what}: ${said(e)}`);}};
         let dir:string|undefined;
+        let outcome:ScoreOutcome="error";
         try {
           if (lists[n]!.length===0) throw new Error("The case has no checks, so there is nothing to score. Give the case `checks`, or give runEvals `scorers`");
           dir=await stage("The trial's folder could not be made",()=>trialFolder(dataset,testCase));
@@ -259,12 +303,24 @@ export class Observability implements ObservabilityAdapter {
           const record=await stage("The run record could not be read",()=>this.runRecord(ran));
           result.record_digest=record.digest;
           const after=await stage("The trial's folder could not be listed",()=>snapshotFiles(folder,options.snapshot));
+          result.usage=usageWire(record.usage);
           const verdict=await stage("The run could not be scored",()=>this.runScorers({record,files:{before,after}},lists[n]!,options.timeoutMs===undefined?{}:{timeoutMs:options.timeoutMs}));
           result.results=verdict.results.map(r=>({criterion:r.criterion,outcome:r.outcome,...(r.optional?{optional:true}:{})}));
-        } catch (e) { delete result.results; result.error=said(e).slice(0,4000); }
+          outcome=verdict.outcome;
+        } catch (e) { delete result.results; result.error=said(e).slice(0,4000); outcome="error"; }
+        // Closed before the folder is removed: a session can hold files in it open. A session
+        // the app closed itself, or never had, is not the trial's problem.
+        if (!options.keepSessions&&typeof result.session_id==="string") await this.request("agent/close",{session_id:result.session_id}).catch(()=>{});
         // A folder that cannot be removed is left behind and named in the report; the trial's result stands.
         if (dir!==undefined&&!await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100}).then(()=>true,()=>false)) result.left_folder=dir;
         result.duration_ms=Date.now()-started;
+        // Written before the next trial starts: a run that stops loses at most the trial it was in.
+        if (options.resultsFile!==undefined) {
+          try { await appendFile(options.resultsFile,JSON.stringify({...result,experiment:options.experiment,dataset_digest:dataset.digest})+"\n"); }
+          catch (e) { throw new HarnessError("Remote",`The results file ${options.resultsFile} could not be written, so the run stopped. The trials written so far are kept; run again with the same file to go on: ${said(e)}`); }
+        }
+        done++;
+        options.onTrial?.({caseId:testCase.id,trial,outcome,...(typeof result.error==="string"?{error:result.error}:{}),done,total});
         results.push(result);
       }
     }

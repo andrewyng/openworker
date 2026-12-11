@@ -32,9 +32,10 @@ use crate::{
     Error, Result,
 };
 pub use openworker_observability::experiment::{
-    evaluation_id, report, summary, CaseReport, CheckTally, Checked, CheckedReport, Input, Report,
-    Totals, Trial as TrialResult, TrialReport,
+    evaluation_id, report, results_line, summary, trial_outcome, CaseReport, CheckTally, Checked,
+    CheckedReport, Input, Only, Report, Slow, Totals, Trial as TrialResult, TrialReport,
 };
+pub use openworker_observability::scorers::ScoreOutcome;
 use openworker_observability::{
     file_scorers::{self, Files, SnapshotOptions},
     run_record::{Part, RunRecord},
@@ -149,6 +150,21 @@ pub struct Trial {
     /// Counted from 1.
     pub trial: u32,
 }
+/// What the runner says after every trial, when the options ask for it.
+#[derive(Clone, Debug)]
+pub struct Progress {
+    pub case_id: String,
+    pub trial: u32,
+    /// From the trial's own checks, or `error`. The report can still count the trial as an
+    /// error: when it answered with a turn an earlier trial already used.
+    pub outcome: ScoreOutcome,
+    /// Why the trial has no results, when it has none.
+    pub error: Option<String>,
+    /// Trials finished so far, those taken from a results file included, and all of them.
+    pub done: usize,
+    pub total: usize,
+}
+
 /// What your function answers: the turn that was the run.
 #[derive(Clone, Debug)]
 pub struct Ran {
@@ -178,6 +194,23 @@ pub struct Options {
     /// Your notes on what is being run, such as the model, the agent's version or the
     /// commit. The report keeps them, so two reports can be told apart.
     pub labels: std::collections::BTreeMap<String, String>,
+    /// Run only some of the cases: by ID, by tag, or both (a case must then match both).
+    /// An ID or tag that matches no case is refused, so a typo does not run nothing.
+    pub only: Option<Only>,
+    /// The share of trials, from 0 to 1, that must pass for the report to pass: 0.9 is
+    /// 90%. Without it, every case must pass every trial.
+    pub pass_mark: Option<f64>,
+    /// A file the runner writes each trial to, one line each, as soon as it is scored.
+    /// When the file already holds trials of this experiment, from a run that stopped part
+    /// way, those trials are not run again; a trial that ended in an error is. A file of
+    /// another experiment, another version of the dataset or other picked cases is
+    /// refused. Use one file per experiment, and remove it to start again.
+    pub results_file: Option<PathBuf>,
+    /// Keep each trial's session open. By default the runner closes it once the trial is
+    /// scored, so sessions do not pile up over a long run.
+    pub keep_sessions: bool,
+    /// Called after every trial.
+    pub on_trial: Option<Arc<dyn Fn(&Progress) + Send + Sync>>,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -190,8 +223,36 @@ impl Default for Options {
             snapshot: SnapshotOptions::default(),
             trial_timeout: None,
             labels: Default::default(),
+            only: None,
+            pass_mark: None,
+            results_file: None,
+            keep_sessions: false,
+            on_trial: None,
         }
     }
+}
+
+/// Reads a results file, or nothing when it is not there yet. A last line cut short when
+/// an earlier run stopped is cut off the file, so the lines written now start on a line of
+/// their own.
+fn read_results_file(path: &Path) -> Result<String> {
+    let cannot = |e: &dyn std::fmt::Display| {
+        Error::InvalidInput(format!(
+            "The results file {} cannot be read: {e}",
+            path.display()
+        ))
+    };
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(cannot(&e)),
+    };
+    let mut text = String::from_utf8(bytes).map_err(|_| cannot(&"it is not UTF-8 text"))?;
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.truncate(text.rfind('\n').map_or(0, |n| n + 1));
+        std::fs::write(path, &text).map_err(|e| cannot(&e))?;
+    }
+    Ok(text)
 }
 
 /// How long the app's function may take for one trial, when the options do not say.
@@ -214,6 +275,7 @@ fn new_folder() -> std::io::Result<PathBuf> {
     ));
     // Fails when the folder is already there: a trial never starts in someone else's files.
     // Only this user can read it: the system's folder for temporary files is shared.
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -315,45 +377,106 @@ impl crate::recording::Observability {
             list.extend(options.scorers.iter().cloned());
             lists.push(list);
         }
-        let planned = lists
-            .iter()
-            .map(|list| list.len() as u64 * u64::from(options.trials))
-            .sum();
+        let earlier = match &options.results_file {
+            Some(path) => Some(read_results_file(path)?),
+            None => None,
+        };
         let started_ms = now_ms();
         let input = |results, finished_ms| Input {
             experiment: options.experiment.clone(),
             dataset_digest: loaded.dataset.digest.clone(),
             case_ids: cases.iter().map(|c| c.id.clone()).collect(),
+            case_tags: cases.iter().map(|c| c.tags.clone()).collect(),
+            case_checks: lists.iter().map(|l| l.len() as u32).collect(),
+            only: options.only.clone(),
+            pass_mark: options.pass_mark,
             trials: options.trials,
             results,
+            results_file_text: earlier.clone(),
             started_ms: Some(started_ms),
             finished_ms,
             labels: options.labels.clone(),
-            planned_checks: Some(planned),
         };
-        // The same rules that make the report refuse a name, a count or a label they cannot
-        // use, or an experiment too large to count, before anything is run.
-        report(input(vec![], None)).map_err(|e| Error::InvalidInput(e.0))?;
+        // The same rules that make the report refuse what they cannot use (a name, a count,
+        // a label, an experiment too large to count, a results file of another experiment)
+        // say, before anything is run, which cases and trials are still to be run.
+        let plan = report(input(vec![], None)).map_err(|e| Error::InvalidInput(e.0))?;
+        let at: BTreeMap<&str, usize> = cases
+            .iter()
+            .enumerate()
+            .map(|(n, c)| (c.id.as_str(), n))
+            .collect();
+        let todo: Vec<(usize, u32)> = plan
+            .cases
+            .iter()
+            .flat_map(|c| {
+                let n = at[c.id.as_str()];
+                c.trials
+                    .iter()
+                    .filter(|t| !t.resumed)
+                    .map(move |t| (n, t.trial))
+            })
+            .collect();
+        let (total, mut done) = (plan.totals.trials, plan.totals.trials_resumed);
+        let mut file = match &options.results_file {
+            Some(path) => Some(
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .map_err(|e| {
+                        Error::InvalidInput(format!(
+                            "The results file {} cannot be written: {e}",
+                            path.display()
+                        ))
+                    })?,
+            ),
+            None => None,
+        };
 
-        let mut results = Vec::with_capacity(cases.len() * options.trials as usize);
-        for (case, scorers) in cases.iter().zip(&lists) {
-            for number in 1..=options.trials {
-                let started = Instant::now();
-                let mut result = TrialResult {
-                    case_id: case.id.clone(),
-                    trial: number,
-                    ..TrialResult::default()
-                };
-                if let Err(error) = self
-                    .one_trial(loaded, case, scorers, options, &mut run, &mut result)
-                    .await
-                {
-                    result.results.clear();
-                    result.error = Some(error);
-                }
-                result.duration_ms = Some(started.elapsed().as_millis() as u64);
-                results.push(result);
+        let mut results = Vec::with_capacity(todo.len());
+        for (n, number) in todo {
+            let (case, scorers) = (&cases[n], &lists[n]);
+            let started = Instant::now();
+            let mut result = TrialResult {
+                case_id: case.id.clone(),
+                trial: number,
+                ..TrialResult::default()
+            };
+            if let Err(error) = self
+                .one_trial(loaded, case, scorers, options, &mut run, &mut result)
+                .await
+            {
+                result.results.clear();
+                result.error = Some(error);
             }
+            result.duration_ms = Some(started.elapsed().as_millis() as u64);
+            // Written before the next trial starts: a run that stops loses at most the
+            // trial it was in.
+            if let (Some(file), Some(path)) = (&mut file, &options.results_file) {
+                use std::io::Write;
+                let line = results_line(&options.experiment, &loaded.dataset.digest, &result);
+                file.write_all(format!("{line}\n").as_bytes())
+                    .and_then(|()| file.flush())
+                    .map_err(|e| {
+                        Error::Remote(format!(
+                            "The results file {} could not be written, so the run stopped. The trials written so far are kept; run again with the same file to go on: {e}",
+                            path.display()
+                        ))
+                    })?;
+            }
+            done += 1;
+            if let Some(tell) = &options.on_trial {
+                tell(&Progress {
+                    case_id: result.case_id.clone(),
+                    trial: number,
+                    outcome: trial_outcome(&result),
+                    error: result.error.clone(),
+                    done,
+                    total,
+                });
+            }
+            results.push(result);
         }
         report(input(results, Some(now_ms().max(started_ms))))
             .map_err(|e| Error::Remote(format!("The report could not be made: {}", e.0)))
@@ -382,6 +505,14 @@ impl crate::recording::Observability {
         let made = self
             .in_folder(&dir, case, scorers, options, run, result)
             .await;
+        // Closed before the folder is removed: a session can hold files in it open.
+        if let (false, Some(id)) = (options.keep_sessions, &result.session_id) {
+            // A session the app closed itself, or never had, is not the trial's problem.
+            let _ = self
+                .client
+                .request("agent/close", serde_json::json!({ "session_id": id }))
+                .await;
+        }
         let gone = dir.clone();
         // A folder that cannot be removed is left behind and named in the report; the
         // trial's result stands.
@@ -445,6 +576,7 @@ impl crate::recording::Observability {
             .await
             .map_err(|e| format!("The run record could not be read: {e}"))?;
         result.record_digest = Some(record.digest.clone());
+        result.usage = Some(record.usage.clone());
         let files = Files {
             before,
             after: listed(dir.to_path_buf(), options.snapshot.clone()).await?,

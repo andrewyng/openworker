@@ -14,7 +14,7 @@
 //! treat them as instructions.
 use crate::{
     dataset,
-    run_record::canonical,
+    run_record::{canonical, UsageSplit},
     scorers::{clean, need, Invalid, ScoreOutcome, MAX_ITEMS},
 };
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,60 @@ const MAX_ERROR: usize = 2000;
 pub const MAX_CHECKS: u64 = 300_000;
 const MAX_LABELS: usize = 32;
 const MAX_LABEL: usize = 256;
+/// How many of the slowest trials a report names.
+const SLOWEST: usize = 3;
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Which cases of a dataset an experiment runs. A case is run when its ID is in `ids`
+/// (or `ids` is empty) and it has one of the `tags` (or `tags` is empty).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Only {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+/// A trial as one line of a results file: the trial, and the experiment and dataset it
+/// belongs to. A runner writes one such line as soon as a trial is scored.
+pub fn results_line(experiment: &str, dataset_digest: &str, trial: &Trial) -> String {
+    let line = Trial {
+        experiment: Some(experiment.to_owned()),
+        dataset_digest: Some(dataset_digest.to_owned()),
+        ..trial.clone()
+    };
+    serde_json::to_string(&line).unwrap_or_default()
+}
+
+/// The tokens one trial used, from the `usage` of its run record: every model call of the
+/// run, the agent's, the reviewer's and any other. `None` for a count that a part with
+/// calls did not report.
+fn spent(usage: &UsageSplit) -> (Option<u64>, Option<u64>) {
+    let parts = [&usage.agent, &usage.reviewer, &usage.other];
+    let sum = |pick: fn(&crate::run_record::Tokens) -> Option<u64>| {
+        parts.iter().try_fold(0u64, |total, part| {
+            if part.calls == 0 {
+                Some(total)
+            } else {
+                pick(part).map(|n| total.saturating_add(n))
+            }
+        })
+    };
+    (sum(|t| t.input), sum(|t| t.output))
+}
+fn add(total: Option<u64>, more: Option<u64>) -> Option<u64> {
+    match (total, more) {
+        (Some(a), Some(b)) => Some(a.saturating_add(b)),
+        (a, b) => a.or(b),
+    }
+}
 
 /// The result of one check on one trial, as the runner collected it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,7 +101,7 @@ pub struct Checked {
 /// One trial as the runner collected it: the results of its checks, or the reason there
 /// are none (`error`: the folder could not be made, the app's code failed, the run could
 /// not be read). Exactly one of the two.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Trial {
     pub case_id: String,
@@ -69,21 +123,50 @@ pub struct Trial {
     /// The trial's folder, when it could not be removed after the trial.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_folder: Option<String>,
+    /// The `usage` of the run record that was scored, as it is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<UsageSplit>,
+    /// On a line of a results file: the experiment and the dataset the trial belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experiment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset_digest: Option<String>,
 }
 
 /// What a runner hands over at the end of an experiment.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
     /// The experiment's name, written like a case ID. It is part of every result's ID.
     pub experiment: String,
     /// The fingerprint of the dataset the cases came from.
     pub dataset_digest: String,
-    /// Every case that was to be run, in the dataset's order.
+    /// Every case of the dataset, in its order. With `only`, the experiment runs some of them.
     pub case_ids: Vec<String>,
+    /// The tags of each case, in the order of `case_ids`. Needed when `only` names tags.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub case_tags: Vec<Vec<String>>,
+    /// How many checks each case makes, in the order of `case_ids`. A runner gives it
+    /// before the first trial, so an experiment too large to count is refused before it
+    /// runs and not after.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub case_checks: Vec<u32>,
+    /// Run only some of the cases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Only>,
+    /// The share of trials, 0 to 1, that must pass for the experiment to pass. Without it,
+    /// every case must pass every trial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_mark: Option<f64>,
     /// How many times each case was to be run.
     pub trials: u32,
     pub results: Vec<Trial>,
+    /// The text of a results file from an earlier, interrupted run of this experiment. Its
+    /// scored trials are counted as if they were in `results`; a trial in `results`
+    /// replaces the same trial from the file. A trial that ended in an error there is
+    /// left out, so a runner runs it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub results_file_text: Option<String>,
     /// When the experiment began and ended, in milliseconds since 1970.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_ms: Option<u64>,
@@ -93,11 +176,6 @@ pub struct Input {
     /// commit. They are kept in the report as written, so two reports can be told apart.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, String>,
-    /// How many check results the experiment will make: for every case, its checks times
-    /// the trials. A runner gives it before the first trial, so an experiment that is too
-    /// large to count is refused before it runs and not after.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub planned_checks: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +209,14 @@ pub struct TrialReport {
     /// The trial's folder, when it could not be removed. It still holds the case's files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_folder: Option<String>,
+    /// Tokens the run's model calls used, when the run record has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    /// True when the trial was taken from the results file of an earlier run.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub resumed: bool,
 }
 
 /// How one check did over the trials of one case.
@@ -156,6 +242,21 @@ pub struct CaseReport {
     pub passed_every_trial: bool,
     pub trials: Vec<TrialReport>,
     pub checks: Vec<CheckTally>,
+    /// Over the trials that have them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+/// One of the slowest trials of an experiment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Slow {
+    pub case_id: String,
+    pub trial: u32,
+    pub duration_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -176,6 +277,19 @@ pub struct Totals {
     /// `cases_passed_every_trial` over `cases`. With several trials this is the stricter
     /// number: an agent that passes a case two times out of three does not count here.
     pub every_trial_rate: f64,
+    /// Tokens and time over the trials that have them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// Trials that were scored and whose run record has no token counts.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub trials_without_tokens: usize,
+    /// Trials taken from the results file of an earlier run.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub trials_resumed: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -185,8 +299,16 @@ pub struct Report {
     pub dataset_digest: String,
     /// How many times each case was to be run.
     pub trials: u32,
-    /// True when every case passed in every trial.
+    /// With a pass mark: true when the pass rate reaches it. Without one: true when every
+    /// case passed in every trial.
     pub passed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_mark: Option<f64>,
+    /// When only some cases were run: which, and how many cases the dataset has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Only>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cases_in_dataset: Option<usize>,
     pub totals: Totals,
     pub cases: Vec<CaseReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -198,6 +320,9 @@ pub struct Report {
     pub labels: BTreeMap<String, String>,
     /// The version of the rules that counted the results.
     pub rules_version: String,
+    /// The slowest trials, slowest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slowest: Vec<Slow>,
 }
 
 /// The ID of one result: the same for the same experiment, case, trial and check name.
@@ -220,6 +345,16 @@ fn name_ok(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
+/// The outcome of one trial, as the report counts it: `error` when it has an error, else
+/// the outcome of its checks by the rule of a verdict.
+pub fn trial_outcome(trial: &Trial) -> ScoreOutcome {
+    if trial.error.is_some() {
+        ScoreOutcome::Error
+    } else {
+        combined(&trial.results)
+    }
+}
+
 /// The outcome of one trial from the results of its checks, by the rule of a verdict.
 fn combined(results: &[Checked]) -> ScoreOutcome {
     let counted = || results.iter().filter(|r| !r.optional).map(|r| r.outcome);
@@ -233,6 +368,101 @@ fn combined(results: &[Checked]) -> ScoreOutcome {
     } else {
         ScoreOutcome::Pass
     }
+}
+
+/// The positions in `case_ids` of the cases the experiment runs.
+fn pick(input: &Input) -> Result<Vec<usize>, Invalid> {
+    let every = (0..input.case_ids.len()).collect();
+    let Some(only) = &input.only else {
+        return Ok(every);
+    };
+    need(!only.ids.is_empty() || !only.tags.is_empty(), || {
+        "`only` must name at least one case ID or tag".into()
+    })?;
+    need(
+        only.ids.len() <= dataset::MAX_CASES && only.tags.len() <= 200,
+        || {
+            format!(
+                "`only` names at most {} case IDs and 200 tags",
+                dataset::MAX_CASES
+            )
+        },
+    )?;
+    for id in &only.ids {
+        need(input.case_ids.contains(id), || {
+            format!(
+                "`only` names the case `{}`, which is not in the dataset",
+                clean(id, MAX_NAME)
+            )
+        })?;
+    }
+    let tags_of = |n: usize| input.case_tags.get(n).map_or(&[][..], Vec::as_slice);
+    for tag in &only.tags {
+        need(
+            (0..input.case_ids.len()).any(|n| tags_of(n).contains(tag)),
+            || {
+                format!(
+                    "`only` names the tag `{}`, and no case of the dataset has it",
+                    clean(tag, MAX_NAME)
+                )
+            },
+        )?;
+    }
+    let picked: Vec<usize> = (0..input.case_ids.len())
+        .filter(|&n| {
+            (only.ids.is_empty() || only.ids.contains(&input.case_ids[n]))
+                && (only.tags.is_empty() || tags_of(n).iter().any(|t| only.tags.contains(t)))
+        })
+        .collect();
+    need(!picked.is_empty(), || {
+        "no case is both named in `only.ids` and has one of `only.tags`".into()
+    })?;
+    Ok(picked)
+}
+
+/// Where a trial goes among the experiment's cases, after checking it can be counted.
+fn place(trial: &Trial, order: &BTreeMap<&str, usize>, trials: u32) -> Result<usize, String> {
+    let shown = clean(&trial.case_id, MAX_NAME);
+    let Some(&at) = order.get(trial.case_id.as_str()) else {
+        return Err(format!(
+            "a result is for the case `{shown}`, which is not one of the experiment's cases"
+        ));
+    };
+    if !(1..=trials).contains(&trial.trial) {
+        return Err(format!(
+            "case `{shown}` has a result for trial {}, and the trials are 1 to {trials}",
+            trial.trial
+        ));
+    }
+    if trial.error.is_some() != trial.results.is_empty() {
+        return Err(format!(
+            "case `{shown}`, trial {}: a trial has the results of its checks or an error, and exactly one of the two",
+            trial.trial
+        ));
+    }
+    if trial.results.len() > MAX_ITEMS {
+        return Err(format!(
+            "case `{shown}`, trial {}: a trial has at most {MAX_ITEMS} results",
+            trial.trial
+        ));
+    }
+    let mut names = BTreeSet::new();
+    for result in &trial.results {
+        if result.criterion.is_empty() || result.criterion.len() > 200 {
+            return Err(format!(
+                "case `{shown}`, trial {}: a check's name must be 1 to 200 bytes long",
+                trial.trial
+            ));
+        }
+        if !names.insert(result.criterion.as_str()) {
+            return Err(format!(
+                "case `{shown}`, trial {}: two results are both named {}",
+                trial.trial,
+                clean(&result.criterion, 200)
+            ));
+        }
+    }
+    Ok(at)
 }
 
 /// Turns what a runner collected into the report. A trial that is missing from `results`
@@ -263,26 +493,49 @@ pub fn report(input: Input) -> Result<Report, Invalid> {
             )
         },
     )?;
-    let runs = input.case_ids.len() * input.trials as usize;
-    need(runs <= MAX_RUNS, || {
-        format!("an experiment has at most {MAX_RUNS} trials in all (cases times trials), and this one has {runs}")
-    })?;
-    let mut order = BTreeMap::new();
-    for (n, id) in input.case_ids.iter().enumerate() {
+    let mut all = BTreeSet::new();
+    for id in &input.case_ids {
         need(name_ok(id), || {
             format!("`{}` is not a case ID", clean(id, MAX_NAME))
         })?;
-        need(order.insert(id.as_str(), n).is_none(), || {
+        need(all.insert(id.as_str()), || {
             format!("the case `{id}` is listed twice")
         })?;
     }
-
-    need(input.planned_checks.is_none_or(|n| n <= MAX_CHECKS), || {
-        format!(
-            "the experiment would make {} check results, and one experiment takes at most {MAX_CHECKS}. Run fewer cases or fewer trials in one experiment",
-            input.planned_checks.unwrap_or_default()
-        )
+    need(
+        input.case_tags.is_empty() || input.case_tags.len() == input.case_ids.len(),
+        || "case_tags must give the tags of every case, in the order of case_ids".into(),
+    )?;
+    need(
+        input.case_checks.is_empty() || input.case_checks.len() == input.case_ids.len(),
+        || {
+            "case_checks must give the number of checks of every case, in the order of case_ids"
+                .into()
+        },
+    )?;
+    let picked = pick(&input)?;
+    let runs = picked.len() * input.trials as usize;
+    need(runs <= MAX_RUNS, || {
+        format!("an experiment has at most {MAX_RUNS} trials in all (cases times trials), and this one has {runs}")
     })?;
+    if !input.case_checks.is_empty() {
+        let planned: u64 = picked
+            .iter()
+            .map(|&n| u64::from(input.case_checks[n]) * u64::from(input.trials))
+            .sum();
+        need(planned <= MAX_CHECKS, || {
+            format!(
+                "the experiment would make {planned} check results, and one experiment takes at most {MAX_CHECKS}. Run fewer cases or fewer trials in one experiment"
+            )
+        })?;
+    }
+    let ids: Vec<String> = picked.iter().map(|&n| input.case_ids[n].clone()).collect();
+    let order: BTreeMap<&str, usize> = ids
+        .iter()
+        .enumerate()
+        .map(|(at, id)| (id.as_str(), at))
+        .collect();
+
     need(input.labels.len() <= MAX_LABELS, || {
         format!("a report takes at most {MAX_LABELS} labels")
     })?;
@@ -306,62 +559,88 @@ pub fn report(input: Input) -> Result<Report, Invalid> {
             .is_none_or(|(a, b)| a <= b),
         || "the experiment cannot have ended before it began".into(),
     )?;
+    need(
+        input.pass_mark.is_none_or(|m| (0.0..=1.0).contains(&m)),
+        || "pass_mark must be a share of the trials, from 0 to 1 (0.9 is 90%)".into(),
+    )?;
 
-    let mut collected: Vec<Vec<Option<Trial>>> =
-        vec![vec![None; input.trials as usize]; input.case_ids.len()];
-    for trial in input.results {
-        let shown = clean(&trial.case_id, MAX_NAME);
-        let Some(&at) = order.get(trial.case_id.as_str()) else {
-            return Err(Invalid(format!(
-                "a result is for the case `{shown}`, which is not one of the experiment's cases"
-            )));
-        };
-        need((1..=input.trials).contains(&trial.trial), || {
-            format!(
-                "case `{shown}` has a result for trial {}, and the trials are 1 to {}",
-                trial.trial, input.trials
-            )
-        })?;
-        need(trial.error.is_some() == trial.results.is_empty(), || {
-            format!(
-                "case `{shown}`, trial {}: a trial has the results of its checks or an error, and exactly one of the two",
-                trial.trial
-            )
-        })?;
-        need(trial.results.len() <= MAX_ITEMS, || {
-            format!(
-                "case `{shown}`, trial {}: a trial has at most {MAX_ITEMS} results",
-                trial.trial
-            )
-        })?;
-        let mut names = BTreeSet::new();
-        for result in &trial.results {
-            need(
-                !result.criterion.is_empty() && result.criterion.len() <= 200,
-                || {
-                    format!(
-                        "case `{shown}`, trial {}: a check's name must be 1 to 200 bytes long",
-                        trial.trial
-                    )
-                },
-            )?;
-            need(names.insert(result.criterion.as_str()), || {
+    // Every trial has one place: from the results file of an earlier run, then replaced
+    // by one in `results`.
+    let mut collected: Vec<Vec<Option<Trial>>> = vec![vec![None; input.trials as usize]; ids.len()];
+    let mut from_file = vec![vec![false; input.trials as usize]; ids.len()];
+    if let Some(text) = &input.results_file_text {
+        let lines: Vec<&str> = text.split('\n').collect();
+        for (n, line) in lines.iter().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let number = n + 1;
+            let parsed = serde_json::from_str::<Trial>(line);
+            // A last line without its end was cut short when the earlier run stopped.
+            if parsed.is_err() && n + 1 == lines.len() {
+                continue;
+            }
+            let trial = parsed.map_err(|e| {
+                Invalid(format!(
+                    "the results file, line {number}, is not a trial of a results file: {e}"
+                ))
+            })?;
+            let (Some(experiment), Some(digest)) = (&trial.experiment, &trial.dataset_digest)
+            else {
+                return Err(Invalid(format!(
+                    "the results file, line {number}, does not say which experiment and dataset it belongs to"
+                )));
+            };
+            need(*experiment == input.experiment, || {
                 format!(
-                    "case `{shown}`, trial {}: two results are both named {}",
-                    trial.trial,
-                    clean(&result.criterion, 200)
+                    "the results file, line {number}, is from the experiment `{}`, and this is `{}`. Use another results file for another experiment",
+                    clean(experiment, MAX_NAME),
+                    input.experiment
                 )
             })?;
+            need(*digest == input.dataset_digest, || {
+                format!(
+                    "the results file, line {number}, is from another version of the dataset. Use another results file, or remove this one to start again"
+                )
+            })?;
+            let at = place(&trial, &order, input.trials).map_err(|e| {
+                Invalid(format!("the results file, line {number}: {e}. A run that picks other cases needs another results file"))
+            })?;
+            // A trial that ended in an error is run again.
+            if trial.error.is_some() {
+                continue;
+            }
+            let slot = trial.trial as usize - 1;
+            from_file[at][slot] = true;
+            collected[at][slot] = Some(Trial {
+                experiment: None,
+                dataset_digest: None,
+                ..trial
+            });
         }
-        let slot = &mut collected[at][trial.trial as usize - 1];
-        need(slot.is_none(), || {
-            format!("case `{shown}` has two results for trial {}", trial.trial)
+    }
+    let mut given = vec![vec![false; input.trials as usize]; ids.len()];
+    for trial in input.results {
+        let at = place(&trial, &order, input.trials).map_err(Invalid)?;
+        let slot = trial.trial as usize - 1;
+        need(!given[at][slot], || {
+            format!(
+                "case `{}` has two results for trial {}",
+                clean(&trial.case_id, MAX_NAME),
+                trial.trial
+            )
         })?;
-        *slot = Some(trial);
+        given[at][slot] = true;
+        from_file[at][slot] = false;
+        collected[at][slot] = Some(Trial {
+            experiment: None,
+            dataset_digest: None,
+            ..trial
+        });
     }
 
     let mut totals = Totals {
-        cases: input.case_ids.len(),
+        cases: ids.len(),
         cases_passed_every_trial: 0,
         trials: runs,
         trials_passed: 0,
@@ -371,12 +650,19 @@ pub fn report(input: Input) -> Result<Report, Invalid> {
         pass_rate: 0.0,
         standard_error: 0.0,
         every_trial_rate: 0.0,
+        input_tokens: None,
+        output_tokens: None,
+        duration_ms: None,
+        trials_without_tokens: 0,
+        trials_resumed: 0,
     };
-    let mut cases = Vec::with_capacity(input.case_ids.len());
+    let mut cases = Vec::with_capacity(ids.len());
+    let mut slowest: Vec<Slow> = Vec::new();
     // The turn of each trial, to find one that is given twice.
     let mut turns: BTreeMap<(String, String), (String, u32)> = BTreeMap::new();
-    for (id, slots) in input.case_ids.iter().zip(collected) {
+    for ((id, slots), resumed) in ids.iter().zip(collected).zip(from_file) {
         let mut trials = Vec::with_capacity(slots.len());
+        let (mut case_in, mut case_out, mut case_ms) = (None, None, None);
         let mut tallies: Vec<CheckTally> = Vec::new();
         let mut passed = 0u32;
         for (n, slot) in slots.into_iter().enumerate() {
@@ -457,6 +743,28 @@ pub fn report(input: Input) -> Result<Report, Invalid> {
                     }
                 })
                 .collect();
+            let (input_tokens, output_tokens) = match &trial.usage {
+                Some(usage) => spent(usage),
+                None => (None, None),
+            };
+            if trial.error.is_none()
+                && trial.usage.is_some()
+                && (input_tokens.is_none() || output_tokens.is_none())
+            {
+                totals.trials_without_tokens += 1;
+            }
+            case_in = add(case_in, input_tokens);
+            case_out = add(case_out, output_tokens);
+            case_ms = add(case_ms, trial.duration_ms);
+            if let Some(ms) = trial.duration_ms {
+                slowest.push(Slow {
+                    case_id: id.clone(),
+                    trial: number,
+                    duration_ms: ms,
+                });
+            }
+            let was_resumed = resumed[n];
+            totals.trials_resumed += usize::from(was_resumed);
             trials.push(TrialReport {
                 trial: number,
                 outcome,
@@ -467,8 +775,14 @@ pub fn report(input: Input) -> Result<Report, Invalid> {
                 record_digest: trial.record_digest,
                 duration_ms: trial.duration_ms,
                 left_folder: trial.left_folder.map(|f| clean(&f, MAX_ERROR)),
+                input_tokens,
+                output_tokens,
+                resumed: was_resumed,
             });
         }
+        totals.input_tokens = add(totals.input_tokens, case_in);
+        totals.output_tokens = add(totals.output_tokens, case_out);
+        totals.duration_ms = add(totals.duration_ms, case_ms);
         let passed_every_trial = passed == input.trials;
         totals.cases_passed_every_trial += usize::from(passed_every_trial);
         cases.push(CaseReport {
@@ -478,24 +792,40 @@ pub fn report(input: Input) -> Result<Report, Invalid> {
             passed_every_trial,
             trials,
             checks: tallies,
+            input_tokens: case_in,
+            output_tokens: case_out,
+            duration_ms: case_ms,
         });
     }
     let n = totals.trials as f64;
     totals.pass_rate = totals.trials_passed as f64 / n;
     totals.standard_error = (totals.pass_rate * (1.0 - totals.pass_rate) / n).sqrt();
     totals.every_trial_rate = totals.cases_passed_every_trial as f64 / totals.cases as f64;
+    // Slowest first; a stable sort keeps the dataset's order between equal times.
+    slowest.sort_by_key(|s| std::cmp::Reverse(s.duration_ms));
+    slowest.truncate(SLOWEST);
+    let passed = match input.pass_mark {
+        // Counted in whole trials, so 0.9 of 10 trials is 9 and not a rounding error.
+        Some(mark) => totals.trials_passed as f64 >= mark * n - 1e-9,
+        None => totals.cases_passed_every_trial == totals.cases,
+    };
+    let cases_in_dataset = input.only.as_ref().map(|_| input.case_ids.len());
     Ok(Report {
         schema_version: SCHEMA_VERSION,
         experiment: input.experiment,
         dataset_digest: input.dataset_digest,
         trials: input.trials,
-        passed: totals.cases_passed_every_trial == totals.cases,
+        passed,
+        pass_mark: input.pass_mark,
+        only: input.only,
+        cases_in_dataset,
         totals,
         cases,
         started_ms: input.started_ms,
         finished_ms: input.finished_ms,
         labels: input.labels,
         rules_version: env!("CARGO_PKG_VERSION").to_owned(),
+        slowest,
     })
 }
 
@@ -527,6 +857,70 @@ pub fn summary(report: &Report) -> String {
         &report.dataset_digest[..16.min(report.dataset_digest.len())],
         report.trials,
     );
+    if let (Some(only), Some(all)) = (&report.only, report.cases_in_dataset) {
+        let mut said = Vec::new();
+        if !only.ids.is_empty() {
+            said.push(format!("IDs {}", only.ids.join(", ")));
+        }
+        if !only.tags.is_empty() {
+            said.push(format!("tags {}", only.tags.join(", ")));
+        }
+        text.push_str(&format!(
+            "\nRan {} of the dataset's {all} case(s), picked by {}.",
+            t.cases,
+            said.join(" and ")
+        ));
+    }
+    if let Some(mark) = report.pass_mark {
+        text.push_str(&format!(
+            "\nPass mark {}: {}.",
+            percent(mark),
+            if report.passed {
+                "reached"
+            } else {
+                "not reached"
+            }
+        ));
+    }
+    if t.input_tokens.is_some() || t.output_tokens.is_some() {
+        let count = |n: Option<u64>| n.map_or("?".to_owned(), |n| n.to_string());
+        text.push_str(&format!(
+            "\nTokens: {} in, {} out.",
+            count(t.input_tokens),
+            count(t.output_tokens)
+        ));
+    }
+    if t.trials_without_tokens > 0 {
+        text.push_str(&format!(
+            "\n{} trial(s) have no token counts in their run record.",
+            t.trials_without_tokens
+        ));
+    }
+    if let Some(ms) = t.duration_ms {
+        let slow: Vec<String> = report
+            .slowest
+            .iter()
+            .map(|s| {
+                format!(
+                    "{} trial {} ({:.1} s)",
+                    s.case_id,
+                    s.trial,
+                    s.duration_ms as f64 / 1000.0
+                )
+            })
+            .collect();
+        text.push_str(&format!(
+            "\nTime: {:.1} s over all trials; slowest: {}.",
+            ms as f64 / 1000.0,
+            slow.join(", ")
+        ));
+    }
+    if t.trials_resumed > 0 {
+        text.push_str(&format!(
+            "\n{} trial(s) were taken from the results file of an earlier run.",
+            t.trials_resumed
+        ));
+    }
     for case in &report.cases {
         let outcomes: Vec<&str> = case.trials.iter().map(|t| word(t.outcome)).collect();
         text.push_str(&format!(
@@ -610,8 +1004,75 @@ mod tests {
             started_ms: None,
             finished_ms: None,
             labels: BTreeMap::new(),
-            planned_checks: None,
+            case_tags: vec![],
+            case_checks: vec![],
+            only: None,
+            pass_mark: None,
+            results_file_text: None,
         }
+    }
+
+    #[test]
+    fn a_results_file_is_read_back_and_a_line_cut_short_is_left_out() {
+        use ScoreOutcome::{Fail, Pass};
+        let done = |case: &str, n: u32, outcome| {
+            results_line(
+                "baseline",
+                DIGEST,
+                &trial(case, n, vec![checked("finished", outcome)]),
+            )
+        };
+        let broken = results_line(
+            "baseline",
+            DIGEST,
+            &Trial {
+                error: Some("the model could not be reached".into()),
+                ..trial("b", 1, vec![])
+            },
+        );
+        // a1 passed, a2 failed, b1 ended in an error; the run stopped while writing b2.
+        let text = format!(
+            "{}\n{}\n{broken}\n{}",
+            done("a", 1, Pass),
+            done("a", 2, Fail),
+            &done("b", 2, Pass)[..20]
+        );
+        let mut given = input(2, vec![trial("b", 1, vec![checked("finished", Pass)])]);
+        given.results_file_text = Some(text.clone());
+        let report = report(given.clone()).unwrap();
+        let trials = &report.cases[0].trials;
+        assert!(trials[0].resumed && trials[1].resumed);
+        assert_eq!((trials[0].outcome, trials[1].outcome), (Pass, Fail));
+        // The error from the file is left out, so the trial given now counts.
+        assert!(!report.cases[1].trials[0].resumed);
+        assert_eq!(report.cases[1].trials[0].outcome, Pass);
+        assert_eq!(
+            report.cases[1].trials[1].error.as_deref(),
+            Some("this trial was not run")
+        );
+        assert_eq!(report.totals.trials_resumed, 2);
+        assert!(summary(&report)
+            .contains("2 trial(s) were taken from the results file of an earlier run."));
+        // A trial given now replaces the same trial from the file.
+        let mut again = given.clone();
+        again
+            .results
+            .push(trial("a", 2, vec![checked("finished", Pass)]));
+        let replaced = super::report(again).unwrap();
+        assert!(!replaced.cases[0].trials[1].resumed);
+        assert_eq!(replaced.cases[0].trials[1].outcome, Pass);
+        // A line cut short in the middle of the file is a problem of the file.
+        let mut torn = given.clone();
+        torn.results_file_text = Some(format!(
+            "{}\n{}",
+            &done("a", 1, Pass)[..20],
+            done("a", 2, Pass)
+        ));
+        let message = super::report(torn).unwrap_err().0;
+        assert!(
+            message.starts_with("the results file, line 1, is not a trial of a results file"),
+            "{message}"
+        );
     }
 
     #[test]
@@ -663,8 +1124,8 @@ mod tests {
         label.labels.insert("note".into(), "x".repeat(257));
         assert!(refused(label).contains("the label `note` cannot be kept"));
         let mut large = given.clone();
-        large.planned_checks = Some(MAX_CHECKS + 1);
-        assert!(refused(large).contains("would make 300001 check results"));
+        large.case_checks = vec![150_001, 0];
+        assert!(refused(large).contains("would make 300002 check results"));
         let mut many = given;
         many.labels = (0..33).map(|n| (format!("l{n}"), String::new())).collect();
         assert!(refused(many).contains("at most 32 labels"));
@@ -817,7 +1278,10 @@ mod tests {
                 }
                 (Value::Null, Ok(report)) => {
                     // The rules' version is this package's, so the shared file leaves it out.
-                    let mut made = serde_json::to_value(&report).unwrap();
+                    // Through text, as the expected report was read: the reader can round
+                    // the last digit of a long decimal.
+                    let mut made: Value =
+                        serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
                     made.as_object_mut().unwrap().remove("rules_version");
                     assert_eq!(made, case["expect"]["report"], "{name}");
                     assert_eq!(

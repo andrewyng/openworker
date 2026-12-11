@@ -341,7 +341,7 @@ Dataset 5d1d37fb339c4f3c, 3 trial(s) per case.
 
 | In the report | Meaning |
 |---|---|
-| `passed` | True when every case passed in every trial |
+| `passed` | True when every case passed in every trial, or, with `passMark`, when the pass rate reaches it |
 | `totals.passRate` | Trials that passed, over all trials |
 | `totals.standardError` | How far the pass rate can be off by chance. It is large with few trials |
 | `totals.everyTrialRate` | Cases that passed in every trial, over all cases. With several trials this is the stricter number |
@@ -349,6 +349,10 @@ Dataset 5d1d37fb339c4f3c, 3 trial(s) per case.
 | `cases[].checks[]` | How often each check passed and failed over the trials of the case |
 | `datasetDigest` | The fingerprint of the dataset the numbers belong to |
 | `labels`, `startedMs`, `finishedMs`, `rulesVersion` | What was run, when, and which version of the rules counted it |
+| `totals.inputTokens`, `totals.outputTokens`, `totals.durationMs` | Tokens and time over the trials that have them; the same per case and per trial |
+| `slowest` | The three slowest trials |
+| `only`, `casesInDataset` | Which cases were picked, when only some were run |
+| `totals.trialsResumed`, `cases[].trials[].resumed` | Trials taken from the results file of an earlier run |
 
 - **Trials.** An agent does not answer the same way each time. `trials` runs every case
   several times; a case counts as passed only when every trial passed.
@@ -377,6 +381,40 @@ Dataset 5d1d37fb339c4f3c, 3 trial(s) per case.
 - **Order.** Cases and trials run one after the other.
 - **Extra checks.** `scorers` in the options are applied to every case, after the
   case's own checks.
+- **Sessions.** The runner closes each trial's session once the trial is scored, so
+  sessions do not pile up over a long run. Set `keepSessions` / `keep_sessions` to keep
+  them open. Start a new session in every trial.
+
+### Control a run
+
+| Option | What it does |
+|---|---|
+| `only: {ids, tags}` | Runs only the cases named in `ids`, or having one of the `tags`. With both, a case must match both. An ID or tag that matches no case is refused, so a typo does not run nothing |
+| `passMark` / `pass_mark` | The share of trials, from 0 to 1, that must pass for `passed`: `0.9` is 90%. Use it to fail a CI job |
+| `onTrial` / `on_trial` | Called after every trial with the case, the trial, its outcome and how many trials are done of how many |
+| `resultsFile` / `results_file` | A file each trial is written to as soon as it is scored. See below |
+
+```ts
+const report = await harness.observability.runEvals(dataset, runOneTrial, {
+  experiment: "nightly", trials: 3, only: { tags: ["smoke"] }, passMark: 0.9,
+  resultsFile: "evals/nightly.jsonl",
+  onTrial: p => console.log(`${p.done}/${p.total} ${p.caseId} #${p.trial}: ${p.outcome}`),
+});
+if (!report.passed) process.exitCode = 1;
+```
+
+**Results file.** The runner writes one line per trial, before the next trial starts. If
+the run stops part way (a crash, a closed laptop), start it again with the same file: the
+trials already in the file are not run again, and the report counts them
+(`trialsResumed`). A trial that ended in an error is run again. A line cut short when
+the run stopped is removed. The file is refused, before anything runs, when it belongs to
+another experiment, another version of the dataset, or other picked cases. Use one file
+per experiment, and remove it to start over.
+
+**Tokens.** A trial's tokens are the input and output tokens of every model call in its
+run record: the agent's, the reviewer's and any other. A record without token counts
+(some providers do not report them) is counted in `trialsWithoutTokens`, and the totals
+are over the trials that have them. The report does not give a cost.
 
 The harness does the counting, so a report means the same from TypeScript and from Rust.
 A harness that has the runner advertises the capability `eval_runner`.
@@ -445,7 +483,12 @@ an `error` result for that check, and the other checks still run.
   [`recordEvaluation`](observability.md#record-evaluations).
 - One scoring call scores one turn. The runner scores one turn per trial.
 - The runner does not store its report. It returns it; write it to a file to keep it.
+  A results file keeps the trials, not the report.
 - The runner runs one trial at a time.
+- `onTrial` is told the outcome of the trial's own checks. The report can still count the
+  trial as an error, when it answered with a turn that an earlier trial already used.
+- When the engine is holding as many uploads as it can, the TypeScript SDK tries again
+  for about 8 seconds before it fails.
 - The service cluster does not offer the run record or these checks yet.
 
 See [observability](observability.md) for recording and [tools](tools.md#report-a-failure-from-an-application-callback)
