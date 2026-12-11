@@ -2,6 +2,8 @@ import { createInstance } from "i18next";
 import { describe, expect, it } from "vitest";
 import en from "./locales/en.json";
 import zh from "./locales/zh.json";
+import vi from "./locales/vi.json";
+import { intlLocale, langFromTag } from "./i18n";
 
 interface LocaleTree {
   [key: string]: string | LocaleTree;
@@ -59,6 +61,7 @@ function placeholders(value: string) {
 
 const flatEn = flatten(en);
 const flatZh = flatten(zh);
+const flatVi = flatten(vi);
 
 describe("locale contracts", () => {
   it("keeps English and Chinese key sets in parity", () => {
@@ -96,5 +99,55 @@ describe("locale contracts", () => {
       const rendered = instance.t(key, values[key] ?? {});
       expect(rendered, key).not.toMatch(/{{\s*[\w.]+(?:\s*,[^}]*)?\s*}}/);
     }
+  });
+});
+
+describe("Vietnamese locale contracts", () => {
+  it("keeps English and Vietnamese key sets in parity", () => {
+    // Vietnamese has a single plural category, so `*_one` variants exist only in English.
+    const missingInVi = Object.keys(flatEn).filter((key) => !key.endsWith("_one") && !(key in flatVi));
+    const missingInEn = Object.keys(flatVi).filter((key) => !(key in flatEn));
+    expect(missingInVi, "keys missing from vi.json").toEqual([]);
+    expect(missingInEn, "keys missing from en.json").toEqual([]);
+  });
+
+  it("keeps interpolation placeholders aligned between English and Vietnamese", () => {
+    for (const key of Object.keys(flatEn)) {
+      if (!(key in flatVi)) continue;
+      expect(placeholders(flatVi[key]), key).toEqual(placeholders(flatEn[key]));
+    }
+  });
+
+  it("fully interpolates important Vietnamese runtime strings", async () => {
+    const instance = createInstance();
+    await instance.init({
+      resources: { vi: { translation: vi } },
+      lng: "vi",
+      fallbackLng: false,
+      interpolation: { escapeValue: false },
+    });
+
+    for (const key of IMPORTANT_KEYS) {
+      expect(flatVi[key], `missing Vietnamese key: ${key}`).toBeTypeOf("string");
+      const rendered = instance.t(key, values[key] ?? {});
+      expect(rendered, key).not.toMatch(/{{\s*[\w.]+(?:\s*,[^}]*)?\s*}}/);
+    }
+  });
+});
+
+describe("language detection", () => {
+  it("maps system locale tags to supported UI languages", () => {
+    expect(langFromTag("vi-VN")).toBe("vi");
+    expect(langFromTag("vi")).toBe("vi");
+    expect(langFromTag("zh-CN")).toBe("zh");
+    expect(langFromTag("en-US")).toBe("en");
+    expect(langFromTag("fr-FR")).toBe("en");
+    expect(langFromTag("")).toBe("en");
+  });
+
+  it("formats numbers and dates with the matching Intl locale", () => {
+    expect(intlLocale("vi")).toBe("vi-VN");
+    expect(intlLocale("zh")).toBe("zh-CN");
+    expect(intlLocale("en")).toBe("en-US");
   });
 });
