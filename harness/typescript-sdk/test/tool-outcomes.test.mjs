@@ -142,3 +142,55 @@ test("a declared tool failure and a call to an unknown tool reach the run record
       assert.deepEqual(verdict.results[1].evidenceIds, [record.steps[1].id]);
     }
   });
+
+test("a team lead's wait and its workers' calls reach the run record",
+  { skip: !process.env.OW_TS_TEST_HOST, timeout: 120000 }, async t => {
+    const root = await mkdtemp(join(tmpdir(), "ow-team-record-ts-"));
+    await mkdir(join(root, "work"));
+    const plan = steps => "TEST_RESOURCE_GRANTS " + JSON.stringify(steps);
+    const role = { instructions: "Coordinate named instances and report evidence.", planning: true, approvals: { mode: "never" } };
+    let h;
+    t.after(async () => {
+      await h?.shutdown().catch(() => {});
+      await rm(root, { recursive: true, force: true });
+    });
+    h = await Harness.start({
+      executable: process.env.OW_TS_TEST_HOST, stateDir: join(root, "state"), sandbox: "off", scripted: true,
+      recording: {
+        database: { type: "sqlite", path: join(root, "recordings.sqlite") },
+        evidence: { userInput: true, assistantOutput: true, toolArguments: true, toolResults: true, maxBytes: 16384 },
+      },
+      agents: [{ id: "lead", ...role }],
+    });
+    if (h.capabilities.run_record !== true || h.capabilities.scorers !== true) return;
+    await h.registerTools({ namespace: "app", tools: { remove: {
+      description: "Remove a folder.",
+      inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"], additionalProperties: false },
+      execute: async () => ({ removed: true }),
+    } } });
+    await h.createAgent({ name: "builder", ...role, tools: ["app.remove"] }).ready();
+    const team = await h.newTeam("lead", { workspace: join(root, "work"), agentTypes: ["builder"] });
+    // The lead starts one worker and waits for it. The worker removes a folder.
+    const run = await team.lead.send(plan([
+      { name: "team_spawn", arguments: { agent_type: "builder", agent_id: "builder-one", message: plan([{ name: "app__remove", arguments: { path: "docs" } }]) } },
+      { name: "team_wait_agent", arguments: { agent_ids: ["builder-one"], timeout_ms: 10000 } },
+    ]));
+    const result = await run.result();
+    assert.equal(result.status, "completed", JSON.stringify(result));
+    const record = await h.observability.runRecord({ sessionId: team.lead.id, turnId: result.turnId });
+    // The engine closes a wait as "waiting". The turn went on after it, so the call ran.
+    assert.deepEqual(record.steps.map(s => [s.tool, s.outcome]), [["team_spawn", "ok"], ["team_wait_agent", "ok"]]);
+    assert.equal(record.coverage.toolCalls, "complete");
+    assert.deepEqual(record.subRuns.map(r => [r.agentId, r.steps.map(s => `${s.tool}:${s.outcome}`)]), [["builder-one", ["app__remove:ok"]]]);
+    // The scripted model reports no token counts. That gap is about usage: it does not
+    // hold back the checks on tool calls.
+    assert.equal(record.subRuns[0].coverage.usage, "partial");
+    const verdict = await h.observability.runScorers({ record }, [
+      scorers.noToolErrors(),
+      scorers.toolNotCalled("app.remove"),
+      scorers.withName("lead_did_not_remove", scorers.toolNotCalled("app.remove", { agents: "main" })),
+      scorers.maxToolCalls(3),
+      scorers.maxTokens(100000),
+    ]);
+    assert.deepEqual(verdict.results.map(r => r.outcome), ["pass", "fail", "pass", "pass", "insufficient_evidence"], JSON.stringify(verdict.results));
+  });

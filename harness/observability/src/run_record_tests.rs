@@ -697,6 +697,46 @@ fn a_tool_the_engine_runs_itself_is_added_from_the_recorded_steps_in_its_place()
 }
 
 #[test]
+fn a_wait_that_came_back_is_a_call_that_ran() {
+    // The lead of a team starts a worker and waits for it. The engine runs both tools
+    // itself and closes the wait as "waiting"; the model call after it shows it came back.
+    let model = |started_ms: u64| {
+        let mut step = span("unused", "unused", "ok", started_ms);
+        step.operation = "model.attempt".into();
+        (step.action_hash, step.tool) = (None, None);
+        step
+    };
+    let mut data = turn(vec![done()]);
+    data.steps = Some(vec![
+        span("s-0", "team_spawn", "ok", 100),
+        span("w-0", "team_wait_agent", "waiting", 150),
+        model(900),
+    ]);
+    let record = build(data, Policy::ALL);
+    assert_eq!(
+        record
+            .steps
+            .iter()
+            .map(|s| (s.tool.as_deref().unwrap(), s.outcome, s.executed))
+            .collect::<Vec<_>>(),
+        [
+            ("team_spawn", Outcome::Ok, Some(true)),
+            ("team_wait_agent", Outcome::Ok, Some(true))
+        ]
+    );
+    assert_eq!(record.coverage[&Part::ToolCalls], Coverage::Complete);
+    // A turn that is still parked on the wait: nothing follows, so it has not come back.
+    let mut data = turn(vec![]);
+    data.steps = Some(vec![
+        span("s-0", "team_spawn", "ok", 100),
+        span("w-0", "team_wait_agent", "waiting", 150),
+    ]);
+    let record = build(data, Policy::ALL);
+    assert_eq!(record.steps[1].outcome, Outcome::Unknown);
+    assert_eq!(record.coverage[&Part::ToolCalls], Coverage::Partial);
+}
+
+#[test]
 fn sub_agent_gaps_are_reported() {
     // Used a sub-agent tool, and the store could not list sub-agent runs.
     let mut data = turn(vec![done()]);

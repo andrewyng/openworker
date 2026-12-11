@@ -1040,6 +1040,66 @@ fn sub_agents_their_calls_denials_and_tokens_count_and_a_missing_sub_run_is_a_ga
 }
 
 #[test]
+fn a_sub_agents_missing_token_counts_do_not_hold_back_a_check_on_tool_calls() {
+    let no_counts = "Some model calls did not report token usage, so the totals are a lower bound.";
+    let worker = |gaps: &[(&str, &str, Option<&str>)]| {
+        serde_json::to_value(record(
+            json!({
+                "session_id": "s-child", "turn_id": "t-child", "agent_id": "worker",
+                "steps": [step(0, "files__move_file", "ok", Some(json!({"from": "a.txt", "to": "b.txt"})))],
+            }),
+            gaps,
+        ))
+        .unwrap()
+    };
+    let mut spawn = step(0, "team_spawn", "ok", None);
+    spawn["id"] = json!("span:abc");
+    spawn["call_id"] = json!(null);
+    let on_tool_calls = [
+        json!({"type": "no_tool_errors"}),
+        json!({"type": "tool_not_called", "tool": "files.delete_directory"}),
+        json!({"type": "max_tool_calls", "max": 5}),
+        json!({"type": "no_denials"}),
+    ];
+    let on_tokens = json!({"type": "max_tokens", "max": 100000});
+    // A worker whose model reported no token counts. Its list of tool calls is complete.
+    let carried = format!("Sub-agent worker: {no_counts}");
+    let parent = record(
+        json!({"steps": [spawn.clone()], "sub_runs": [worker(&[("usage", "partial", Some(no_counts))])]}),
+        &[("sub_agents", "partial", Some(&carried))],
+    );
+    for check in &on_tool_calls {
+        assert_eq!(outcome(&parent, check.clone()), Pass, "{check}");
+    }
+    let used = one(&parent, on_tokens.clone());
+    assert_eq!(used.outcome, Unsure);
+    assert!(used.reason.contains("Sub-agent worker"));
+    // The other way round: a worker with a call of unknown outcome and complete token counts.
+    let lost = "1 call(s) have no known outcome: the tool may or may not have run.";
+    let carried = format!("Sub-agent worker: {lost}");
+    let parent = record(
+        json!({"steps": [spawn.clone()], "sub_runs": [worker(&[("tool_calls", "partial", Some(lost))])]}),
+        &[("sub_agents", "partial", Some(&carried))],
+    );
+    assert_eq!(outcome(&parent, on_tokens), Pass);
+    for check in &on_tool_calls[..3] {
+        assert_eq!(outcome(&parent, check.clone()), Unsure, "{check}");
+    }
+    // A gap in the list of sub-agent runs itself still counts for both kinds.
+    let missing = "Sub-agent cleaner was started, but no turn of it is recorded.";
+    let parent = record(
+        json!({"steps": [spawn]}),
+        &[("sub_agents", "partial", Some(missing))],
+    );
+    for check in on_tool_calls
+        .iter()
+        .chain([&json!({"type": "max_tokens", "max": 100000})])
+    {
+        assert_eq!(outcome(&parent, check.clone()), Unsure, "{check}");
+    }
+}
+
+#[test]
 fn tool_order_in_order_exact_and_any_order() {
     let full = json!([
         "list_files",

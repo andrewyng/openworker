@@ -412,6 +412,25 @@ impl Labels {
     }
 }
 
+/// The reason a parent's record carries for a sub-agent's gap in `part`, or `None` when the
+/// sub-agent's record is complete there. One place, because the checks read it back.
+pub(crate) fn carried(run: &RunRecord, part: Part) -> Option<String> {
+    if run.coverage.get(&part) == Some(&Coverage::Complete) {
+        return None;
+    }
+    let fallback = match part {
+        Part::Usage => "its usage is incomplete.",
+        _ => "its list of tool calls is incomplete.",
+    };
+    let reason = run
+        .coverage_reasons
+        .get(&part)
+        .and_then(|r| r.first())
+        .map_or(fallback, String::as_str);
+    let name = run.agent_id.as_deref().unwrap_or(&run.session_id);
+    Some(format!("Sub-agent {name}: {reason}"))
+}
+
 /// Build the record of one turn. Never fails: what is missing is labelled as missing, never
 /// reported as "nothing happened".
 pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
@@ -424,6 +443,7 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
     let trace = turn.steps.as_deref().unwrap_or(&[]);
     let mut spans: BTreeMap<&str, &Step> = BTreeMap::new();
     let mut span_at: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut last_at: BTreeMap<&str, usize> = BTreeMap::new();
     for (index, step) in trace.iter().enumerate() {
         if step.operation != "tool.execute" {
             continue;
@@ -431,6 +451,7 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
         if let Some(hash) = step.action_hash.as_deref() {
             spans.insert(hash, step);
             span_at.entry(hash).or_insert(index);
+            last_at.insert(hash, index);
         }
     }
 
@@ -544,6 +565,14 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
             }
             placed.push((at, n + 1, step));
         }
+        // The engine closes a call that parks the turn (`wait_agent`, `team_wait_agent`) as
+        // "waiting". Such a call ran. It also came back when the turn went on after it,
+        // which shows as a later model call or tool call.
+        let went_on = |hash: &str| {
+            trace[last_at[hash] + 1..]
+                .iter()
+                .any(|s| s.operation == "tool.execute" || s.operation.starts_with("model."))
+        };
         for (hash, span) in &extra {
             placed.push((
                 span_at[hash],
@@ -555,7 +584,11 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
                     qualified_tool: None,
                     arguments: None,
                     result: None,
-                    outcome: span_outcome(&span.outcome),
+                    outcome: if span.outcome == "waiting" && went_on(hash) {
+                        Outcome::Ok
+                    } else {
+                        span_outcome(&span.outcome)
+                    },
                     executed: Some(true),
                     span_id: Some(span.span_id.clone()),
                     duration_ms: millis(span),
@@ -884,22 +917,9 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
         labels.lower(Part::SubAgents, Partial, "A sub-agent was sent more work (send_message). The store lists only the first turn of each sub-agent, so later turns may be missing.");
     }
     for run in &turn.sub_runs.records {
-        let name = run.agent_id.as_deref().unwrap_or(&run.session_id);
-        for (part, fallback) in [
-            (Part::ToolCalls, "its list of tool calls is incomplete."),
-            (Part::Usage, "its usage is incomplete."),
-        ] {
-            if run.coverage.get(&part) != Some(&Coverage::Complete) {
-                let reason = run
-                    .coverage_reasons
-                    .get(&part)
-                    .and_then(|r| r.first())
-                    .map_or(fallback, String::as_str);
-                labels.lower(
-                    Part::SubAgents,
-                    Partial,
-                    format!("Sub-agent {name}: {reason}"),
-                );
+        for part in [Part::ToolCalls, Part::Usage] {
+            if let Some(reason) = carried(run, part) {
+                labels.lower(Part::SubAgents, Partial, reason);
             }
         }
     }

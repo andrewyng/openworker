@@ -372,6 +372,18 @@ fn part_name(part: Part) -> String {
 
 /// Why the given parts of the record are incomplete, or `None` when all are complete.
 fn gap(record: &RunRecord, parts: &[Part]) -> Option<String> {
+    let beside = match (
+        parts.contains(&Part::ToolCalls),
+        parts.contains(&Part::Usage),
+    ) {
+        (true, false) => Some(Part::Usage),
+        (false, true) => Some(Part::ToolCalls),
+        _ => None,
+    };
+    gap_beside(record, parts, beside)
+}
+/// The same, for a check that does not read `beside` (usage, or tool calls) at all.
+fn gap_beside(record: &RunRecord, parts: &[Part], beside: Option<Part>) -> Option<String> {
     let mut reasons = vec![];
     for part in parts {
         let label = record
@@ -382,8 +394,27 @@ fn gap(record: &RunRecord, parts: &[Part]) -> Option<String> {
         if label == Coverage::Complete {
             continue;
         }
-        match record.coverage_reasons.get(part).filter(|r| !r.is_empty()) {
-            Some(why) => reasons.extend(why.iter().cloned()),
+        let mut why = record
+            .coverage_reasons
+            .get(part)
+            .cloned()
+            .unwrap_or_default();
+        // The sub-agent label also carries each sub-agent's own gaps, in its tool calls and
+        // in its usage. A check that reads one of the two is not held back by the other.
+        if let (Part::SubAgents, Coverage::Partial, Some(beside)) = (*part, label, beside) {
+            let carried: Vec<String> = record
+                .sub_runs
+                .iter()
+                .filter_map(|run| crate::run_record::carried(run, beside))
+                .collect();
+            let before = why.len();
+            why.retain(|reason| !carried.contains(reason));
+            if why.is_empty() && before > 0 {
+                continue;
+            }
+        }
+        match Some(why).filter(|r| !r.is_empty()) {
+            Some(why) => reasons.extend(why),
             None => reasons.push(format!(
                 "The record marks its {} as {} without saying why.",
                 part_name(*part),
@@ -1258,13 +1289,18 @@ fn answer(record: &RunRecord, check: &Check) -> Answer {
                 |run: &RunRecord, part: Part| run.coverage.get(&part) == Some(&Coverage::Complete);
             let whole = runs(record)
                 .all(|run| complete(run, Part::ToolCalls) || complete(run, Part::Approvals));
-            if whole && complete(record, Part::SubAgents) {
+            if whole && gap_beside(record, &[Part::SubAgents], Some(Part::Usage)).is_none() {
                 return pass("No call was denied.".into(), vec![], Some(0.0));
             }
             unsure(
                 format!(
                     "No denial is recorded, but neither the list of calls nor the approval decisions are complete. {}",
-                    gap_text(record, &[Part::ToolCalls, Part::Approvals, Part::SubAgents])
+                    gap_beside(
+                        record,
+                        &[Part::ToolCalls, Part::Approvals, Part::SubAgents],
+                        Some(Part::Usage)
+                    )
+                    .unwrap_or_default()
                 ),
                 vec![],
             )
