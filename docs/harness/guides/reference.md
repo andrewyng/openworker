@@ -17,6 +17,7 @@ GitHub `main` may include changes newer than the published package.
 | Streaming, cancellation and interruptions | [Streaming and retries](streaming.md) |
 | Approvals and review | [Agent alignment](alignment.md) |
 | Recording and export | [Observability](observability.md) |
+| Run record and checks on a run | [Evaluations](evals.md) |
 | Remote service and management | [Service CLI](../../../harness/service-cli/README.md) · [Deployment](deployment.md) |
 
 ## Find the exact types
