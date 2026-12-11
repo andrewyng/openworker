@@ -577,26 +577,30 @@ async fn invalid_arguments_are_corrected_before_any_execution() {
         .any(|e| e.kind == "tool_validation_failed" && e.data["executed"] == false));
 }
 #[tokio::test]
-async fn an_unknown_tool_is_journaled_before_the_turn_fails() {
+async fn an_unknown_tool_is_refused_and_the_turn_goes_on() {
     let (_tmp, rt, sid) = fixture(
         model(
-            |_, _| json!({"type":"function_call","call_id":"ghost","name":"files__format_disk","arguments":"{\"drive\":\"C:\"}"}),
+            |n, _| match n {
+                0 => json!({"type":"function_call","call_id":"ghost","name":"files__format_disk","arguments":"{\"drive\":\"C:\"}"}),
+                1 => plan(0),
+                _ => message("Corrected and done"),
+            },
             1,
         ),
         None,
     )
     .await;
-    let error = rt
-        .drive(&sid, Default::default(), vec![crate::planning::schema()])
+    rt.drive(&sid, Default::default(), vec![crate::planning::schema()])
         .await
-        .unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("Model requested an unbound tool"));
+        .unwrap();
     let s = rt.store.lock().unwrap().get(&sid).unwrap();
-    // Not a correction attempt: nothing is counted, and the model is not asked again.
-    assert_eq!(s.turn.as_ref().unwrap().budget.validation_errors, 0);
-    assert_eq!(s.turn.as_ref().unwrap().budget.model_calls, 1);
+    // The model read the refusal, called a tool it has, and finished.
+    assert_eq!(s.plan.as_ref().unwrap().revision, 1);
+    let t = s.turn.as_ref().unwrap();
+    assert_eq!(t.status, "completed");
+    assert_eq!(t.budget.model_calls, 3);
+    assert_eq!(t.budget.validation_errors, 1);
+    assert_eq!(t.budget.consecutive_validation_errors, 0);
     let events = rt.store.lock().unwrap().events(&sid, 0).unwrap();
     let refused = events
         .iter()
@@ -605,12 +609,66 @@ async fn an_unknown_tool_is_journaled_before_the_turn_fails() {
     assert_eq!(refused.data["name"], "files__format_disk");
     assert_eq!(refused.data["executed"], false);
     assert_eq!(refused.data["result"]["code"], "tool_unbound");
-    assert!(!events.iter().any(|e| e.kind == "tool_validation_failed"));
-    // The call has its answer in the history, so a later turn starts from a whole exchange.
+    // The error names what was asked for and what the agent can call instead.
+    let said = refused.data["result"]["message"].as_str().unwrap();
+    assert!(said.contains("no tool named files__format_disk"), "{said}");
+    assert!(said.contains("Tools it has: update_plan."), "{said}");
+    assert!(events.iter().any(|e| e.kind == "tool_validation_failed"
+        && e.data["code"] == "tool_unbound"
+        && e.data["executed"] == false));
+    // The call has its answer in the history, so the next model call starts from a whole
+    // exchange.
     assert!(s.history.iter().any(|item| item["call_id"] == "ghost"
         && item["output"]
             .as_str()
             .is_some_and(|o| o.contains("tool_unbound"))));
+}
+#[tokio::test]
+async fn repeated_unknown_tools_stop_with_summary() {
+    let (_tmp, rt, sid) = fixture(
+        model(
+            |n, i| {
+                if n < 5 {
+                    json!({"type":"function_call","call_id":format!("ghost-{n}"),"name":"files__format_disk","arguments":"{}"})
+                } else {
+                    assert!(i.contains("Tool argument correction limit"));
+                    message("Stopped: the tool does not exist.")
+                }
+            },
+            1,
+        ),
+        None,
+    )
+    .await;
+    rt.drive(&sid, Default::default(), vec![crate::planning::schema()])
+        .await
+        .unwrap();
+    let t = rt.store.lock().unwrap().get(&sid).unwrap().turn.unwrap();
+    assert_eq!(t.status, "completed");
+    assert_eq!(t.budget.validation_errors, 5);
+    assert!(t.budget.summary_started);
+    assert_eq!(
+        t.budget.stop_reason.as_deref(),
+        Some("argument_correction_limit")
+    );
+    let events = rt.store.lock().unwrap().events(&sid, 0).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.data["result"]["code"] == "tool_unbound")
+            .count(),
+        5
+    );
+}
+#[test]
+fn the_unknown_tool_error_lists_at_most_forty_names() {
+    let tools: Vec<Value> = (0..45)
+        .map(|n| json!({"name":format!("tool_{n}")}))
+        .collect();
+    let said = super::unbound_tool_message(&"x".repeat(500), &tools);
+    assert!(said.contains(&format!("no tool named {}. ", "x".repeat(120))));
+    assert!(said.contains("tool_39 and 5 more."), "{said}");
+    assert!(!said.contains("tool_40"));
 }
 #[tokio::test]
 async fn an_agent_with_no_tools_shows_no_tool_activity_for_an_unknown_tool() {

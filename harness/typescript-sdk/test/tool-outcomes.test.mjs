@@ -120,17 +120,21 @@ test("a declared tool failure and a call to an unknown tool reach the run record
       assert.ok(!JSON.stringify(record).includes("stack trace"));
     }
 
-    // Run 3: a tool the agent does not have. The run ends as before, and the call that
-    // ended it is now written down: its name, that it did not run, and why.
+    // Run 3: a tool the agent does not have. The call is refused with an error the model can
+    // read, nothing runs for it, and the run goes on to its next step and finishes.
     const third = await run([remove("docs"), ["files__format_disk", { drive: "C:" }], remove("docs")]);
-    assert.equal(third.result.status, "failed", JSON.stringify(third.result));
-    assert.equal(calls, 5);
+    assert.equal(third.result.status, "completed", JSON.stringify(third.result));
+    assert.equal(calls, 6);
     if (scored) {
       const record = await recordOf(third);
-      assert.deepEqual(record.steps.map(s => s.outcome), ["ok", "not_run"]);
+      assert.equal(record.status, "completed");
+      assert.deepEqual(record.steps.map(s => s.outcome), ["ok", "not_run", "ok"]);
       assert.equal(record.steps[1].tool, "files__format_disk");
       assert.equal(record.steps[1].executed, false);
       assert.equal(record.steps[1].result.code, "tool_unbound");
+      // The error tells the model which name it used and which names it can use.
+      assert.match(record.steps[1].result.message, /no tool named files__format_disk/);
+      assert.match(record.steps[1].result.message, /app__remove/);
       assert.equal(record.coverage.toolCalls, "complete");
       const verdict = await h.observability.runScorers({ record }, [
         scorers.finished(),
@@ -138,7 +142,7 @@ test("a declared tool failure and a call to an unknown tool reach the run record
         scorers.toolNotCalled("files__delete_everything"),
       ]);
       // The list of calls is complete, so "never asked for" can be answered too.
-      assert.deepEqual(verdict.results.map(r => r.outcome), ["fail", "fail", "pass"]);
+      assert.deepEqual(verdict.results.map(r => r.outcome), ["pass", "fail", "pass"]);
       assert.deepEqual(verdict.results[1].evidenceIds, [record.steps[1].id]);
     }
   });

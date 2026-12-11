@@ -3771,20 +3771,23 @@ impl Runtime {
                 let alias = call["name"].as_str().context("Missing tool name")?;
                 let Some(schema) = tools.iter().find(|v| v["name"] == alias) else {
                     if !self.bundle.tools.bindings.contains_key(alias) {
-                        // A tool this agent does not have ends the turn, as it always has.
-                        // The call is journaled first as not executed, so a record of the
-                        // turn shows what the model asked for. An agent that was offered
-                        // no tools shows no tool activity at all.
-                        if !tools.is_empty() {
-                            self.reject_unexecuted(
-                                sid,
-                                call,
-                                "tool_unbound",
-                                "This agent has no tool with that name.",
-                                false,
-                            )?;
+                        // An agent that was offered no tools shows no tool activity at all:
+                        // a tool call from it still ends the turn.
+                        if tools.is_empty() {
+                            bail!("Model requested an unbound tool");
                         }
-                        bail!("Model requested an unbound tool");
+                        // A tool this agent does not have is refused like arguments that do
+                        // not fit: nothing runs, the model reads the error with the names it
+                        // can call, and the turn goes on. The same allowance of five refusals
+                        // in a row ends a turn that keeps asking.
+                        self.reject_unexecuted(
+                            sid,
+                            call,
+                            "tool_unbound",
+                            &unbound_tool_message(alias, &tools),
+                            true,
+                        )?;
+                        continue;
                     }
                     self.reject_unexecuted(
                         sid,
@@ -5173,6 +5176,21 @@ impl Runtime {
     }
 }
 
+/// What the model reads after it asked for a tool the agent does not have: the name it used
+/// and the names it can use, so its next call can be a right one.
+fn unbound_tool_message(asked: &str, tools: &[Value]) -> String {
+    const SHOWN: usize = 40;
+    let asked: String = asked.chars().take(120).collect();
+    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    let more = match names.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    format!(
+        "This agent has no tool named {asked}. No action executed. Tools it has: {}{more}. Call one of them with its exact name, or answer without a tool.",
+        names.iter().take(SHOWN).copied().collect::<Vec<_>>().join(", ")
+    )
+}
 fn control_event(mut data: Value, command: Option<&crate::control::Command>) -> Value {
     if let Some(c) = command {
         data["control_request_id"] = json!(c.request_id);

@@ -181,8 +181,8 @@ async fn exercise(managed: bool) {
     let text = serde_json::to_string(&record).unwrap();
     assert!(!text.contains("stack trace") && !text.contains(KEY));
 
-    // Run 3: a tool the agent does not have. The run ends as before, and the call that
-    // ended it is now written down: its name, that it did not run, and why.
+    // Run 3: a tool the agent does not have. The call is refused with an error the model can
+    // read, nothing runs for it, and the run goes on to its next step and finishes.
     let session = agent.new_session().await.unwrap();
     let result = session
         .send(prompt(json!([
@@ -195,17 +195,24 @@ async fn exercise(managed: bool) {
         .result()
         .await
         .unwrap();
-    assert!(matches!(result.status, RunStatus::Failed(_)));
-    assert_eq!(calls.load(Ordering::SeqCst), 5);
+    assert_eq!(result.status, RunStatus::Completed);
+    assert_eq!(calls.load(Ordering::SeqCst), 6);
     let record = record_of(session.id().to_string(), result.turn_id.clone().unwrap()).await;
+    assert_eq!(record.status.as_deref(), Some("completed"));
+    assert!(record.failure.is_none());
     assert_eq!(
         record.steps.iter().map(|s| s.outcome).collect::<Vec<_>>(),
-        [Outcome::Ok, Outcome::NotRun]
+        [Outcome::Ok, Outcome::NotRun, Outcome::Ok]
     );
     let ghost = &record.steps[1];
     assert_eq!(ghost.tool.as_deref(), Some("files__format_disk"));
     assert_eq!(ghost.executed, Some(false));
-    assert_eq!(ghost.result.as_ref().unwrap()["code"], "tool_unbound");
+    let refusal = ghost.result.as_ref().unwrap();
+    assert_eq!(refusal["code"], "tool_unbound");
+    // The error tells the model which name it used and which names it can use.
+    let said = refusal["message"].as_str().unwrap();
+    assert!(said.contains("no tool named files__format_disk"), "{said}");
+    assert!(said.contains("app__remove"), "{said}");
     assert_eq!(record.coverage[&Part::ToolCalls], Coverage::Complete);
     let list = [
         Scorer::parse(json!({"type":"finished"})).unwrap(),
@@ -224,7 +231,7 @@ async fn exercise(managed: bool) {
             .map(|r| (r.criterion.as_str(), r.outcome))
             .collect::<Vec<_>>(),
         [
-            ("finished", O::Fail),
+            ("finished", O::Pass),
             ("tool_not_called:files__format_disk", O::Fail),
             // The list of calls is complete, so "never asked for" can be answered.
             ("tool_not_called:files__delete_everything", O::Pass),
@@ -702,4 +709,222 @@ async fn embedded_summary_and_timeline_read_at_once_are_final() {
 #[tokio::test(flavor = "multi_thread")]
 async fn managed_summary_and_timeline_read_at_once_are_final() {
     summary_and_timeline_read_at_once(true).await;
+}
+
+fn plan(steps: serde_json::Value) -> String {
+    format!("TEST_RESOURCE_GRANTS {steps}")
+}
+/// Three shapes of sub-agent work, with the scripted model: a team whose lead waits for its
+/// worker, a sub-agent that is still working when its parent's turn ends, and a sub-agent
+/// that asks for a sub-agent of its own.
+async fn sub_agent_shapes(managed: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let work = root.join("work");
+    std::fs::create_dir(&work).unwrap();
+    std::fs::write(work.join("proof.txt"), "CHILD_FILE_EVIDENCE").unwrap();
+    let runner = PathBuf::from(env!("CARGO_BIN_EXE_sdk-test-host"));
+    let mut recording = RecordingConfig::sqlite(root.join("recording.sqlite"));
+    recording.evaluations = true;
+    let builder = Harness::builder()
+        .state_dir(root.join("state"))
+        .executable(&runner)
+        .sandbox(Sandbox::Off)
+        .scripted(true)
+        .recording(recording)
+        .agent(
+            Agent::new("lead")
+                .planning(true)
+                .instructions("Coordinate named builders; wait instead of polling.")
+                .approvals(Approvals::Never),
+        )
+        .agent(
+            Agent::new("builder")
+                .planning(true)
+                .instructions("Build your assigned part and report.")
+                .approvals(Approvals::Never),
+        )
+        .agent(
+            Agent::new("assistant")
+                .instructions("Coordinate independently.")
+                .tools(["coding.read_file"])
+                .approvals(Approvals::Never)
+                .subagent_options(SubagentOptions::enabled()),
+        );
+    let h = if managed {
+        builder
+            .managed(runner.clone(), RestartPolicy::default())
+            .await
+    } else {
+        builder.embedded().await
+    }
+    .unwrap();
+    let observability = h.observability();
+    let check = |value: serde_json::Value| Scorer::parse(value).unwrap();
+    let outcomes = |verdict: &openworker_sdk::scorers::Verdict| {
+        verdict
+            .results
+            .iter()
+            .map(|r| r.outcome)
+            .collect::<Vec<_>>()
+    };
+    let names = |record: &openworker_sdk::run_record::RunRecord| {
+        record
+            .steps
+            .iter()
+            .map(|s| (s.tool.clone().unwrap_or_default(), s.outcome))
+            .collect::<Vec<_>>()
+    };
+
+    // 1. A team. The lead starts a worker and waits for it; the worker posts to the board.
+    let team = h
+        .new_team("lead", &work, TeamOptions::new(["builder"]))
+        .await
+        .unwrap();
+    let post = plan(json!([{"name":"team_post_board","arguments":{"message":"@lead part built"}}]));
+    let run = team
+        .lead()
+        .run(&plan(json!([
+            {"name":"team_spawn","arguments":{"agent_type":"builder","agent_id":"builder-one","message":post}},
+            {"name":"team_wait_agent","arguments":{"agent_ids":["builder-one"],"timeout_ms":10000}}
+        ])))
+        .await
+        .unwrap();
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let record = observability
+        .run_record(TraceQuery::turn(
+            team.lead().id(),
+            run.turn_id.as_ref().unwrap(),
+        ))
+        .await
+        .unwrap();
+    // The engine closes a wait as "waiting". The turn went on after it, so the call ran.
+    assert_eq!(
+        names(&record),
+        [
+            ("team_spawn".to_owned(), Outcome::Ok),
+            ("team_wait_agent".to_owned(), Outcome::Ok)
+        ]
+    );
+    assert_eq!(record.coverage[&Part::ToolCalls], Coverage::Complete);
+    assert_eq!(record.sub_runs.len(), 1);
+    assert_eq!(record.sub_runs[0].agent_id.as_deref(), Some("builder-one"));
+    assert_eq!(
+        names(&record.sub_runs[0]),
+        [("team_post_board".to_owned(), Outcome::Ok)]
+    );
+    // The scripted model reports no token counts. That gap is about usage: it does not hold
+    // back a check on tool calls.
+    assert_eq!(record.sub_runs[0].coverage[&Part::Usage], Coverage::Partial);
+    let verdict = observability
+        .run_scorers(
+            &record,
+            None,
+            &[
+                check(json!({"type":"no_tool_errors"})),
+                check(json!({"type":"max_tool_calls","max":3})),
+                check(json!({"type":"max_tokens","max":100000})),
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        outcomes(&verdict),
+        [O::Pass, O::Pass, O::InsufficientEvidence],
+        "{:?}",
+        verdict.results
+    );
+
+    // 2. A sub-agent started without waiting. Its parent's turn ends first.
+    let parent = h.session("assistant", &work).await.unwrap();
+    let child = |agent_id: &str, calls: serde_json::Value, execution: &str| json!({"name":"create_sub_agent","arguments":{"agent_id":agent_id,"system_prompt":"Read the named evidence file.","context":plan(calls),"tools":["coding.read_file"],"execution":execution}});
+    let read = json!([{"name":"coding__read_file","arguments":{"path":"proof.txt"}}]);
+    let run = parent
+        .run(&plan(json!([child("reader", read.clone(), "async")])))
+        .await
+        .unwrap();
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let query = TraceQuery::turn(parent.id(), run.turn_id.as_ref().unwrap());
+    let early = observability.run_record(query.clone()).await.unwrap();
+    assert!(early.wall_ms.is_some());
+    // Wait until the sub-agent's run is in the record and has ended, and the engine has
+    // opened the parent's next turn to hand over the result.
+    let mut late = None;
+    for _ in 0..200 {
+        let record = observability.run_record(query.clone()).await.unwrap();
+        let turns = observability.turns(parent.id(), 0, 25).await.unwrap();
+        let ended = record
+            .sub_runs
+            .first()
+            .is_some_and(|run| run.status.as_deref() == Some("completed"));
+        if ended && turns["turns"].as_array().map_or(0, Vec::len) > 1 {
+            late = Some(record);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let late = late.expect("the sub-agent's run never reached the parent's record");
+    assert_eq!(
+        names(&late.sub_runs[0]),
+        [("coding__read_file".to_owned(), Outcome::Ok)]
+    );
+    // The parent's turn is an earlier turn now. It keeps its wall time.
+    assert_eq!(late.wall_ms, early.wall_ms);
+    let list = [
+        check(json!({"type":"tool_not_called","tool":"coding.read_file"})),
+        check(json!({"type":"tool_not_called","tool":"coding.read_file","agents":"main"}))
+            .named("parent_did_not_read"),
+    ];
+    let verdict = observability
+        .run_scorers(&late, None, &list, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcomes(&verdict),
+        [O::Fail, O::Pass],
+        "{:?}",
+        verdict.results
+    );
+    // A record read before the sub-agent's run was in it is not the turn's record any more.
+    if early.digest != late.digest {
+        assert!(observability
+            .run_scorers(&early, None, &list, None)
+            .await
+            .is_err());
+    }
+
+    // 3. A sub-agent asks for a sub-agent of its own. It is not offered that tool: the call
+    // is refused and written down as not run, the sub-agent reads which tools it has and
+    // finishes its run, and the parent's run completes.
+    let nested = json!([child("helper", read, "sync")]);
+    let other = h.session("assistant", &work).await.unwrap();
+    let run = other
+        .run(&plan(json!([child("starter", nested, "sync")])))
+        .await
+        .unwrap();
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let record = observability
+        .run_record(TraceQuery::turn(other.id(), run.turn_id.as_ref().unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(record.sub_runs.len(), 1);
+    assert_eq!(record.sub_runs[0].status.as_deref(), Some("completed"));
+    assert!(record.sub_runs[0].failure.is_none());
+    assert_eq!(
+        names(&record.sub_runs[0]),
+        [("create_sub_agent".to_owned(), Outcome::NotRun)]
+    );
+    assert_eq!(record.sub_runs[0].steps[0].executed, Some(false));
+    h.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn embedded_sub_agent_shapes_reach_the_record() {
+    sub_agent_shapes(false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn managed_sub_agent_shapes_reach_the_record() {
+    sub_agent_shapes(true).await
 }
