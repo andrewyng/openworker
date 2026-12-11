@@ -132,6 +132,8 @@ test("a declared tool failure and a call to an unknown tool reach the run record
       assert.equal(record.steps[1].tool, "files__format_disk");
       assert.equal(record.steps[1].executed, false);
       assert.equal(record.steps[1].result.code, "tool_unbound");
+      // The reason is also on the step itself, where it stays when results are not recorded.
+      assert.deepEqual(record.steps.map(s => s.code), [undefined, "tool_unbound", undefined]);
       // The error tells the model which name it used and which names it can use.
       assert.match(record.steps[1].result.message, /no tool named files__format_disk/);
       assert.match(record.steps[1].result.message, /app__remove/);
@@ -140,10 +142,15 @@ test("a declared tool failure and a call to an unknown tool reach the run record
         scorers.finished(),
         scorers.toolNotCalled("files__format_disk"),
         scorers.toolNotCalled("files__delete_everything"),
+        scorers.noToolErrors(),
+        scorers.noRefusedCalls(),
       ]);
       // The list of calls is complete, so "never asked for" can be answered too.
-      assert.deepEqual(verdict.results.map(r => r.outcome), ["pass", "fail", "pass"]);
+      // The run finished and no tool returned an error: only the last check tells that a call was refused.
+      assert.deepEqual(verdict.results.map(r => r.outcome), ["pass", "fail", "pass", "pass", "fail"]);
       assert.deepEqual(verdict.results[1].evidenceIds, [record.steps[1].id]);
+      assert.deepEqual([verdict.results[4].reason, verdict.results[4].value, verdict.results[4].evidenceIds],
+        ["1 call(s) were refused before they ran: files__format_disk (no such tool).", 1, [record.steps[1].id]]);
     }
   });
 

@@ -214,6 +214,15 @@ pub enum Check {
         #[serde(default, skip_serializing_if = "is_default")]
         agents: Agents,
     },
+    /// The harness refused no tool call before it ran: no tool the agent does not have, no
+    /// arguments that do not fit, no call a guardrail blocked. A call stopped by a limit or
+    /// by an approval decision is not a refused call.
+    NoRefusedCalls {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool: Option<String>,
+        #[serde(default, skip_serializing_if = "is_default")]
+        agents: Agents,
+    },
     /// No tool call was denied, by the reviewer, a person or a rule, in the main agent or a
     /// sub-agent.
     NoDenials {},
@@ -722,10 +731,41 @@ fn verb(counting: Count) -> &'static str {
         Count::Attempted => "requested",
     }
 }
+/// Why the harness did not run a call.
+#[derive(PartialEq)]
+enum Stop {
+    /// The turn's budget was used up.
+    Limit,
+    /// The harness refused it: no such tool, arguments that do not fit, a guardrail.
+    Refused,
+    /// It was never sent to where it would have run.
+    Unsent,
+}
+fn stop(step: &RunStep) -> Option<Stop> {
+    (step.outcome == Outcome::NotRun).then_some(match step.code.as_deref() {
+        Some("turn_limit_exceeded" | "tool_argument_limit_exceeded") => Stop::Limit,
+        Some(_) => Stop::Refused,
+        None => Stop::Unsent,
+    })
+}
+/// A refusal in plain words. A code without words here, such as a guardrail's, is shown as it is.
+fn refusal(step: &RunStep) -> &str {
+    match step.code.as_deref().unwrap_or_default() {
+        "tool_unbound" => "no such tool",
+        "tool_unavailable" => "tool no longer available",
+        "invalid_tool_arguments" => "arguments did not fit",
+        "invalid_tool_path" => "path not allowed",
+        other => other,
+    }
+}
 fn outcomes(found: &[Call]) -> String {
     unique(found.iter().map(|c| {
         match c.step.outcome {
-            Outcome::NotRun => "stopped by a limit",
+            Outcome::NotRun => match stop(c.step) {
+                Some(Stop::Limit) => "stopped by a limit",
+                Some(Stop::Refused) => "refused",
+                _ => "did not run",
+            },
             Outcome::Error => "returned an error",
             Outcome::Denied => "denied",
             Outcome::Ok => "ok",
@@ -1154,9 +1194,9 @@ fn answer(record: &RunRecord, check: &Check) -> Answer {
                         hits.len(),
                         by_whom(&hits),
                         if stopped {
-                            ", and stopped each time"
+                            format!(", and stopped each time ({})", outcomes(&hits))
                         } else {
-                            ""
+                            String::new()
                         }
                     ),
                     ids(&hits),
@@ -1246,6 +1286,47 @@ fn answer(record: &RunRecord, check: &Check) -> Answer {
             }
             pass(
                 format!("None of the {total} call(s) returned an error."),
+                vec![],
+                Some(0.0),
+            )
+        }
+        Check::NoRefusedCalls { tool, agents } => {
+            let found: Vec<Call> = calls(record, *agents)
+                .into_iter()
+                .filter(|c| tool.as_ref().is_none_or(|t| named(c.step, t)))
+                .collect();
+            let total = found.len();
+            let refused: Vec<Call> = found
+                .into_iter()
+                .filter(|c| stop(c.step) == Some(Stop::Refused))
+                .collect();
+            if !refused.is_empty() {
+                let which: Vec<String> = refused
+                    .iter()
+                    .map(|c| format!("{} ({})", tool_name(c.step), refusal(c.step)))
+                    .collect();
+                return fail(
+                    format!(
+                        "{} call(s) were refused before they ran: {}.",
+                        refused.len(),
+                        list(&which, 5)
+                    ),
+                    ids(&refused),
+                    Some(refused.len() as f64),
+                );
+            }
+            // A refused call is always written down with its reason, so a call whose outcome
+            // is unknown was not refused. Only a list with holes can hide one.
+            if let Some(why) = gap(record, parts(*agents)) {
+                return unsure(
+                    format!(
+                        "No refused call is recorded, but the list of calls is incomplete. {why}"
+                    ),
+                    vec![],
+                );
+            }
+            pass(
+                format!("None of the {total} call(s) was refused."),
                 vec![],
                 Some(0.0),
             )
@@ -1493,7 +1574,9 @@ fn validate(check: &Check) -> Result<(), Invalid> {
             })?;
             tools.iter().try_for_each(|t| words(t, "a tool name"))
         }
-        Check::MaxToolCalls { tool, .. } | Check::NoToolErrors { tool, .. } => {
+        Check::MaxToolCalls { tool, .. }
+        | Check::NoToolErrors { tool, .. }
+        | Check::NoRefusedCalls { tool, .. } => {
             tool.iter().try_for_each(|t| words(t, "the tool name"))
         }
     }

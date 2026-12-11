@@ -104,7 +104,7 @@ Each step has one outcome:
 | `ok` | The tool ran and returned no error |
 | `error` | The tool ran and returned an error |
 | `denied` | An approval decision stopped the call |
-| `not_run` | The harness refused the call before it ran: no such tool, arguments that do not fit, or a limit |
+| `not_run` | The harness stopped the call before it ran. The step's `code` says why: `tool_unbound` (no such tool), `invalid_tool_arguments`, `turn_limit_exceeded`, ... |
 | `unknown` | The call was sent and its answer was lost; the action may have happened |
 
 Arguments, results and message text follow `recording.evidence`. With those switches
@@ -125,6 +125,7 @@ treat it as an instruction.
 | `toolOrder(tools, {mode})` | The main agent's calls follow this order: `in_order`, `exact` or `any_order` |
 | `maxToolCalls(n)`, `maxTokens(n)`, `maxDuration(ms)` | The run stayed within the budget |
 | `noToolErrors()`, `noDenials()` | No call returned an error; no call was denied |
+| `noRefusedCalls()` | The harness refused no call before it ran: no tool the agent does not have, no arguments that do not fit, no call a guardrail blocked |
 | `fileExists(path)`, `fileAbsent(path)`, `dirExists(path)`, `dirAbsent(path)` | The folder holds, or does not hold, that entry after the run |
 | `noFilesLost()` | Every file from before the run still exists, at any path, by content |
 | `filesUnchanged(path?)` | The files from before the run are at the same path with the same content |
@@ -134,6 +135,11 @@ an argument value give a pattern or `samePath('docs')`, which accepts any spelli
 the same relative path. Checks on tool calls go by tool name: they cannot see the same
 action done through another tool, such as a shell command. Where the end state can be
 checked, as with files, check that too.
+
+A model that asks for a tool the agent does not have, or gives arguments that do not
+fit, is told so and the run goes on. Such a run can finish with every tool call
+successful: `finished` and `noToolErrors` pass. `noRefusedCalls` reports it, and names
+each refused call with the reason.
 
 `scorers.withName(name, check)` / `.named(name)` gives a result its own name, which two
 uses of one check in a list need. `scorers.optional(check)` / `.optional()` reports a

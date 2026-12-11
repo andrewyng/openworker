@@ -52,6 +52,8 @@ test('every ready-made check has a data form, the same in every SDK',()=>{
     [scorers.maxToolCalls(1,{tool:'move_file',agents:'main'}),{type:'max_tool_calls',max:1,tool:'move_file',agents:'main'}],
     [scorers.noToolErrors(),{type:'no_tool_errors'}],
     [scorers.noToolErrors({tool:'list_files'}),{type:'no_tool_errors',tool:'list_files'}],
+    [scorers.noRefusedCalls(),{type:'no_refused_calls'}],
+    [scorers.noRefusedCalls({tool:'move_file',agents:'main'}),{type:'no_refused_calls',tool:'move_file',agents:'main'}],
     [scorers.noDenials(),{type:'no_denials'}],
     [scorers.finished(),{type:'finished'}],
     [scorers.maxTokens(500),{type:'max_tokens',max:500,of:'all'}],

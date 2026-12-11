@@ -22,7 +22,10 @@ export type RunCoverage = "complete" | "partial" | "unavailable";
  * `subAgents` is the runs of sub-agents this run started: their calls are in `subRuns`, not in `steps`.
  */
 export type RunPart = "messages" | "toolCalls" | "toolContent" | "approvals" | "usage" | "limit" | "subAgents";
-/** `denied`: an approval decision stopped it. `not_run`: something else stopped it, such as a turn limit. */
+/**
+ * `denied`: an approval decision stopped it. `not_run`: the harness stopped it before it ran; the step's
+ * `code` says why (no such tool, arguments that do not fit, a limit).
+ */
 export type RunStepOutcome = "ok" | "error" | "denied" | "not_run" | "unknown";
 
 /** One tool call. `arguments` and `result` are absent when they were not captured. */
@@ -37,6 +40,12 @@ export interface RunStep {
   arguments?: unknown;
   result?: unknown;
   outcome: RunStepOutcome;
+  /**
+   * Why the harness did not run the call, on a `not_run` step: `tool_unbound` (the agent has no tool of
+   * that name), `invalid_tool_arguments`, `tool_unavailable`, `invalid_tool_path`, `turn_limit_exceeded`,
+   * `tool_argument_limit_exceeded`, or the code a guardrail gave. Absent when the call was never sent.
+   */
+  code?: string;
   executed: boolean | null;
   /** Timeline span of the tool step, for attaching a score to it. */
   spanId: string | null;
@@ -135,6 +144,7 @@ function convert(wire: unknown): RunRecord {
         outcome: (text(s.outcome) ?? "unknown") as RunStepOutcome, executed: typeof s.executed === "boolean" ? s.executed : null,
         spanId: text(s.span_id), durationMs: num(s.duration_ms), eventId: num(s.entry_id),
       };
+      if (typeof s.code === "string") step.code = s.code;
       if ("arguments" in s) step.arguments = s.arguments;
       if ("result" in s) step.result = s.result;
       return step;

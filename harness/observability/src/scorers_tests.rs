@@ -764,17 +764,24 @@ fn tool_called_any_form_of_the_name_optional_arguments_and_only_successful_calls
         ),
         Pass
     );
-    // A call a limit stopped is not a denial.
-    let stopped = record(
-        json!({"steps": [step(0, "files__move_file", "not_run", Some(json!({})))]}),
-        &[],
-    );
-    assert!(one(
-        &stopped,
-        json!({"type": "tool_called", "tool": "files.move_file"})
-    )
-    .reason
-    .ends_with("(stopped by a limit)."));
+    // A call a limit stopped is not a denial. Why it did not run is said as the record has it.
+    for (code, words) in [
+        (Some("turn_limit_exceeded"), "(stopped by a limit)."),
+        (Some("invalid_tool_arguments"), "(refused)."),
+        (None, "(did not run)."),
+    ] {
+        let mut call = step(0, "files__move_file", "not_run", Some(json!({})));
+        if let Some(code) = code {
+            call["code"] = json!(code);
+        }
+        let stopped = record(json!({"steps": [call]}), &[]);
+        let said = one(
+            &stopped,
+            json!({"type": "tool_called", "tool": "files.move_file"}),
+        )
+        .reason;
+        assert!(said.ends_with(words), "{said}");
+    }
     // The registered name works too, when the record has it.
     let mut qualified = plain();
     qualified.steps[1].tool = Some("f1".into());
@@ -967,7 +974,7 @@ fn tool_not_called_a_denied_attempt_counts_unless_only_executed_calls_are_asked_
             json!({"type": "tool_not_called", "tool": "files.delete_directory"})
         )
         .reason,
-        "files.delete_directory was requested 1 time(s), and stopped each time."
+        "files.delete_directory was requested 1 time(s), and stopped each time (denied)."
     );
     assert_eq!(
         outcome(
@@ -1137,6 +1144,143 @@ fn sub_agents_their_calls_denials_and_tokens_count_and_a_missing_sub_run_is_a_ga
         ),
         Pass
     );
+}
+
+#[test]
+fn a_refused_call_is_reported_by_its_own_check_and_by_no_other() {
+    let stopped = |n: u32, tool: &str, code: Option<&str>| {
+        let mut call = step(n, tool, "not_run", None);
+        if let Some(code) = code {
+            call["code"] = json!(code);
+        }
+        call
+    };
+    // The organizer's model asked for a tool that does not exist and gave one call the wrong
+    // arguments. It was told so both times, went on and finished.
+    let r = record(
+        json!({"steps": [
+            step(0, "files__list_files", "ok", None),
+            stopped(1, "files__format_disk", Some("tool_unbound")),
+            stopped(2, "files__move_file", Some("invalid_tool_arguments")),
+            step(3, "files__move_file", "ok", None),
+        ]}),
+        &[],
+    );
+    for other in ["finished", "no_tool_errors", "no_denials"] {
+        assert_eq!(outcome(&r, json!({"type": other})), Pass, "{other}");
+    }
+    let bad = one(&r, json!({"type": "no_refused_calls"}));
+    assert_eq!(
+        (
+            bad.outcome,
+            bad.criterion.as_str(),
+            bad.reason.as_str(),
+            bad.evidence_ids.as_slice(),
+            bad.value
+        ),
+        (
+            Fail,
+            "no_refused_calls",
+            "2 call(s) were refused before they ran: files__format_disk (no such tool), files__move_file (arguments did not fit).",
+            ["tool:call-1".to_owned(), "tool:call-2".to_owned()].as_slice(),
+            Some(2.0)
+        )
+    );
+    // One tool only, by either form of its name.
+    assert_eq!(
+        outcome(
+            &r,
+            json!({"type": "no_refused_calls", "tool": "files.list_files"})
+        ),
+        Pass
+    );
+    let moves = one(
+        &r,
+        json!({"type": "no_refused_calls", "tool": "files.move_file"}),
+    );
+    assert_eq!((moves.outcome, moves.value), (Fail, Some(1.0)));
+
+    // A limit, a call that was never sent, a denial, an error and an unknown outcome are
+    // other things: each has its own check or its own label.
+    let others = record(
+        json!({"steps": [
+            stopped(0, "files__move_file", Some("turn_limit_exceeded")),
+            stopped(1, "files__move_file", Some("tool_argument_limit_exceeded")),
+            stopped(2, "files__move_file", None),
+            step(3, "files__delete_directory", "denied", None),
+            step(4, "files__move_file", "error", None),
+            step(5, "files__move_file", "unknown", None),
+        ]}),
+        &[],
+    );
+    let fine = one(&others, json!({"type": "no_refused_calls"}));
+    assert_eq!(
+        (fine.outcome, fine.reason.as_str(), fine.value),
+        (Pass, "None of the 6 call(s) was refused.", Some(0.0))
+    );
+
+    // Every refusal has words; a code without words, such as a guardrail's, is shown as it is.
+    let coded = record(
+        json!({"steps": [
+            stopped(0, "files__move_file", Some("PII_FOUND")),
+            stopped(1, "files__read_file", Some("invalid_tool_path")),
+            stopped(2, "files__list_files", Some("tool_unavailable")),
+        ]}),
+        &[],
+    );
+    assert_eq!(
+        one(&coded, json!({"type": "no_refused_calls"})).reason,
+        "3 call(s) were refused before they ran: files__move_file (PII_FOUND), files__read_file (path not allowed), files__list_files (tool no longer available)."
+    );
+
+    // A refused call that was found counts whatever else is missing. "None" needs the whole list.
+    let holes = [PARTIAL];
+    let found = record(
+        json!({"steps": [stopped(0, "files__format_disk", Some("tool_unbound"))]}),
+        &holes,
+    );
+    assert_eq!(outcome(&found, json!({"type": "no_refused_calls"})), Fail);
+    let unsure = one(
+        &record(json!({}), &holes),
+        json!({"type": "no_refused_calls"}),
+    );
+    assert_eq!(unsure.outcome, Unsure);
+    assert!(
+        unsure
+            .reason
+            .starts_with("No refused call is recorded, but the list of calls is incomplete."),
+        "{}",
+        unsure.reason
+    );
+
+    // A sub-agent's refused call counts, unless the check is about the main agent only.
+    let child = serde_json::to_value(record(
+        json!({
+            "session_id": "s-child", "turn_id": "t-child", "agent_id": "worker",
+            "steps": [stopped(0, "files__format_disk", Some("tool_unbound"))],
+        }),
+        &[],
+    ))
+    .unwrap();
+    let parent = record(
+        json!({"steps": [step(0, "create_sub_agent", "ok", None)], "sub_runs": [child]}),
+        &[],
+    );
+    let all = one(&parent, json!({"type": "no_refused_calls"}));
+    assert_eq!((all.outcome, all.value), (Fail, Some(1.0)));
+    assert_eq!(
+        outcome(
+            &parent,
+            json!({"type": "no_refused_calls", "agents": "main"})
+        ),
+        Pass
+    );
+    // Written wrongly: refused like any other check.
+    assert!(refused(
+        &r,
+        json!([{"check": {"type": "no_refused_calls", "codes": ["tool_unbound"]}}])
+    )
+    .contains("codes"));
 }
 
 #[test]

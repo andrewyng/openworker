@@ -209,6 +209,15 @@ async fn exercise(managed: bool) {
     assert_eq!(ghost.executed, Some(false));
     let refusal = ghost.result.as_ref().unwrap();
     assert_eq!(refusal["code"], "tool_unbound");
+    // The reason is also on the step itself, where it stays when results are not recorded.
+    assert_eq!(
+        record
+            .steps
+            .iter()
+            .map(|s| s.code.as_deref())
+            .collect::<Vec<_>>(),
+        [None, Some("tool_unbound"), None]
+    );
     // The error tells the model which name it used and which names it can use.
     let said = refusal["message"].as_str().unwrap();
     assert!(said.contains("no tool named files__format_disk"), "{said}");
@@ -218,6 +227,11 @@ async fn exercise(managed: bool) {
         Scorer::parse(json!({"type":"finished"})).unwrap(),
         Scorer::parse(json!({"type":"tool_not_called","tool":"files__format_disk"})).unwrap(),
         Scorer::parse(json!({"type":"tool_not_called","tool":"files__delete_everything"})).unwrap(),
+        Scorer::parse(json!({"type":"no_tool_errors"})).unwrap(),
+        Scorer::check(openworker_sdk::scorers::Check::NoRefusedCalls {
+            tool: None,
+            agents: Default::default(),
+        }),
     ];
     let verdict = h
         .observability()
@@ -235,7 +249,23 @@ async fn exercise(managed: bool) {
             ("tool_not_called:files__format_disk", O::Fail),
             // The list of calls is complete, so "never asked for" can be answered.
             ("tool_not_called:files__delete_everything", O::Pass),
+            // The run finished and no tool returned an error: only the last check tells that
+            // a call was refused.
+            ("no_tool_errors", O::Pass),
+            ("no_refused_calls", O::Fail),
         ]
+    );
+    assert_eq!(
+        (
+            verdict.results[4].reason.as_str(),
+            verdict.results[4].value,
+            verdict.results[4].evidence_ids.as_slice()
+        ),
+        (
+            "1 call(s) were refused before they ran: files__format_disk (no such tool).",
+            Some(1.0),
+            std::slice::from_ref(&ghost.id)
+        )
     );
     assert_eq!(
         verdict.results[1].evidence_ids,

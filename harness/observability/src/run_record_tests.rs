@@ -592,8 +592,61 @@ fn an_unknown_tool_the_engine_wrote_down_leaves_the_list_of_calls_complete() {
         (record.steps[0].outcome, record.steps[0].executed),
         (Outcome::NotRun, Some(false))
     );
+    assert_eq!(record.steps[0].code.as_deref(), Some("tool_unbound"));
     // The call that ended the turn is a step, so nothing is missing from the list.
     assert_eq!(record.coverage[&Part::ToolCalls], Coverage::Complete);
+}
+
+#[test]
+fn why_a_call_did_not_run_is_kept_as_a_label_and_never_as_content() {
+    let refused = |id: i64, call: &str, code: Value| {
+        entry(
+            id,
+            "tool_finished",
+            json!({"name":"files__move_file","call_id":call,"executed":false,
+                "result":{"isError":true,"executed":false,"code":code,"message":"secret words"}}),
+        )
+    };
+    let record = build(
+        turn(vec![
+            refused(2, "a", json!("invalid_tool_arguments")),
+            refused(3, "b", json!("turn_limit_exceeded")),
+            // A guardrail gives its own code. One that could be a sentence is not kept.
+            refused(4, "c", json!("PII.FOUND-2")),
+            refused(5, "d", json!("secret words, which could be content")),
+            refused(6, "e", json!("x".repeat(65))),
+            refused(7, "f", json!(7)),
+            // A tool that ran decides what its own result says: that is content.
+            started(8, "g", "files__list_files", json!({})),
+            ok(9, "g", "files__list_files", json!({"code":"tool_unbound"})),
+            done(),
+        ]),
+        Policy::NO_CONTENT,
+    );
+    assert_eq!(
+        record
+            .steps
+            .iter()
+            .map(|s| (s.outcome, s.code.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            (Outcome::NotRun, Some("invalid_tool_arguments")),
+            (Outcome::NotRun, Some("turn_limit_exceeded")),
+            (Outcome::NotRun, Some("PII.FOUND-2")),
+            (Outcome::NotRun, None),
+            (Outcome::NotRun, None),
+            (Outcome::NotRun, None),
+            (Outcome::Ok, None),
+        ]
+    );
+    let all = serde_json::to_string(&record).unwrap();
+    assert!(!all.contains("secret"), "{all}");
+    // The label is part of the record that is sent and fingerprinted, and absent where there is none.
+    let back: RunRecord = serde_json::from_str(&all).unwrap();
+    assert_eq!(back, record);
+    let sent = serde_json::to_value(&record).unwrap();
+    assert_eq!(sent["steps"][0]["code"], "invalid_tool_arguments");
+    assert!(sent["steps"][6].get("code").is_none());
 }
 
 #[test]

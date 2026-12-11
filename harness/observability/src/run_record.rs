@@ -52,8 +52,8 @@ const PARTS: [Part; 7] = [
 ];
 
 /// What happened to one tool call. `Denied`: an approval decision stopped it. `NotRun`:
-/// something else stopped it before it ran, such as a turn limit. `Unknown`: it may or may
-/// not have run.
+/// the harness stopped it before it ran, and the step's `code` says why: no such tool,
+/// arguments that do not fit, a limit. `Unknown`: it may or may not have run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
@@ -176,6 +176,12 @@ pub struct RunStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
     pub outcome: Outcome,
+    /// Why the harness did not run the call, on a `NotRun` step, in the engine's own words:
+    /// `tool_unbound`, `invalid_tool_arguments`, `turn_limit_exceeded`, or the code a
+    /// guardrail gave. It is a label and not content, so it is there whatever the evidence
+    /// policy says. `None` when the call was never sent, and on every other outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
     pub executed: Option<bool>,
     /// The recorded step of this call, for attaching a score to it.
     pub span_id: Option<String>,
@@ -305,6 +311,18 @@ pub fn classify(finished: Option<&Value>) -> Outcome {
     } else {
         Outcome::Ok
     }
+}
+
+/// A code the engine or a guardrail wrote for a call it did not run. Kept when it is a short
+/// label; dropped when it could be content.
+fn label(code: &Value) -> Option<String> {
+    let code = code.as_str()?;
+    let fits = !code.is_empty()
+        && code.len() <= 64
+        && code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'));
+    fits.then(|| code.to_owned())
 }
 
 /// The fingerprint a record should carry. It differs from `record.digest` when the record
@@ -480,6 +498,7 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
                     arguments: None,
                     result: None,
                     outcome: span.map_or(Outcome::Unknown, |s| span_outcome(&s.outcome)),
+                    code: None,
                     executed: span.map(|_| true),
                     span_id: span.map(|s| s.span_id.clone()),
                     duration_ms: span.and_then(millis),
@@ -496,6 +515,9 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
             }
         } else {
             step.outcome = classify(Some(&entry.data));
+            step.code = (step.outcome == Outcome::NotRun)
+                .then(|| label(&entry.data["result"]["code"]))
+                .flatten();
             step.executed = match step.outcome {
                 Outcome::Denied | Outcome::NotRun => Some(false),
                 Outcome::Unknown => None,
@@ -589,6 +611,7 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
                     } else {
                         span_outcome(&span.outcome)
                     },
+                    code: None,
                     executed: Some(true),
                     span_id: Some(span.span_id.clone()),
                     duration_ms: millis(span),

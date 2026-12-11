@@ -450,6 +450,15 @@ export const scorers = {
     agentsOk(options.agents);
     return data({ type: "no_tool_errors", ...given({ tool: options.tool, agents: options.agents }) });
   },
+  /**
+   * The harness refused no tool call before it ran: no tool the agent does not have, no arguments that do
+   * not fit, no call a guardrail blocked. A call stopped by a limit or by an approval decision is not counted.
+   */
+  noRefusedCalls(options: { tool?: string; agents?: "all" | "main" } = {}): Scorer {
+    if (options.tool !== undefined) words(options.tool, "the tool name");
+    agentsOk(options.agents);
+    return data({ type: "no_refused_calls", ...given({ tool: options.tool, agents: options.agents }) });
+  },
   /** No tool call was denied, by the reviewer, a person or a rule, in the main agent or a sub-agent. */
   noDenials(): Scorer { return data({ type: "no_denials" }); },
   /** The run ended on its own: status `completed`, and no limit cut it off. */
