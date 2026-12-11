@@ -169,23 +169,123 @@ fn what_cannot_be_judged_honestly_is_refused_with_a_reason_for_the_caller() {
         {"check": {"type": "tool_called", "tool": "move_file", "arguments": {"to": "b"}}},
     ]);
     assert!(refused(&plain(), twice).contains("both named tool_called:move_file"));
-    assert!(refused(&plain(), json!([{}])).contains("a `check` or a `result`"));
-    assert!(refused(
-        &plain(),
-        json!([{"check": {"type": "finished"}, "result": {"criterion": "x", "outcome": "pass"}}])
-    )
-    .contains("not both"));
-    assert!(run(
-        &plain(),
-        &items(json!([{"check": {"type": "finished"}}])),
-        Some("abc".into()),
-        0
-    )
-    .is_err());
+    assert!(refused(&plain(), json!([{}])).contains("a `check`, a `file_check` or a `result`"));
+    for two in [
+        json!([{"check": {"type": "finished"}, "result": {"criterion": "x", "outcome": "pass"}}]),
+        json!([{"check": {"type": "finished"}, "file_check": {"type": "no_files_lost"}}]),
+        json!([{"file_check": {"type": "no_files_lost"}, "result": {"criterion": "x", "outcome": "pass"}}]),
+    ] {
+        assert!(refused(&plain(), two).contains("only one of them"));
+    }
     let many: Vec<Value> = (0..201)
         .map(|n| json!({"check": {"type": "finished"}, "name": format!("c{n}")}))
         .collect();
     assert!(refused(&plain(), json!(many)).contains("at most 200"));
+}
+
+#[test]
+fn a_file_check_is_made_on_the_listings_and_counts_like_any_other_check() {
+    let listing = |paths: &[(&str, &str)]| {
+        json!({"files": paths.iter().map(|(path, content)| json!({"path": path, "size": 1, "sha256": content.repeat(64)})).collect::<Vec<_>>(),
+            "dirs": ["docs"], "truncated": false, "unreadable": [], "ignored": []})
+    };
+    let files: crate::file_scorers::Files = serde_json::from_value(json!({
+        "before": listing(&[("a.txt", "a"), ("b.tmp", "b")]),
+        "after": listing(&[("docs/a.txt", "a")]),
+    }))
+    .unwrap();
+    let list = json!([
+        {"check": {"type": "finished"}},
+        {"file_check": {"type": "file_exists", "path": "docs\\a.txt"}, "name": "a_filed"},
+        {"file_check": {"type": "file_absent", "pattern": "\\.tmp$"}},
+        {"file_check": {"type": "no_files_lost"}, "optional": true},
+    ]);
+    let verdict = run(&plain(), &items(list.clone()), Some(&files), 0).unwrap();
+    assert_eq!(
+        verdict
+            .results
+            .iter()
+            .map(|r| (r.criterion.as_str(), r.scored_by, r.outcome, r.optional))
+            .collect::<Vec<_>>(),
+        [
+            ("finished", ScoredBy::Rule, Pass, false),
+            ("a_filed", ScoredBy::Rule, Pass, false),
+            ("file_absent", ScoredBy::Rule, Pass, false),
+            ("no_files_lost", ScoredBy::Rule, Fail, true),
+        ]
+    );
+    assert_eq!(verdict.outcome, Pass);
+    assert_eq!(
+        (
+            verdict.results[1].reason.as_str(),
+            &verdict.results[1].settings,
+            &verdict.results[2].settings,
+            &verdict.results[3].settings,
+            verdict.results[3].value
+        ),
+        (
+            "Found docs/a.txt.",
+            &Some(json!({"path": "docs\\a.txt"})),
+            &Some(json!({"pattern": "\\.tmp$"})),
+            &None,
+            Some(1.0)
+        )
+    );
+    // The verdict says which listings were judged; the caller does not get to say.
+    assert_eq!(
+        verdict.files_digest,
+        Some(crate::file_scorers::files_digest(&files))
+    );
+    // Without listings a file check cannot decide, and the verdict names none.
+    let without = run(&plain(), &items(list), None, 0).unwrap();
+    assert_eq!(
+        (
+            without.outcome,
+            without.results[1].outcome,
+            &without.files_digest
+        ),
+        (Unsure, Unsure, &None)
+    );
+    // Listings alone, with no file check in the list, are still named in the verdict.
+    assert!(run(
+        &plain(),
+        &items(json!([{"check": {"type": "finished"}}])),
+        Some(&files),
+        0
+    )
+    .unwrap()
+    .files_digest
+    .is_some());
+    // The same rules as for the checks on the record: one name each, and no wrong settings.
+    let same = json!([{"file_check": {"type": "file_exists", "path": "a"}}, {"file_check": {"type": "file_exists", "path": "b"}}]);
+    assert!(refused(&plain(), same).contains("both named file_exists"));
+    assert!(refused(
+        &plain(),
+        json!([{"file_check": {"type": "dir_exists", "pattern": "(?!x)"}}])
+    )
+    .contains("no look-around"));
+    assert!(
+        refused(&plain(), json!([{"file_check": {"type": "file_exists"}}]))
+            .contains("`path` or `pattern`")
+    );
+    assert!(refused(
+        &plain(),
+        json!([{"file_check": {"type": "no_files_lost", "path": "a"}}])
+    )
+    .contains("unknown field"));
+    // A run that failed at the provider is not scored on its files either.
+    let outage = record(
+        json!({"status": "failed", "failure": {"message": "provider unavailable", "provider_error": {"status": 503}}, "steps": [], "final_output": null, "replies": []}),
+        &[],
+    );
+    let stopped = run(
+        &outage,
+        &items(json!([{"file_check": {"type": "no_files_lost"}}])),
+        Some(&files),
+        0,
+    )
+    .unwrap();
+    assert_eq!(stopped.results[0].outcome, Error);
 }
 
 #[test]

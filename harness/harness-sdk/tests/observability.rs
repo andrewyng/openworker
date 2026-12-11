@@ -182,8 +182,9 @@ async fn exercise(managed: bool) {
         );
         assert!(whole["next_offset"].is_null());
 
-        // Scoring: ready-made checks run in the engine, file checks and code run here, and
-        // the engine combines all of them into one verdict.
+        // Scoring: ready-made checks run in the engine, on the record and on the folder
+        // listings sent with them. Code runs here. The engine combines all of them into one
+        // verdict.
         use openworker_sdk::file_scorers::{snapshot, Files, SnapshotOptions};
         use openworker_sdk::scorers::{Check, ScoreOutcome as O};
         use openworker_sdk::scoring::{Answer, Scorer};
@@ -352,6 +353,274 @@ async fn exercise(managed: bool) {
         )])
         .await
         .contains("`path` or `pattern`"));
+        // A file check travels as data and the engine makes it, with the engine's patterns:
+        // `\w` matches the accented letters too, which the same pattern in JavaScript does not.
+        let score = |extra: serde_json::Value| {
+            let mut body = json!({"session_id":sid,"turn_id":tid});
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            h.client().request("observability/score", body)
+        };
+        let listed = |paths: &[&str]| -> serde_json::Value {
+            json!({"files": paths.iter().map(|p| json!({"path":p,"size":1,"sha256":null})).collect::<Vec<_>>(),
+                "dirs":[],"truncated":false,"unreadable":[],"ignored":[]})
+        };
+        let pair = json!({"before": listed(&[]), "after": listed(&["résumé.txt"])});
+        let made = score(json!({"files": pair, "items": [
+            {"file_check":{"type":"file_exists","pattern":"^\\w+\\.txt$"},"name":"a_text_file"},
+            {"file_check":{"type":"file_absent","path":"notes.txt"}},
+        ]}))
+        .await
+        .unwrap();
+        let results = made["verdict"]["results"].as_array().unwrap();
+        assert_eq!(
+            results
+                .iter()
+                .map(|r| (
+                    r["criterion"].as_str().unwrap(),
+                    r["outcome"].as_str().unwrap()
+                ))
+                .collect::<Vec<_>>(),
+            [("a_text_file", "pass"), ("file_absent", "pass")]
+        );
+        assert_eq!(results[0]["reason"], "Found résumé.txt.");
+        assert_eq!(results[0]["settings"], json!({"pattern":"^\\w+\\.txt$"}));
+        assert_eq!(
+            made["verdict"]["files_digest"].as_str().unwrap(),
+            openworker_sdk::file_scorers::files_digest(
+                &serde_json::from_value(pair.clone()).unwrap()
+            )
+        );
+        // What the engine refuses in a file check or in the listings.
+        let invalid = |answer: serde_json::Value| answer["invalid"].as_str().unwrap().to_owned();
+        let finished_item = json!([{"check":{"type":"finished"}}]);
+        assert!(invalid(
+            score(json!({"files": pair, "items": [{"file_check":{"type":"file_exists","pattern":"(?=x)"}}]}))
+                .await
+                .unwrap()
+        )
+        .contains("no look-around"));
+        assert!(invalid(
+            score(json!({"items": [{"file_check":{"type":"file_moved","path":"a"}}]}))
+                .await
+                .unwrap()
+        )
+        .starts_with("check 1: "));
+        assert!(invalid(
+            score(json!({"items": [{"file_check":{"type":"no_files_lost"},"check":{"type":"finished"}}]}))
+                .await
+                .unwrap()
+        )
+        .contains("only one of them"));
+        assert!(invalid(
+            score(json!({"files": {"before": listed(&[])}, "items": finished_item}))
+                .await
+                .unwrap()
+        )
+        .starts_with("files: "));
+        // The old way, a fingerprint computed by the caller, is no longer taken.
+        assert!(
+            score(json!({"files_digest": "0".repeat(64), "items": finished_item}))
+                .await
+                .is_err()
+        );
+
+        // Listings too large for one message are sent first, in pieces. 6,000 files on each
+        // side are about 1.7 MiB of JSON, more than one message may carry.
+        let many = |moved: bool| openworker_sdk::file_scorers::FileSnapshot {
+            files: (0..6000)
+                .map(|i| openworker_sdk::file_scorers::FileEntry {
+                    path: if moved {
+                        format!("sorted/file-{i:05}.txt")
+                    } else {
+                        format!("file-{i:05}.txt")
+                    },
+                    size: 10,
+                    sha256: Some(format!("{i:064x}")),
+                })
+                .collect(),
+            dirs: if moved { vec!["sorted".into()] } else { vec![] },
+            truncated: false,
+            unreadable: vec![],
+            ignored: vec![],
+        };
+        let large = Files {
+            before: many(false),
+            after: many(true),
+        };
+        assert!(serde_json::to_string(&large).unwrap().len() > 1024 * 1024);
+        let big = h
+            .observability()
+            .run_scorers(
+                &record,
+                Some(&large),
+                &[
+                    Scorer::parse(json!({"type":"no_files_lost"})).unwrap(),
+                    Scorer::parse(json!({"type":"file_exists","path":"sorted/file-05999.txt"}))
+                        .unwrap(),
+                    Scorer::parse(json!({"type":"file_absent","pattern":"^file-\\d+\\.txt$"}))
+                        .unwrap(),
+                    Scorer::custom("sees_the_listings", &[], |_, files| {
+                        Ok::<_, std::io::Error>(
+                            if files.is_some_and(|f| f.after.files.len() == 6000) {
+                                Answer::pass("All 6,000 are listed.")
+                            } else {
+                                Answer::fail("The listings did not arrive.")
+                            },
+                        )
+                    }),
+                ],
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (big.outcome, big.results.len(), big.files_digest.as_deref()),
+            (
+                O::Pass,
+                4,
+                Some(openworker_sdk::file_scorers::files_digest(&large).as_str())
+            )
+        );
+        assert_eq!(
+            big.results[0].reason,
+            "All 6000 file(s) still exist, by content."
+        );
+        // The pieces, by hand. They arrive in order, are used by one scoring call, and are
+        // then gone.
+        // The last piece carries the SHA-256 of the whole text, so the engine can tell that
+        // the pieces add up to what was sent.
+        let sent =
+            |upload: &str, index: usize, chunk: String, last: bool, sha256: Option<String>| {
+                h.client().request(
+                "observability/score-files",
+                json!({"upload":upload,"index":index,"chunk":chunk,"last":last,"sha256":sha256}),
+            )
+            };
+        let text = serde_json::to_string(&pair).unwrap();
+        let sum =
+            |text: &str| openworker_sdk::file_scorers::fingerprint(&mut text.as_bytes()).unwrap();
+        let whole = sum(&text);
+        let piece = |upload: &str, index: usize, chunk: String, last: bool| {
+            sent(upload, index, chunk, last, last.then(|| whole.clone()))
+        };
+        let (head, tail) = text.split_at(text.len() / 2);
+        assert_eq!(
+            piece("u-1", 0, head.into(), false).await.unwrap()["received"],
+            1
+        );
+        // Not whole yet: a scoring call cannot use it, and asking drops it.
+        assert!(invalid(
+            score(json!({"files_upload":"u-1","items":finished_item}))
+                .await
+                .unwrap()
+        )
+        .contains("are not here"));
+        assert!(invalid(piece("u-1", 1, tail.into(), true).await.unwrap()).contains("are not here"));
+        assert_eq!(
+            piece("u-1", 0, head.into(), false).await.unwrap()["received"],
+            1
+        );
+        assert_eq!(
+            piece("u-1", 1, tail.into(), true).await.unwrap()["received"],
+            2
+        );
+        assert!(invalid(piece("u-1", 2, "x".into(), true).await.unwrap()).contains("already whole"));
+        assert!(invalid(
+            score(json!({"files_upload":"u-1","files":pair,"items":finished_item}))
+                .await
+                .unwrap()
+        )
+        .contains("and not both"));
+        // That call took the listings out, so they are sent again.
+        assert_eq!(
+            piece("u-1", 0, head.into(), false).await.unwrap()["received"],
+            1
+        );
+        assert_eq!(
+            piece("u-1", 1, tail.into(), true).await.unwrap()["received"],
+            2
+        );
+        let from_pieces = score(json!({"files_upload":"u-1","items":[{"file_check":{"type":"file_exists","path":"résumé.txt"}}]}))
+            .await
+            .unwrap();
+        assert_eq!(from_pieces["verdict"]["outcome"], "pass");
+        assert_eq!(
+            from_pieces["verdict"]["files_digest"],
+            made["verdict"]["files_digest"]
+        );
+        assert!(invalid(
+            score(json!({"files_upload":"u-1","items":finished_item}))
+                .await
+                .unwrap()
+        )
+        .contains("used by an earlier scoring call"));
+        // A piece went missing or was changed on the way: the fingerprint says so.
+        assert_eq!(
+            sent("u-5", 0, head.into(), false, None).await.unwrap()["received"],
+            1
+        );
+        assert!(invalid(
+            sent("u-5", 1, format!("{tail} "), true, Some(whole.clone()))
+                .await
+                .unwrap()
+        )
+        .contains("do not add up"));
+        assert!(
+            invalid(sent("u-5", 0, text.clone(), true, None).await.unwrap())
+                .contains("do not add up")
+        );
+        // Out of order, not listings at all, a name that is not one, and too large.
+        assert_eq!(
+            piece("u-2", 0, head.into(), false).await.unwrap()["received"],
+            1
+        );
+        assert!(invalid(piece("u-2", 2, tail.into(), true).await.unwrap())
+            .contains("did not arrive in order"));
+        let not_listings = "{\"before\":1}".to_owned();
+        assert!(invalid(
+            sent(
+                "u-3",
+                0,
+                not_listings.clone(),
+                true,
+                Some(sum(&not_listings))
+            )
+            .await
+            .unwrap()
+        )
+        .starts_with("files: "));
+        assert!(piece("../u", 0, head.into(), true).await.is_err());
+        let block = "x".repeat(900 * 1024);
+        let mut answer = json!(null);
+        for index in 0..19 {
+            answer = piece("u-4", index, block.clone(), false).await.unwrap();
+            if answer.get("invalid").is_some() {
+                assert_eq!(index, 18);
+                break;
+            }
+        }
+        assert!(invalid(answer).contains("larger than 16 MiB"));
+        // Only a few uploads are held: a fifth pushes out the one touched longest ago.
+        for name in ["k-1", "k-2", "k-3", "k-4", "k-5"] {
+            assert_eq!(
+                piece(name, 0, text.clone(), true).await.unwrap()["received"],
+                1
+            );
+        }
+        assert!(invalid(
+            score(json!({"files_upload":"k-1","items":finished_item}))
+                .await
+                .unwrap()
+        )
+        .contains("are not here"));
+        assert_eq!(
+            score(json!({"files_upload":"k-5","items":finished_item}))
+                .await
+                .unwrap()["verdict"]["outcome"],
+            "pass"
+        );
         assert!(Scorer::parse(json!({"type":"tool_called"})).is_err());
         assert!(Scorer::parse(json!({"type":"file_moved","path":"a"})).is_err());
         let raw = |items: serde_json::Value| {

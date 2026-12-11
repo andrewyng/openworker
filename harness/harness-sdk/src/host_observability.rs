@@ -176,6 +176,10 @@ impl Host {
         if method == "observability/score" {
             return self.score_dispatch(p).await;
         }
+        #[cfg(feature = "evaluations")]
+        if method == "observability/score-files" {
+            return self.score_files_dispatch(p);
+        }
         #[cfg(feature = "recording")]
         if method == "observability/evidence" {
             return self.evidence_dispatch(p);

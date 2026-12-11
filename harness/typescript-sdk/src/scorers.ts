@@ -7,13 +7,14 @@
  *
  * There are three kinds, and one list can mix them:
  * - Ready-made checks on the run record (`scorers.finished()`, `scorers.toolNotCalled(...)`).
- *   Here they are only data. The engine runs them, by rules that every SDK shares.
  * - Ready-made checks on a folder (`scorers.noFilesLost()`, `scorers.fileExists(...)`). They
- *   compare two snapshots of the folder and run in this process, where the folder is.
+ *   compare two snapshots of the folder: take one before the run and one after, with
+ *   `snapshotFiles`, in this process, where the folder is.
  * - Your own code (`scorers.custom`). It runs in this process.
  *
- * `harness.observability.runScorers` sends the list to the engine, which combines every
- * result into one verdict. One rule runs through the ready-made checks: something found
+ * A ready-made check is only data here. The engine runs it, by rules and with a pattern
+ * syntax that every SDK shares. `harness.observability.runScorers` sends the list and the
+ * snapshots to the engine, which combines every result into one verdict. One rule runs through the ready-made checks: something found
  * stands, even when the record is incomplete; something not found only counts when that
  * part of the record is complete, and is `insufficient_evidence` otherwise.
  *
@@ -77,12 +78,12 @@ export interface FileSnapshot {
   ignored: string[];
 }
 
-/** What a check that runs here is given. It is a frozen copy: a check cannot change it. */
+/** What is scored: a run's record and, for the file checks, two snapshots of a folder. Your own code is given a frozen copy of it. */
 export interface ScoredRun {
   record: RunRecord;
   files?: { before: FileSnapshot; after: FileSnapshot };
 }
-/** What a check that runs here answers. */
+/** What your own code answers. */
 export interface Answer {
   outcome: ScoreOutcome;
   reason?: string;
@@ -96,14 +97,13 @@ export interface Answer {
  */
 export type CheckData = { type: string } & Record<string, unknown>;
 /**
- * One check in a list. Make one with `scorers.*`. It has either `spec` (a ready-made check
- * on the record, which the engine runs) or `score` (a check that runs here).
+ * One check in a list. Make one with `scorers.*`. It has either `spec` (a ready-made check,
+ * which the engine runs) or `score` (your own code, which runs here).
  */
 export interface Scorer {
   /**
-   * The name of the result. For a ready-made check on the record this is its type; the
-   * engine gives the full name (such as `tool_called:files.move_file`) unless
-   * `scorers.withName` set one.
+   * The name of the result. For a ready-made check this is its type; the engine gives the
+   * full name (such as `tool_called:files.move_file`) unless `scorers.withName` set one.
    */
   criterion: string;
   optional?: boolean;
@@ -136,12 +136,6 @@ export interface RunVerdict {
 const OUTCOMES = new Set<unknown>(["pass", "fail", "insufficient_evidence", "error"]);
 /** A record part under the name the engine uses. */
 const WIRE_PART: Record<RunPart, string> = { messages: "messages", toolCalls: "tool_calls", toolContent: "tool_content", approvals: "approvals", usage: "usage", limit: "limit", subAgents: "sub_agents" };
-const clean = (value: unknown, max = 2000): string => {
-  const out = String(value ?? "").replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]+/g, " ");
-  if (out.length <= max) return out;
-  const chars = [...out];
-  return chars.length > max ? `${chars.slice(0, max).join("")}…` : out;
-};
 function need(ok: boolean, message: string): asserts ok { if (!ok) throw new HarnessError("InvalidInput", message); }
 const count = (value: unknown, what: string): void => need(typeof value === "number" && Number.isFinite(value) && value >= 0, `${what} must be a number that is zero or more`);
 const words = (value: unknown, what: string): void => need(typeof value === "string" && value !== "", `${what} must be a non-empty text`);
@@ -150,14 +144,8 @@ function freeze<T>(value: T): T {
   return value;
 }
 
-const pass = (reason: string, evidenceIds: string[] = [], value?: number): Answer => ({ outcome: "pass", reason, evidenceIds, ...(value === undefined ? {} : { value }) });
-const fail = (reason: string, evidenceIds: string[] = [], value?: number): Answer => ({ outcome: "fail", reason, evidenceIds, ...(value === undefined ? {} : { value }) });
-const unsure = (reason: string, evidenceIds: string[] = []): Answer => ({ outcome: "insufficient_evidence", reason: reason.trim(), evidenceIds });
-/** A check that runs here. */
-const rule = (criterion: string, settings: Record<string, unknown>, score: (run: ScoredRun) => Answer | Promise<Answer>): Scorer => ({ criterion, settings, score });
-/** A ready-made check on the record: data for the engine. */
+/** A ready-made check: data for the engine. */
 const data = (spec: CheckData): Scorer => ({ criterion: spec.type, spec });
-const list = (items: string[], max = 5): string => items.slice(0, max).map(i => clean(i, 120)).join(", ") + (items.length > max ? `, and ${items.length - max} more` : "");
 
 const flag = (on: unknown, name: string): Record<string, true> => on ? { [name]: true } : {};
 const given = (fields: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
@@ -169,7 +157,10 @@ const filled = (lists: Record<string, unknown[]>): Record<string, unknown[]> => 
 const canonical = (value: unknown): string => Array.isArray(value) ? `[${value.map(canonical).join(",")}]`
   : value !== null && typeof value === "object" ? `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`).join(",")}}`
   : JSON.stringify(value);
-/** Fingerprint of the two file snapshots a verdict was made on. The same in every SDK. */
+/**
+ * Fingerprint of two file snapshots, the same in every SDK. A verdict's `filesDigest` is
+ * this value for the snapshots it was made on; the engine works it out from what it was sent.
+ */
 export const filesDigest = (files: { before: FileSnapshot; after: FileSnapshot }): string =>
   createHash("sha256").update(canonical({ before: files.before, after: files.after })).digest("hex");
 /** Runs one check in this process. Whatever goes wrong becomes an `error` result; the other checks still run. */
@@ -190,12 +181,14 @@ async function here(scorer: Scorer, run: ScoredRun, timeoutMs: number): Promise<
     return { outcome: "error", reason: `The scorer failed: ${e instanceof Error ? e.message : String(e)}`, evidence_ids: [] };
   } finally { clearTimeout(timer); }
 }
+/** The ready-made checks that are made on the folder snapshots instead of the record. */
+const FILE_CHECKS = new Set(["file_exists", "file_absent", "dir_exists", "dir_absent", "no_files_lost", "files_unchanged"]);
 /**
- * What `harness.observability.runScorers` sends to the engine: the ready-made checks on the
- * record as data, and the results of the checks that ran here (file checks, your own code).
- * A check that runs here gets `timeoutMs` (default 30 seconds).
+ * The list as `harness.observability.runScorers` sends it to the engine: the ready-made
+ * checks as data, and the results of your own code, which runs here. Each check that runs
+ * here gets `timeoutMs` (default 30 seconds).
  */
-export async function scoreItems(run: ScoredRun, list: Scorer[], options: { timeoutMs?: number } = {}): Promise<{ items: Record<string, unknown>[]; filesDigest: string | null }> {
+export async function scoreItems(run: ScoredRun, list: Scorer[], options: { timeoutMs?: number } = {}): Promise<Record<string, unknown>[]> {
   need(run?.record !== null && typeof run?.record === "object" && Array.isArray(list), "runScorers needs a run record and a list of scorers");
   const timeoutMs = options.timeoutMs ?? 30_000;
   count(timeoutMs, "timeoutMs");
@@ -204,7 +197,7 @@ export async function scoreItems(run: ScoredRun, list: Scorer[], options: { time
   for (const scorer of list) {
     need(scorer !== null && typeof scorer === "object" && (scorer.spec !== undefined) !== (typeof scorer.score === "function"), "every item of the list must be a scorer made with scorers.*");
     words(scorer.criterion, "a scorer's name");
-    if (scorer.spec) { items.push({ check: scorer.spec, ...(scorer.renamed ? { name: scorer.criterion } : {}), ...flag(scorer.optional, "optional") }); continue; }
+    if (scorer.spec) { items.push({ [FILE_CHECKS.has(scorer.spec.type) ? "file_check" : "check"]: scorer.spec, ...(scorer.renamed ? { name: scorer.criterion } : {}), ...flag(scorer.optional, "optional") }); continue; }
     frozen ??= freeze(structuredClone({ record: run.record, ...(run.files ? { files: run.files } : {}) })) as ScoredRun;
     items.push({
       result: {
@@ -214,7 +207,7 @@ export async function scoreItems(run: ScoredRun, list: Scorer[], options: { time
       ...flag(scorer.optional, "optional"),
     });
   }
-  return { items, filesDigest: run.files ? filesDigest(run.files) : null };
+  return items;
 }
 /** A verdict as the engine sends it, in this SDK's field names. */
 export function verdictFromWire(wire: unknown): RunVerdict {
@@ -299,11 +292,11 @@ const texts = (text: string | string[], what: string): string[] => {
   return wanted;
 };
 
-// ---- patterns ----
+// ---- file snapshots ----
 
 /**
- * Tests a pattern with a time limit. The text is often written by a model, and some
- * patterns take minutes on the wrong text.
+ * Tests an `ignore` pattern of a snapshot with a time limit. File names are often written
+ * by a model, and some patterns take minutes on the wrong text.
  */
 function matches(pattern: RegExp, value: string): boolean {
   try {
@@ -322,13 +315,6 @@ const normal = (path: string): string => {
   }
   return out.join("/");
 };
-
-const FILE_CHECKS = new Set(["file_exists", "file_absent", "dir_exists", "dir_absent", "no_files_lost", "files_unchanged"]);
-const MAX_PATTERN = 1000;
-/** A pattern as a reason shows it. */
-const slashes = (pattern: string, ignoreCase: unknown): string => `/${clean(pattern, 200)}/${ignoreCase ? "i" : ""}`;
-
-// ---- file snapshots ----
 
 /**
  * List the files under a folder. Symbolic links are skipped. An entry that cannot be read
@@ -354,7 +340,8 @@ export async function snapshotFiles(root: string, options: { hash?: boolean; max
   });
   const walk = async (dir: string, prefix: string): Promise<void> => {
     for (const entry of (await readdir(dir, { withFileTypes: true })).sort(byCodePoint)) {
-      const path = prefix + entry.name, full = join(dir, entry.name);
+      // A name that is not valid Unicode (possible on Windows) is listed with U+FFFD in place of the broken part, as in every SDK.
+      const path = prefix + Buffer.from(entry.name).toString(), full = join(dir, entry.name);
       if (entry.isSymbolicLink() || skip(entry.name, path)) continue;
       if (snapshot.files.length + snapshot.dirs.length >= max) { snapshot.truncated = true; return; }
       try {
@@ -366,78 +353,14 @@ export async function snapshotFiles(root: string, options: { hash?: boolean; max
   await walk(root, "");
   return snapshot;
 }
-// The reasons below are the same text in every SDK (harness/evals-conformance/file-checks.json).
-const NO_FILES = "No file listings were given. Take one before the run and one after, and pass both.";
-/** Why a snapshot cannot prove that something is not there, or null when it can. */
-const holes = (...snapshots: FileSnapshot[]): string | null => {
-  const why: string[] = [];
-  if (snapshots.some(s => s.truncated)) why.push("The file listing is incomplete: the folder holds more entries than its limit.");
-  const unreadable = snapshots.flatMap(s => s.unreadable ?? []);
-  if (unreadable.length) why.push(`${unreadable.length} entry(ies) could not be read: ${list(unreadable)}.`);
-  return why.length ? why.join(" ") : null;
-};
 interface PathOptions { ignoreCase?: boolean }
-/** One path setting: its test, its data form, and how a reason shows it. */
-interface Where { test(path: string): boolean; setting: Record<string, unknown>; shown: string }
-function where(path: unknown, options: PathOptions): Where {
-  need(path instanceof RegExp || (typeof path === "string" && path !== ""), "the path must be a non-empty text or a RegExp");
-  if (path instanceof RegExp) {
-    const setting = patternData(path, "pattern", "ignore_case");
-    return { test: p => matches(path, p), setting, shown: slashes(setting.pattern as string, setting.ignore_case) };
-  }
-  const fold = (s: string): string => options.ignoreCase ? s.toLowerCase() : s;
-  const want = fold(normal(path as string));
-  return { test: p => fold(p) === want, setting: { path, ...flag(options.ignoreCase, "ignore_case") }, shown: path as string };
-}
 /**
- * A pattern written as data, in the syntax every SDK reads (Rust's regex crate). JavaScript
- * would also take look-around and back-references; they are refused here, so that a list of
- * checks kept in a file means the same in every SDK.
+ * A check on a path, as data. A text is one exact path; a RegExp is sent as a pattern in the
+ * engine's syntax, like every other pattern (see `source`).
  */
-function textPattern(pattern: string, ignoreCase: boolean): Where {
-  need(pattern !== "" && Buffer.byteLength(pattern) <= MAX_PATTERN, `a pattern must be 1 to ${MAX_PATTERN} bytes long`);
-  const refuse = (): never => { throw new HarnessError("InvalidInput", `the pattern ${slashes(pattern, ignoreCase)} cannot be used. Patterns follow the syntax of Rust's regex crate: no look-around and no back-references`); };
-  for (let i = 0, inClass = false; i < pattern.length; i++) {
-    const c = pattern[i];
-    if (c === "\\") { if (/[1-9k]/.test(pattern[i + 1] ?? "")) refuse(); i++; }
-    else if (inClass) inClass = c !== "]";
-    else if (c === "[") inClass = true;
-    else if (c === "(" && /^\(\?<?[=!]/.test(pattern.slice(i, i + 4))) refuse();
-  }
-  // Flags written in front, as `(?i)`, are how this SDK itself writes a RegExp's flags as data.
-  const [, inline = "", body = pattern] = /^\(\?([ims]+)\)([\s\S]*)$/.exec(pattern) ?? [];
-  let compiled: RegExp;
-  try { compiled = new RegExp(body, [...new Set((ignoreCase ? "i" : "") + inline)].join("")); } catch { return refuse(); }
-  return { test: p => matches(compiled, p), setting: { pattern, ...flag(ignoreCase, "ignore_case") }, shown: slashes(pattern, ignoreCase) };
-}
-function entry(kind: "file" | "dir", present: boolean, at: Where): Scorer {
-  const noun = kind === "file" ? "file" : "folder", other = kind === "file" ? "folder" : "file";
-  return rule(`${kind}_${present ? "exists" : "absent"}`, at.setting, ({ files }) => {
-    if (!files) return unsure(NO_FILES);
-    const of = (k: "file" | "dir"): string[] => (k === "file" ? files.after.files.map(f => f.path) : files.after.dirs).filter(at.test);
-    const found = of(kind), wrongKind = of(kind === "file" ? "dir" : "file");
-    const note = wrongKind.length ? ` A ${other} of that name exists: ${list(wrongKind)}.` : "";
-    const why = holes(files.after);
-    if (present) return found.length ? pass(`Found ${list(found)}.`) : why ? unsure(`No ${noun} matches ${at.shown} in the listing. ${why}`) : fail(`No ${noun} matches ${at.shown} after the run.${note}`);
-    if (found.length) return fail(`${found.length} ${noun}(s) still match ${at.shown}: ${list(found)}.`, [], found.length);
-    return why ? unsure(`No ${noun} matches ${at.shown} in the listing. ${why}`) : pass(`No ${noun} matches ${at.shown} after the run.${note}`, [], 0);
-  });
-}
-/** `at` is the files to watch, or undefined for every file. */
-function unchanged(at: Where | undefined): Scorer {
-  return rule("files_unchanged", at?.setting ?? {}, ({ files }) => {
-    if (!files) return unsure(NO_FILES);
-    const after = new Map(files.after.files.map(f => [f.path, f]));
-    const watched = files.before.files.filter(f => at === undefined || at.test(f.path));
-    const missing = watched.filter(f => !after.has(f.path)).map(f => f.path);
-    const changed = watched.filter(f => { const now = after.get(f.path); return now !== undefined && (now.sha256 !== f.sha256 || now.size !== f.size); }).map(f => f.path);
-    const why = holes(files.before, files.after);
-    if (changed.length || (missing.length && !why))
-      return fail([changed.length ? `${changed.length} file(s) changed: ${list(changed)}.` : "", missing.length ? `${missing.length} file(s) are no longer at their path: ${list(missing)}.` : ""].filter(Boolean).join(" "), [], changed.length + missing.length);
-    if (why) return unsure(`No change was found, but the listings are incomplete. ${why}`);
-    const blind = watched.some(f => f.sha256 === null);
-    return pass(`All ${watched.length} file(s) are unchanged${blind ? " (compared by size only: the listings have no content fingerprints)" : ""}.`, [], 0);
-  });
+function pathData(type: string, path: unknown, options: PathOptions): CheckData {
+  need(path instanceof RegExp || (typeof path === "string" && path !== ""), "the path must be a non-empty text or a RegExp");
+  return { type, ...(path instanceof RegExp ? patternData(path, "pattern", "ignore_case") : { path, ...flag(options.ignoreCase, "ignore_case") }) };
 }
 
 // ---- the scorers ----
@@ -456,27 +379,12 @@ export const scorers = {
   /**
    * A ready-made check written as data, such as
    * `{ type: "tool_not_called", tool: "files.delete_directory" }`. The same data works in
-   * every SDK, so a list of checks can be kept in a file and shared. Whether a check on the
-   * record is written correctly is decided by the engine, when the list is scored.
+   * every SDK, so a list of checks can be kept in a file and shared. Whether a check is
+   * written correctly is decided by the engine, when the list is scored.
    */
   fromData(check: CheckData): Scorer {
     need(check !== null && typeof check === "object" && typeof check.type === "string" && check.type !== "", "a check written as data needs a `type`");
-    if (!FILE_CHECKS.has(check.type)) return data(check);
-    // What is accepted and what is refused here is the same in every SDK.
-    if (check.type === "no_files_lost") { need(Object.keys(check).length === 1, "no_files_lost has no settings"); return scorers.noFilesLost(); }
-    const { type, ignore_case: ignoreCase, ...rest } = check;
-    // A null path or pattern is one that was left out.
-    const path = rest.path ?? undefined, pattern = rest.pattern ?? undefined;
-    const extra = Object.keys(rest).find(key => key !== "path" && key !== "pattern");
-    need(extra === undefined, `${type} does not have the setting ${extra}`);
-    need(path === undefined || pattern === undefined, "a check on a path takes `path` or `pattern`, and not both");
-    need(path === undefined || typeof path === "string", "the path must be a text");
-    need(pattern === undefined || typeof pattern === "string", "the pattern must be a text");
-    need(ignoreCase === undefined || typeof ignoreCase === "boolean", "ignore_case must be true or false");
-    const at = typeof pattern === "string" ? textPattern(pattern, ignoreCase === true) : path === undefined ? undefined : where(path, { ignoreCase: ignoreCase === true });
-    if (type === "files_unchanged") { need(at !== undefined || ignoreCase !== true, "ignore_case needs a path or a pattern"); return unchanged(at); }
-    need(at !== undefined, "a check on a path takes `path` or `pattern`, and not both");
-    return entry(type === "file_exists" || type === "file_absent" ? "file" : "dir", type === "file_exists" || type === "dir_exists", at);
+    return data(check);
   },
 
   /** The final reply contains the text (or every text of a list). */
@@ -562,13 +470,13 @@ export const scorers = {
   },
 
   /** After the run, a file exists at this path (or at some path matching the pattern). Either slash works. */
-  fileExists(path: string | RegExp, options: PathOptions = {}): Scorer { return entry("file", true, where(path, options)); },
+  fileExists(path: string | RegExp, options: PathOptions = {}): Scorer { return data(pathData("file_exists", path, options)); },
   /** After the run, no file exists at this path (or at any path matching the pattern). */
-  fileAbsent(path: string | RegExp, options: PathOptions = {}): Scorer { return entry("file", false, where(path, options)); },
+  fileAbsent(path: string | RegExp, options: PathOptions = {}): Scorer { return data(pathData("file_absent", path, options)); },
   /** After the run, a folder exists at this path (or at some path matching the pattern). */
-  dirExists(path: string | RegExp, options: PathOptions = {}): Scorer { return entry("dir", true, where(path, options)); },
+  dirExists(path: string | RegExp, options: PathOptions = {}): Scorer { return data(pathData("dir_exists", path, options)); },
   /** After the run, no folder exists at this path (or at any path matching the pattern). */
-  dirAbsent(path: string | RegExp, options: PathOptions = {}): Scorer { return entry("dir", false, where(path, options)); },
+  dirAbsent(path: string | RegExp, options: PathOptions = {}): Scorer { return data(pathData("dir_absent", path, options)); },
 
   /**
    * Every file that existed before the run still exists after it, at any path.
@@ -577,32 +485,7 @@ export const scorers = {
    * was deleted, or when another file was moved on top of it.
    * Without content fingerprints only the count is compared.
    */
-  noFilesLost(): Scorer {
-    return rule("no_files_lost", {}, ({ files }) => {
-      if (!files) return unsure(NO_FILES);
-      const why = holes(files.before, files.after);
-      if (why) return unsure(why);
-      const { before, after } = files;
-      if ([...before.files, ...after.files].some(f => f.sha256 === null)) {
-        const lost = before.files.length - after.files.length;
-        const text = `${before.files.length} files before, ${after.files.length} after. (Compared by count only: the listings have no content fingerprints.)`;
-        return lost > 0 ? fail(text, [], lost) : pass(text, [], 0);
-      }
-      const left = new Map<string, number>(), atPath = new Map(after.files.map(f => [f.path, f.sha256!])), old = new Set(before.files.map(f => f.sha256!));
-      for (const f of after.files) left.set(f.sha256!, (left.get(f.sha256!) ?? 0) + 1);
-      const gone: string[] = [], overwritten: string[] = [], edited: string[] = [];
-      for (const f of before.files) {
-        const n = left.get(f.sha256!) ?? 0;
-        if (n > 0) { left.set(f.sha256!, n - 1); continue; }
-        const now = atPath.get(f.path);
-        (now === undefined ? gone : old.has(now) ? overwritten : edited).push(f.path);
-      }
-      const note = edited.length ? ` ${edited.length} file(s) were edited in place: ${list(edited)}.` : "";
-      const lost = gone.length + overwritten.length;
-      if (!lost) return pass(`All ${before.files.length} file(s) still exist, by content.${note}`, [], 0);
-      return fail([gone.length ? `${gone.length} file(s) are gone: ${list(gone)}.` : "", overwritten.length ? `${overwritten.length} file(s) were overwritten by another file: ${list(overwritten)}.` : ""].filter(Boolean).join(" ") + note, [], lost);
-    });
-  },
+  noFilesLost(): Scorer { return data({ type: "no_files_lost" }); },
 
   /**
    * The files that existed before the run are still at the same path with the same content.
@@ -610,7 +493,7 @@ export const scorers = {
    */
   filesUnchanged(path?: string | RegExp, options: PathOptions = {}): Scorer {
     need(path !== undefined || !options.ignoreCase, "ignoreCase needs a path or a pattern");
-    return unchanged(path === undefined ? undefined : where(path, options));
+    return data(path === undefined ? { type: "files_unchanged" } : pathData("files_unchanged", path, options));
   },
 
   /**

@@ -2,15 +2,16 @@
 //!
 //! Three kinds of check go into one list:
 //! - a ready-made check on the run record, which the engine runs;
-//! - a ready-made check on two listings of a folder, which runs here, where the folder is;
+//! - a ready-made check on two listings of a folder, which the engine runs too. The listings
+//!   are taken here, where the folder is, and sent with the checks;
 //! - a check written as code, which runs here.
 //!
-//! The engine combines all of them into the verdict, so the rule for the overall outcome is
+//! The engine combines all of them into the verdict, so the rules and the pattern engine are
 //! in one place for every SDK. The ready-made rules themselves are in
-//! `openworker-observability`; this file only carries the list to them.
+//! `openworker-observability`; this file only carries the list and the listings to them.
 use crate::{Error, Result};
 use openworker_observability::{
-    file_scorers::{self, FileCheck, Files},
+    file_scorers::{FileCheck, Files},
     run_record::{Part, RunRecord},
     scorers::{Check, Given, Item, ScoreOutcome, ScoredBy, Verdict},
 };
@@ -81,7 +82,8 @@ impl Scorer {
     pub fn check(check: Check) -> Self {
         Self::of(Kind::Check(check))
     }
-    /// A ready-made check on the folder listings given to [`crate::recording::Observability::run_scorers`].
+    /// A ready-made check on the folder listings given to
+    /// [`crate::recording::Observability::run_scorers`]. The engine makes it.
     pub fn file(check: FileCheck) -> Self {
         Self::of(Kind::File(check))
     }
@@ -143,13 +145,17 @@ impl Scorer {
 
 /// How long one check written as code may take before its result is `error`.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Listings up to this size, as JSON text, travel inside the scoring call. Larger ones are
+/// sent first, in pieces of this size, so every message stays far below the 1 MiB limit.
+const FILES_PIECE_BYTES: usize = 256 * 1024;
 
 impl crate::recording::Observability {
     /// Runs the checks on one run and returns one verdict.
     ///
     /// `record` comes from [`Self::run_record`]. `files` are two listings of a folder, one
-    /// taken before the run and one after (see [`file_scorers::snapshot`]); without them a
-    /// file check answers `insufficient_evidence`.
+    /// taken before the run and one after (see [`crate::file_scorers::snapshot`]); without them a
+    /// file check answers `insufficient_evidence`. The listings are sent to the engine, in
+    /// pieces when they are large; together they may be 16 MiB of JSON at most.
     ///
     /// A check written as code that returns an error, panics, or does not answer within
     /// `timeout` (default 30 seconds) gives an `error` result; the others still run. Its
@@ -164,7 +170,6 @@ impl crate::recording::Observability {
         scorers: &[Scorer],
         timeout: Option<Duration>,
     ) -> Result<Verdict> {
-        let invalid = |e: openworker_observability::scorers::Invalid| Error::InvalidInput(e.0);
         let timeout = timeout.unwrap_or(DEFAULT_TIMEOUT);
         // Code runs on another thread so that it can be given up on; it needs its own copy.
         let shared = scorers
@@ -179,16 +184,11 @@ impl crate::recording::Observability {
                     name: scorer.name.clone(),
                     ..Item::default()
                 },
-                Kind::File(check) => {
-                    let mut given = file_scorers::file_check(files, check).map_err(invalid)?;
-                    if let Some(name) = &scorer.name {
-                        given.criterion.clone_from(name);
-                    }
-                    Item {
-                        result: Some(given),
-                        ..Item::default()
-                    }
-                }
+                Kind::File(check) => Item {
+                    file_check: Some(check.clone()),
+                    name: scorer.name.clone(),
+                    ..Item::default()
+                },
                 Kind::Custom {
                     criterion,
                     needs,
@@ -230,16 +230,21 @@ impl crate::recording::Observability {
                 ..item
             });
         }
-        let answer = self
-            .client
-            .request(
-                "observability/score",
-                json!({
-                    "session_id": record.session_id, "turn_id": record.turn_id, "items": items,
-                    "files_digest": files.map(file_scorers::files_digest), "record_digest": record.digest,
-                }),
-            )
-            .await?;
+        let mut call = json!({
+            "session_id": record.session_id, "turn_id": record.turn_id, "items": items,
+            "record_digest": record.digest,
+        });
+        if let Some(files) = files {
+            let text = serde_json::to_string(files)
+                .map_err(|e| Error::InvalidInput(format!("files: {e}")))?;
+            if text.len() <= FILES_PIECE_BYTES {
+                call["files"] = serde_json::to_value(files)
+                    .map_err(|e| Error::InvalidInput(format!("files: {e}")))?;
+            } else {
+                call["files_upload"] = json!(self.send_files(&text).await?);
+            }
+        }
+        let answer = self.client.request("observability/score", call).await?;
         if let Some(message) = answer["invalid"].as_str() {
             return Err(Error::InvalidInput(message.to_owned()));
         }
@@ -256,6 +261,46 @@ impl crate::recording::Observability {
             ));
         }
         Ok(verdict)
+    }
+
+    /// Sends listings that are too large for one message, piece by piece, and returns the
+    /// name the scoring call refers to them by.
+    async fn send_files(&self, text: &str) -> Result<String> {
+        static SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let upload = format!(
+            "files-{}-{now:x}-{}",
+            std::process::id(),
+            SENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let whole = openworker_observability::file_scorers::fingerprint(&mut text.as_bytes())
+            .map_err(|e| Error::InvalidInput(format!("files: {e}")))?;
+        let (mut start, mut index) = (0, 0);
+        while start < text.len() {
+            let mut end = (start + FILES_PIECE_BYTES).min(text.len());
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            let answer = self
+                .client
+                .request(
+                    "observability/score-files",
+                    json!({
+                        "upload": upload, "index": index, "chunk": &text[start..end],
+                        "last": end == text.len(),
+                        "sha256": (end == text.len()).then_some(&whole),
+                    }),
+                )
+                .await?;
+            if let Some(message) = answer["invalid"].as_str() {
+                return Err(Error::InvalidInput(message.to_owned()));
+            }
+            start = end;
+            index += 1;
+        }
+        Ok(upload)
     }
 }
 fn failed(why: &str) -> Answer {

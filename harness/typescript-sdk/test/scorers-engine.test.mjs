@@ -1,9 +1,12 @@
-// observability.runScorers(): ready-made checks go to the engine as data; file checks and
-// custom code run here and go along as results; the engine returns one verdict.
+// observability.runScorers(): ready-made checks go to the engine as data, the checks on the
+// record and the file checks alike; the folder snapshots go with them; custom code runs here
+// and goes along as results; the engine returns one verdict.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Observability} from '../dist/observability.js';
+import {hostJson} from '../dist/transport.js';
 import {runRecordFromWire} from '../dist/run-record.js';
+import {createHash} from 'node:crypto';
 import {scorers,samePath,filesDigest} from '../dist/scorers.js';
 
 const tokens=(calls,input=null,output=null)=>({calls,input,output,cache_read:null,reasoning:null});
@@ -23,11 +26,11 @@ function engine(reply){
   const calls=[];
   return {calls,observability:new Observability(async(method,args)=>{calls.push({method,...args});return reply(args);})};
 }
-/** A verdict as the engine sends it, with one passing result per item. */
-const verdict=args=>({version:1,verdict:{schema_version:1,record_digest:args.record_digest,...(args.files_digest?{files_digest:args.files_digest}:{}),session_id:args.session_id,turn_id:args.turn_id,created_ms:1700000000000,outcome:'pass',
-  results:args.items.map((item,n)=>item.result?{...item.result,...(item.optional?{optional:true}:{})}:{criterion:item.name??`${item.check.type}#${n}`,scored_by:'rule',outcome:'pass',reason:'ok',evidence_ids:['tool:call-0'],value:1,settings:{max_ms:5},...(item.optional?{optional:true}:{})})}});
+/** A verdict as the engine sends it, with one passing result per item. The engine fingerprints the snapshots it was sent. */
+const verdict=args=>({version:1,verdict:{schema_version:1,record_digest:args.record_digest,...(args.files?{files_digest:filesDigest(args.files)}:args.files_upload?{files_digest:'f'.repeat(64)}:{}),session_id:args.session_id,turn_id:args.turn_id,created_ms:1700000000000,outcome:'pass',
+  results:args.items.map((item,n)=>item.result?{...item.result,...(item.optional?{optional:true}:{})}:{criterion:item.name??`${(item.check??item.file_check).type}#${n}`,scored_by:'rule',outcome:'pass',reason:'ok',evidence_ids:['tool:call-0'],value:1,settings:{max_ms:5},...(item.optional?{optional:true}:{})})}});
 
-test('every ready-made check on the record has a data form, the same in every SDK',()=>{
+test('every ready-made check has a data form, the same in every SDK',()=>{
   const cases=[
     [scorers.replyContains('3 files'),{type:'reply_contains',text:['3 files']}],
     [scorers.replyContains(['a','b'],{ignoreCase:true}),{type:'reply_contains',text:['a','b'],ignore_case:true}],
@@ -54,16 +57,31 @@ test('every ready-made check on the record has a data form, the same in every SD
     [scorers.maxTokens(500),{type:'max_tokens',max:500,of:'all'}],
     [scorers.maxTokens(500,{of:'agent'}),{type:'max_tokens',max:500,of:'agent'}],
     [scorers.maxDuration(1000),{type:'max_duration',max_ms:1000}],
+    // The six file checks. A text is one exact path; a RegExp is a pattern in the engine's syntax.
+    [scorers.noFilesLost(),{type:'no_files_lost'}],
+    [scorers.fileExists('text\\cat.txt'),{type:'file_exists',path:'text\\cat.txt'}],
+    [scorers.fileExists('Text/CAT.txt',{ignoreCase:true}),{type:'file_exists',path:'Text/CAT.txt',ignore_case:true}],
+    [scorers.fileExists(/\.TXT$/im),{type:'file_exists',pattern:'(?m)\\.TXT$',ignore_case:true}],
+    [scorers.fileAbsent('invoice.txt'),{type:'file_absent',path:'invoice.txt'}],
+    [scorers.fileAbsent(/^text\//),{type:'file_absent',pattern:'^text/'}],
+    [scorers.dirExists('text'),{type:'dir_exists',path:'text'}],
+    [scorers.dirExists(/^te/i),{type:'dir_exists',pattern:'^te',ignore_case:true}],
+    [scorers.dirAbsent('photos',{ignoreCase:true}),{type:'dir_absent',path:'photos',ignore_case:true}],
+    [scorers.filesUnchanged(),{type:'files_unchanged'}],
+    [scorers.filesUnchanged('report.md'),{type:'files_unchanged',path:'report.md'}],
+    [scorers.filesUnchanged(/\.png$/),{type:'files_unchanged',pattern:'\\.png$'}],
   ];
   for(const [scorer,spec] of cases)assert.deepEqual(scorer.spec,spec,scorer.criterion);
   // The data form survives a new name and "optional".
   assert.deepEqual(scorers.optional(scorers.withName('mine',scorers.finished())).spec,{type:'finished'});
-  // File checks and custom code have no data form: they run here.
-  for(const here of [scorers.noFilesLost(),scorers.fileExists('a'),scorers.custom('mine',()=>true)])
-    assert.deepEqual([here.spec,typeof here.score],[undefined,'function'],here.criterion);
+  // A ready-made check is data and nothing else: there is no rule here that could differ from the engine's.
+  for(const [scorer] of cases)assert.deepEqual(Object.keys(scorer).sort(),['criterion','spec'],scorer.criterion);
+  // Only custom code has no data form: it runs here.
+  const mine=scorers.custom('mine',()=>true);
+  assert.deepEqual([mine.spec,typeof mine.score],[undefined,'function']);
 });
 
-test('runScorers sends ready-made checks as data and local results along, and returns the engine\'s verdict',async()=>{
+test('runScorers sends ready-made checks as data, the snapshots and local results along, and returns the engine\'s verdict',async()=>{
   const {observability,calls}=engine(verdict);
   const run={record:record(),files};
   const result=await observability.runScorers(run,[
@@ -77,25 +95,70 @@ test('runScorers sends ready-made checks as data and local results along, and re
   ]);
   assert.equal(calls.length,1);
   const [sent]=calls;
-  assert.deepEqual([sent.method,sent.session_id,sent.turn_id,sent.record_digest,sent.files_digest],['observability/score','s-1','t-1','d'.repeat(64),filesDigest(files)]);
-  assert.deepEqual(sent.items.slice(0,3),[
+  assert.deepEqual([sent.method,sent.session_id,sent.turn_id,sent.record_digest],['observability/score','s-1','t-1','d'.repeat(64)]);
+  // Small snapshots travel inside the call. The fingerprint is the engine's to work out, so none is sent.
+  assert.deepEqual([sent.files,'files_digest' in sent,'files_upload' in sent],[files,false,false]);
+  assert.deepEqual(sent.items.slice(0,5),[
     {check:{type:'finished'}},
     {check:{type:'tool_not_called',tool:'files.delete_directory',arguments:{path:{$same_path:'docs'}}},name:'kept_docs'},
     {check:{type:'max_duration',max_ms:5},optional:true},
+    {file_check:{type:'no_files_lost'}},
+    {file_check:{type:'file_exists',path:'text\\cat.txt'}},
   ]);
-  assert.deepEqual(sent.items.slice(3).map(i=>[i.result.criterion,i.result.scored_by,i.result.outcome,i.optional??false]),[
-    ['no_files_lost','rule','pass',false],['file_exists','rule','pass',false],['one_call','rule','pass',true],['moved_into_text','rule','pass',false],
+  assert.deepEqual(sent.items.slice(5).map(i=>[i.result.criterion,i.result.scored_by,i.result.outcome,i.optional??false]),[
+    ['one_call','rule','pass',true],['moved_into_text','rule','pass',false],
   ]);
-  assert.deepEqual(sent.items[4].result.settings,{path:'text\\cat.txt'});
   assert.deepEqual([sent.items[5].result.evidence_ids,sent.items[5].result.value],[['tool:call-0'],1]);
   assert.deepEqual([sent.items[6].result.needs,sent.items[6].result.evidence_ids],[['tool_calls','tool_content'],[]]);
   // The verdict comes back in this SDK's field names.
   assert.deepEqual([result.schemaVersion,result.recordDigest,result.filesDigest,result.sessionId,result.turnId,result.createdMs,result.outcome],[1,'d'.repeat(64),filesDigest(files),'s-1','t-1',1700000000000,'pass']);
   assert.deepEqual(result.results[2],{criterion:'max_duration#2',scoredBy:'rule',outcome:'pass',reason:'ok',evidenceIds:['tool:call-0'],value:1,optional:true,settings:{max_ms:5}});
-  assert.deepEqual(result.results.map(r=>r.criterion),['finished#0','kept_docs','max_duration#2','no_files_lost','file_exists','one_call','moved_into_text']);
-  // Without snapshots nothing is fingerprinted, and a file check says it cannot decide.
-  const bare=await observability.runScorers({record:record()},[scorers.finished(),scorers.noFilesLost()]);
-  assert.deepEqual([calls[1].files_digest,calls[1].items[1].result.outcome,bare.filesDigest],[null,'insufficient_evidence',null]);
+  assert.deepEqual(result.results.map(r=>r.criterion),['finished#0','kept_docs','max_duration#2','no_files_lost#3','file_exists#4','one_call','moved_into_text']);
+  // Without snapshots none are sent. The file check still goes to the engine, which says it cannot decide.
+  const bare=await observability.runScorers({record:record()},[scorers.finished(),scorers.withName('kept',scorers.optional(scorers.noFilesLost()))]);
+  assert.deepEqual(['files' in calls[1],'files_upload' in calls[1],calls[1].items[1],bare.filesDigest],[false,false,{file_check:{type:'no_files_lost'},name:'kept',optional:true},null]);
+});
+
+test('text that is not valid Unicode is sent as the replacement character, in every message',async()=>{
+  // Half of a character pair: what cutting a text in the middle of an emoji leaves, or an odd file name on Windows.
+  // Written as it is, the host cannot read the message and drops the connection.
+  const half='\ud83d';
+  assert.equal(hostJson({text:`Lost 🙂 and ${half}`,[`key${half}`]:[`${half}a`,'\udc00']}),'{"text":"Lost 🙂 and \\ufffd","key\\ufffd":["\\ufffda","\\ufffd"]}');
+  // Text that only looks like such an escape is left alone, and so is everything else.
+  for(const plain of ['\\ud83d','\\\\ud83d','é 🙂 \u0000 "quoted"',{a:[1,null,true]}])assert.equal(hostJson(plain),JSON.stringify(plain));
+  assert.deepEqual(JSON.parse(hostJson(`\\${half}`)),'\\\ufffd');
+  // Large snapshots are cut into pieces from that same text, so an odd file name survives there too.
+  const many={files:Array.from({length:3000},(_,i)=>({path:`reçu-${i}${i===7?half:''}.txt`,size:10,sha256:null})),dirs:[],truncated:false,unreadable:[],ignored:[]};
+  const {observability,calls}=engine(args=>'chunk' in args?{version:1,received:args.index+1}:verdict(args));
+  await observability.runScorers({record:record(),files:{before:many,after:many}},[scorers.noFilesLost()]);
+  const sent=JSON.parse(calls.slice(0,-1).map(p=>p.chunk).join(''));
+  assert.equal(sent.before.files[7].path,'reçu-7\ufffd.txt');
+});
+
+test('snapshots too large for one message go ahead in pieces, and the scoring call names them',async()=>{
+  const many=moved=>({files:Array.from({length:3000},(_,i)=>({path:`${moved?'triés/':''}reçu-${i}.txt`,size:10,sha256:i.toString(16).padStart(64,'0')})),dirs:moved?['triés']:[],truncated:false,unreadable:[],ignored:[]});
+  const large={before:many(false),after:many(true)},text=JSON.stringify(large);
+  assert.ok(Buffer.byteLength(text)>512*1024);
+  const {observability,calls}=engine(args=>'chunk' in args?{version:1,received:args.index+1}:verdict(args));
+  const result=await observability.runScorers({record:record(),files:large},[scorers.noFilesLost(),scorers.custom('sees_them',({files})=>files.after.files.length===3000)]);
+  const pieces=calls.slice(0,-1),scored=calls.at(-1);
+  assert.ok(pieces.length>=3&&pieces.every(p=>p.method==='observability/score-files'));
+  // One upload, numbered from 0, only the last piece marked, none over 256 KiB, and no character cut in two.
+  assert.deepEqual([new Set(pieces.map(p=>p.upload)).size,pieces.map(p=>p.index),pieces.map(p=>p.last)],[1,pieces.map((_,n)=>n),pieces.map((_,n)=>n===pieces.length-1)]);
+  assert.match(pieces[0].upload,/^[A-Za-z0-9_-]{1,64}$/);
+  assert.ok(pieces.every(p=>Buffer.byteLength(p.chunk)<=256*1024&&!p.chunk.includes('\ufffd')));
+  assert.equal(pieces.map(p=>p.chunk).join(''),text);
+  // The last piece carries the fingerprint of the whole text, so the engine can tell that nothing went missing.
+  assert.deepEqual(pieces.map(p=>p.sha256),pieces.map((_,n)=>n===pieces.length-1?createHash('sha256').update(text).digest('hex'):undefined));
+  assert.deepEqual([scored.method,scored.files_upload,'files' in scored,scored.items[0]],['observability/score',pieces[0].upload,false,{file_check:{type:'no_files_lost'}}]);
+  assert.deepEqual([result.outcome,result.filesDigest,result.results[1].criterion],['pass','f'.repeat(64),'sees_them']);
+  // A second scoring of the same snapshots sends them again, under another name: the engine keeps them for one call.
+  await observability.runScorers({record:record(),files:large},[scorers.noFilesLost()]);
+  assert.notEqual(calls.at(-1).files_upload,scored.files_upload);
+  // What the engine refuses about a piece stops the upload and reaches the caller.
+  const full=engine(args=>args.index===1?{version:1,invalid:'the two listings are larger than 16 MiB together. List fewer files: lower the limit of entries, or leave folders out'}:{version:1,received:1});
+  await assert.rejects(full.observability.runScorers({record:record(),files:large},[scorers.noFilesLost()]),e=>e.code==='InvalidInput'&&/larger than 16 MiB/.test(e.message));
+  assert.deepEqual(full.calls.map(c=>c.method),['observability/score-files','observability/score-files']);
 });
 
 test('the fingerprint of two snapshots is the same in every SDK',()=>{
@@ -124,7 +187,7 @@ test('what the engine refuses reaches the caller with its message',async()=>{
   assert.equal(never.calls.length,0);
 });
 
-test('a check written as data: record checks go to the engine, file checks run here',async()=>{
+test('a check written as data goes to the engine as it is, a file check too',async()=>{
   const data=scorers.fromData({type:'tool_not_called',tool:'files.delete_directory',arguments:{path:{$same_path:'docs'}}});
   assert.deepEqual(data.spec,{type:'tool_not_called',tool:'files.delete_directory',arguments:{path:{$same_path:'docs'}}});
   const {observability,calls}=engine(verdict);
@@ -134,12 +197,17 @@ test('a check written as data: record checks go to the engine, file checks run h
     scorers.fromData({type:'dir_exists',path:'TEXT',ignore_case:true}),scorers.fromData({type:'dir_absent',path:'photos'}),
     scorers.fromData({type:'no_files_lost'}),scorers.fromData({type:'files_unchanged',pattern:'\\.png$'}),
   ]);
-  assert.deepEqual(calls[0].items.slice(0,2),[{check:data.spec},{check:{type:'finished'},name:'done'}]);
-  assert.deepEqual(calls[0].items.slice(2).map(i=>[i.result.criterion,i.result.outcome]),[['file_exists','pass'],['file_absent','pass'],['dir_exists','pass'],['dir_absent','pass'],['no_files_lost','pass'],['files_unchanged','pass']]);
-  assert.deepEqual([calls[0].items[2].result.settings,calls[0].items[3].result.settings,calls[0].items[4].result.settings],[{path:'./text/cat.txt'},{pattern:'^CAT',ignore_case:true},{path:'TEXT',ignore_case:true}]);
+  assert.deepEqual(calls[0].items,[
+    {check:data.spec},{check:{type:'finished'},name:'done'},
+    {file_check:{type:'file_exists',path:'./text/cat.txt'}},{file_check:{type:'file_absent',pattern:'^CAT',ignore_case:true}},
+    {file_check:{type:'dir_exists',path:'TEXT',ignore_case:true}},{file_check:{type:'dir_absent',path:'photos'}},
+    {file_check:{type:'no_files_lost'}},{file_check:{type:'files_unchanged',pattern:'\\.png$'}},
+  ]);
   assert.equal(result.results.length,8);
-  for(const bad of [null,{},{type:''},{type:'file_exists',path:'a',pattern:'a'},{type:'file_exists',path:'a',extra:1},{type:'file_absent',pattern:'('},{type:'no_files_lost',path:'a'},{type:'dir_exists'},{type:'files_unchanged',ignore_case:'yes'}])
+  for(const bad of [null,{},{type:''},{path:'a'}])
     assert.throws(()=>scorers.fromData(bad),e=>e.code==='InvalidInput',JSON.stringify(bad));
-  // Whether a check on the record is written correctly is the engine's call: it is passed on as it is.
+  // Whether a check is written correctly is the engine's call: it is passed on as it is, and
+  // the engine's refusal reaches the caller (see 'what the engine refuses').
   assert.deepEqual(scorers.fromData({type:'tool_was_nice',tool:'x'}),{criterion:'tool_was_nice',spec:{type:'tool_was_nice',tool:'x'}});
+  assert.deepEqual(scorers.fromData({type:'file_exists',path:'a',pattern:'a'}),{criterion:'file_exists',spec:{type:'file_exists',path:'a',pattern:'a'}});
 });

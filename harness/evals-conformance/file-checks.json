@@ -1,10 +1,11 @@
 {
  "about": [
   "Shared cases for the six ready-made file checks (file_exists, file_absent, dir_exists, dir_absent, no_files_lost, files_unchanged), for the folder listing they read, and for the two fingerprints.",
-  "These rules are written once per SDK, because the folder is on the application's machine and not in the engine. Every SDK runs this file in its own tests and must give exactly these results: outcome, reason, value and settings.",
+  "The six checks have one set of rules, in the engine (openworker-observability, file_scorers.rs): an SDK sends a check as data together with the two listings. Its check_cases are run by the Rust tests directly, and by each SDK through a real engine, and must give exactly these results: outcome, reason, value and settings.",
+  "The folder listing and the two fingerprints are written once per SDK, because the folder is on the application's machine and not in the engine. Every SDK runs those cases in its own tests.",
   "check_cases: `before` and `after` name two listings from `listings` (left out: no listings were taken). `expect.refused` means the check itself is refused as wrongly written. A missing `value` or `settings` means the result has none.",
   "snapshot_cases: build `tree` in an empty folder (file path to content, plus empty folders), list it with `options`, and compare with `expect`.",
-  "Patterns here stay inside the syntax that every SDK's pattern library reads the same way. Outside these cases a pattern follows Rust's regex syntax.",
+  "A pattern follows the syntax of Rust's regex crate, whichever SDK sends it. The `ignore` patterns of snapshot_cases are the exception: each SDK's own pattern library reads them, so they stay inside the syntax all of them read the same way.",
   "The sha256 values inside `listings` are stand-ins: the checks only compare them."
  ],
  "version": 1,

@@ -156,6 +156,9 @@ pub(crate) struct Host {
     recording: Option<Arc<crate::instrumentation::Recording>>,
     #[cfg(feature = "recording")]
     recording_readers: Arc<tokio::sync::Semaphore>,
+    /// Folder listings that are too large for one message, while their pieces arrive.
+    #[cfg(feature = "evaluations")]
+    score_files: std::sync::Mutex<evals::Uploads>,
     pub events: broadcast::Sender<openworker_runtime::store::Event>,
     pub gaps: broadcast::Sender<()>,
     pub failed: CancellationToken,
@@ -572,6 +575,8 @@ impl Host {
             recording: started.recording,
             #[cfg(feature = "recording")]
             recording_readers: Arc::new(tokio::sync::Semaphore::new(2)),
+            #[cfg(feature = "evaluations")]
+            score_files: Default::default(),
             events,
             gaps,
             failed: CancellationToken::new(),

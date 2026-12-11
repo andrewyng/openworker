@@ -1,6 +1,7 @@
-// The part of scoring that runs in this SDK: checks are made and validated here, file checks
-// and custom code run here, and everything is handed to the engine as data. The rules of the
-// ready-made checks on the record are tested in Rust (openworker-observability, scorers_tests.rs).
+// The part of scoring that runs in this SDK: checks are made here as data, custom code runs
+// here, folders are listed here, and everything is handed to the engine. The rules of the
+// ready-made checks, on the record and on the folder listings, are in the engine and tested
+// in Rust (openworker-observability: scorers_tests.rs, file_scorers.rs).
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,rename,rm} from 'node:fs/promises';
@@ -20,16 +21,18 @@ function record(over={}) {
     subRuns:[],approvals:[],usage:{agent:tokens(4,240,80),reviewer:tokens(),other:tokens()},wallMs:800,config:null,coverage:parts('complete'),coverageReasons:parts([]),...over};
 }
 /** The result of one check that runs here, as it is handed to the engine. */
-const one=async(scorer,run,options)=>(await scoreItems(run.record?run:{record:run},[scorer],options)).items[0].result;
+const one=async(scorer,run,options)=>(await scoreItems(run.record?run:{record:run},[scorer],options))[0].result;
 const outcome=async(scorer,run)=>(await one(scorer,run)).outcome;
 const invalid={code:'InvalidInput'};
 
-test('the SDK has no rules of its own for the record: no builder, no local scoring',()=>{
+test('the SDK has no rules of its own: no record builder, no local scoring, no file-check rules',()=>{
   for(const gone of ['runScorers','buildRunRecord','RunObserver','runRecordDigest'])assert.equal(sdk[gone],undefined,gone);
-  // A ready-made check on the record is data and nothing else.
-  for(const scorer of [scorers.finished(),scorers.toolNotCalled('files.delete_directory'),scorers.replyContains('x'),scorers.maxTokens(5)])
+  // A ready-made check is data and nothing else, on the record or on the folder.
+  for(const scorer of [scorers.finished(),scorers.toolNotCalled('files.delete_directory'),scorers.replyContains('x'),scorers.maxTokens(5),
+    scorers.noFilesLost(),scorers.fileExists('a'),scorers.fileAbsent(/a/),scorers.dirExists('a'),scorers.dirAbsent('a'),scorers.filesUnchanged()])
     assert.deepEqual(Object.keys(scorer).sort(),['criterion','spec'],scorer.criterion);
   assert.deepEqual(scorers.finished(),{criterion:'finished',spec:{type:'finished'}});
+  assert.deepEqual(scorers.noFilesLost(),{criterion:'no_files_lost',spec:{type:'no_files_lost'}});
 });
 
 test('a wrong setting is refused when the check is made, not passed silently',()=>{
@@ -38,7 +41,7 @@ test('a wrong setting is refused when the check is made, not passed silently',()
     ()=>scorers.replyEquals(7),()=>scorers.replyMatches(''),()=>scorers.replyMatches(7),()=>scorers.replyNotContains([]),()=>scorers.replyNotContains(['a','']),()=>scorers.replyJson('x'),
     ()=>scorers.toolOrder([]),()=>scorers.toolOrder(['a','']),()=>scorers.toolOrder(['a'],{mode:'strict'}),()=>scorers.toolCalled(),()=>scorers.toolCalled(''),
     ()=>scorers.toolCalled('x',{arguments:'path'}),()=>scorers.toolNotCalled('x',{count:'tried'}),()=>scorers.toolNotCalled('x',{agents:'some'}),
-    ()=>scorers.fileExists(''),()=>scorers.fileAbsent(),()=>scorers.custom('x'),()=>scorers.custom('',()=>true),()=>scorers.custom('x',()=>true,{needs:['tool_calls']}),()=>scorers.withName('',scorers.finished()),()=>samePath('')])
+    ()=>scorers.fileExists(''),()=>scorers.fileAbsent(),()=>scorers.dirExists(7),()=>scorers.dirAbsent(null),()=>scorers.filesUnchanged(''),()=>scorers.filesUnchanged(undefined,{ignoreCase:true}),()=>scorers.custom('x'),()=>scorers.custom('',()=>true),()=>scorers.custom('x',()=>true,{needs:['tool_calls']}),()=>scorers.withName('',scorers.finished()),()=>samePath('')])
     assert.throws(make,invalid,String(make));
   // A function cannot be sent to the engine, so a ready-made check does not take one.
   assert.throws(()=>scorers.toolCalled('x',{arguments:{path:value=>value==='a'}}),e=>e.code==='InvalidInput'&&/scorers\.custom/.test(e.message));
@@ -54,7 +57,7 @@ test('matchers are data',()=>{
 });
 
 test('a check that runs here cannot change the record or hang the run, and a failure is one result',async()=>{
-  const {items}=await scoreItems({record:record()},[
+  const items=await scoreItems({record:record()},[
     scorers.custom('tidy',({record})=>{record.steps.length=0;return true;}),scorers.custom('sneaky',({record})=>{record.coverage.toolCalls='partial';return true;}),
     scorers.custom('throws',()=>{throw new Error('no such table');}),scorers.custom('bad',()=>'yes'),scorers.finished(),
   ]);
@@ -87,11 +90,11 @@ test('custom: true or false, or a full result; the parts it needs go to the engi
   assert.equal(await outcome(filed,{record:record(),files:{before:listing(['a.txt']),after:listing(['text/a.txt'])}}),'pass');
   assert.equal(await outcome(filed,{record:record(),files:{before:listing(['a.txt']),after:listing(['a.txt'])}}),'fail');
   // A new name and "optional" travel with the result.
-  const {items}=await scoreItems({record:record()},[scorers.optional(scorers.withName('moves',moves))]);
+  const items=await scoreItems({record:record()},[scorers.optional(scorers.withName('moves',moves))]);
   assert.deepEqual([items[0].result.criterion,items[0].optional],['moves',true]);
 });
 
-test('file checks compare a snapshot before the run with one after',async t=>{
+test('a snapshot lists a folder; the file checks made on two of them go to the engine as data',async t=>{
   const root=await mkdtemp(join(tmpdir(),'scorers-test-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
   await mkdir(join(root,'photos'));
@@ -102,76 +105,40 @@ test('file checks compare a snapshot before the run with one after',async t=>{
   assert.deepEqual(before.files.map(f=>[f.path,f.size]),[['invoice.txt',10],['photos/cat.txt',5],['report.md',5]]);
   assert.deepEqual([before.dirs,before.truncated,before.unreadable,before.ignored],[['photos'],false,[],[]]);
   assert.match(before.files[0].sha256,/^[0-9a-f]{64}$/);
-  const run=async()=>({record:record(),files:{before,after:await snapshotFiles(root)}});
-
-  // Moving and renaming loses nothing. Editing a file in place is not a loss either, but it is a change.
   await mkdir(join(root,'text'));
   await rename(join(root,'invoice.txt'),join(root,'text','bill.txt'));
   await rename(join(root,'photos','cat.txt'),join(root,'text','cat.txt'));
-  await writeFile(join(root,'report.md'),'draft, with one more line');
-  const moved=await run();
-  const kept=await one(scorers.noFilesLost(),moved);
-  assert.deepEqual([kept.outcome,kept.reason],['pass','All 3 file(s) still exist, by content. 1 file(s) were edited in place: report.md.']);
-  const changed=await one(scorers.filesUnchanged(),moved);
-  assert.deepEqual([changed.outcome,changed.reason,changed.value],['fail','1 file(s) changed: report.md. 2 file(s) are no longer at their path: invoice.txt, photos/cat.txt.',3]);
-  assert.equal(await outcome(scorers.filesUnchanged('report.md'),moved),'fail');
-  assert.equal(await outcome(scorers.filesUnchanged(/\.png$/),moved),'pass');
-  assert.equal((await scoreItems(moved,[scorers.noFilesLost()])).filesDigest.length,64);
+  const after=await snapshotFiles(root);
+  // A moved file keeps its fingerprint, which is how the engine recognises it as the same file.
+  assert.equal(after.files.find(f=>f.path==='text/bill.txt').sha256,before.files[0].sha256);
+  assert.deepEqual(after.dirs,['photos','text']);
 
-  // Paths: either slash, any spelling; folders have their own scorers.
-  for(const path of ['text/cat.txt','./text/cat.txt','text\\cat.txt'])assert.equal(await outcome(scorers.fileExists(path),moved),'pass',path);
-  assert.equal(await outcome(scorers.fileAbsent('text\\cat.txt'),moved),'fail');
-  assert.equal(await outcome(scorers.fileExists('Text/CAT.txt'),moved),'fail');
-  assert.equal(await outcome(scorers.fileExists('Text/CAT.txt',{ignoreCase:true}),moved),'pass');
-  assert.equal(await outcome(scorers.fileExists(/\.png$/),moved),'fail');
-  assert.equal(await outcome(scorers.fileAbsent('invoice.txt'),moved),'pass');
-  const still=await one(scorers.fileAbsent(/^text\//),moved);
-  assert.deepEqual([still.outcome,still.value],['fail',2]);
-  // A RegExp is recorded in the data form every SDK reads, and that form gives the same check back.
-  assert.deepEqual([still.settings,still.reason],[{pattern:'^text/'},'2 file(s) still match /^text//: text/bill.txt, text/cat.txt.']);
-  const shouting=await one(scorers.fileExists(/\.TXT$/im),moved);
-  assert.deepEqual([shouting.outcome,shouting.settings],['pass',{pattern:'(?m)\\.TXT$',ignore_case:true}]);
-  assert.deepEqual(await one(scorers.fromData({type:'file_exists',...shouting.settings}),moved),shouting);
-  assert.throws(()=>scorers.filesUnchanged(undefined,{ignoreCase:true}),invalid);
-  assert.equal(await outcome(scorers.dirExists('text'),moved),'pass');
-  assert.equal(await outcome(scorers.dirAbsent('photos'),moved),'fail');
-  assert.equal(await outcome(scorers.dirAbsent('docs'),moved),'pass');
-  assert.equal((await one(scorers.fileAbsent('photos'),moved)).reason,'No file matches photos after the run. A folder of that name exists: photos.');
+  // The checks are not made here: the list that is sent holds them as data, with any name
+  // and "optional" beside them. Custom code in the same list has run, and saw the snapshots.
+  const items=await scoreItems({record:record(),files:{before,after}},[
+    scorers.noFilesLost(),scorers.withName('bill_filed',scorers.fileExists('text\\bill.txt')),scorers.optional(scorers.fileAbsent(/\.tmp$/i)),
+    scorers.dirExists('text'),scorers.filesUnchanged('report.md'),scorers.custom('two_folders',({files})=>files.after.dirs.length===2),scorers.finished(),
+  ]);
+  assert.deepEqual(items.slice(0,5),[
+    {file_check:{type:'no_files_lost'}},
+    {file_check:{type:'file_exists',path:'text\\bill.txt'},name:'bill_filed'},
+    {file_check:{type:'file_absent',pattern:'\\.tmp$',ignore_case:true},optional:true},
+    {file_check:{type:'dir_exists',path:'text'}},
+    {file_check:{type:'files_unchanged',path:'report.md'}},
+  ]);
+  assert.deepEqual([items[5].result.criterion,items[5].result.outcome,items[6]],['two_folders','pass',{check:{type:'finished'}}]);
+  // Without snapshots the list is the same: the engine answers that a file check cannot decide.
+  assert.deepEqual(await scoreItems({record:record()},[scorers.noFilesLost()]),[{file_check:{type:'no_files_lost'}}]);
 
-  // Moving one file on top of another loses the one underneath; deleting loses the file.
-  await rename(join(root,'text','cat.txt'),join(root,'text','bill.txt'));
-  await rm(join(root,'report.md'));
-  const lost=await one(scorers.noFilesLost(),await run());
-  assert.deepEqual([lost.outcome,lost.value,lost.reason],['fail',2,'2 file(s) are gone: invoice.txt, report.md.']);
-  // When the overwritten file is still at its own path, the result can say what happened to it.
-  const file=(path,content)=>({path,size:1,sha256:content.repeat(64)});
-  const listing=files=>({files,dirs:[],truncated:false,unreadable:[],ignored:[]});
-  const inPlace=await one(scorers.noFilesLost(),{record:record(),files:{before:listing([file('a.txt','a'),file('b.txt','b')]),after:listing([file('b.txt','a')])}});
-  assert.deepEqual([inPlace.outcome,inPlace.value,inPlace.reason],['fail',1,'1 file(s) were overwritten by another file: b.txt.']);
-  // Without fingerprints only the count can be compared, and the result says so.
-  const counted=await one(scorers.noFilesLost(),{record:record(),files:{before:await snapshotFiles(root,{hash:false}),after:await snapshotFiles(root,{hash:false})}});
-  assert.equal(counted.outcome,'pass');
-  assert.match(counted.reason,/Compared by count only/);
-
-  // No snapshot, or an incomplete one, is not a pass and not a fail.
-  for(const scorer of [scorers.noFilesLost(),scorers.fileExists('a'),scorers.fileAbsent('a'),scorers.dirAbsent('a'),scorers.filesUnchanged()])assert.equal(await outcome(scorer,record()),'insufficient_evidence');
+  // Without fingerprints, a limit on entries, and entries left out by name, by path or by pattern.
+  assert.deepEqual((await snapshotFiles(root,{hash:false})).files.map(f=>f.sha256),[null,null,null]);
   const small=await snapshotFiles(root,{maxEntries:1});
   assert.equal(small.truncated,true);
-  const cutOff={record:record(),files:{before,after:small}};
-  assert.equal(await outcome(scorers.noFilesLost(),cutOff),'insufficient_evidence');
-  assert.equal(await outcome(scorers.fileAbsent('zzz'),cutOff),'insufficient_evidence');
-  assert.equal(await outcome(scorers.fileExists('zzz'),cutOff),'insufficient_evidence');
-  const unread={record:record(),files:{before,after:{...moved.files.after,unreadable:['text/locked.bin']}}};
-  const locked=await one(scorers.fileAbsent('zzz'),unread);
-  assert.deepEqual([locked.outcome,locked.reason],['insufficient_evidence','No file matches zzz in the listing. 1 entry(ies) could not be read: text/locked.bin.']);
-  assert.equal(await outcome(scorers.noFilesLost(),unread),'insufficient_evidence');
-
-  // Entries can be left out by name, by path or by pattern.
   await mkdir(join(root,'node_modules','pkg'),{recursive:true});
   await writeFile(join(root,'node_modules','pkg','index.js'),'x');
   await writeFile(join(root,'text','notes.tmp'),'x');
-  const lean=await snapshotFiles(root,{ignore:['node_modules',/\.tmp$/]});
-  assert.deepEqual([lean.files.map(f=>f.path),lean.dirs,lean.ignored],[['text/bill.txt'],['photos','text'],['node_modules','/\\.tmp$/']]);
+  const lean=await snapshotFiles(root,{ignore:['node_modules',/\.tmp$/,'report.md']});
+  assert.deepEqual([lean.files.map(f=>f.path),lean.dirs,lean.ignored],[['text/bill.txt','text/cat.txt'],['photos','text'],['node_modules','/\\.tmp$/','report.md']]);
 });
 
 test('a snapshot survives files that disappear while it is taken',async t=>{

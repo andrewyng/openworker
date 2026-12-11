@@ -5,11 +5,13 @@
 //! Trusted host query boundary, like the other observability reads: no model tool can call it.
 use super::Host;
 use anyhow::{ensure, Result};
-use openworker_observability::run_record::{
-    self, Approval, Config, Entry, Input, Policy, RunRecord, SubRuns, TurnData,
+use openworker_observability::{
+    file_scorers::Files,
+    run_record::{self, Approval, Config, Entry, Input, Policy, RunRecord, SubRuns, TurnData},
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::time::{Duration, Instant};
 
 /// One answer stays far below the 1 MiB frame limit, also after JSON escaping doubles it.
 const CHUNK_BYTES: usize = 256 * 1024;
@@ -39,9 +41,14 @@ struct Score {
     turn_id: String,
     /// Checked one by one, so a wrong check is answered with its position and its message.
     items: Vec<Value>,
-    /// Fingerprint of the file listings the caller's own file checks were made on.
+    /// Two listings of a folder, one taken before the run and one after. The file checks are
+    /// made on them, and the verdict carries their fingerprint.
     #[serde(default)]
-    files_digest: Option<String>,
+    files: Option<Value>,
+    /// The same listings, sent before in pieces because they are too large for one message:
+    /// the name the pieces were sent under. Used once.
+    #[serde(default)]
+    files_upload: Option<String>,
     /// The digest of the record the caller's own results were made on. When the turn has
     /// changed since, the answer is `changed: true`: results for two versions of a turn are
     /// never combined into one verdict.
@@ -50,6 +57,40 @@ struct Score {
 }
 /// A verdict is one answer, so it stays below the 1 MiB frame limit.
 const MAX_VERDICT_BYTES: usize = 512 * 1024;
+
+/// One piece of two folder listings that are too large for one message.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Piece {
+    /// A name the caller chose for this upload.
+    upload: String,
+    /// Pieces are numbered from 0 and arrive in order. Piece 0 starts the upload again.
+    index: usize,
+    /// The next part of the listings' JSON text.
+    chunk: String,
+    #[serde(default)]
+    last: bool,
+    /// With the last piece: SHA-256 of the whole text, in hex. The pieces must add up to it.
+    #[serde(default)]
+    sha256: Option<String>,
+}
+/// Both listings together, as JSON text. About 55,000 files in each.
+const MAX_FILES_BYTES: usize = 16 * 1024 * 1024;
+/// Listings held at one time. One more pushes out the one that was touched longest ago.
+const MAX_UPLOADS: usize = 4;
+/// Listings that no scoring call asked for are dropped after this long.
+const UPLOAD_KEPT: Duration = Duration::from_secs(600);
+
+enum Listings {
+    Arriving { text: String, pieces: usize },
+    Whole(Box<Files>),
+}
+pub(super) struct Upload {
+    listings: Listings,
+    touched: Instant,
+}
+/// Uploads by the name their caller gave them.
+pub(super) type Uploads = std::collections::BTreeMap<String, Upload>;
 
 /// The entry kinds the builder reads. Streaming deltas and progress are left in the store.
 fn kept(kind: &str) -> bool {
@@ -103,6 +144,35 @@ impl Host {
         let q: Score = serde_json::from_value(p)?;
         crate::TraceQuery::turn(&q.session_id, &q.turn_id).validate()?;
         let invalid = |message: String| Ok(json!({"version":1,"invalid":message}));
+        // Listings sent in pieces are taken out first: whatever this call answers, they are
+        // not kept.
+        let uploaded = q.files_upload.as_ref().map(|name| {
+            let mut uploads = self.score_files.lock().unwrap();
+            uploads.retain(|_, u| u.touched.elapsed() < UPLOAD_KEPT);
+            uploads.remove(name)
+        });
+        let files: Option<Files> = match (q.files, uploaded) {
+            (Some(_), Some(_)) => {
+                return invalid("give `files` or `files_upload`, and not both".into())
+            }
+            (Some(files), None) => match serde_json::from_value(files) {
+                Ok(files) => Some(files),
+                Err(error) => return invalid(format!("files: {error}")),
+            },
+            (
+                None,
+                Some(Some(Upload {
+                    listings: Listings::Whole(files),
+                    ..
+                })),
+            ) => Some(*files),
+            (None, Some(_)) => {
+                return invalid(
+                    "the listings named by `files_upload` are not here: their last piece never arrived, they were used by an earlier scoring call, or they were sent more than 10 minutes ago. Send them again".into(),
+                )
+            }
+            (None, None) => None,
+        };
         let mut items = Vec::with_capacity(q.items.len().min(scorers::MAX_ITEMS));
         if q.items.len() <= scorers::MAX_ITEMS {
             for (n, item) in q.items.into_iter().enumerate() {
@@ -128,7 +198,7 @@ impl Host {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
-        let verdict = match scorers::run(&record, &items, q.files_digest, now) {
+        let verdict = match scorers::run(&record, &items, files.as_ref(), now) {
             Ok(verdict) => verdict,
             Err(scorers::Invalid(message)) => return invalid(message),
         };
@@ -139,6 +209,81 @@ impl Host {
             ));
         }
         Ok(json!({"version":1,"verdict":verdict}))
+    }
+
+    /// Takes one piece of two folder listings that are too large for one message. After the
+    /// last piece the listings are read; a scoring call then names them with `files_upload`.
+    ///
+    /// Like a wrong check, a wrong piece is answered with `invalid` and a message.
+    pub(super) fn score_files_dispatch(&self, p: Value) -> Result<Value> {
+        let piece: Piece = serde_json::from_value(p)?;
+        ensure!(
+            (1..=64).contains(&piece.upload.len())
+                && piece
+                    .upload
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+            "Invalid upload name"
+        );
+        let invalid = |message: &str| Ok(json!({"version":1,"invalid":message}));
+        let mut uploads = self.score_files.lock().unwrap();
+        uploads.retain(|_, u| u.touched.elapsed() < UPLOAD_KEPT);
+        if piece.index == 0 {
+            uploads.remove(&piece.upload);
+            while uploads.len() >= MAX_UPLOADS {
+                let oldest = uploads
+                    .iter()
+                    .min_by_key(|(_, u)| u.touched)
+                    .map(|(name, _)| name.clone());
+                match oldest {
+                    Some(name) => uploads.remove(&name),
+                    None => break,
+                };
+            }
+            uploads.insert(
+                piece.upload.clone(),
+                Upload {
+                    listings: Listings::Arriving {
+                        text: String::new(),
+                        pieces: 0,
+                    },
+                    touched: Instant::now(),
+                },
+            );
+        }
+        let Some(upload) = uploads.get_mut(&piece.upload) else {
+            return invalid("this piece belongs to listings that are not here: their first piece never arrived, or they were dropped. Send them again from the first piece");
+        };
+        let Listings::Arriving { text, pieces } = &mut upload.listings else {
+            return invalid("these listings are already whole. Start again from the first piece to replace them");
+        };
+        if piece.index != *pieces {
+            uploads.remove(&piece.upload);
+            return invalid("the pieces of the listings did not arrive in order. Send them again from the first piece");
+        }
+        if text.len() + piece.chunk.len() > MAX_FILES_BYTES {
+            uploads.remove(&piece.upload);
+            return invalid("the two listings are larger than 16 MiB together. List fewer files: lower the limit of entries, or leave folders out");
+        }
+        text.push_str(&piece.chunk);
+        *pieces += 1;
+        upload.touched = Instant::now();
+        let received = *pieces;
+        if piece.last {
+            let whole = openworker_observability::file_scorers::fingerprint(&mut text.as_bytes())?;
+            if piece.sha256.as_deref() != Some(whole.as_str()) {
+                uploads.remove(&piece.upload);
+                return invalid("the pieces do not add up to the listings that were sent: the fingerprint of the whole text is missing or differs. Send them again from the first piece");
+            }
+            match serde_json::from_str::<Files>(text) {
+                Ok(files) => upload.listings = Listings::Whole(Box::new(files)),
+                Err(error) => {
+                    uploads.remove(&piece.upload);
+                    return Ok(json!({"version":1,"invalid":format!("files: {error}")}));
+                }
+            }
+        }
+        Ok(json!({"version":1,"received":received}))
     }
 
     async fn run_record(&self, sid: &str, tid: &str) -> Result<RunRecord> {

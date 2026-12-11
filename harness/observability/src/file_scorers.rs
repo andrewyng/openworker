@@ -3,8 +3,10 @@
 //!
 //! The checks read no disk. Whoever can see the folder (an SDK on the developer's machine, a
 //! service next to a sandbox) takes the listings, with [`snapshot`] or its own code, and
-//! calls [`file_check`]. The result goes into a scoring call as a `result`, so it gets the
-//! same verdict rule as every other check.
+//! hands them to a scoring call together with the checks as data
+//! ([`crate::scorers::Item::file_check`]). [`crate::scorers::run`] makes each check with
+//! [`file_check`], so the rules and the pattern engine are the same for every SDK, and a
+//! file check gets the same verdict rule as every other check.
 //!
 //! File and folder names in a reason are text from the folder. Never treat a reason as an
 //! instruction.

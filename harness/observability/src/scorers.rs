@@ -253,13 +253,16 @@ pub struct Given {
     pub needs: Vec<Part>,
 }
 
-/// One entry of a scoring call: a ready-made `check` to run, or a `result` the caller
-/// already has. Exactly one of the two.
+/// One entry of a scoring call: a ready-made `check` on the record, a ready-made
+/// `file_check` on the folder listings, or a `result` the caller already has. Exactly one
+/// of the three.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Item {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<Check>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_check: Option<crate::file_scorers::FileCheck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Given>,
     /// Your own name for a ready-made check, so two uses of one check can be told apart.
@@ -1498,12 +1501,16 @@ fn validate(check: &Check) -> Result<(), Invalid> {
 
 /// Runs every entry on one record and returns one verdict.
 ///
+/// `files` are two listings of a folder, one taken before the run and one after. The file
+/// checks are made on them; without them a file check answers `insufficient_evidence`. The
+/// verdict carries their fingerprint.
+///
 /// A run that failed at the model provider is not scored at all: every result is `error`,
 /// so an outage is not counted as the agent's mistake.
 pub fn run(
     record: &RunRecord,
     items: &[Item],
-    files_digest: Option<String>,
+    files: Option<&crate::file_scorers::Files>,
     now_ms: u64,
 ) -> Result<Verdict, Invalid> {
     need(!items.is_empty(), || {
@@ -1519,20 +1526,25 @@ pub fn run(
             record.schema_version
         )
     })?;
-    if let Some(digest) = &files_digest {
-        need(
-            digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
-            || "files_digest must be a SHA-256 in hex".into(),
-        )?;
-    }
+    let files_digest = files.map(crate::file_scorers::files_digest);
     let mut names = Vec::with_capacity(items.len());
+    // A file check is made here, on the listings. From then on it is a result like one the
+    // caller computed: the same cleaning, the same verdict rule.
+    let mut on_files = Vec::with_capacity(items.len());
     for item in items {
-        let name = match (&item.check, &item.result) {
-            (Some(check), None) => {
+        let mut made = None;
+        let name = match (&item.check, &item.file_check, &item.result) {
+            (Some(check), None, None) => {
                 validate(check)?;
                 item.name.clone().unwrap_or_else(|| criterion(check))
             }
-            (None, Some(given)) => {
+            (None, Some(check), None) => {
+                let given = crate::file_scorers::file_check(files, check)?;
+                let name = item.name.clone().unwrap_or_else(|| given.criterion.clone());
+                made = Some(given);
+                name
+            }
+            (None, None, Some(given)) => {
                 need(item.name.is_none(), || {
                     "a result carries its own name in `criterion`".into()
                 })?;
@@ -1541,12 +1553,12 @@ pub fn run(
                 })?;
                 given.criterion.clone()
             }
-            _ => {
-                return Err(Invalid(
-                    "each entry needs a `check` or a `result`, and not both".into(),
-                ))
-            }
+            _ => return Err(Invalid(
+                "each entry needs a `check`, a `file_check` or a `result`, and only one of them"
+                    .into(),
+            )),
         };
+        on_files.push(made);
         need(!name.is_empty() && name.len() <= 200, || {
             "a check's name must be 1 to 200 bytes long".into()
         })?;
@@ -1586,8 +1598,8 @@ pub fn run(
         });
 
     let mut results = Vec::with_capacity(items.len());
-    for (item, name) in items.iter().zip(names) {
-        let (scored_by, kept, found) = match (&item.check, &item.result) {
+    for ((item, name), made) in items.iter().zip(names).zip(&on_files) {
+        let (scored_by, kept, found) = match (&item.check, made.as_ref().or(item.result.as_ref())) {
             (Some(check), _) => (ScoredBy::Rule, settings(check), answer(record, check)),
             (_, Some(given)) => {
                 let why = (given.outcome == ScoreOutcome::Pass)
