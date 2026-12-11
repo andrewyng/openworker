@@ -1225,6 +1225,119 @@ async fn exercise(managed: bool) {
             };
             assert!(typo.contains("`only` names the tag `smok`, and no case of the dataset has it"));
 
+            // Saving scores, the setup of each trial, and comparing two reports.
+            let scripted = |options: Options| {
+                let tagged = &tagged;
+                async move {
+                    h_ref
+                        .observability()
+                        .run_evals(tagged, &options, |trial| async move {
+                            let session = h_ref
+                                .session("guide", &trial.dir)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            let result = session
+                                .send(&trial.case.input)
+                                .await
+                                .map_err(|e| e.to_string())?
+                                .result()
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            Ok::<_, String>(Ran {
+                                session_id: session.id().to_string(),
+                                turn_id: result.turn_id.ok_or("the run has no turn")?,
+                            })
+                        })
+                        .await
+                }
+            };
+            let saved_file = evals_dir.join("saved.jsonl");
+            let saving = Options {
+                experiment: "saved".into(),
+                trials: 1,
+                pass_mark: None,
+                results_file: Some(saved_file.clone()),
+                on_trial: None,
+                save_scores: true,
+                ..control.clone()
+            };
+            let saved = scripted(saving.clone()).await.unwrap();
+            assert_eq!(saved.totals.trials_passed, 2, "{}", evals::summary(&saved));
+            // Every trial ran with the same agent, model and tools, and the report says so.
+            assert_eq!(saved.setups.len(), 1);
+            assert_eq!(saved.setups[0].trials, 2);
+            assert_eq!(saved.setups[0].setup.agent, "guide");
+            assert!(evals::summary(&saved).contains("Setup: agent guide, model "));
+            // Each check result is in the store, as an evaluation of the trial's turn.
+            let first = &saved.cases[0].trials[0];
+            let mut read = TraceQuery::turn(
+                first.session_id.clone().unwrap(),
+                first.turn_id.clone().unwrap(),
+            );
+            read.limit = 25;
+            let stored = h.observability().evaluations(read.clone()).await.unwrap();
+            assert_eq!(stored.results.len(), 1);
+            let score = &stored.results[0].evaluation.result;
+            assert_eq!(score.id, first.results[0].evaluation_id);
+            assert_eq!(score.experiment.as_deref(), Some("saved"));
+            assert_eq!(score.dataset_case.as_deref(), Some("one"));
+            assert_eq!(
+                score.score,
+                Some(openworker_sdk::evaluations::Score::Boolean(true))
+            );
+            // Started again with the same file: the trials are taken from it, and saving
+            // their scores again counts them as already there.
+            let again = scripted(saving.clone()).await.unwrap();
+            assert_eq!(again.totals.trials_resumed, 2);
+            assert_eq!(
+                h.observability()
+                    .evaluations(read)
+                    .await
+                    .unwrap()
+                    .results
+                    .len(),
+                1
+            );
+            // The same name for a new run, without the file: its scores would replace the
+            // first run's, so the run stops.
+            let Err(openworker_sdk::Error::Remote(clash)) = scripted(Options {
+                results_file: None,
+                ..saving.clone()
+            })
+            .await
+            else {
+                panic!("a second run under the same name must not overwrite saved scores")
+            };
+            assert!(
+                clash.contains("is already saved, and it differs"),
+                "{clash}"
+            );
+            // A new name runs, and the two runs compare as the same.
+            let other = scripted(Options {
+                experiment: "saved-again".into(),
+                results_file: None,
+                labels: [("commit".to_owned(), "b".to_owned())].into(),
+                ..saving.clone()
+            })
+            .await
+            .unwrap();
+            let compared = evals::compare(&saved, &other).unwrap();
+            assert_eq!((compared.same, compared.worse, compared.better), (2, 0, 0));
+            assert!(!compared.setup_unknown);
+            assert_eq!(compared.differences.len(), 1, "{:?}", compared.differences);
+            assert_eq!(compared.differences[0].what, "label commit");
+            let text = evals::comparison_text(&compared);
+            assert!(text.contains("label commit: (none) -> b"), "{text}");
+            assert!(text.contains("0 worse, 0 better, 2 the same"), "{text}");
+            assert!(evals::compare(
+                &saved,
+                &evals::Report {
+                    schema_version: 9,
+                    ..other.clone()
+                }
+            )
+            .is_err());
+
             // The engine counts the same results the same way for an SDK that asks it.
             let asked = serde_json::to_string(&json!({
                 "experiment":"scripted-baseline","dataset_digest":loaded.dataset.digest,
@@ -1463,6 +1576,16 @@ async fn disabled_recording_does_not_create_a_database() {
             .await
             .unwrap();
         assert!(answer["chunk"].as_str().unwrap().contains("\"id\":\"a\""));
+        // Saving scores needs a recording, and says so in words before anything runs.
+        let refused = h
+            .client()
+            .request("observability/eval-save", json!({"experiment":"x"}))
+            .await
+            .unwrap();
+        assert!(refused["invalid"]
+            .as_str()
+            .unwrap()
+            .contains("needs the engine's recording with evaluation storage"));
     }
     assert!(!state.join("recording.sqlite").exists());
     h.shutdown().await.unwrap();

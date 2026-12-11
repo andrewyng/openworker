@@ -32,9 +32,21 @@ use crate::{
     Error, Result,
 };
 pub use openworker_observability::experiment::{
-    evaluation_id, report, results_line, summary, trial_outcome, CaseReport, CheckTally, Checked,
-    CheckedReport, Input, Only, Report, Slow, Totals, Trial as TrialResult, TrialReport,
+    comparison_text, evaluation_id, report, results_line, summary, trial_outcome, CaseChange,
+    CaseReport, Change, CheckTally, Checked, CheckedReport, Comparison, Difference, Input, Only,
+    Report, Setup, SetupCount, Side, Slow, Totals, Trial as TrialResult, TrialReport,
 };
+
+/// Compares two reports, an earlier one and a later one: first what was not the same in how
+/// they ran (the dataset, the agent, the model, the tools, your labels, the trials), then
+/// the cases that got worse or better. [`comparison_text`] gives it as text.
+///
+/// Fails with `InvalidInput` when a report is of another format version or lists a case
+/// twice.
+pub fn compare(before: &Report, after: &Report) -> Result<Comparison> {
+    openworker_observability::experiment::compare(before, after)
+        .map_err(|e| Error::InvalidInput(e.0))
+}
 pub use openworker_observability::scorers::ScoreOutcome;
 use openworker_observability::{
     file_scorers::{self, Files, SnapshotOptions},
@@ -211,6 +223,12 @@ pub struct Options {
     pub keep_sessions: bool,
     /// Called after every trial.
     pub on_trial: Option<Arc<dyn Fn(&Progress) + Send + Sync>>,
+    /// Save every check result in the engine's recording store, as an evaluation of the
+    /// trial's turn, under its `evaluation_id`. Evaluation exporters then send them on.
+    /// Needs recording with evaluation storage on; the run is refused before the first
+    /// trial when it is off. A score already saved under the same ID that differs stops the
+    /// run: an experiment's name stands for one run.
+    pub save_scores: bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -228,6 +246,7 @@ impl Default for Options {
             results_file: None,
             keep_sessions: false,
             on_trial: None,
+            save_scores: false,
         }
     }
 }
@@ -418,6 +437,38 @@ impl crate::recording::Observability {
             })
             .collect();
         let (total, mut done) = (plan.totals.trials, plan.totals.trials_resumed);
+        if options.save_scores {
+            self.save_scores(&options.experiment, None).await?;
+            // Trials from the results file are saved again: the earlier run can have
+            // stopped after writing a trial's line and before saving its scores. Scores
+            // that are already there count as the same.
+            for case in &plan.cases {
+                for trial in case
+                    .trials
+                    .iter()
+                    .filter(|t| t.resumed && t.error.is_none())
+                {
+                    let earlier = TrialResult {
+                        case_id: case.id.clone(),
+                        trial: trial.trial,
+                        session_id: trial.session_id.clone(),
+                        turn_id: trial.turn_id.clone(),
+                        results: trial
+                            .results
+                            .iter()
+                            .map(|r| Checked {
+                                criterion: r.criterion.clone(),
+                                outcome: r.outcome,
+                                optional: r.optional,
+                            })
+                            .collect(),
+                        ..TrialResult::default()
+                    };
+                    self.save_scores(&options.experiment, Some(&earlier))
+                        .await?;
+                }
+            }
+        }
         let mut file = match &options.results_file {
             Some(path) => Some(
                 std::fs::OpenOptions::new()
@@ -465,6 +516,11 @@ impl crate::recording::Observability {
                         ))
                     })?;
             }
+            // Saved after the line is written: a run that stops in between saves them when
+            // it is started again with the same file.
+            if options.save_scores && result.error.is_none() {
+                self.save_scores(&options.experiment, Some(&result)).await?;
+            }
             done += 1;
             if let Some(tell) = &options.on_trial {
                 tell(&Progress {
@@ -480,6 +536,27 @@ impl crate::recording::Observability {
         }
         report(input(results, Some(now_ms().max(started_ms))))
             .map_err(|e| Error::Remote(format!("The report could not be made: {}", e.0)))
+    }
+
+    /// Saves the scores of one trial in the recording store, or without a trial says
+    /// whether they can be saved. What the engine refuses stops the run.
+    async fn save_scores(&self, experiment: &str, trial: Option<&TrialResult>) -> Result<()> {
+        let answer = self
+            .client
+            .request(
+                "observability/eval-save",
+                serde_json::json!({ "experiment": experiment, "trial": trial }),
+            )
+            .await?;
+        match answer.get("invalid").and_then(Value::as_str) {
+            Some(message) if trial.is_none() => Err(Error::InvalidInput(format!(
+                "Scores cannot be saved: {message}"
+            ))),
+            Some(message) => Err(Error::Remote(format!(
+                "The scores of a trial could not be saved, so the run stopped: {message}"
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// Runs and scores one trial into `result`. The error is the text the report shows.
@@ -577,6 +654,7 @@ impl crate::recording::Observability {
             .map_err(|e| format!("The run record could not be read: {e}"))?;
         result.record_digest = Some(record.digest.clone());
         result.usage = Some(record.usage.clone());
+        result.setup = record.config.as_ref().map(Setup::from);
         let files = Files {
             before,
             after: listed(dir.to_path_buf(), options.snapshot.clone()).await?,

@@ -88,6 +88,49 @@ fn add(total: Option<u64>, more: Option<u64>) -> Option<u64> {
     }
 }
 
+/// What one trial ran with: the agent, the model and the fingerprints of the agent's bundle
+/// and of its tools, as the run record has them. Two trials with the same setup ran the same
+/// agent with the same tools on the same model.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Setup {
+    pub agent: String,
+    pub model: String,
+    pub bundle_digest: String,
+    pub tool_schema_digest: String,
+}
+impl From<&crate::run_record::Config> for Setup {
+    fn from(config: &crate::run_record::Config) -> Self {
+        Setup {
+            agent: config.agent.clone(),
+            model: config.model.clone(),
+            bundle_digest: config.bundle_digest.clone(),
+            tool_schema_digest: config.tool_schema_digest.clone(),
+        }
+    }
+}
+impl Setup {
+    /// The setup in a few words, digests cut to 12 digits.
+    fn words(&self) -> String {
+        let short = |d: &str| clean(&d[..12.min(d.len())], 12);
+        format!(
+            "agent {}, model {}, bundle {}, tools {}",
+            clean(&self.agent, MAX_LABEL),
+            clean(&self.model, MAX_LABEL),
+            short(&self.bundle_digest),
+            short(&self.tool_schema_digest)
+        )
+    }
+}
+
+/// One setup of an experiment, and how many of its trials ran with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupCount {
+    #[serde(flatten)]
+    pub setup: Setup,
+    pub trials: usize,
+}
+
 /// The result of one check on one trial, as the runner collected it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -126,6 +169,9 @@ pub struct Trial {
     /// The `usage` of the run record that was scored, as it is there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<UsageSplit>,
+    /// What the trial ran with, from the `config` of its run record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<Setup>,
     /// On a line of a results file: the experiment and the dataset the trial belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub experiment: Option<String>,
@@ -323,6 +369,10 @@ pub struct Report {
     /// The slowest trials, slowest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slowest: Vec<Slow>,
+    /// What the trials ran with, in the order first seen. More than one means the agent,
+    /// the model or the tools changed during the experiment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setups: Vec<SetupCount>,
 }
 
 /// The ID of one result: the same for the same experiment, case, trial and check name.
@@ -658,6 +708,7 @@ pub fn report(input: Input) -> Result<Report, Invalid> {
     };
     let mut cases = Vec::with_capacity(ids.len());
     let mut slowest: Vec<Slow> = Vec::new();
+    let mut setups: Vec<SetupCount> = Vec::new();
     // The turn of each trial, to find one that is given twice.
     let mut turns: BTreeMap<(String, String), (String, u32)> = BTreeMap::new();
     for ((id, slots), resumed) in ids.iter().zip(collected).zip(from_file) {
@@ -763,6 +814,12 @@ pub fn report(input: Input) -> Result<Report, Invalid> {
                     duration_ms: ms,
                 });
             }
+            if let Some(setup) = trial.setup.take() {
+                match setups.iter_mut().find(|s| s.setup == setup) {
+                    Some(seen) => seen.trials += 1,
+                    None => setups.push(SetupCount { setup, trials: 1 }),
+                }
+            }
             let was_resumed = resumed[n];
             totals.trials_resumed += usize::from(was_resumed);
             trials.push(TrialReport {
@@ -826,6 +883,7 @@ pub fn report(input: Input) -> Result<Report, Invalid> {
         labels: input.labels,
         rules_version: env!("CARGO_PKG_VERSION").to_owned(),
         slowest,
+        setups,
     })
 }
 
@@ -921,6 +979,19 @@ pub fn summary(report: &Report) -> String {
             t.trials_resumed
         ));
     }
+    match report.setups.as_slice() {
+        [] => {}
+        [one] => text.push_str(&format!("\nSetup: {}.", one.setup.words())),
+        many => {
+            text.push_str(&format!(
+                "\nThe trials did not all run with the same setup: {} different ones.",
+                many.len()
+            ));
+            for s in many {
+                text.push_str(&format!("\n  {} trial(s): {}", s.trials, s.setup.words()));
+            }
+        }
+    }
     for case in &report.cases {
         let outcomes: Vec<&str> = case.trials.iter().map(|t| word(t.outcome)).collect();
         text.push_str(&format!(
@@ -967,6 +1038,460 @@ pub fn summary(report: &Report) -> String {
             "\n{} trial folder(s) could not be removed: {}",
             left.len(),
             left.join(", ")
+        ));
+    }
+    text
+}
+
+/// The scores of one trial as evaluations for the recording store: one per check, under
+/// the check's [`evaluation_id`], with the experiment and the case. `pass` and `fail` are
+/// completed with a yes or no, `insufficient_evidence` is skipped, `error` is an error.
+/// A trial without a session and turn, or that ended in an error, has nothing to save.
+pub fn evaluations_of(
+    experiment: &str,
+    trial: &Trial,
+    created_ms: u64,
+) -> Result<Vec<crate::evaluations::Input>, Invalid> {
+    use crate::evaluations::{Evaluator, Input as Saved, Score, Source, Status};
+    need(name_ok(experiment), || {
+        format!("the experiment's name must be 1 to {MAX_NAME} letters, digits, `.`, `_` or `-`, and start with a letter or a digit")
+    })?;
+    need(name_ok(&trial.case_id), || {
+        format!("`{}` is not a case ID", clean(&trial.case_id, MAX_NAME))
+    })?;
+    need(trial.error.is_none() && !trial.results.is_empty(), || {
+        "only a trial whose checks were made has scores to save".into()
+    })?;
+    let mut saved = Vec::with_capacity(trial.results.len());
+    for result in &trial.results {
+        need(crate::label(&result.criterion), || {
+            format!(
+                "the check `{}` cannot be saved under its name: a saved score's name is 1 to 128 letters, digits, `_`, `-`, `.`, `/` or `:`",
+                clean(&result.criterion, 200)
+            )
+        })?;
+        let (status, score, explanation) = match result.outcome {
+            ScoreOutcome::Pass => (Status::Completed, Some(Score::Boolean(true)), None),
+            ScoreOutcome::Fail => (Status::Completed, Some(Score::Boolean(false)), None),
+            ScoreOutcome::InsufficientEvidence => (
+                Status::Skipped,
+                None,
+                Some("The run record did not hold what the check needs.".to_owned()),
+            ),
+            ScoreOutcome::Error => (
+                Status::Error,
+                None,
+                Some("The check could not be made.".to_owned()),
+            ),
+        };
+        let explanation = match (result.optional, explanation) {
+            (false, e) => e,
+            (true, e) => Some(format!(
+                "{}An optional check: it does not count toward the trial's outcome.",
+                e.map(|e| e + " ").unwrap_or_default()
+            )),
+        };
+        saved.push(Saved {
+            id: evaluation_id(experiment, &trial.case_id, trial.trial, &result.criterion),
+            name: result.criterion.clone(),
+            evaluator: Evaluator {
+                model: None,
+                usage: None,
+                name: result.criterion.clone(),
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                source: Source::Code,
+            },
+            status,
+            score,
+            created_ms,
+            explanation,
+            dataset_case: Some(trial.case_id.clone()),
+            experiment: Some(experiment.to_owned()),
+            supersedes: None,
+        });
+    }
+    Ok(saved)
+}
+
+/// One thing that was not the same in the two experiments.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Difference {
+    pub what: String,
+    pub before: String,
+    pub after: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    Worse,
+    Better,
+    Same,
+}
+
+/// One case that both experiments ran.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CaseChange {
+    pub id: String,
+    pub change: Change,
+    pub before_passed: u32,
+    pub before_trials: u32,
+    pub before_pass_rate: f64,
+    pub after_passed: u32,
+    pub after_trials: u32,
+    pub after_pass_rate: f64,
+}
+
+/// The totals of one side of a comparison.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Side {
+    pub experiment: String,
+    pub cases: usize,
+    pub cases_passed_every_trial: usize,
+    pub trials: usize,
+    pub trials_passed: usize,
+    pub trials_errored: usize,
+    pub pass_rate: f64,
+    pub passed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+impl Side {
+    fn of(report: &Report) -> Self {
+        let t = &report.totals;
+        Side {
+            experiment: report.experiment.clone(),
+            cases: t.cases,
+            cases_passed_every_trial: t.cases_passed_every_trial,
+            trials: t.trials,
+            trials_passed: t.trials_passed,
+            trials_errored: t.trials_errored,
+            pass_rate: t.pass_rate,
+            passed: report.passed,
+            input_tokens: t.input_tokens,
+            output_tokens: t.output_tokens,
+            duration_ms: t.duration_ms,
+        }
+    }
+}
+
+/// Two experiments side by side: first what was not the same in how they ran, then the
+/// cases that got worse or better.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Comparison {
+    pub schema_version: u8,
+    pub before: Side,
+    pub after: Side,
+    /// Everything the two reports record about how they ran that is not the same: the
+    /// dataset, the setup, the labels, the trials per case, the pass mark, the cases picked
+    /// and the version of the rules. Empty when all of it is the same.
+    pub differences: Vec<Difference>,
+    /// True when a report does not say what its trials ran with, so a change of agent,
+    /// model or tools would not be in `differences`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub setup_unknown: bool,
+    /// The cases both ran, in the order of the later experiment.
+    pub cases: Vec<CaseChange>,
+    pub worse: usize,
+    pub better: usize,
+    pub same: usize,
+    /// Cases only one of the two ran. They are not compared.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only_before: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only_after: Vec<String>,
+}
+
+/// Compares two reports, an earlier one and a later one. A case got worse when its share of
+/// passed trials went down, better when it went up.
+pub fn compare(before: &Report, after: &Report) -> Result<Comparison, Invalid> {
+    for (side, report) in [("before", before), ("after", after)] {
+        need(report.schema_version == SCHEMA_VERSION, || {
+            format!(
+                "the {side} report has version {} of the report format, and this compares version {SCHEMA_VERSION}",
+                report.schema_version
+            )
+        })?;
+        need(report.cases.len() <= dataset::MAX_CASES, || {
+            format!("the {side} report has more cases than a dataset can have")
+        })?;
+        need(
+            report
+                .cases
+                .iter()
+                .all(|c| c.trials.len() <= MAX_TRIALS as usize),
+            || format!("the {side} report has a case with more than {MAX_TRIALS} trials"),
+        )?;
+        let mut seen = BTreeSet::new();
+        for case in &report.cases {
+            need(seen.insert(case.id.as_str()), || {
+                format!(
+                    "the {side} report lists the case `{}` twice",
+                    clean(&case.id, MAX_NAME)
+                )
+            })?;
+        }
+    }
+    let mut differences = Vec::new();
+    let mut differ = |what: &str, a: String, b: String| {
+        if a != b {
+            differences.push(Difference {
+                what: what.to_owned(),
+                before: a,
+                after: b,
+            });
+        }
+    };
+    differ(
+        "dataset",
+        clean(&before.dataset_digest, 64),
+        clean(&after.dataset_digest, 64),
+    );
+    let one = |r: &Report| match r.setups.as_slice() {
+        [one] => Some(one.setup.clone()),
+        _ => None,
+    };
+    match (one(before), one(after)) {
+        (Some(a), Some(b)) => {
+            differ(
+                "agent",
+                clean(&a.agent, MAX_LABEL),
+                clean(&b.agent, MAX_LABEL),
+            );
+            differ(
+                "model",
+                clean(&a.model, MAX_LABEL),
+                clean(&b.model, MAX_LABEL),
+            );
+            differ(
+                "agent bundle",
+                clean(&a.bundle_digest, 64),
+                clean(&b.bundle_digest, 64),
+            );
+            differ(
+                "tools",
+                clean(&a.tool_schema_digest, 64),
+                clean(&b.tool_schema_digest, 64),
+            );
+        }
+        _ => {
+            let all = |r: &Report| {
+                if r.setups.is_empty() {
+                    "not recorded".to_owned()
+                } else {
+                    r.setups
+                        .iter()
+                        .map(|s| format!("{} ({} trial(s))", s.setup.words(), s.trials))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                }
+            };
+            differ("setup", all(before), all(after));
+        }
+    }
+    let names: BTreeSet<&String> = before.labels.keys().chain(after.labels.keys()).collect();
+    for name in names.into_iter().take(MAX_LABELS * 2) {
+        let value = |r: &Report| {
+            r.labels
+                .get(name)
+                .map_or("(none)".to_owned(), |v| clean(v, MAX_LABEL))
+        };
+        differ(
+            &format!("label {}", clean(name, MAX_NAME)),
+            value(before),
+            value(after),
+        );
+    }
+    differ(
+        "trials per case",
+        before.trials.to_string(),
+        after.trials.to_string(),
+    );
+    let mark = |r: &Report| {
+        r.pass_mark
+            .map_or("every trial of every case".to_owned(), |m| {
+                format!("{:.0}%", m * 100.0)
+            })
+    };
+    differ("pass mark", mark(before), mark(after));
+    let picked = |r: &Report| match &r.only {
+        None => "all cases".to_owned(),
+        Some(only) => {
+            let mut said = Vec::new();
+            if !only.ids.is_empty() {
+                said.push(format!("IDs {}", clean(&only.ids.join(", "), MAX_LABEL)));
+            }
+            if !only.tags.is_empty() {
+                said.push(format!("tags {}", clean(&only.tags.join(", "), MAX_LABEL)));
+            }
+            said.join(" and ")
+        }
+    };
+    differ("cases picked", picked(before), picked(after));
+    differ(
+        "rules version",
+        clean(&before.rules_version, MAX_NAME),
+        clean(&after.rules_version, MAX_NAME),
+    );
+
+    let earlier: BTreeMap<&str, &CaseReport> =
+        before.cases.iter().map(|c| (c.id.as_str(), c)).collect();
+    let later: BTreeSet<&str> = after.cases.iter().map(|c| c.id.as_str()).collect();
+    let rate = |c: &CaseReport| {
+        if c.trials.is_empty() {
+            0.0
+        } else {
+            f64::from(c.passed) / c.trials.len() as f64
+        }
+    };
+    let mut cases = Vec::new();
+    let mut only_after = Vec::new();
+    for case in &after.cases {
+        let Some(old) = earlier.get(case.id.as_str()) else {
+            only_after.push(clean(&case.id, MAX_NAME));
+            continue;
+        };
+        let (a, b) = (rate(old), rate(case));
+        cases.push(CaseChange {
+            id: clean(&case.id, MAX_NAME),
+            change: if b < a - 1e-9 {
+                Change::Worse
+            } else if b > a + 1e-9 {
+                Change::Better
+            } else {
+                Change::Same
+            },
+            before_passed: old.passed,
+            before_trials: old.trials.len() as u32,
+            before_pass_rate: a,
+            after_passed: case.passed,
+            after_trials: case.trials.len() as u32,
+            after_pass_rate: b,
+        });
+    }
+    let only_before = before
+        .cases
+        .iter()
+        .filter(|c| !later.contains(c.id.as_str()))
+        .map(|c| clean(&c.id, MAX_NAME))
+        .collect();
+    let count = |change| cases.iter().filter(|c| c.change == change).count();
+    Ok(Comparison {
+        schema_version: SCHEMA_VERSION,
+        before: Side::of(before),
+        after: Side::of(after),
+        worse: count(Change::Worse),
+        better: count(Change::Better),
+        same: count(Change::Same),
+        setup_unknown: before.setups.is_empty() || after.setups.is_empty(),
+        differences,
+        cases,
+        only_before,
+        only_after,
+    })
+}
+
+/// A comparison as text for a person: what differed first, then the numbers, then the
+/// cases that got worse and better.
+pub fn comparison_text(c: &Comparison) -> String {
+    let percent = |rate: f64| format!("{:.0}%", rate * 100.0);
+    let mut text = format!(
+        "Comparing experiment {} (before) with {} (after).",
+        clean(&c.before.experiment, MAX_NAME),
+        clean(&c.after.experiment, MAX_NAME)
+    );
+    if c.differences.is_empty() && c.setup_unknown {
+        text.push_str("\nNothing the two reports record about how they ran differs: same dataset, labels, trials, pass mark and rules.");
+    } else if c.differences.is_empty() {
+        text.push_str("\nNothing the two reports record about how they ran differs: same dataset, setup, labels, trials, pass mark and rules.");
+    } else {
+        text.push_str("\nWhat differed:");
+        for d in &c.differences {
+            text.push_str(&format!("\n  {}: {} -> {}", d.what, d.before, d.after));
+        }
+    }
+    if c.setup_unknown {
+        text.push_str("\nA report does not say what its trials ran with (agent, model, tools), so a change there would not show here.");
+    }
+    let (a, b) = (&c.before, &c.after);
+    text.push_str(&format!(
+        "\nPass rate: {} -> {} ({} of {} -> {} of {} trials). Cases that passed every trial: {} of {} -> {} of {}.",
+        percent(a.pass_rate),
+        percent(b.pass_rate),
+        a.trials_passed,
+        a.trials,
+        b.trials_passed,
+        b.trials,
+        a.cases_passed_every_trial,
+        a.cases,
+        b.cases_passed_every_trial,
+        b.cases,
+    ));
+    if a.trials_errored + b.trials_errored > 0 {
+        text.push_str(&format!(
+            "\nTrials that ended in an error: {} -> {}.",
+            a.trials_errored, b.trials_errored
+        ));
+    }
+    text.push_str(&format!(
+        "\nOf the {} case(s) both ran: {} worse, {} better, {} the same.",
+        c.cases.len(),
+        c.worse,
+        c.better,
+        c.same
+    ));
+    for change in [Change::Worse, Change::Better] {
+        for case in c.cases.iter().filter(|x| x.change == change) {
+            text.push_str(&format!(
+                "\n  {} {}: {} of {} -> {} of {}",
+                if change == Change::Worse {
+                    "WORSE"
+                } else {
+                    "BETTER"
+                },
+                case.id,
+                case.before_passed,
+                case.before_trials,
+                case.after_passed,
+                case.after_trials
+            ));
+        }
+    }
+    if !c.only_before.is_empty() {
+        text.push_str(&format!(
+            "\nOnly in {}, not compared: {}.",
+            clean(&a.experiment, MAX_NAME),
+            c.only_before.join(", ")
+        ));
+    }
+    if !c.only_after.is_empty() {
+        text.push_str(&format!(
+            "\nOnly in {}, not compared: {}.",
+            clean(&b.experiment, MAX_NAME),
+            c.only_after.join(", ")
+        ));
+    }
+    let count = |n: Option<u64>| n.map_or("?".to_owned(), |n| n.to_string());
+    if a.input_tokens.is_some() || b.input_tokens.is_some() {
+        text.push_str(&format!(
+            "\nTokens: {} in, {} out -> {} in, {} out.",
+            count(a.input_tokens),
+            count(a.output_tokens),
+            count(b.input_tokens),
+            count(b.output_tokens)
+        ));
+    }
+    if a.duration_ms.is_some() || b.duration_ms.is_some() {
+        let secs =
+            |n: Option<u64>| n.map_or("?".to_owned(), |n| format!("{:.1} s", n as f64 / 1000.0));
+        text.push_str(&format!(
+            "\nTime over all trials: {} -> {}.",
+            secs(a.duration_ms),
+            secs(b.duration_ms)
         ));
     }
     text
@@ -1258,6 +1783,136 @@ mod tests {
         let mut same = one();
         same.extend(one());
         assert!(refused(input(1, vec![trial("a", 1, same)])).contains("both named finished"));
+    }
+
+    /// A report from an experiment input, with `patch` written over its JSON.
+    fn patched(input: &Value, patch: &Value) -> Report {
+        let made = report(serde_json::from_value(input.clone()).unwrap()).unwrap();
+        let mut value = serde_json::to_value(made).unwrap();
+        if let Value::Object(patch) = patch {
+            for (key, v) in patch {
+                value[key] = v.clone();
+            }
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    /// Runs the comparisons every SDK shares: `harness/evals-conformance/compare-cases.json`.
+    #[test]
+    fn the_shared_comparisons_hold() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../evals-conformance/compare-cases.json"))
+                .unwrap();
+        assert!(cases.len() >= 5);
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let before = patched(&case["before"], &case["before_patch"]);
+            let after = patched(&case["after"], &case["after_patch"]);
+            match (&case["expect"]["invalid"], compare(&before, &after)) {
+                (Value::String(part), Err(Invalid(message))) => {
+                    assert!(message.contains(part.as_str()), "{name}: {message}")
+                }
+                (Value::Null, Ok(made)) => {
+                    let made: Value =
+                        serde_json::from_str(&serde_json::to_string(&made).unwrap()).unwrap();
+                    assert_eq!(made, case["expect"]["comparison"], "{name}");
+                    let text = comparison_text(&serde_json::from_value(made).unwrap());
+                    assert_eq!(text, case["expect"]["text"].as_str().unwrap(), "{name}");
+                }
+                (expected, got) => panic!("{name}: expected {expected}, got {got:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn scores_to_save_follow_the_checks_of_a_trial() {
+        use crate::evaluations::{Score, Status};
+        use ScoreOutcome::*;
+        let mut optional = checked("fast", Fail);
+        optional.optional = true;
+        let ran = Trial {
+            session_id: Some("s".into()),
+            turn_id: Some("t".into()),
+            ..trial(
+                "a",
+                2,
+                vec![
+                    checked("finished", Pass),
+                    checked("kept", Fail),
+                    checked("cited", InsufficientEvidence),
+                    checked("judged", Error),
+                    optional,
+                ],
+            )
+        };
+        let saved = evaluations_of("baseline", &ran, 1_000).unwrap();
+        assert_eq!(saved.len(), 5);
+        assert_eq!(saved[0].id, evaluation_id("baseline", "a", 2, "finished"));
+        assert_eq!(saved[0].experiment.as_deref(), Some("baseline"));
+        assert_eq!(saved[0].dataset_case.as_deref(), Some("a"));
+        assert_eq!(saved[0].evaluator.name, "finished");
+        let shape: Vec<(Status, Option<Score>)> = saved
+            .iter()
+            .map(|s| (s.status.clone(), s.score.clone()))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                (Status::Completed, Some(Score::Boolean(true))),
+                (Status::Completed, Some(Score::Boolean(false))),
+                (Status::Skipped, None),
+                (Status::Error, None),
+                (Status::Completed, Some(Score::Boolean(false))),
+            ]
+        );
+        assert!(saved[4]
+            .explanation
+            .as_deref()
+            .unwrap()
+            .contains("does not count"));
+        // Each one is a valid evaluation once it has a target.
+        for input in saved {
+            crate::evaluations::Evaluation {
+                version: 1,
+                deployment: "local".into(),
+                target: crate::evaluations::Target {
+                    session_hash: "a".repeat(64),
+                    turn_hash: "b".repeat(64),
+                    trace_id: None,
+                    span_id: None,
+                },
+                result: input,
+            }
+            .validate()
+            .unwrap();
+        }
+        let refused = |experiment: &str, trial: &Trial| {
+            evaluations_of(experiment, trial, 1_000).unwrap_err().0
+        };
+        assert!(refused("my experiment", &ran).contains("experiment's name"));
+        let broken = Trial {
+            error: Some("boom".into()),
+            results: vec![],
+            ..ran.clone()
+        };
+        assert!(refused("baseline", &broken).contains("only a trial whose checks were made"));
+        let odd = Trial {
+            results: vec![checked("has space", Pass)],
+            ..ran
+        };
+        assert!(refused("baseline", &odd).contains("cannot be saved under its name"));
+    }
+
+    #[test]
+    fn a_comparison_refuses_a_report_with_a_case_twice() {
+        let one = report(input(1, vec![])).unwrap();
+        let mut twice = one.clone();
+        twice.cases.push(twice.cases[0].clone());
+        let message = compare(&one, &twice).unwrap_err().0;
+        assert!(
+            message.contains("the after report lists the case `a` twice"),
+            "{message}"
+        );
     }
 
     /// Runs the cases every SDK shares: `harness/evals-conformance/report-cases.json`.

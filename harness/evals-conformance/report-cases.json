@@ -3519,5 +3519,366 @@
       "trials": 100
     },
     "name": "the size is counted over the picked cases"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "a",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-6227c479bfb68af05cc690946adf1a00",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          },
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "b",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-a273457c7a59640a109dd21729e0dbba",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          },
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 1,
+                "passed": 0,
+                "undecided": 0
+              }
+            ],
+            "id": "c",
+            "pass_rate": 0.0,
+            "passed": 0,
+            "passed_every_trial": false,
+            "trials": [
+              {
+                "outcome": "fail",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-2d816da02bef89c9f4fa6d0a4061069a",
+                    "outcome": "fail"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "passed": false,
+        "schema_version": 1,
+        "setups": [
+          {
+            "agent": "organizer",
+            "bundle_digest": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "model": "worker-1",
+            "tool_schema_digest": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+            "trials": 3
+          }
+        ],
+        "totals": {
+          "cases": 3,
+          "cases_passed_every_trial": 2,
+          "every_trial_rate": 0.6666666666666666,
+          "pass_rate": 0.6666666666666666,
+          "standard_error": 0.2721655269759087,
+          "trials": 3,
+          "trials_errored": 0,
+          "trials_failed": 1,
+          "trials_passed": 2,
+          "trials_undecided": 0
+        },
+        "trials": 1
+      },
+      "text": "Experiment baseline: 2 of 3 case(s) passed every trial. Trials: 2 passed, 1 failed, 0 undecided, 0 error(s); pass rate 67% (standard error 27.2 points).\nDataset 5d1d37fb339c4f3c, 1 trial(s) per case.\nSetup: agent organizer, model worker-1, bundle b1b1b1b1b1b1, tools c1c1c1c1c1c1.\n  PASS a: 1 of 1 (pass)\n  PASS b: 1 of 1 (pass)\n  FAIL c: 0 of 1 (fail)\n      trial 1: fail finished"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "setup": {
+            "agent": "organizer",
+            "bundle_digest": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "model": "worker-1",
+            "tool_schema_digest": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+          },
+          "trial": 1
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "setup": {
+            "agent": "organizer",
+            "bundle_digest": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "model": "worker-1",
+            "tool_schema_digest": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+          },
+          "trial": 1
+        },
+        {
+          "case_id": "c",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "fail"
+            }
+          ],
+          "setup": {
+            "agent": "organizer",
+            "bundle_digest": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "model": "worker-1",
+            "tool_schema_digest": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+          },
+          "trial": 1
+        }
+      ],
+      "trials": 1
+    },
+    "name": "setup: every trial ran with the same setup"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "a",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-6227c479bfb68af05cc690946adf1a00",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          },
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "b",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-a273457c7a59640a109dd21729e0dbba",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          },
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "c",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-2d816da02bef89c9f4fa6d0a4061069a",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "passed": true,
+        "schema_version": 1,
+        "setups": [
+          {
+            "agent": "organizer",
+            "bundle_digest": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "model": "worker-1",
+            "tool_schema_digest": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+            "trials": 1
+          },
+          {
+            "agent": "organizer",
+            "bundle_digest": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "model": "worker-2",
+            "tool_schema_digest": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+            "trials": 1
+          }
+        ],
+        "totals": {
+          "cases": 3,
+          "cases_passed_every_trial": 3,
+          "every_trial_rate": 1.0,
+          "pass_rate": 1.0,
+          "standard_error": 0.0,
+          "trials": 3,
+          "trials_errored": 0,
+          "trials_failed": 0,
+          "trials_passed": 3,
+          "trials_undecided": 0
+        },
+        "trials": 1
+      },
+      "text": "Experiment baseline: 3 of 3 case(s) passed every trial. Trials: 3 passed, 0 failed, 0 undecided, 0 error(s); pass rate 100% (standard error 0.0 points).\nDataset 5d1d37fb339c4f3c, 1 trial(s) per case.\nThe trials did not all run with the same setup: 2 different ones.\n  1 trial(s): agent organizer, model worker-1, bundle b1b1b1b1b1b1, tools c1c1c1c1c1c1\n  1 trial(s): agent organizer, model worker-2, bundle b1b1b1b1b1b1, tools c1c1c1c1c1c1\n  PASS a: 1 of 1 (pass)\n  PASS b: 1 of 1 (pass)\n  PASS c: 1 of 1 (pass)"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "setup": {
+            "agent": "organizer",
+            "bundle_digest": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "model": "worker-1",
+            "tool_schema_digest": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+          },
+          "trial": 1
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "setup": {
+            "agent": "organizer",
+            "bundle_digest": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "model": "worker-2",
+            "tool_schema_digest": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+          },
+          "trial": 1
+        },
+        {
+          "case_id": "c",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        }
+      ],
+      "trials": 1
+    },
+    "name": "setup: the trials ran with two setups, and a trial without one is not counted"
   }
 ]

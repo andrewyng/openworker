@@ -353,6 +353,7 @@ Dataset 5d1d37fb339c4f3c, 3 trial(s) per case.
 | `slowest` | The three slowest trials |
 | `only`, `casesInDataset` | Which cases were picked, when only some were run |
 | `totals.trialsResumed`, `cases[].trials[].resumed` | Trials taken from the results file of an earlier run |
+| `setups` | What the trials ran with: the agent, the model, and the fingerprints of the agent's bundle and of its tools, with how many trials ran with each. More than one means something changed during the run, and the text says so |
 
 - **Trials.** An agent does not answer the same way each time. `trials` runs every case
   several times; a case counts as passed only when every trial passed.
@@ -393,6 +394,7 @@ Dataset 5d1d37fb339c4f3c, 3 trial(s) per case.
 | `passMark` / `pass_mark` | The share of trials, from 0 to 1, that must pass for `passed`: `0.9` is 90%. Use it to fail a CI job |
 | `onTrial` / `on_trial` | Called after every trial with the case, the trial, its outcome and how many trials are done of how many |
 | `resultsFile` / `results_file` | A file each trial is written to as soon as it is scored. See below |
+| `saveScores` / `save_scores` | Saves every check result in the harness's recording store. See [Save scores](#save-scores) |
 
 ```ts
 const report = await harness.observability.runEvals(dataset, runOneTrial, {
@@ -418,6 +420,75 @@ are over the trials that have them. The report does not give a cost.
 
 The harness does the counting, so a report means the same from TypeScript and from Rust.
 A harness that has the runner advertises the capability `eval_runner`.
+
+### Compare two runs
+
+To know whether a change made the agent better or worse, compare the report of a run
+before the change with the report of a run after it:
+
+<!-- sdk-tabs -->
+### TypeScript
+
+```ts
+const before = JSON.parse(await readFile("evals/monday.json", "utf8"));
+const after = await harness.observability.runEvals(dataset, runOneTrial, { experiment: "tuesday" });
+const comparison = await harness.observability.compareReports(before, after);
+console.log(comparison.text);
+if (comparison.worse > 0) process.exitCode = 1;
+```
+
+### Rust
+
+```rust
+let comparison = evals::compare(&before, &after)?;
+println!("{}", evals::comparison_text(&comparison));
+```
+<!-- /sdk-tabs -->
+
+```text
+Comparing experiment monday (before) with tuesday (after).
+What differed:
+  model: worker-1 -> worker-2
+Pass rate: 67% -> 83% (4 of 6 -> 5 of 6 trials). Cases that passed every trial: 2 of 3 -> 2 of 3.
+Of the 3 case(s) both ran: 1 worse, 1 better, 1 the same.
+  WORSE a: 2 of 2 -> 1 of 2
+  BETTER b: 0 of 2 -> 2 of 2
+```
+
+- **What differed comes first.** A comparison lists everything the two reports record
+  about how they ran that is not the same: the dataset, the agent, the model, the agent's
+  bundle, the tools, your labels, the trials per case, the pass mark, the cases picked and
+  the version of the rules. If more changed than you meant to change, you see it before
+  the numbers.
+- **Worse and better.** A case got worse when its share of passed trials went down, better
+  when it went up. Cases only one run has are named and not compared.
+- **Setup not known.** A report from before the setup was recorded has none;
+  `setupUnknown` / `setup_unknown` is then true, and the text says a change of agent,
+  model or tools would not show.
+- **Chance.** With few trials a case can change by chance. The comparison does not say
+  yet whether a change is larger than chance; look at `standardError` in each report.
+- A report written to a file with `JSON.stringify` in TypeScript, or with `serde_json` in
+  Rust, can be read back and compared.
+
+### Save scores
+
+With `saveScores: true` / `save_scores: true`, the runner saves every check result in
+the harness's recording store, as an evaluation of the trial's turn (see
+[`recordEvaluation`](observability.md#record-evaluations)). An evaluation exporter then
+sends them on, as it does for scores your application records itself.
+
+- Each score is saved under its `evaluationId`, with the experiment's name and the case
+  (`experiment`, `dataset_case`). `pass` and `fail` are saved as a yes or no,
+  `insufficient_evidence` as skipped, and `error` as an error. A trial that ended in an
+  error has no scores.
+- It needs recording with evaluation storage on (`evaluations: true` in the recording
+  options). When that is off, the run is refused before the first trial.
+- A score is saved after the trial's line is written to the results file. A run started
+  again with the same file saves the earlier trials' scores again; scores that are already
+  there count as the same.
+- **An experiment's name stands for one run.** A new run under the name of an earlier run
+  whose scores were saved would give other scores under the same IDs, so it stops at its
+  first trial. Give each run its own name, such as the date or the commit.
 
 ### Name your own checks in the dataset file
 
@@ -483,7 +554,8 @@ an `error` result for that check, and the other checks still run.
   [`recordEvaluation`](observability.md#record-evaluations).
 - One scoring call scores one turn. The runner scores one turn per trial.
 - The runner does not store its report. It returns it; write it to a file to keep it.
-  A results file keeps the trials, not the report.
+  A results file keeps the trials, not the report. Saved scores are kept by turn; listing
+  them by experiment, across turns, is not offered yet.
 - The runner runs one trial at a time.
 - `onTrial` is told the outcome of the trial's own checks. The report can still count the
   trial as an error, when it answered with a turn that an earlier trial already used.

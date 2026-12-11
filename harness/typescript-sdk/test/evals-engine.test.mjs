@@ -8,13 +8,16 @@ import {createServer} from 'node:http';
 import {readFile,readdir,mkdtemp,mkdir,writeFile,rm,stat,symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {Harness,DatasetError,HarnessError,caseScorers,scorers} from '../dist/index.js';
+import {Harness,DatasetError,HarnessError,caseScorers,scorers,reportFromWire} from '../dist/index.js';
 
 const shared=JSON.parse(await readFile(new URL('../../evals-conformance/report-cases.json',import.meta.url),'utf8'));
+const comparisons=JSON.parse(await readFile(new URL('../../evals-conformance/compare-cases.json',import.meta.url),'utf8'));
 const exists=path=>stat(path).then(()=>true,()=>false);
+const randomName=()=>Math.random().toString(36).slice(2,10);
 
 test('the file was read whole',()=>{
   assert.ok(shared.length>=20);
+  assert.ok(comparisons.length>=5);
 });
 
 test('experiments, counted by the engine',{skip:!process.env.OW_TS_TEST_HOST,timeout:240000},async t=>{
@@ -35,7 +38,7 @@ test('experiments, counted by the engine',{skip:!process.env.OW_TS_TEST_HOST,tim
   });
   h=await Harness.start({
     executable:process.env.OW_TS_TEST_HOST,stateDir:join(root,'state'),sandbox:'off',
-    recording:{database:{type:'sqlite',path:join(root,'recordings.sqlite')},evidence:{userInput:true,assistantOutput:true,toolArguments:true,toolResults:true,maxBytes:16384}},
+    recording:{database:{type:'sqlite',path:join(root,'recordings.sqlite')},evaluations:true,evidence:{userInput:true,assistantOutput:true,toolArguments:true,toolResults:true,maxBytes:16384}},
   });
   assert.equal(h.capabilities.eval_runner,true);
 
@@ -54,6 +57,39 @@ test('experiments, counted by the engine',{skip:!process.env.OW_TS_TEST_HOST,tim
           delete answer.report.rules_version;
           assert.deepEqual(answer,{report:expect.report,text:expect.text});
         }
+      }catch(e){wrong.push(`${name}: ${e.message}`);}
+    }
+    assert.deepEqual(wrong,[]);
+  });
+
+  await t.test('the shared comparisons',async()=>{
+    const wrong=[];
+    // A report as the engine wrote it, with the case's patch written over it.
+    const counted=async(input,patch,name)=>{
+      const upload=`${name}-${randomName()}`;
+      await h.observability.sendPieces('observability/eval-trials',upload,Buffer.from(JSON.stringify(input)));
+      const answer=await h.observability.fetchAnswer('observability/eval-report',upload);
+      return {wire:{...answer.report,...(patch??{})},text:answer.text};
+    };
+    for(const [n,{name,before,after,before_patch,after_patch,expect}] of comparisons.entries()){
+      try{
+        const a=await counted(before,before_patch,`b${n}`),b=await counted(after,after_patch,`a${n}`);
+        // The engine's answer as it is, to compare with the shared file.
+        const upload=`compare-${n}`;
+        await h.observability.sendPieces('observability/eval-compare',upload,Buffer.from(JSON.stringify({before:a.wire,after:b.wire})));
+        const answer=await h.observability.fetchAnswer('observability/eval-comparison',upload);
+        if(expect.invalid!==undefined){
+          assert.ok(String(answer.invalid).includes(expect.invalid),`${answer.invalid}`);
+          continue;
+        }
+        assert.deepEqual(answer,{comparison:expect.comparison,text:expect.text});
+        // The same through the SDK's own call, from the reports runEvals gives.
+        const made=await h.observability.compareReports(reportFromWire(a.wire,a.text),reportFromWire(b.wire,b.text));
+        assert.equal(made.text,expect.text);
+        assert.deepEqual([made.worse,made.better,made.same,made.differences.length],[expect.comparison.worse,expect.comparison.better,expect.comparison.same,expect.comparison.differences.length]);
+        // A report written to a file and read back compares the same.
+        const read=JSON.parse(JSON.stringify(reportFromWire(b.wire,b.text)));
+        assert.equal((await h.observability.compareReports(reportFromWire(a.wire,a.text),read)).text,expect.text);
       }catch(e){wrong.push(`${name}: ${e.message}`);}
     }
     assert.deepEqual(wrong,[]);
@@ -304,6 +340,45 @@ test('experiments, counted by the engine',{skip:!process.env.OW_TS_TEST_HOST,tim
     assert.notEqual(await status(sessions.at(-1)),'closed');
   });
 
+  await t.test('saved scores, the setup of each trial, and a comparison of two runs',async()=>{
+    const path=join(root,'tagged.jsonl');
+    const tagged=await h.observability.loadDataset(path);
+    const resultsFile=join(root,'saved.jsonl');
+    const real=async({case:testCase,dir})=>{
+      const session=await agent.newSession({workspace:dir,scratch:false});
+      const result=await(await session.send(testCase.input)).result();
+      return {sessionId:session.reference().session_id,turnId:result.turnId};
+    };
+    const options={experiment:'saved',only:{tags:['smoke']},resultsFile,saveScores:true};
+    const saved=await h.observability.runEvals(tagged,real,options);
+    assert.equal(saved.totals.trialsPassed,2,saved.text);
+    // Every trial ran with the same agent, model and tools, and the report says so.
+    assert.equal(saved.setups.length,1);
+    assert.deepEqual([saved.setups[0].agent,saved.setups[0].model,saved.setups[0].trials],['worker','worker',2]);
+    assert.match(saved.setups[0].bundleDigest,/^[0-9a-f]{64}$/);
+    assert.match(saved.text,/\nSetup: agent worker, model worker, bundle [0-9a-f]{12}, tools /);
+    // Each check result is in the store, as an evaluation of the trial's turn.
+    const first=saved.cases[0].trials[0];
+    const stored=async()=>(await h.observability.evaluations({sessionId:first.sessionId,turnId:first.turnId,limit:25})).results;
+    const [score]=await stored();
+    assert.equal(score.evaluation.result.id,first.results[0].evaluationId);
+    assert.deepEqual([score.evaluation.result.experiment,score.evaluation.result.dataset_case,score.evaluation.result.score],['saved','one',{type:'boolean',value:true}]);
+    // Started again with the same file: the trials are taken from it, and their scores count as already there.
+    const again=await h.observability.runEvals(tagged,real,options);
+    assert.equal(again.totals.trialsResumed,2);
+    assert.equal((await stored()).length,1);
+    // The same name for a new run, without the file: its scores would replace the first run's, so the run stops.
+    await assert.rejects(h.observability.runEvals(tagged,real,{...options,resultsFile:undefined}),e=>e instanceof HarnessError&&e.code==='Remote'&&e.message.includes('is already saved, and it differs'));
+    // A new name runs, and the two compare as the same, apart from a label.
+    const other=await h.observability.runEvals(tagged,real,{...options,experiment:'saved-again',resultsFile:undefined,labels:{commit:'b'}});
+    const compared=await h.observability.compareReports(saved,other);
+    assert.deepEqual([compared.same,compared.worse,compared.better,compared.setupUnknown],[2,0,0,false]);
+    assert.deepEqual(compared.differences,[{what:'label commit',before:'(none)',after:'b'}]);
+    assert.match(compared.text,/label commit: \(none\) -> b/);
+    await assert.rejects(h.observability.compareReports(saved,{...other,schemaVersion:9}),e=>e instanceof HarnessError&&e.code==='InvalidInput'&&e.message.includes('the after report has version 9'));
+    await assert.rejects(h.observability.compareReports(saved,'report'),e=>e instanceof HarnessError&&e.code==='InvalidInput');
+  });
+
   await t.test('a busy engine is asked again before that is an error',async()=>{
     // Eight uploads that nobody fetches fill the engine's places.
     for(let n=0;n<8;n++) await h.observability.sendPieces('observability/dataset-text',`busy-${n}`,Buffer.from('{"id":"a","input":"x"}'));
@@ -338,4 +413,8 @@ test('the runner works with recording switched off only as far as it can',{skip:
   const report=await h.observability.runEvals(dataset,()=>({sessionId:'s_x',turnId:'t_x'}),{experiment:'plain'});
   assert.equal(report.totals.trialsErrored,1);
   assert.match(report.cases[0].trials[0].error,/Recording is disabled|rejected the request|could not be/);
+  // Saving scores needs a recording: refused before anything runs.
+  let ran=false;
+  await assert.rejects(h.observability.runEvals(dataset,()=>{ran=true;},{experiment:'plain',saveScores:true}),e=>e instanceof HarnessError&&e.code==='InvalidInput'&&e.message.includes("Scores cannot be saved: saving scores needs the engine's recording"));
+  assert.equal(ran,false);
 });

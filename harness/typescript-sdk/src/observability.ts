@@ -5,7 +5,7 @@ import { hostJson } from "./transport.js";
 import { runRecordFromWire, type RunRecord } from "./run-record.js";
 import { scoreItems, verdictFromWire, type RunVerdict, type ScoreOutcome, type ScoredRun, type Scorer } from "./scorers.js";
 import { appendFile, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { caseScorers, checkNames, linkIn, reportFromWire, trialFolder, usageWire, type EvalChecks, type EvalOptions, type EvalRan, type EvalReport, type EvalTrial } from "./evals.js";
+import { caseScorers, checkNames, comparisonFromWire, linkIn, reportFromWire, reportToWire, trialFolder, usageWire, type EvalChecks, type EvalComparison, type EvalOptions, type EvalRan, type EvalReport, type EvalTrial } from "./evals.js";
 import { snapshotFiles } from "./scorers.js";
 import { dirname, join, resolve } from "node:path";
 import { DatasetError, datasetFromWire, type Dataset } from "./dataset.js";
@@ -272,6 +272,16 @@ export class Observability implements ObservabilityAdapter {
     const todo=plan.cases.flatMap(c=>c.trials.filter(t=>!t.resumed).map(t=>[at.get(c.id)!,t.trial] as const));
     const total=plan.totals.trials;
     let done=plan.totals.trialsResumed;
+    if (options.saveScores!==undefined&&typeof options.saveScores!=="boolean") throw new HarnessError("InvalidInput","saveScores must be true or false");
+    if (options.saveScores) {
+      await this.saveScores(options.experiment);
+      // Trials from the results file are saved again: the earlier run can have stopped after
+      // writing a trial's line and before saving its scores. Scores already there count as the same.
+      for (const c of plan.cases) for (const t of c.trials) {
+        if (!t.resumed||t.error!==undefined) continue;
+        await this.saveScores(options.experiment,{case_id:c.id,trial:t.trial,session_id:t.sessionId,turn_id:t.turnId,results:t.results.map(r=>({criterion:r.criterion,outcome:r.outcome,...(r.optional?{optional:true}:{})}))});
+      }
+    }
     const said=(e:unknown):string=>e instanceof Error?e.message:String(e);
     const results:Record<string,unknown>[]=[];
     for (const [n,trial] of todo) {
@@ -304,6 +314,7 @@ export class Observability implements ObservabilityAdapter {
           result.record_digest=record.digest;
           const after=await stage("The trial's folder could not be listed",()=>snapshotFiles(folder,options.snapshot));
           result.usage=usageWire(record.usage);
+          if (record.config) result.setup={agent:record.config.agent,model:record.config.model,bundle_digest:record.config.bundleDigest,tool_schema_digest:record.config.toolSchemaDigest};
           const verdict=await stage("The run could not be scored",()=>this.runScorers({record,files:{before,after}},lists[n]!,options.timeoutMs===undefined?{}:{timeoutMs:options.timeoutMs}));
           result.results=verdict.results.map(r=>({criterion:r.criterion,outcome:r.outcome,...(r.optional?{optional:true}:{})}));
           outcome=verdict.outcome;
@@ -319,12 +330,37 @@ export class Observability implements ObservabilityAdapter {
           try { await appendFile(options.resultsFile,JSON.stringify({...result,experiment:options.experiment,dataset_digest:dataset.digest})+"\n"); }
           catch (e) { throw new HarnessError("Remote",`The results file ${options.resultsFile} could not be written, so the run stopped. The trials written so far are kept; run again with the same file to go on: ${said(e)}`); }
         }
+        // Saved after the line is written: a run that stops in between saves them when it is
+        // started again with the same file.
+        if (options.saveScores&&result.error===undefined) await this.saveScores(options.experiment,result);
         done++;
         options.onTrial?.({caseId:testCase.id,trial,outcome,...(typeof result.error==="string"?{error:result.error}:{}),done,total});
         results.push(result);
       }
     }
     return await this.countTrials(input(results,Math.max(Date.now(),startedMs)));
+  }
+  /** Saves the scores of one trial in the recording store, or without a trial says whether they can be saved. What the engine refuses stops the run. */
+  private async saveScores(experiment:string,trial?:Record<string,unknown>):Promise<void> {
+    const answer=await this.request("observability/eval-save",{experiment,...(trial===undefined?{}:{trial})}) as Record<string,unknown>|null;
+    if (typeof answer?.invalid!=="string") return;
+    if (trial===undefined) throw new HarnessError("InvalidInput",`Scores cannot be saved: ${answer.invalid}`);
+    throw new HarnessError("Remote",`The scores of a trial could not be saved, so the run stopped: ${answer.invalid}`);
+  }
+  /**
+   * Compares two reports, an earlier one and a later one, by the engine's rules: first what
+   * was not the same in how they ran (the dataset, the agent, the model, the tools, your
+   * labels, the trials), then the cases that got worse or better. `text` has it for a person.
+   *
+   * A report read back from a file written with `JSON.stringify` can be given as it is.
+   * Throws `InvalidInput` when a report is of another format version or lists a case twice.
+   */
+  async compareReports(before:EvalReport,after:EvalReport):Promise<EvalComparison> {
+    const upload=`compare-${randomUUID()}`;
+    await this.sendPieces("observability/eval-compare",upload,Buffer.from(hostJson({before:reportToWire(before),after:reportToWire(after)})));
+    const answer=await this.fetchAnswer("observability/eval-comparison",upload) as Record<string,unknown>|null;
+    if (typeof answer?.invalid==="string") throw new HarnessError("InvalidInput",answer.invalid);
+    return comparisonFromWire(answer?.comparison,answer?.text);
   }
   /** Has the engine count what a runner collected. The results and the report can both be larger than one message. */
   private async countTrials(input:Record<string,unknown>):Promise<EvalReport> {

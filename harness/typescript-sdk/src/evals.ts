@@ -119,7 +119,18 @@ export interface EvalOptions {
   keepSessions?: boolean;
   /** Called after every trial. */
   onTrial?: (progress: EvalProgress) => void;
+  /**
+   * Save every check result in the engine's recording store, as an evaluation of the
+   * trial's turn, under its `evaluationId`. Evaluation exporters then send them on. Needs
+   * recording with `evaluations: true`; the run is refused before the first trial when it
+   * is off. A score already saved under the same ID that differs stops the run: an
+   * experiment's name stands for one run.
+   */
+  saveScores?: boolean;
 }
+
+/** What one trial ran with, from its run record. Two trials with the same setup ran the same agent with the same tools on the same model. */
+export interface EvalSetup { agent: string; model: string; bundleDigest: string; toolSchemaDigest: string }
 
 export interface EvalCheckResult {
   criterion: string;
@@ -211,7 +222,33 @@ export interface EvalReport {
   labels: Record<string, string>;
   /** The version of the engine's rules that counted the results. */
   rulesVersion: string;
+  /** What the trials ran with, in the order first seen. More than one means the agent, the model or the tools changed during the experiment. */
+  setups: (EvalSetup & { trials: number })[];
   /** The report as text for a person: the totals, one line per case, and what kept a case from passing. */
+  text: string;
+}
+
+/** The totals of one side of a comparison. */
+export interface EvalComparisonSide {
+  experiment: string; cases: number; casesPassedEveryTrial: number; trials: number; trialsPassed: number; trialsErrored: number; passRate: number; passed: boolean;
+  inputTokens?: number; outputTokens?: number; durationMs?: number;
+}
+/** Two reports side by side: first what was not the same in how they ran, then the cases that got worse or better. */
+export interface EvalComparison {
+  schemaVersion: 1;
+  before: EvalComparisonSide;
+  after: EvalComparisonSide;
+  /** Everything the two reports record about how they ran that is not the same: the dataset, the setup, the labels, the trials per case, the pass mark, the cases picked and the rules' version. */
+  differences: { what: string; before: string; after: string }[];
+  /** True when a report does not say what its trials ran with, so a change of agent, model or tools would not be in `differences`. */
+  setupUnknown: boolean;
+  /** The cases both ran, in the order of the later report. */
+  cases: { id: string; change: "worse" | "better" | "same"; beforePassed: number; beforeTrials: number; beforePassRate: number; afterPassed: number; afterTrials: number; afterPassRate: number }[];
+  worse: number; better: number; same: number;
+  /** Cases only one of the two ran. They are not compared. */
+  onlyBefore: string[];
+  onlyAfter: string[];
+  /** The comparison as text for a person. */
   text: string;
 }
 
@@ -334,6 +371,29 @@ export function reportFromWire(wire: unknown, text: unknown): EvalReport {
     ...given({ startedMs: wire.started_ms, finishedMs: wire.finished_ms }),
     labels: isObject(wire.labels) ? wire.labels as Record<string, string> : {},
     rulesVersion: String(wire.rules_version),
+    setups: (Array.isArray(wire.setups) ? wire.setups as Record<string, unknown>[] : []).map(s => ({
+      agent: String(s.agent), model: String(s.model), bundleDigest: String(s.bundle_digest), toolSchemaDigest: String(s.tool_schema_digest), trials: Number(s.trials),
+    })),
     text,
   };
+}
+
+const snake = (name: string): string => name.replace(/[A-Z]/g, c => `_${c.toLowerCase()}`);
+const camel = (name: string): string => name.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
+/** The same data with its field names changed, except under `labels`, whose names are the app's own. */
+function renamed(value: unknown, name: (key: string) => string): unknown {
+  if (Array.isArray(value)) return value.map(v => renamed(v, name));
+  if (!isObject(value)) return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [name(k), k === "labels" ? v : renamed(v, name)]));
+}
+/** A report as the engine wrote it, to send it back for a comparison. */
+export function reportToWire(report: EvalReport): Record<string, unknown> {
+  need(isObject(report) && report.schemaVersion !== undefined && isObject(report.totals) && Array.isArray(report.cases), "compareReports needs two reports, as runEvals returns them");
+  const { text: _text, ...rest } = report;
+  return renamed(rest, snake) as Record<string, unknown>;
+}
+export function comparisonFromWire(wire: unknown, text: unknown): EvalComparison {
+  if (!isObject(wire) || wire.schema_version !== 1 || !Array.isArray(wire.cases) || !Array.isArray(wire.differences) || typeof text !== "string") throw malformed();
+  const made = renamed(wire, camel) as Record<string, unknown>;
+  return { ...made, setupUnknown: made.setupUnknown === true, onlyBefore: (made.onlyBefore as string[] | undefined) ?? [], onlyAfter: (made.onlyAfter as string[] | undefined) ?? [], text } as EvalComparison;
 }

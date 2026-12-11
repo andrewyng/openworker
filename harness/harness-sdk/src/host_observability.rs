@@ -151,6 +151,20 @@ impl Host {
         if method == "observability/eval-report" {
             return self.dataset_dispatch(p, super::evals::Sent::Trials);
         }
+        // Comparing two reports takes nothing from a recording either.
+        #[cfg(feature = "evaluations")]
+        if method == "observability/eval-compare" {
+            return self.pieces_dispatch(p, super::evals::Sent::Reports);
+        }
+        #[cfg(feature = "evaluations")]
+        if method == "observability/eval-comparison" {
+            return self.dataset_dispatch(p, super::evals::Sent::Reports);
+        }
+        // Saving scores answers in words when recording is off, so it comes before the check.
+        #[cfg(feature = "evaluations")]
+        if method == "observability/eval-save" {
+            return self.eval_save_dispatch(p).await;
+        }
         ensure!(self.config.recording.is_some(), "Recording is disabled");
         if method == "observability/turns" {
             let q: Turns = serde_json::from_value(p)?;
