@@ -16,8 +16,6 @@ const CHUNK_BYTES: usize = 256 * 1024;
 /// A turn whose kept journal entries are larger than this is read up to here and labelled.
 const MAX_JOURNAL_BYTES: usize = 32 * 1024 * 1024;
 const MAX_SUB_RUNS: usize = 64;
-/// How long a read waits for a finished turn's closing step to reach the recording store.
-const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -205,32 +203,6 @@ impl Host {
         Ok(self.read_turn(sid, tid, agent_id).await?.0)
     }
 
-    /// Waits until the session's turn task has ended and what it recorded is written.
-    async fn settle(&self, sid: &str) {
-        let until = std::time::Instant::now() + SETTLE;
-        while std::time::Instant::now() < until
-            && self.runtimes().iter().any(|runtime| runtime.is_busy(sid))
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-        let telemetry = self.instrumentation.clone();
-        let recording = self.recording.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            let left = until
-                .saturating_duration_since(std::time::Instant::now())
-                .max(std::time::Duration::from_millis(50));
-            telemetry.flush(left);
-            if let Some(recording) = recording {
-                while recording.statistics.snapshot().pending > 0
-                    && std::time::Instant::now() < until
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-            }
-        })
-        .await;
-    }
-
     /// The turn as the stores hold it now, and whether a finished turn's closing step has
     /// not reached the recording store yet.
     async fn read_turn(
@@ -239,7 +211,7 @@ impl Host {
         tid: &str,
         agent_id: Option<String>,
     ) -> Result<(TurnData, bool)> {
-        let (session, entries, entries_truncated, approvals) = {
+        let (session, entries, entries_truncated, approvals, ended) = {
             let store = self.store.lock().unwrap();
             ensure!(
                 store.has_turn(sid, tid)?,
@@ -251,6 +223,8 @@ impl Host {
             let mut approvals: Vec<Approval> = Vec::new();
             let mut bytes = 0usize;
             let mut truncated = false;
+            let mut observed: Option<openworker_runtime::store::TurnObservation> = None;
+            let mut ended = false;
             let mut after = 0;
             // Journal reads are bounded pages; walk them to the end of the session.
             'pages: while after < through {
@@ -262,6 +236,15 @@ impl Host {
                     after = event.event_id;
                     if event.turn_id.as_deref() != Some(tid) {
                         continue;
+                    }
+                    match event.kind.as_str() {
+                        "execution_segment_started" => {
+                            observed = serde_json::from_value(event.data["observation"].clone())
+                                .ok()
+                                .or(observed);
+                        }
+                        "turn_completed" | "turn_failed" | "turn_cancelled" => ended = true,
+                        _ => {}
                     }
                     // The engine's own rule for what an approval entry means.
                     if let Some(decision) =
@@ -292,7 +275,8 @@ impl Host {
                     });
                 }
             }
-            (session, entries, truncated, approvals)
+            let ended = observed.filter(|_| ended && !truncated);
+            (session, entries, truncated, approvals, ended)
         };
         let current = session.turn.as_ref().filter(|t| t.id == tid);
         let input = current.map_or_else(
@@ -312,7 +296,22 @@ impl Host {
                     query::{Query, Scope, MAX_SUMMARY_STEPS},
                     summary,
                 };
-                let canonical = super::observability::canonical(&session, tid);
+                let mut canonical = super::observability::canonical(&session, tid);
+                // The session keeps a turn's closing state for its latest turn only. For an
+                // earlier turn that has ended, the journal holds the same values.
+                if let (None, Some(observed)) = (current, &ended) {
+                    canonical.terminal = true;
+                    canonical.expected_segments = Some(observed.segments);
+                    canonical.first_started_ms = Some(observed.first_started_at_ms);
+                    canonical.last_span_id = Some(
+                        observed
+                            .last_segment
+                            .span
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect(),
+                    );
+                }
                 let closing_step = canonical
                     .terminal
                     .then(|| canonical.last_span_id.clone())

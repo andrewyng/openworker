@@ -10,7 +10,8 @@ use openworker_sdk::{
     run_record::{Coverage, Outcome, Part},
     scorers::ScoreOutcome as O,
     scoring::Scorer,
-    Approvals, RecordingConfig, RestartPolicy, Tool, ToolFailure, TraceQuery,
+    Approvals, Credentials, Model, ModelProvider, RecordingConfig, RestartPolicy, Tool,
+    ToolFailure, TraceQuery,
 };
 use serde_json::json;
 use std::{
@@ -516,4 +517,189 @@ async fn postgres_recording_gives_the_same_record_as_sqlite() {
     }
     assert_eq!(postgres_record, sqlite_record);
     assert_eq!(postgres_said, sqlite_said);
+}
+
+/// A stand-in model that reports token counts; the scripted model reports none. Every turn
+/// is two calls to it: the first asks for the tool, the second replies. Each call reports
+/// 10 tokens in and 4 out.
+async fn counting_model() -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        for call in 0usize.. {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut raw, mut buffer) = (vec![], [0u8; 4096]);
+            let end = loop {
+                let n = socket.read(&mut buffer).await.unwrap();
+                assert!(n > 0);
+                raw.extend_from_slice(&buffer[..n]);
+                if let Some(i) = raw.windows(4).position(|v| v == b"\r\n\r\n") {
+                    break i + 4;
+                }
+            };
+            let length: usize = String::from_utf8_lossy(&raw[..end])
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|v| v.trim().parse().unwrap())
+                })
+                .unwrap();
+            while raw.len() < end + length {
+                let n = socket.read(&mut buffer).await.unwrap();
+                assert!(n > 0);
+                raw.extend_from_slice(&buffer[..n]);
+            }
+            let frame = |value: serde_json::Value| format!("data: {value}\n\n");
+            let done = |output: serde_json::Value| {
+                frame(
+                    json!({"type":"response.completed","response":{"status":"completed","output":output,"usage":{"input_tokens":10,"output_tokens":4}}}),
+                )
+            };
+            let body = if call % 2 == 0 {
+                done(
+                    json!([{"type":"function_call","call_id":format!("call-{call}"),"name":"app__remove","arguments":"{\"path\":\"docs\"}"}]),
+                )
+            } else {
+                frame(json!({"type":"response.output_text.delta","delta":"Removed."}))
+                    + &done(
+                        json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Removed."}]}]),
+                    )
+            };
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        }
+    });
+    (url, server)
+}
+
+/// What an app sees when it reads right after a run: the record with its token counts, and
+/// the summary and the timeline, at once and after `flush`.
+/// The other reads of a turn that has just ended: `summary()` and `timeline()` at once, with
+/// no flush and no record read before them. Then the record of an earlier turn.
+async fn summary_and_timeline_read_at_once(managed: bool) {
+    let (url, model) = counting_model().await;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let runner = PathBuf::from(env!("CARGO_BIN_EXE_sdk-test-host"));
+    let mut recording = RecordingConfig::sqlite(root.join("recording.sqlite"));
+    recording.evaluations = true;
+    let builder = Harness::builder()
+        .state_dir(root.join("state"))
+        .executable(&runner)
+        .session_dir(root.join("sessions"))
+        .scratch_dir(root.join("scratch"))
+        .sandbox(Sandbox::Off)
+        .recording(recording);
+    let h = if managed {
+        builder
+            .managed(runner.clone(), RestartPolicy::default())
+            .await
+    } else {
+        builder.start().await
+    }
+    .unwrap();
+    h.set_model_provider(
+        ModelProvider::responses("Fixture")
+            .base_url(url)
+            .credentials(Credentials::secure("synthetic-fixture-key").memory_only()),
+    )
+    .await
+    .unwrap();
+    h.register_tools(
+        "app",
+        [Tool::new("remove")
+            .description("Remove a folder.")
+            .input_schema(json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}))
+            .handler(|_, _| async { Ok(json!({"removed":true})) })],
+    )
+    .await
+    .unwrap();
+    let agent = h
+        .create_agent(
+            Agent::new("worker")
+                .instructions("Use the tool.")
+                .tool("app.remove")
+                .memory(false)
+                .planning(false)
+                .scheduling(false)
+                .approvals(Approvals::Never)
+                .default_model(Model::new("Fixture", "fixture")),
+        )
+        .await
+        .unwrap();
+    let session = agent.new_session().await.unwrap();
+    let observability = h.observability();
+    let mut first = None;
+    for turn in 0..10 {
+        let result = session
+            .send(format!("Remove folder {turn}."))
+            .await
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+        assert_eq!(result.status, RunStatus::Completed);
+        let query = TraceQuery::turn(session.id(), result.turn_id.as_ref().unwrap());
+        let read = || async {
+            (
+                serde_json::to_value(observability.summary(query.clone()).await.unwrap().summary)
+                    .unwrap(),
+                serde_json::to_value(observability.timeline(query.clone()).await.unwrap().page)
+                    .unwrap(),
+            )
+        };
+        let at_once = read().await;
+        let record = observability.run_record(query.clone()).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        observability.flush(2_000).await.unwrap();
+        let later = read().await;
+        assert!(
+            !at_once.0["wall_elapsed_us"].is_null(),
+            "turn {turn}: the summary was read before the run's closing step was stored"
+        );
+        assert_eq!(at_once.0, later.0, "turn {turn}: the summary changed");
+        assert_eq!(at_once.1, later.1, "turn {turn}: the timeline changed");
+        // Two model calls, each reporting 10 tokens in and 4 out: none arrives late.
+        assert_eq!(
+            json!([
+                record.usage.agent.calls,
+                record.usage.agent.input,
+                record.usage.agent.output
+            ]),
+            json!([2, 20, 8]),
+            "turn {turn}"
+        );
+        assert_eq!(
+            record.digest,
+            observability
+                .run_record(query.clone())
+                .await
+                .unwrap()
+                .digest,
+            "turn {turn}: the record changed"
+        );
+        if turn == 0 {
+            first = Some((query, record));
+        }
+    }
+    // The session now keeps its state for the last turn only. The first turn's record still
+    // has its status and its wall time, from the journal.
+    let (query, record) = first.unwrap();
+    let earlier = observability.run_record(query).await.unwrap();
+    assert!(earlier.wall_ms.is_some());
+    assert_eq!(
+        (earlier.wall_ms, &earlier.status),
+        (record.wall_ms, &record.status)
+    );
+    h.shutdown().await.unwrap();
+    model.abort();
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn embedded_summary_and_timeline_read_at_once_are_final() {
+    summary_and_timeline_read_at_once(false).await;
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn managed_summary_and_timeline_read_at_once_are_final() {
+    summary_and_timeline_read_at_once(true).await;
 }

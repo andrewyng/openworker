@@ -19,6 +19,39 @@ fn limit() -> usize {
 /// What the session's own state says about a turn, for the summary of its recorded steps.
 /// Known only for the session's latest turn.
 #[cfg(feature = "recording")]
+/// How long a read waits for a finished turn's closing step to reach the recording store.
+#[cfg(feature = "recording")]
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[cfg(feature = "recording")]
+impl Host {
+    /// Waits until the session's turn task has ended and what it recorded is written.
+    pub(super) async fn settle(&self, sid: &str) {
+        let until = std::time::Instant::now() + SETTLE;
+        while std::time::Instant::now() < until
+            && self.runtimes().iter().any(|runtime| runtime.is_busy(sid))
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let telemetry = self.instrumentation.clone();
+        let recording = self.recording.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let left = until
+                .saturating_duration_since(std::time::Instant::now())
+                .max(std::time::Duration::from_millis(50));
+            telemetry.flush(left);
+            if let Some(recording) = recording {
+                while recording.statistics.snapshot().pending > 0
+                    && std::time::Instant::now() < until
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        })
+        .await;
+    }
+}
+
 pub(super) fn canonical(
     session: &openworker_runtime::store::Session,
     turn_id: &str,
@@ -265,16 +298,34 @@ impl Host {
                     q.limit
                 },
             };
-            let permit = self
-                .recording_readers
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| anyhow::anyhow!("Recording readers busy"))?;
-            let page = tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                recording.options.open()?.timeline(&read)
-            })
-            .await??;
+            // The engine reports a turn as finished before it stores the turn's closing step.
+            // A read from the start that does not have that step yet waits for it, once.
+            let closing_step = (q.after == 0 && q.through.is_none() && canonical.terminal)
+                .then(|| canonical.last_span_id.clone())
+                .flatten();
+            let mut waited = false;
+            let page = loop {
+                let permit = self
+                    .recording_readers
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| anyhow::anyhow!("Recording readers busy"))?;
+                let (recording, read) = (recording.clone(), read.clone());
+                let page = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    recording.options.open()?.timeline(&read)
+                })
+                .await??;
+                let missing = page.next.is_none()
+                    && closing_step
+                        .as_ref()
+                        .is_some_and(|id| !page.steps.iter().any(|s| &s.step.span_id == id));
+                if waited || !missing {
+                    break page;
+                }
+                waited = true;
+                self.settle(&q.session_id).await;
+            };
             // Recheck after a potentially slow independent database read.
             self.store.lock().unwrap().metadata(&q.session_id)?;
             let run = json!({"session_id":q.session_id,"turn_id":q.turn_id});
