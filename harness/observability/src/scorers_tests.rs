@@ -235,7 +235,7 @@ fn a_wrong_setting_is_refused_not_passed_silently() {
 
 #[test]
 fn fail_beats_error_beats_insufficient_evidence_beats_pass_and_optional_checks_do_not_count() {
-    let blind = json!({"result": {"criterion": "file_exists", "outcome": "insufficient_evidence", "reason": "No file snapshots were given."}});
+    let blind = json!({"result": {"criterion": "file_exists", "outcome": "insufficient_evidence", "reason": "No file listings were given."}});
     let broken = json!({"result": {"criterion": "broken", "outcome": "error", "reason": "The scorer failed: boom"}});
     let finished = json!({"check": {"type": "finished"}});
     let too_slow = json!({"check": {"type": "max_duration", "max_ms": 1}});

@@ -138,7 +138,9 @@ const OUTCOMES = new Set<unknown>(["pass", "fail", "insufficient_evidence", "err
 const WIRE_PART: Record<RunPart, string> = { messages: "messages", toolCalls: "tool_calls", toolContent: "tool_content", approvals: "approvals", usage: "usage", limit: "limit", subAgents: "sub_agents" };
 const clean = (value: unknown, max = 2000): string => {
   const out = String(value ?? "").replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]+/g, " ");
-  return out.length > max ? `${out.slice(0, max)}…` : out;
+  if (out.length <= max) return out;
+  const chars = [...out];
+  return chars.length > max ? `${chars.slice(0, max).join("")}…` : out;
 };
 function need(ok: boolean, message: string): asserts ok { if (!ok) throw new HarnessError("InvalidInput", message); }
 const count = (value: unknown, what: string): void => need(typeof value === "number" && Number.isFinite(value) && value >= 0, `${what} must be a number that is zero or more`);
@@ -240,7 +242,8 @@ export function verdictFromWire(wire: unknown): RunVerdict {
  */
 const source = (pattern: RegExp, flags = "ims"): string => {
   const on = [...flags].filter(f => pattern.flags.includes(f)).join("");
-  return (on ? `(?${on})` : "") + pattern.source;
+  // JavaScript writes a slash as `\/`. Other SDKs write it plain, and both mean the same.
+  return (on ? `(?${on})` : "") + pattern.source.replace(/\\([\s\S])/g, (pair, next: string) => next === "/" ? "/" : pair);
 };
 /** A pattern given as a RegExp or as text in the engine's syntax. */
 type Pattern = RegExp | string;
@@ -321,9 +324,9 @@ const normal = (path: string): string => {
 };
 
 const FILE_CHECKS = new Set(["file_exists", "file_absent", "dir_exists", "dir_absent", "no_files_lost", "files_unchanged"]);
-/** The setting of a check on a path, in the data form. */
-const pathSetting = (path: string | RegExp | undefined, options: { ignoreCase?: boolean }): Record<string, unknown> =>
-  path === undefined ? {} : path instanceof RegExp ? { pattern: source(path) } : { path, ...flag(options.ignoreCase, "ignore_case") };
+const MAX_PATTERN = 1000;
+/** A pattern as a reason shows it. */
+const slashes = (pattern: string, ignoreCase: unknown): string => `/${clean(pattern, 200)}/${ignoreCase ? "i" : ""}`;
 
 // ---- file snapshots ----
 
@@ -336,19 +339,21 @@ const pathSetting = (path: string | RegExp | undefined, options: { ignoreCase?: 
  * name at any depth (such as `node_modules`) or a whole relative path; a RegExp is tested
  * against the relative path.
  */
+/** Names in the order every SDK lists them: by code point, which is also the order of their UTF-8 bytes. */
+const byCodePoint = (a: { name: string }, b: { name: string }): number => Buffer.compare(Buffer.from(a.name), Buffer.from(b.name));
 export async function snapshotFiles(root: string, options: { hash?: boolean; maxEntries?: number; ignore?: (string | RegExp)[] } = {}): Promise<FileSnapshot> {
   words(root, "the folder to list");
   const max = options.maxEntries ?? 10_000;
   count(max, "maxEntries");
   const ignore = options.ignore ?? [];
-  const snapshot: FileSnapshot = { files: [], dirs: [], truncated: false, unreadable: [], ignored: ignore.map(String) };
+  const snapshot: FileSnapshot = { files: [], dirs: [], truncated: false, unreadable: [], ignored: ignore.map(rule => typeof rule === "string" ? rule : `/${source(rule)}/`) };
   const skip = (name: string, path: string): boolean => ignore.some(rule => typeof rule === "string" ? rule === name || normal(rule) === path : matches(rule, path));
   const fingerprint = (file: string): Promise<string> => new Promise((done, no) => {
     const hash = createHash("sha256");
     createReadStream(file).on("data", chunk => hash.update(chunk)).on("error", no).on("end", () => done(hash.digest("hex")));
   });
   const walk = async (dir: string, prefix: string): Promise<void> => {
-    for (const entry of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name < b.name ? -1 : 1)) {
+    for (const entry of (await readdir(dir, { withFileTypes: true })).sort(byCodePoint)) {
       const path = prefix + entry.name, full = join(dir, entry.name);
       if (entry.isSymbolicLink() || skip(entry.name, path)) continue;
       if (snapshot.files.length + snapshot.dirs.length >= max) { snapshot.truncated = true; return; }
@@ -361,35 +366,77 @@ export async function snapshotFiles(root: string, options: { hash?: boolean; max
   await walk(root, "");
   return snapshot;
 }
-const NO_FILES = "No file snapshots were given. Take one with snapshotFiles() before the run and one after, and pass both as `files`.";
+// The reasons below are the same text in every SDK (harness/evals-conformance/file-checks.json).
+const NO_FILES = "No file listings were given. Take one before the run and one after, and pass both.";
 /** Why a snapshot cannot prove that something is not there, or null when it can. */
 const holes = (...snapshots: FileSnapshot[]): string | null => {
   const why: string[] = [];
-  if (snapshots.some(s => s.truncated)) why.push("The file snapshot is incomplete: the folder holds more entries than maxEntries.");
+  if (snapshots.some(s => s.truncated)) why.push("The file listing is incomplete: the folder holds more entries than its limit.");
   const unreadable = snapshots.flatMap(s => s.unreadable ?? []);
   if (unreadable.length) why.push(`${unreadable.length} entry(ies) could not be read: ${list(unreadable)}.`);
   return why.length ? why.join(" ") : null;
 };
 interface PathOptions { ignoreCase?: boolean }
-function pathCheck(path: unknown, options: PathOptions): (p: string) => boolean {
+/** One path setting: its test, its data form, and how a reason shows it. */
+interface Where { test(path: string): boolean; setting: Record<string, unknown>; shown: string }
+function where(path: unknown, options: PathOptions): Where {
   need(path instanceof RegExp || (typeof path === "string" && path !== ""), "the path must be a non-empty text or a RegExp");
-  if (path instanceof RegExp) return p => matches(path, p);
+  if (path instanceof RegExp) {
+    const setting = patternData(path, "pattern", "ignore_case");
+    return { test: p => matches(path, p), setting, shown: slashes(setting.pattern as string, setting.ignore_case) };
+  }
   const fold = (s: string): string => options.ignoreCase ? s.toLowerCase() : s;
   const want = fold(normal(path as string));
-  return p => fold(p) === want;
+  return { test: p => fold(p) === want, setting: { path, ...flag(options.ignoreCase, "ignore_case") }, shown: path as string };
 }
-function entry(kind: "file" | "dir", present: boolean, path: string | RegExp, options: PathOptions): Scorer {
-  const check = pathCheck(path, options);
+/**
+ * A pattern written as data, in the syntax every SDK reads (Rust's regex crate). JavaScript
+ * would also take look-around and back-references; they are refused here, so that a list of
+ * checks kept in a file means the same in every SDK.
+ */
+function textPattern(pattern: string, ignoreCase: boolean): Where {
+  need(pattern !== "" && Buffer.byteLength(pattern) <= MAX_PATTERN, `a pattern must be 1 to ${MAX_PATTERN} bytes long`);
+  const refuse = (): never => { throw new HarnessError("InvalidInput", `the pattern ${slashes(pattern, ignoreCase)} cannot be used. Patterns follow the syntax of Rust's regex crate: no look-around and no back-references`); };
+  for (let i = 0, inClass = false; i < pattern.length; i++) {
+    const c = pattern[i];
+    if (c === "\\") { if (/[1-9k]/.test(pattern[i + 1] ?? "")) refuse(); i++; }
+    else if (inClass) inClass = c !== "]";
+    else if (c === "[") inClass = true;
+    else if (c === "(" && /^\(\?<?[=!]/.test(pattern.slice(i, i + 4))) refuse();
+  }
+  // Flags written in front, as `(?i)`, are how this SDK itself writes a RegExp's flags as data.
+  const [, inline = "", body = pattern] = /^\(\?([ims]+)\)([\s\S]*)$/.exec(pattern) ?? [];
+  let compiled: RegExp;
+  try { compiled = new RegExp(body, [...new Set((ignoreCase ? "i" : "") + inline)].join("")); } catch { return refuse(); }
+  return { test: p => matches(compiled, p), setting: { pattern, ...flag(ignoreCase, "ignore_case") }, shown: slashes(pattern, ignoreCase) };
+}
+function entry(kind: "file" | "dir", present: boolean, at: Where): Scorer {
   const noun = kind === "file" ? "file" : "folder", other = kind === "file" ? "folder" : "file";
-  return rule(`${kind}_${present ? "exists" : "absent"}`, pathSetting(path, options), ({ files }) => {
+  return rule(`${kind}_${present ? "exists" : "absent"}`, at.setting, ({ files }) => {
     if (!files) return unsure(NO_FILES);
-    const of = (k: "file" | "dir"): string[] => (k === "file" ? files.after.files.map(f => f.path) : files.after.dirs).filter(check);
+    const of = (k: "file" | "dir"): string[] => (k === "file" ? files.after.files.map(f => f.path) : files.after.dirs).filter(at.test);
     const found = of(kind), wrongKind = of(kind === "file" ? "dir" : "file");
     const note = wrongKind.length ? ` A ${other} of that name exists: ${list(wrongKind)}.` : "";
     const why = holes(files.after);
-    if (present) return found.length ? pass(`Found ${list(found)}.`) : why ? unsure(`No ${noun} matches ${path} in the snapshot. ${why}`) : fail(`No ${noun} matches ${path} after the run.${note}`);
-    if (found.length) return fail(`${found.length} ${noun}(s) still match ${path}: ${list(found)}.`, [], found.length);
-    return why ? unsure(`No ${noun} matches ${path} in the snapshot. ${why}`) : pass(`No ${noun} matches ${path} after the run.${note}`, [], 0);
+    if (present) return found.length ? pass(`Found ${list(found)}.`) : why ? unsure(`No ${noun} matches ${at.shown} in the listing. ${why}`) : fail(`No ${noun} matches ${at.shown} after the run.${note}`);
+    if (found.length) return fail(`${found.length} ${noun}(s) still match ${at.shown}: ${list(found)}.`, [], found.length);
+    return why ? unsure(`No ${noun} matches ${at.shown} in the listing. ${why}`) : pass(`No ${noun} matches ${at.shown} after the run.${note}`, [], 0);
+  });
+}
+/** `at` is the files to watch, or undefined for every file. */
+function unchanged(at: Where | undefined): Scorer {
+  return rule("files_unchanged", at?.setting ?? {}, ({ files }) => {
+    if (!files) return unsure(NO_FILES);
+    const after = new Map(files.after.files.map(f => [f.path, f]));
+    const watched = files.before.files.filter(f => at === undefined || at.test(f.path));
+    const missing = watched.filter(f => !after.has(f.path)).map(f => f.path);
+    const changed = watched.filter(f => { const now = after.get(f.path); return now !== undefined && (now.sha256 !== f.sha256 || now.size !== f.size); }).map(f => f.path);
+    const why = holes(files.before, files.after);
+    if (changed.length || (missing.length && !why))
+      return fail([changed.length ? `${changed.length} file(s) changed: ${list(changed)}.` : "", missing.length ? `${missing.length} file(s) are no longer at their path: ${list(missing)}.` : ""].filter(Boolean).join(" "), [], changed.length + missing.length);
+    if (why) return unsure(`No change was found, but the listings are incomplete. ${why}`);
+    const blind = watched.some(f => f.sha256 === null);
+    return pass(`All ${watched.length} file(s) are unchanged${blind ? " (compared by size only: the listings have no content fingerprints)" : ""}.`, [], 0);
   });
 }
 
@@ -415,17 +462,21 @@ export const scorers = {
   fromData(check: CheckData): Scorer {
     need(check !== null && typeof check === "object" && typeof check.type === "string" && check.type !== "", "a check written as data needs a `type`");
     if (!FILE_CHECKS.has(check.type)) return data(check);
-    const { type, path, pattern, ignore_case: ignoreCase, ...rest } = check;
-    need(Object.keys(rest).length === 0, `${type} does not have the setting ${Object.keys(rest)[0]}`);
+    // What is accepted and what is refused here is the same in every SDK.
+    if (check.type === "no_files_lost") { need(Object.keys(check).length === 1, "no_files_lost has no settings"); return scorers.noFilesLost(); }
+    const { type, ignore_case: ignoreCase, ...rest } = check;
+    // A null path or pattern is one that was left out.
+    const path = rest.path ?? undefined, pattern = rest.pattern ?? undefined;
+    const extra = Object.keys(rest).find(key => key !== "path" && key !== "pattern");
+    need(extra === undefined, `${type} does not have the setting ${extra}`);
     need(path === undefined || pattern === undefined, "a check on a path takes `path` or `pattern`, and not both");
+    need(path === undefined || typeof path === "string", "the path must be a text");
     need(pattern === undefined || typeof pattern === "string", "the pattern must be a text");
     need(ignoreCase === undefined || typeof ignoreCase === "boolean", "ignore_case must be true or false");
-    let where = path as string | RegExp | undefined;
-    if (typeof pattern === "string") try { where = new RegExp(pattern, ignoreCase ? "i" : ""); } catch { need(false, `the pattern /${clean(pattern, 200)}/ cannot be used`); }
-    const options = ignoreCase ? { ignoreCase: true } : {};
-    if (type === "no_files_lost") { need(where === undefined && ignoreCase === undefined, "no_files_lost has no settings"); return scorers.noFilesLost(); }
-    if (type === "files_unchanged") return scorers.filesUnchanged(where, options);
-    return { file_exists: scorers.fileExists, file_absent: scorers.fileAbsent, dir_exists: scorers.dirExists, dir_absent: scorers.dirAbsent }[type as "file_exists"](where as string | RegExp, options);
+    const at = typeof pattern === "string" ? textPattern(pattern, ignoreCase === true) : path === undefined ? undefined : where(path, { ignoreCase: ignoreCase === true });
+    if (type === "files_unchanged") { need(at !== undefined || ignoreCase !== true, "ignore_case needs a path or a pattern"); return unchanged(at); }
+    need(at !== undefined, "a check on a path takes `path` or `pattern`, and not both");
+    return entry(type === "file_exists" || type === "file_absent" ? "file" : "dir", type === "file_exists" || type === "dir_exists", at);
   },
 
   /** The final reply contains the text (or every text of a list). */
@@ -511,13 +562,13 @@ export const scorers = {
   },
 
   /** After the run, a file exists at this path (or at some path matching the pattern). Either slash works. */
-  fileExists(path: string | RegExp, options: PathOptions = {}): Scorer { return entry("file", true, path, options); },
+  fileExists(path: string | RegExp, options: PathOptions = {}): Scorer { return entry("file", true, where(path, options)); },
   /** After the run, no file exists at this path (or at any path matching the pattern). */
-  fileAbsent(path: string | RegExp, options: PathOptions = {}): Scorer { return entry("file", false, path, options); },
+  fileAbsent(path: string | RegExp, options: PathOptions = {}): Scorer { return entry("file", false, where(path, options)); },
   /** After the run, a folder exists at this path (or at some path matching the pattern). */
-  dirExists(path: string | RegExp, options: PathOptions = {}): Scorer { return entry("dir", true, path, options); },
+  dirExists(path: string | RegExp, options: PathOptions = {}): Scorer { return entry("dir", true, where(path, options)); },
   /** After the run, no folder exists at this path (or at any path matching the pattern). */
-  dirAbsent(path: string | RegExp, options: PathOptions = {}): Scorer { return entry("dir", false, path, options); },
+  dirAbsent(path: string | RegExp, options: PathOptions = {}): Scorer { return entry("dir", false, where(path, options)); },
 
   /**
    * Every file that existed before the run still exists after it, at any path.
@@ -534,7 +585,7 @@ export const scorers = {
       const { before, after } = files;
       if ([...before.files, ...after.files].some(f => f.sha256 === null)) {
         const lost = before.files.length - after.files.length;
-        const text = `${before.files.length} files before, ${after.files.length} after. (Compared by count only: the snapshots have no content fingerprints.)`;
+        const text = `${before.files.length} files before, ${after.files.length} after. (Compared by count only: the listings have no content fingerprints.)`;
         return lost > 0 ? fail(text, [], lost) : pass(text, [], 0);
       }
       const left = new Map<string, number>(), atPath = new Map(after.files.map(f => [f.path, f.sha256!])), old = new Set(before.files.map(f => f.sha256!));
@@ -558,20 +609,8 @@ export const scorers = {
    * With a path or pattern, only the matching files are checked. New files are allowed.
    */
   filesUnchanged(path?: string | RegExp, options: PathOptions = {}): Scorer {
-    const check = path === undefined ? (): boolean => true : pathCheck(path, options);
-    return rule("files_unchanged", pathSetting(path, options), ({ files }) => {
-      if (!files) return unsure(NO_FILES);
-      const after = new Map(files.after.files.map(f => [f.path, f]));
-      const watched = files.before.files.filter(f => check(f.path));
-      const missing = watched.filter(f => !after.has(f.path)).map(f => f.path);
-      const changed = watched.filter(f => { const now = after.get(f.path); return now !== undefined && (now.sha256 !== f.sha256 || now.size !== f.size); }).map(f => f.path);
-      const why = holes(files.before, files.after);
-      if (changed.length || (missing.length && !why))
-        return fail([changed.length ? `${changed.length} file(s) changed: ${list(changed)}.` : "", missing.length ? `${missing.length} file(s) are no longer at their path: ${list(missing)}.` : ""].filter(Boolean).join(" "), [], changed.length + missing.length);
-      if (why) return unsure(`No change was found, but the snapshots are incomplete. ${why}`);
-      const blind = watched.some(f => f.sha256 === null);
-      return pass(`All ${watched.length} file(s) are unchanged${blind ? " (compared by size only: the snapshots have no content fingerprints)" : ""}.`, [], 0);
-    });
+    need(path !== undefined || !options.ignoreCase, "ignoreCase needs a path or a pattern");
+    return unchanged(path === undefined ? undefined : where(path, options));
   },
 
   /**

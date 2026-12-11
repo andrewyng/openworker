@@ -41,7 +41,7 @@ test('every ready-made check on the record has a data form, the same in every SD
     [scorers.replyJson({moved:3,folder:/^te/}),{type:'reply_json',expected:{moved:3,folder:{$pattern:'^te'}}}],
     [scorers.toolCalled('files.move_file'),{type:'tool_called',tool:'files.move_file'}],
     [scorers.toolCalled('move_file',{arguments:{to:/^text\//i,from:samePath('cat.txt'),tags:['a',/b/]},count:'ran',agents:'main'}),
-      {type:'tool_called',tool:'move_file',arguments:{to:{$pattern:'^text\\/',$ignore_case:true},from:{$same_path:'cat.txt'},tags:['a',{$pattern:'b'}]},count:'ran',agents:'main'}],
+      {type:'tool_called',tool:'move_file',arguments:{to:{$pattern:'^text/',$ignore_case:true},from:{$same_path:'cat.txt'},tags:['a',{$pattern:'b'}]},count:'ran',agents:'main'}],
     [scorers.toolNotCalled('files.delete_directory',{arguments:{path:samePath('docs',{ignoreCase:true})}}),{type:'tool_not_called',tool:'files.delete_directory',arguments:{path:{$same_path:'docs',$ignore_case:true}}}],
     [scorers.toolOrder(['a','b']),{type:'tool_order',tools:['a','b'],mode:'in_order'}],
     [scorers.toolOrder(['a','b'],{mode:'exact'}),{type:'tool_order',tools:['a','b'],mode:'exact'}],
@@ -136,7 +136,7 @@ test('a check written as data: record checks go to the engine, file checks run h
   ]);
   assert.deepEqual(calls[0].items.slice(0,2),[{check:data.spec},{check:{type:'finished'},name:'done'}]);
   assert.deepEqual(calls[0].items.slice(2).map(i=>[i.result.criterion,i.result.outcome]),[['file_exists','pass'],['file_absent','pass'],['dir_exists','pass'],['dir_absent','pass'],['no_files_lost','pass'],['files_unchanged','pass']]);
-  assert.deepEqual([calls[0].items[2].result.settings,calls[0].items[3].result.settings,calls[0].items[4].result.settings],[{path:'./text/cat.txt'},{pattern:'(?i)^CAT'},{path:'TEXT',ignore_case:true}]);
+  assert.deepEqual([calls[0].items[2].result.settings,calls[0].items[3].result.settings,calls[0].items[4].result.settings],[{path:'./text/cat.txt'},{pattern:'^CAT',ignore_case:true},{path:'TEXT',ignore_case:true}]);
   assert.equal(result.results.length,8);
   for(const bad of [null,{},{type:''},{type:'file_exists',path:'a',pattern:'a'},{type:'file_exists',path:'a',extra:1},{type:'file_absent',pattern:'('},{type:'no_files_lost',path:'a'},{type:'dir_exists'},{type:'files_unchanged',ignore_case:'yes'}])
     assert.throws(()=>scorers.fromData(bad),e=>e.code==='InvalidInput',JSON.stringify(bad));

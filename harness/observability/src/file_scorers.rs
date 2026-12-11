@@ -1019,6 +1019,115 @@ mod tests {
         .is_err());
     }
 
+    /// The cases every SDK runs (`harness/evals-conformance/file-checks.json`). The file
+    /// checks are written once per SDK, so this file is what keeps the copies the same.
+    #[test]
+    fn the_shared_cases_hold() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../evals-conformance/file-checks.json"
+        );
+        let cases: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let list = |part: &str| cases[part].as_array().unwrap().clone();
+        let listing = |name: &Value| -> FileSnapshot {
+            serde_json::from_value(cases["listings"][name.as_str().unwrap()].clone())
+                .unwrap_or_else(|error| panic!("listing {name}: {error}"))
+        };
+
+        let checks = list("check_cases");
+        for case in &checks {
+            let (name, expect) = (&case["name"], &case["expect"]);
+            let files = (!case["before"].is_null()).then(|| Files {
+                before: listing(&case["before"]),
+                after: listing(&case["after"]),
+            });
+            let got = serde_json::from_value::<FileCheck>(case["check"].clone())
+                .map_err(|error| error.to_string())
+                .and_then(|check| file_check(files.as_ref(), &check).map_err(|error| error.0));
+            let given = match got {
+                Err(why) => {
+                    assert_eq!(expect["refused"], true, "{name}: refused, {why}");
+                    continue;
+                }
+                Ok(given) => given,
+            };
+            assert!(expect["refused"].is_null(), "{name}: not refused");
+            assert_eq!(
+                (
+                    json!(given.criterion),
+                    json!(given.outcome),
+                    json!(given.reason),
+                    given.value,
+                    given.settings,
+                ),
+                (
+                    case["check"]["type"].clone(),
+                    expect["outcome"].clone(),
+                    expect["reason"].clone(),
+                    expect["value"].as_f64(),
+                    expect.get("settings").cloned(),
+                ),
+                "{name}"
+            );
+        }
+
+        let digests = list("digest_cases");
+        for case in &digests {
+            let files: Files = serde_json::from_value(case["files"].clone()).unwrap();
+            assert_eq!(
+                json!(files_digest(&files)),
+                case["digest"],
+                "{}",
+                case["name"]
+            );
+        }
+        let fingerprints = list("fingerprint_cases");
+        for case in &fingerprints {
+            let text = case["text"].as_str().unwrap();
+            assert_eq!(
+                json!(fingerprint(&mut text.as_bytes()).unwrap()),
+                case["sha256"],
+                "{text}"
+            );
+        }
+
+        let snapshots = list("snapshot_cases");
+        for case in &snapshots {
+            let root = tempfile::tempdir().unwrap();
+            for (path, content) in case["tree"]["files"].as_object().unwrap() {
+                let full = root.path().join(path);
+                std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+                std::fs::write(full, content.as_str().unwrap()).unwrap();
+            }
+            for dir in case["tree"]["dirs"].as_array().unwrap() {
+                std::fs::create_dir_all(root.path().join(dir.as_str().unwrap())).unwrap();
+            }
+            let given = &case["options"];
+            let mut options = SnapshotOptions::default();
+            if let Some(hash) = given["hash"].as_bool() {
+                options.hash = hash;
+            }
+            if let Some(max) = given["max_entries"].as_u64() {
+                options.max_entries = max as usize;
+            }
+            for rule in given["ignore"].as_array().into_iter().flatten() {
+                options.ignore.push(match rule["name"].as_str() {
+                    Some(name) => Ignore::Name(name.into()),
+                    None => Ignore::Pattern(rule["pattern"].as_str().unwrap().into()),
+                });
+            }
+            assert_eq!(
+                serde_json::to_value(snapshot(root.path(), &options).unwrap()).unwrap(),
+                case["expect"],
+                "{}",
+                case["name"]
+            );
+        }
+        // A file that was not read, or read under other names, must not pass as "no failures".
+        assert!(checks.len() >= 90 && digests.len() >= 2 && fingerprints.len() >= 4);
+        assert!(snapshots.len() >= 6);
+    }
+
     #[test]
     fn the_digest_names_exactly_these_listings() {
         let files = moved();

@@ -127,6 +127,12 @@ test('file checks compare a snapshot before the run with one after',async t=>{
   assert.equal(await outcome(scorers.fileAbsent('invoice.txt'),moved),'pass');
   const still=await one(scorers.fileAbsent(/^text\//),moved);
   assert.deepEqual([still.outcome,still.value],['fail',2]);
+  // A RegExp is recorded in the data form every SDK reads, and that form gives the same check back.
+  assert.deepEqual([still.settings,still.reason],[{pattern:'^text/'},'2 file(s) still match /^text//: text/bill.txt, text/cat.txt.']);
+  const shouting=await one(scorers.fileExists(/\.TXT$/im),moved);
+  assert.deepEqual([shouting.outcome,shouting.settings],['pass',{pattern:'(?m)\\.TXT$',ignore_case:true}]);
+  assert.deepEqual(await one(scorers.fromData({type:'file_exists',...shouting.settings}),moved),shouting);
+  assert.throws(()=>scorers.filesUnchanged(undefined,{ignoreCase:true}),invalid);
   assert.equal(await outcome(scorers.dirExists('text'),moved),'pass');
   assert.equal(await outcome(scorers.dirAbsent('photos'),moved),'fail');
   assert.equal(await outcome(scorers.dirAbsent('docs'),moved),'pass');
@@ -157,7 +163,7 @@ test('file checks compare a snapshot before the run with one after',async t=>{
   assert.equal(await outcome(scorers.fileExists('zzz'),cutOff),'insufficient_evidence');
   const unread={record:record(),files:{before,after:{...moved.files.after,unreadable:['text/locked.bin']}}};
   const locked=await one(scorers.fileAbsent('zzz'),unread);
-  assert.deepEqual([locked.outcome,locked.reason],['insufficient_evidence','No file matches zzz in the snapshot. 1 entry(ies) could not be read: text/locked.bin.']);
+  assert.deepEqual([locked.outcome,locked.reason],['insufficient_evidence','No file matches zzz in the listing. 1 entry(ies) could not be read: text/locked.bin.']);
   assert.equal(await outcome(scorers.noFilesLost(),unread),'insufficient_evidence');
 
   // Entries can be left out by name, by path or by pattern.
