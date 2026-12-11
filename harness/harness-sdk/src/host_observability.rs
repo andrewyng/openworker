@@ -16,9 +16,6 @@ struct Turns {
 fn limit() -> usize {
     25
 }
-/// What the session's own state says about a turn, for the summary of its recorded steps.
-/// Known only for the session's latest turn.
-#[cfg(feature = "recording")]
 /// How long a read waits for a finished turn's closing step to reach the recording store.
 #[cfg(feature = "recording")]
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
@@ -52,6 +49,9 @@ impl Host {
     }
 }
 
+/// What the session's own state says about a turn, for the summary of its recorded steps.
+/// Known only for the session's latest turn.
+#[cfg(feature = "recording")]
 pub(super) fn canonical(
     session: &openworker_runtime::store::Session,
     turn_id: &str,
