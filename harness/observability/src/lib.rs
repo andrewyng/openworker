@@ -9,6 +9,8 @@ pub mod dataset;
 #[cfg(feature = "evaluations")]
 pub mod evaluations;
 #[cfg(feature = "evaluations")]
+pub mod experiment;
+#[cfg(feature = "evaluations")]
 pub mod file_scorers;
 #[cfg(feature = "postgres")]
 pub mod postgres;

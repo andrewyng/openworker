@@ -73,11 +73,21 @@ struct Piece {
     /// With the last piece: SHA-256 of the whole text, in hex. The pieces must add up to it.
     #[serde(default)]
     sha256: Option<String>,
+    /// With the last piece of a dataset text: the names the app registered its own checks
+    /// under. A case may list them next to the ready-made checks.
+    #[serde(default)]
+    checks: Vec<String>,
 }
 /// Both listings together, as JSON text. About 55,000 files in each.
 const MAX_FILES_BYTES: usize = 16 * 1024 * 1024;
-/// Listings held at one time. One more pushes out the one that was touched longest ago.
-const MAX_UPLOADS: usize = 4;
+/// An experiment's results, as JSON text. Larger than the other uploads: a long experiment
+/// has one line of text for every check of every trial.
+const MAX_TRIALS_BYTES: usize = 128 * 1024 * 1024;
+/// Uploads held at one time. One more pushes out the one that was touched longest ago,
+/// when nobody has touched that one for [`UPLOAD_IDLE`]; otherwise the new one is refused,
+/// so callers that work at the same time do not lose each other's uploads.
+const MAX_UPLOADS: usize = 8;
+const UPLOAD_IDLE: Duration = Duration::from_secs(5);
 /// Listings that no scoring call asked for are dropped after this long.
 const UPLOAD_KEPT: Duration = Duration::from_secs(600);
 
@@ -89,6 +99,8 @@ enum Listings {
     Whole(Box<Files>),
     /// The text of a dataset file, read: the answer, as JSON text, waiting to be fetched.
     Dataset(String),
+    /// An experiment's results, counted: the report, as JSON text, waiting to be fetched.
+    Report(String),
 }
 /// What the pieces of one upload add up to.
 #[derive(Clone, Copy, PartialEq)]
@@ -97,6 +109,8 @@ pub(super) enum Sent {
     Listings,
     /// The text of a dataset file.
     Dataset,
+    /// What a runner collected in one experiment, as JSON text.
+    Trials,
 }
 
 /// One read of a dataset answer that was made from uploaded text.
@@ -249,11 +263,28 @@ impl Host {
     pub(super) fn pieces_dispatch(&self, p: Value, sent: Sent) -> Result<Value> {
         let piece: Piece = serde_json::from_value(p)?;
         ensure!(upload_name_ok(&piece.upload), "Invalid upload name");
-        let invalid = |message: &str| Ok(json!({"version":1,"invalid":message}));
-        let say = |listings: &'static str, dataset: &'static str| match sent {
-            Sent::Listings => listings,
-            Sent::Dataset => dataset,
+        let say = |listings: &'static str, dataset: &'static str| {
+            match sent {
+            Sent::Listings => listings.to_owned(),
+            Sent::Dataset => dataset.to_owned(),
+            // The same texts, about the other thing that was sent.
+            Sent::Trials => dataset
+                .replace("a dataset text", "an experiment's results")
+                .replace("this dataset text", "these results")
+                .replace("the dataset text", "the results")
+                .replace("the dataset is larger than 16 MiB. Split it into several files, or move inline workspace files into folders (workspace.dir)", "the results are larger than 128 MiB. Run fewer cases or trials in one experiment")
+                .replace("Send it again", "Send them again")
+                .replace("its first piece", "their first piece")
+                .replace("it was dropped", "they were dropped")
+                .replace("replace it", "replace them"),
+        }
         };
+        let invalid = |message: String| Ok(json!({"version":1,"invalid":message}));
+        if !piece.checks.is_empty() && !(sent == Sent::Dataset && piece.last) {
+            return invalid(
+                "`checks` goes with the last piece of a dataset text, and nowhere else".into(),
+            );
+        }
         let mut uploads = self.score_files.lock().unwrap();
         uploads.retain(|_, u| u.touched.elapsed() < UPLOAD_KEPT);
         if piece.index == 0 {
@@ -262,10 +293,15 @@ impl Host {
                 let oldest = uploads
                     .iter()
                     .min_by_key(|(_, u)| u.touched)
+                    .filter(|(_, u)| u.touched.elapsed() >= UPLOAD_IDLE)
                     .map(|(name, _)| name.clone());
                 match oldest {
                     Some(name) => uploads.remove(&name),
-                    None => break,
+                    None => {
+                        return invalid(format!(
+                            "the engine is holding as many uploads as it can ({MAX_UPLOADS}), all of them in use. Wait for one of the calls that are running to finish, and try again"
+                        ))
+                    }
                 };
             }
             uploads.insert(
@@ -298,7 +334,12 @@ impl Host {
                 "the pieces of the dataset text did not arrive in order. Send them again from the first piece",
             ));
         }
-        if text.len() + piece.chunk.len() > MAX_FILES_BYTES {
+        let most = if sent == Sent::Trials {
+            MAX_TRIALS_BYTES
+        } else {
+            MAX_FILES_BYTES
+        };
+        if text.len() + piece.chunk.len() > most {
             uploads.remove(&piece.upload);
             return invalid(say(
                 "the two listings are larger than 16 MiB together. List fewer files: lower the limit of entries, or leave folders out",
@@ -327,8 +368,24 @@ impl Host {
                     }
                 },
                 // A dataset with problems is an answer too: the problems are what is fetched.
+                Sent::Trials => {
+                    use openworker_observability::experiment;
+                    let made = serde_json::from_str::<experiment::Input>(text)
+                        .map_err(|error| error.to_string())
+                        .and_then(|input| experiment::report(input).map_err(|e| e.0));
+                    let answer = match made {
+                        Ok(report) => {
+                            json!({"text":experiment::summary(&report),"report":report})
+                        }
+                        Err(message) => json!({"invalid":message}),
+                    };
+                    upload.listings = Listings::Report(serde_json::to_string(&answer)?);
+                }
                 Sent::Dataset => {
-                    let answer = match openworker_observability::dataset::parse(text) {
+                    let answer = match openworker_observability::dataset::parse_with(
+                        text,
+                        &piece.checks,
+                    ) {
                         Ok(dataset) => json!({"dataset":dataset}),
                         Err(problems) => {
                             json!({"text":openworker_observability::dataset::report(&problems),"problems":problems})
@@ -344,16 +401,28 @@ impl Host {
     /// Gives what reading an uploaded dataset text came to: `{"dataset": ...}` with every
     /// case, or `{"problems": [...]}`. The answer is JSON text, given in pieces like a run
     /// record, because it can be larger than one message. After its last piece it is dropped.
-    pub(super) fn dataset_dispatch(&self, p: Value) -> Result<Value> {
+    ///
+    /// With `Sent::Trials` it gives the report made from an experiment's uploaded results,
+    /// in the same way: `{"report": ..., "text": ...}` or `{"invalid": ...}`.
+    pub(super) fn dataset_dispatch(&self, p: Value, sent: Sent) -> Result<Value> {
         let q: DatasetQuery = serde_json::from_value(p)?;
         ensure!(upload_name_ok(&q.upload), "Invalid upload name");
         let mut uploads = self.score_files.lock().unwrap();
         uploads.retain(|_, u| u.touched.elapsed() < UPLOAD_KEPT);
-        let Some(Upload {
-            listings: Listings::Dataset(text),
-            touched,
-        }) = uploads.get_mut(&q.upload)
-        else {
+        let found =
+            uploads
+                .get_mut(&q.upload)
+                .and_then(|upload| match (&mut upload.listings, sent) {
+                    (Listings::Dataset(text), Sent::Dataset)
+                    | (Listings::Report(text), Sent::Trials) => Some((text, &mut upload.touched)),
+                    _ => None,
+                });
+        if found.is_none() && sent == Sent::Trials {
+            return Ok(
+                json!({"version":1,"invalid":"the report named by `upload` is not here: the last piece of its results never arrived, it was already fetched, or they were sent more than 10 minutes ago. Send the results again"}),
+            );
+        }
+        let Some((text, touched)) = found else {
             return Ok(
                 json!({"version":1,"invalid":"the dataset named by `upload` is not here: its last piece never arrived, it was already fetched, or it was sent more than 10 minutes ago. Send it again"}),
             );

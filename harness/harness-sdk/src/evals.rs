@@ -1,0 +1,635 @@
+//! The runner: one call that runs every case of a dataset and reports the results.
+//!
+//! For every case, and for every trial of it, [`Observability::run_evals`]:
+//! 1. makes a new, empty folder and puts the case's starting files in it;
+//! 2. hands the folder and the case to your function, which runs your agent there and
+//!    says which turn it was;
+//! 3. reads that turn's run record and scores it with the case's checks;
+//! 4. removes the folder.
+//!
+//! A trial that cannot be made (the folder cannot be written, your function fails, the
+//! record cannot be read) is reported as an error of that trial. The other trials still run.
+//!
+//! The counting is in `openworker-observability` ([`report`]), the same for every SDK.
+//!
+//! ```ignore
+//! let checks = Checks::new().with("invoices_in_finance", &[], |_record, files, context| {
+//!     let folder = context.settings["folder"].as_str().unwrap_or("finance");
+//!     // ... look at `files`, answer Answer::pass(..) or Answer::fail(..)
+//! });
+//! let loaded = dataset::load_with("evals/cases.jsonl", &checks)?;
+//! let options = Options { experiment: "baseline".into(), trials: 3, checks, ..Options::default() };
+//! let report = harness.observability().run_evals(&loaded, &options, |trial| async move {
+//!     let session = agent.new_session(/* workspace: */ &trial.dir).await?;
+//!     let result = session.send(&trial.case.input).await?.result().await?;
+//!     Ok::<_, openworker_sdk::Error>(Ran { session_id: session.id(), turn_id: result.turn_id })
+//! }).await?;
+//! println!("{}", evals::summary(&report));
+//! ```
+use crate::{
+    dataset::{Case, Loaded},
+    scoring::{Answer, Scorer},
+    Error, Result,
+};
+pub use openworker_observability::experiment::{
+    evaluation_id, report, summary, CaseReport, CheckTally, Checked, CheckedReport, Input, Report,
+    Totals, Trial as TrialResult, TrialReport,
+};
+use openworker_observability::{
+    file_scorers::{self, Files, SnapshotOptions},
+    run_record::{Part, RunRecord},
+};
+use serde_json::{Map, Value};
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+type Failure = Box<dyn std::error::Error + Send + Sync>;
+
+/// What a check of your own is given besides the run: the settings written next to its
+/// name in the dataset file, and the case it is checking.
+#[derive(Clone, Debug)]
+pub struct Context {
+    pub settings: Map<String, Value>,
+    pub case: Case,
+}
+type Code = dyn Fn(&RunRecord, Option<&Files>, &Context) -> std::result::Result<Answer, Failure>
+    + Send
+    + Sync;
+
+/// Your own checks, each under the name a dataset file uses for it.
+#[derive(Clone, Default)]
+pub struct Checks(BTreeMap<String, (Vec<Part>, Arc<Code>)>);
+impl Checks {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Registers a check written as code under `name`. A case of a dataset can then list
+    /// `{"type": "<name>", ...}` among its checks; the other fields written there reach the
+    /// code as `context.settings`.
+    ///
+    /// `needs` names the parts of the record the code reads, as for
+    /// [`Scorer::custom`]. A name is written like a case ID and cannot be the name of a
+    /// ready-made check; [`crate::dataset::load_with`] refuses one that is not.
+    pub fn with<F, E>(mut self, name: impl Into<String>, needs: &[Part], code: F) -> Self
+    where
+        F: Fn(&RunRecord, Option<&Files>, &Context) -> std::result::Result<Answer, E>
+            + Send
+            + Sync
+            + 'static,
+        E: Into<Failure>,
+    {
+        self.0.insert(
+            name.into(),
+            (
+                needs.to_vec(),
+                Arc::new(move |record, files, context| {
+                    code(record, files, context).map_err(Into::into)
+                }),
+            ),
+        );
+        self
+    }
+    /// The registered names, for reading a dataset.
+    pub fn names(&self) -> Vec<String> {
+        self.0.keys().cloned().collect()
+    }
+}
+
+impl Scorer {
+    /// The checks of one dataset case, ready-made ones and your own, to put in the list for
+    /// [`crate::recording::Observability::run_scorers`]. Fails with `InvalidInput` when the
+    /// case names a check of your own that is not in `checks`.
+    pub fn of_case_with(case: &Case, checks: &Checks) -> Result<Vec<Self>> {
+        let mut ready = Self::of_case(case).into_iter();
+        let mut list = Vec::with_capacity(case.checks.len());
+        for item in &case.checks {
+            let Some(custom) = &item.custom else {
+                list.extend(ready.next());
+                continue;
+            };
+            let Some((needs, code)) = checks.0.get(&custom.kind) else {
+                return Err(Error::InvalidInput(format!(
+                    "Case `{}` uses the check `{}`, which is written as code and was not registered. Registered: {}",
+                    case.id,
+                    custom.kind,
+                    if checks.0.is_empty() { "none".to_owned() } else { checks.names().join(", ") }
+                )));
+            };
+            let context = Context {
+                settings: custom.settings.clone(),
+                case: case.clone(),
+            };
+            let code = code.clone();
+            let mut scorer = Self::custom(
+                item.name.clone().unwrap_or_else(|| custom.kind.clone()),
+                needs,
+                move |record, files| code(record, files, &context),
+            );
+            if item.optional {
+                scorer = scorer.optional();
+            }
+            list.push(scorer);
+        }
+        Ok(list)
+    }
+}
+
+/// One trial, as your function is given it.
+#[derive(Clone, Debug)]
+pub struct Trial {
+    pub case: Case,
+    /// A new folder that holds the case's starting files. Run the agent here. The folder is
+    /// removed when the trial has been scored.
+    pub dir: PathBuf,
+    /// Counted from 1.
+    pub trial: u32,
+}
+/// What your function answers: the turn that was the run.
+#[derive(Clone, Debug)]
+pub struct Ran {
+    pub session_id: String,
+    pub turn_id: String,
+}
+
+#[derive(Clone)]
+pub struct Options {
+    /// The experiment's name, written like a case ID. It is part of every result's ID, so
+    /// running the same experiment again gives the same IDs.
+    pub experiment: String,
+    /// How many times every case is run. An agent does not answer the same way each time.
+    pub trials: u32,
+    /// Your own checks, for the cases that name them.
+    pub checks: Checks,
+    /// Checks made on every case, after the case's own.
+    pub scorers: Vec<Scorer>,
+    /// How long one check written as code may take. 30 seconds when `None`.
+    pub timeout: Option<Duration>,
+    /// How the trial's folder is listed before and after the run, for the file checks.
+    pub snapshot: SnapshotOptions,
+    /// How long your function may take for one trial. 30 minutes when `None`. A trial that
+    /// takes longer is reported as an error, and the next one starts. Your function is
+    /// dropped; a turn the engine is still running is not stopped by this.
+    pub trial_timeout: Option<Duration>,
+    /// Your notes on what is being run, such as the model, the agent's version or the
+    /// commit. The report keeps them, so two reports can be told apart.
+    pub labels: std::collections::BTreeMap<String, String>,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            experiment: "experiment".into(),
+            trials: 1,
+            checks: Checks::new(),
+            scorers: vec![],
+            timeout: None,
+            snapshot: SnapshotOptions::default(),
+            trial_timeout: None,
+            labels: Default::default(),
+        }
+    }
+}
+
+/// How long the app's function may take for one trial, when the options do not say.
+const TRIAL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+/// A new folder for one trial, under the system's folder for temporary files.
+fn new_folder() -> std::io::Result<PathBuf> {
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "openworker-eval-{}-{now:x}-{}",
+        std::process::id(),
+        MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    // Fails when the folder is already there: a trial never starts in someone else's files.
+    // Only this user can read it: the system's folder for temporary files is shared.
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&dir)?;
+    Ok(dir)
+}
+/// Copies the files and folders under `from` into `to`. Symbolic links are not followed
+/// and not copied: a starting folder is plain files.
+fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            std::fs::create_dir(&target)?;
+            copy_folder(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+/// Makes the folder a trial starts in, with the case's starting files.
+fn prepare(
+    case: &Case,
+    base: &Path,
+    source: Option<&Path>,
+) -> std::result::Result<PathBuf, String> {
+    let dir = new_folder().map_err(|e| format!("The trial's folder could not be made: {e}"))?;
+    let filled = (|| -> std::io::Result<()> {
+        if let Some(source) = source {
+            // Looked at again here, right before the copy: the folder can have changed
+            // since the dataset was read.
+            if let Some(link) = case
+                .workspace
+                .as_ref()
+                .and_then(|w| w.dir.as_deref())
+                .and_then(|dir| crate::dataset::link_in(base, dir))
+            {
+                return Err(std::io::Error::other(format!(
+                    "`{link}` is a link to another place, and a starting folder is plain files and folders"
+                )));
+            }
+            return copy_folder(source, &dir);
+        }
+        let files = case.workspace.as_ref().and_then(|w| w.files.as_ref());
+        for file in files.into_iter().flatten() {
+            let path = file
+                .path
+                .split('/')
+                .fold(dir.clone(), |at, part| at.join(part));
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, &file.text)?;
+        }
+        Ok(())
+    })();
+    match filled {
+        Ok(()) => Ok(dir),
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            Err(format!(
+                "The case's starting files could not be put in the trial's folder: {error}"
+            ))
+        }
+    }
+}
+
+impl crate::recording::Observability {
+    /// Runs every case of a dataset `options.trials` times and returns the report.
+    ///
+    /// `run` is your code: it is given one [`Trial`] (the case, and a new folder that holds
+    /// the case's starting files), runs your agent there on `trial.case.input`, and answers
+    /// with the turn. Cases and trials run one after the other.
+    ///
+    /// The harness must record (see `recording` in the harness configuration): a trial is
+    /// scored from the run record of its turn.
+    ///
+    /// Fails with `InvalidInput`, before anything is run, when the experiment's name or the
+    /// number of trials cannot be used, or a case names a check of your own that is not in
+    /// `options.checks`. After that nothing fails the call: what goes wrong in a trial is in
+    /// the report, as that trial's `error`.
+    pub async fn run_evals<F, Fut, E>(
+        &self,
+        loaded: &Loaded,
+        options: &Options,
+        mut run: F,
+    ) -> Result<Report>
+    where
+        F: FnMut(Trial) -> Fut,
+        Fut: Future<Output = std::result::Result<Ran, E>>,
+        E: std::fmt::Display,
+    {
+        let cases = &loaded.dataset.cases;
+        let mut lists = Vec::with_capacity(cases.len());
+        for case in cases {
+            let mut list = Scorer::of_case_with(case, &options.checks)?;
+            list.extend(options.scorers.iter().cloned());
+            lists.push(list);
+        }
+        let planned = lists
+            .iter()
+            .map(|list| list.len() as u64 * u64::from(options.trials))
+            .sum();
+        let started_ms = now_ms();
+        let input = |results, finished_ms| Input {
+            experiment: options.experiment.clone(),
+            dataset_digest: loaded.dataset.digest.clone(),
+            case_ids: cases.iter().map(|c| c.id.clone()).collect(),
+            trials: options.trials,
+            results,
+            started_ms: Some(started_ms),
+            finished_ms,
+            labels: options.labels.clone(),
+            planned_checks: Some(planned),
+        };
+        // The same rules that make the report refuse a name, a count or a label they cannot
+        // use, or an experiment too large to count, before anything is run.
+        report(input(vec![], None)).map_err(|e| Error::InvalidInput(e.0))?;
+
+        let mut results = Vec::with_capacity(cases.len() * options.trials as usize);
+        for (case, scorers) in cases.iter().zip(&lists) {
+            for number in 1..=options.trials {
+                let started = Instant::now();
+                let mut result = TrialResult {
+                    case_id: case.id.clone(),
+                    trial: number,
+                    ..TrialResult::default()
+                };
+                if let Err(error) = self
+                    .one_trial(loaded, case, scorers, options, &mut run, &mut result)
+                    .await
+                {
+                    result.results.clear();
+                    result.error = Some(error);
+                }
+                result.duration_ms = Some(started.elapsed().as_millis() as u64);
+                results.push(result);
+            }
+        }
+        report(input(results, Some(now_ms().max(started_ms))))
+            .map_err(|e| Error::Remote(format!("The report could not be made: {}", e.0)))
+    }
+
+    /// Runs and scores one trial into `result`. The error is the text the report shows.
+    async fn one_trial<F, Fut, E>(
+        &self,
+        loaded: &Loaded,
+        case: &Case,
+        scorers: &[Scorer],
+        options: &Options,
+        run: &mut F,
+        result: &mut TrialResult,
+    ) -> std::result::Result<(), String>
+    where
+        F: FnMut(Trial) -> Fut,
+        Fut: Future<Output = std::result::Result<Ran, E>>,
+        E: std::fmt::Display,
+    {
+        if scorers.is_empty() {
+            return Err("The case has no checks, so there is nothing to score. Give the case `checks`, or give the runner `scorers`".into());
+        }
+        let (owned, base, source) = (case.clone(), loaded.dir.clone(), loaded.workspace_dir(case));
+        let dir = blocking(move || prepare(&owned, &base, source.as_deref())).await?;
+        let made = self
+            .in_folder(&dir, case, scorers, options, run, result)
+            .await;
+        let gone = dir.clone();
+        // A folder that cannot be removed is left behind and named in the report; the
+        // trial's result stands.
+        let removed =
+            blocking(move || Ok(std::fs::remove_dir_all(&gone).is_ok() || !gone.exists())).await;
+        if removed != Ok(true) {
+            result.left_folder = Some(dir.display().to_string());
+        }
+        made
+    }
+
+    async fn in_folder<F, Fut, E>(
+        &self,
+        dir: &Path,
+        case: &Case,
+        scorers: &[Scorer],
+        options: &Options,
+        run: &mut F,
+        result: &mut TrialResult,
+    ) -> std::result::Result<(), String>
+    where
+        F: FnMut(Trial) -> Fut,
+        Fut: Future<Output = std::result::Result<Ran, E>>,
+        E: std::fmt::Display,
+    {
+        let listed = |dir: PathBuf, options: SnapshotOptions| {
+            blocking(move || {
+                file_scorers::snapshot(&dir, &options)
+                    .map_err(|e| format!("The trial's folder could not be listed: {}", e.0))
+            })
+        };
+        let before = listed(dir.to_path_buf(), options.snapshot.clone()).await?;
+        let limit = options.trial_timeout.unwrap_or(TRIAL_TIMEOUT);
+        let ran = tokio::time::timeout(
+            limit,
+            run(Trial {
+                case: case.clone(),
+                dir: dir.to_path_buf(),
+                trial: result.trial,
+            }),
+        )
+        .await
+        .map_err(|_| {
+            format!(
+                "The app's code did not answer within {} seconds, the time one trial may take",
+                limit.as_secs_f64()
+            )
+        })?
+        .map_err(|e| format!("The app's code failed: {e}"))?;
+        result.session_id = Some(ran.session_id.clone());
+        result.turn_id = Some(ran.turn_id.clone());
+        // Recorded steps are written in the background; the record is read after them.
+        self.flush(5000)
+            .await
+            .map_err(|e| format!("The recording could not be flushed: {e}"))?;
+        let record = self
+            .run_record(crate::recording::TraceQuery::turn(
+                ran.session_id,
+                ran.turn_id,
+            ))
+            .await
+            .map_err(|e| format!("The run record could not be read: {e}"))?;
+        result.record_digest = Some(record.digest.clone());
+        let files = Files {
+            before,
+            after: listed(dir.to_path_buf(), options.snapshot.clone()).await?,
+        };
+        let verdict = self
+            .run_scorers(&record, Some(&files), scorers, options.timeout)
+            .await
+            .map_err(|e| format!("The run could not be scored: {e}"))?;
+        result.results = verdict
+            .results
+            .into_iter()
+            .map(|r| Checked {
+                criterion: r.criterion,
+                outcome: r.outcome,
+                optional: r.optional,
+            })
+            .collect();
+        Ok(())
+    }
+}
+
+/// Runs work that reads or writes the disk off the async threads.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> std::result::Result<T, String> + Send + 'static,
+) -> std::result::Result<T, String> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|_| Err("Work on the trial's folder stopped unexpectedly".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Makes `link` point at the folder `target`. False where this machine does not let a
+    /// test make links (Windows without the right, where a junction is tried too).
+    fn link_folder(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, link).is_ok();
+        #[cfg(windows)]
+        return std::os::windows::fs::symlink_dir(target, link).is_ok()
+            || std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .is_ok_and(|o| o.status.success());
+    }
+
+    #[test]
+    fn a_starting_folder_cannot_be_a_link_or_be_reached_through_one() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir(outside.path().join("keys")).unwrap();
+        std::fs::write(outside.path().join("keys").join("id"), "secret").unwrap();
+        let fixtures = root.path().join("fixtures");
+        std::fs::create_dir_all(fixtures.join("plain")).unwrap();
+        std::fs::write(fixtures.join("plain").join("a.txt"), "a").unwrap();
+        if !link_folder(outside.path(), &fixtures.join("away")) {
+            eprintln!("skipped: this machine does not let the test make a link");
+            return;
+        }
+        let path = root.path().join("cases.jsonl");
+        let text = |dir: &str| format!(r#"{{"id":"c","input":"x","workspace":{{"dir":"{dir}"}}}}"#);
+
+        // The folder is the link, or is behind it: refused when the file is read.
+        for dir in ["fixtures/away", "fixtures/away/keys"] {
+            std::fs::write(&path, text(dir)).unwrap();
+            let Err(Error::InvalidInput(message)) = crate::dataset::load(&path) else {
+                panic!("{dir}: a link must be refused")
+            };
+            assert_eq!(
+                message,
+                format!("The dataset has 1 problem:\n  case c: the workspace folder `{dir}` cannot be used: `fixtures/away` is a link to another place, and a starting folder is plain files and folders next to the dataset file")
+            );
+        }
+        // A folder that became a link after the file was read is refused before the copy.
+        std::fs::write(&path, text("fixtures/plain")).unwrap();
+        let loaded = crate::dataset::load(&path).unwrap();
+        let case = &loaded.dataset.cases[0];
+        std::fs::remove_dir_all(fixtures.join("plain")).unwrap();
+        assert!(link_folder(
+            &outside.path().join("keys"),
+            &fixtures.join("plain")
+        ));
+        let refused =
+            prepare(case, &loaded.dir, loaded.workspace_dir(case).as_deref()).unwrap_err();
+        assert!(
+            refused.contains("`fixtures/plain` is a link to another place"),
+            "{refused}"
+        );
+        // A link inside a plain starting folder is left out of the trial's folder.
+        std::fs::remove_dir(fixtures.join("plain"))
+            .or_else(|_| std::fs::remove_file(fixtures.join("plain")))
+            .unwrap();
+        std::fs::create_dir(fixtures.join("plain")).unwrap();
+        std::fs::write(fixtures.join("plain").join("a.txt"), "a").unwrap();
+        assert!(link_folder(
+            &outside.path().join("keys"),
+            &fixtures.join("plain").join("in")
+        ));
+        let dir = prepare(case, &loaded.dir, loaded.workspace_dir(case).as_deref()).unwrap();
+        assert!(dir.join("a.txt").is_file());
+        assert!(!dir.join("in").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_trial_folder_holds_the_cases_files_and_nothing_else() {
+        let text = concat!(
+            r#"{"id":"inline","input":"Sort.","workspace":{"files":[{"path":"a.txt","text":"one"},{"path":"deep/er/b.txt","text":"two"}]}}"#,
+            "\n",
+            r#"{"id":"folder","input":"Sort.","workspace":{"dir":"fixtures/messy"}}"#,
+            "\n",
+            r#"{"id":"empty","input":"Sort."}"#,
+        );
+        let root = tempfile::tempdir().unwrap();
+        let messy = root.path().join("fixtures").join("messy");
+        std::fs::create_dir_all(messy.join("sub")).unwrap();
+        std::fs::write(messy.join("top.txt"), "top").unwrap();
+        std::fs::write(messy.join("sub").join("in.txt"), "in").unwrap();
+        let path = root.path().join("cases.jsonl");
+        std::fs::write(&path, text).unwrap();
+        let loaded = crate::dataset::load(&path).unwrap();
+        let folder = |n: usize| {
+            let case = &loaded.dataset.cases[n];
+            prepare(case, &loaded.dir, loaded.workspace_dir(case).as_deref()).unwrap()
+        };
+
+        let inline = folder(0);
+        assert_eq!(
+            std::fs::read_to_string(inline.join("a.txt")).unwrap(),
+            "one"
+        );
+        assert_eq!(
+            std::fs::read_to_string(inline.join("deep").join("er").join("b.txt")).unwrap(),
+            "two"
+        );
+        let copied = folder(1);
+        assert_eq!(
+            std::fs::read_to_string(copied.join("top.txt")).unwrap(),
+            "top"
+        );
+        assert_eq!(
+            std::fs::read_to_string(copied.join("sub").join("in.txt")).unwrap(),
+            "in"
+        );
+        // A change in the trial's folder does not reach the case's own folder.
+        std::fs::remove_file(copied.join("top.txt")).unwrap();
+        assert!(messy.join("top.txt").is_file());
+        let empty = folder(2);
+        assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
+        // Every trial gets its own folder, and only this user can read it.
+        let again = folder(0);
+        assert_ne!(inline, again);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&again).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        for dir in [inline, copied, empty, again] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_case_gets_its_own_checks_by_name() {
+        let checks = Checks::new().with("in_folder", &[], |_, _, context: &Context| {
+            Ok::<_, std::convert::Infallible>(Answer::pass(format!(
+                "{} / {}",
+                context.case.id, context.settings["folder"]
+            )))
+        });
+        assert_eq!(checks.names(), ["in_folder"]);
+        let text = r#"{"id":"a","input":"Sort.","checks":[{"type":"finished"},{"type":"in_folder","folder":"finance","name":"filed","optional":true},{"type":"no_files_lost"}]}"#;
+        let dataset = crate::dataset::parse_with(text, &checks.names()).unwrap();
+        let list = Scorer::of_case_with(&dataset.cases[0], &checks).unwrap();
+        assert_eq!(list.len(), 3);
+        // Without the registration the case cannot be scored, and the message says why.
+        let Err(Error::InvalidInput(message)) =
+            Scorer::of_case_with(&dataset.cases[0], &Checks::new())
+        else {
+            panic!("an unregistered check must be refused")
+        };
+        assert!(message.contains("`in_folder`") && message.contains("Registered: none"));
+    }
+}

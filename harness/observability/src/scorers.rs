@@ -303,6 +303,22 @@ pub struct Item {
     /// Reported, but not counted toward the verdict's outcome.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    /// A check written as code that a dataset file names (see [`crate::dataset`]). The app
+    /// that registered the name runs it and sends a `result` in its place: a scoring call
+    /// does not take this form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<Custom>,
+}
+
+/// A check written as code, as a dataset file names it: the name the app registered it
+/// under, and the settings written next to it, passed to the code as they are.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Custom {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub settings: Map<String, Value>,
 }
 
 /// The caller asked for something that cannot be scored. The text is about the caller's own
@@ -1653,6 +1669,12 @@ pub fn run(
     // caller computed: the same cleaning, the same verdict rule.
     let mut on_files = Vec::with_capacity(items.len());
     for item in items {
+        if let Some(custom) = &item.custom {
+            return Err(Invalid(format!(
+                "`{}` is a check written as code. The app that registered it runs it and sends its result; the runner does this for the cases of a dataset",
+                clean(&custom.kind, 80)
+            )));
+        }
         let mut made = None;
         let name = match (&item.check, &item.file_check, &item.result) {
             (Some(check), None, None) => {

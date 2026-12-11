@@ -1209,6 +1209,7 @@ impl Host {
                 c.insert("run_record".into(), json!(cfg!(feature = "evaluations")));
                 c.insert("scorers".into(), json!(cfg!(feature = "evaluations")));
                 c.insert("datasets".into(), json!(cfg!(feature = "evaluations")));
+                c.insert("eval_runner".into(), json!(cfg!(feature = "evaluations")));
                 c.insert(
                     "evaluation_export".into(),
                     json!(cfg!(feature = "evaluation-export")),

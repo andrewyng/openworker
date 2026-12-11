@@ -20,7 +20,7 @@
 use crate::{
     file_scorers::{self, FileCheck},
     run_record::canonical,
-    scorers::{self, claim, clean, need, Check, Invalid, Item},
+    scorers::{self, claim, clean, need, Check, Custom, Invalid, Item},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -216,6 +216,13 @@ fn written(mut fields: Map<String, Value>) -> Result<Written, Invalid> {
 /// optional fields: `name` (your own name for the result) and `optional` (reported, but not
 /// counted). Returns it in the form a scoring call takes, checked.
 pub fn check_item(written: Value) -> Result<Item, Invalid> {
+    check_item_with(written, &[])
+}
+
+/// Like [`check_item`], for an app that has checks of its own: `custom` holds the names it
+/// registered them under (see [`custom_names`]). A check with such a `type` is kept as a
+/// name and its settings, for the app's code to run.
+pub fn check_item_with(written: Value, custom: &[String]) -> Result<Item, Invalid> {
     let Value::Object(mut fields) = written else {
         return Err(Invalid(
             "a check is an object with a `type`, such as {\"type\": \"finished\"}".into(),
@@ -240,11 +247,29 @@ pub fn check_item(written: Value) -> Result<Item, Invalid> {
         }
     };
     let wrong = |error: serde_json::Error| Invalid(format!("{}: {error}", clean(&kind, 80)));
+    let mut item = Item {
+        name,
+        optional,
+        ..Item::default()
+    };
+    if custom.contains(&kind) {
+        fields.remove("type");
+        item.custom = Some(Custom {
+            kind,
+            settings: fields,
+        });
+        return Ok(item);
+    }
     need(
         file_scorers::is_file_check(&kind) || scorers::is_check(&kind),
         || {
+            let own = if custom.is_empty() {
+                String::new()
+            } else {
+                format!(". This app's own checks are: {}", custom.join(", "))
+            };
             format!(
-                "`{}` is not a check. The checks are: {}, {}",
+                "`{}` is not a check. The checks are: {}, {}{own}",
                 clean(&kind, 80),
                 scorers::TYPES.join(", "),
                 file_scorers::TYPES.join(", ")
@@ -252,11 +277,6 @@ pub fn check_item(written: Value) -> Result<Item, Invalid> {
         },
     )?;
     let data = Value::Object(fields);
-    let mut item = Item {
-        name,
-        optional,
-        ..Item::default()
-    };
     if file_scorers::is_file_check(&kind) {
         let check: FileCheck = serde_json::from_value(data).map_err(wrong)?;
         // A wrong setting is refused even when there are no listings to check it on.
@@ -274,6 +294,9 @@ pub fn check_item(written: Value) -> Result<Item, Invalid> {
 fn result_name(item: &Item) -> String {
     if let Some(name) = &item.name {
         return name.clone();
+    }
+    if let Some(custom) = &item.custom {
+        return custom.kind.clone();
     }
     match (&item.check, &item.file_check) {
         (Some(check), _) => scorers::criterion(check),
@@ -406,7 +429,7 @@ fn workspace(written: Workspace) -> Result<Workspace, Invalid> {
     }
 }
 
-fn case(written: Written) -> Result<Case, Invalid> {
+fn case(written: Written, custom: &[String]) -> Result<Case, Invalid> {
     need(!written.input.trim().is_empty(), || {
         "`input` must not be empty: it is the text sent to the agent".into()
     })?;
@@ -422,7 +445,7 @@ fn case(written: Written) -> Result<Case, Invalid> {
     let mut names = Vec::with_capacity(written.checks.len());
     for (n, check) in written.checks.into_iter().enumerate() {
         let at = |Invalid(message): Invalid| Invalid(format!("check {}: {message}", n + 1));
-        let item = check_item(check).map_err(at)?;
+        let item = check_item_with(check, custom).map_err(at)?;
         claim(&mut names, result_name(&item)).map_err(at)?;
         checks.push(item);
     }
@@ -476,6 +499,51 @@ pub fn digest(cases: &[Case]) -> String {
 /// Reads the text of a dataset file. Returns every case, or every problem found (up to
 /// [`MAX_PROBLEMS`]), never a part of each.
 pub fn parse(text: &str) -> Result<Dataset, Vec<Problem>> {
+    parse_with(text, &[])
+}
+
+/// The most names an app can register for its own checks.
+pub const MAX_CUSTOM: usize = 200;
+
+/// Checks the names an app registers its own checks under. A name is written like a case
+/// ID (1 to 80 letters, digits, `.`, `_` or `-`, starting with a letter or a digit), is
+/// not the name of a ready-made check, and is given once.
+pub fn custom_names(names: &[String]) -> Result<(), Invalid> {
+    need(names.len() <= MAX_CUSTOM, || {
+        format!("an app can register at most {MAX_CUSTOM} checks of its own")
+    })?;
+    let mut seen = BTreeSet::new();
+    for name in names {
+        let shown = || clean(name, MAX_ID);
+        need(id_ok(name), || {
+            format!(
+                "`{}` cannot be the name of a check: a name is 1 to {MAX_ID} letters, digits, `.`, `_` or `-`, and starts with a letter or a digit",
+                shown()
+            )
+        })?;
+        need(
+            !scorers::is_check(name) && !file_scorers::is_file_check(name),
+            || {
+                format!(
+                    "`{}` is a ready-made check. Register your own check under another name",
+                    shown()
+                )
+            },
+        )?;
+        need(seen.insert(name), || {
+            format!("the check `{}` is registered twice", shown())
+        })?;
+    }
+    Ok(())
+}
+
+/// Like [`parse`], for an app that has checks of its own. `custom` holds the names it
+/// registered them under. A case may then list such a name as a check's `type`, with any
+/// settings next to it; the case keeps the name and the settings, and the app's code runs
+/// the check. A `type` that is neither ready-made nor in `custom` is a problem, as before.
+///
+/// The fingerprint covers the name and settings of such a check, not its code.
+pub fn parse_with(text: &str, custom: &[String]) -> Result<Dataset, Vec<Problem>> {
     let whole = |message: String| {
         vec![Problem {
             line: 0,
@@ -483,6 +551,9 @@ pub fn parse(text: &str) -> Result<Dataset, Vec<Problem>> {
             message,
         }]
     };
+    if let Err(Invalid(message)) = custom_names(custom) {
+        return Err(whole(message));
+    }
     if text.len() > MAX_BYTES {
         return Err(whole(format!(
             "the dataset is {} bytes, and at most {MAX_BYTES} are read. Split it into several files, or move inline workspace files into folders (workspace.dir)",
@@ -568,7 +639,7 @@ pub fn parse(text: &str) -> Result<Dataset, Vec<Problem>> {
             continue;
         }
         ids.insert(id.clone(), line_number);
-        match case(written) {
+        match case(written, custom) {
             Ok(case) => cases.push(case),
             Err(Invalid(message)) => problem(Some(&id), message),
         }
@@ -869,7 +940,11 @@ mod tests {
         for case in cases {
             let (name, expect) = (&case["name"], &case["expect"]);
             let text = case["text"].as_str().unwrap();
-            match parse(text) {
+            // The names the app registered for its own checks, when the case has any.
+            let custom: Vec<String> = serde_json::from_value(case["custom"].clone())
+                .ok()
+                .unwrap_or_default();
+            match parse_with(text, &custom) {
                 Ok(dataset) => {
                     assert!(
                         expect["problems"].is_null(),
@@ -892,5 +967,62 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_app_can_name_its_own_checks() {
+        let own = vec!["invoices_in_finance".to_owned(), "tone.polite".to_owned()];
+        let text = r#"{"id":"a","input":"Sort.","checks":[{"type":"finished"},{"type":"invoices_in_finance","folder":"finance","optional":true},{"type":"tone.polite","name":"polite"}]}"#;
+        let dataset = parse_with(text, &own).unwrap();
+        let checks = &dataset.cases[0].checks;
+        assert_eq!(
+            serde_json::to_value(checks).unwrap(),
+            json!([
+                {"check":{"type":"finished"}},
+                {"custom":{"type":"invoices_in_finance","settings":{"folder":"finance"}},"optional":true},
+                {"custom":{"type":"tone.polite"},"name":"polite"},
+            ])
+        );
+        // The fingerprint follows the name and the settings of such a check.
+        let other = parse_with(&text.replace(r#":"finance""#, r#":"money""#), &own).unwrap();
+        assert_ne!(dataset.digest, other.digest);
+        // Without the registration the same file is refused, and the message names the line.
+        let found = problems(text);
+        assert_eq!(found.len(), 1);
+        assert!(found[0]
+            .message
+            .starts_with("check 2: `invoices_in_finance` is not a check"));
+        // A wrong name says which checks the app has.
+        let found = parse_with(&text.replace("tone.polite", "tone.rude"), &own).unwrap_err();
+        assert!(
+            found[0]
+                .message
+                .ends_with("This app's own checks are: invoices_in_finance, tone.polite"),
+            "{}",
+            found[0].message
+        );
+        // Two results of one case cannot share a name.
+        let twice = r#"{"id":"a","input":"Sort.","checks":[{"type":"tone.polite"},{"type":"tone.polite"}]}"#;
+        assert!(parse_with(twice, &own).unwrap_err()[0]
+            .message
+            .contains("both named tone.polite"));
+    }
+
+    #[test]
+    fn the_names_of_an_apps_checks_are_checked() {
+        let refused = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+            let found = parse_with(r#"{"id":"a","input":"Sort."}"#, &names).unwrap_err();
+            assert_eq!((found.len(), found[0].line), (1, 0));
+            found[0].message.clone()
+        };
+        assert!(refused(&["finished"]).contains("`finished` is a ready-made check"));
+        assert!(refused(&["no_files_lost"]).contains("is a ready-made check"));
+        assert!(refused(&["my check"]).contains("cannot be the name of a check"));
+        assert!(refused(&[""]).contains("cannot be the name of a check"));
+        assert!(refused(&["mine", "mine"]).contains("registered twice"));
+        let many: Vec<String> = (0..=MAX_CUSTOM).map(|n| format!("c{n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert!(refused(&many).contains("at most 200 checks"));
     }
 }

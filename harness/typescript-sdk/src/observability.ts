@@ -4,7 +4,9 @@ import { HarnessError, type Telemetry } from "./types.js";
 import { hostJson } from "./transport.js";
 import { runRecordFromWire, type RunRecord } from "./run-record.js";
 import { scoreItems, verdictFromWire, type RunVerdict, type ScoredRun, type Scorer } from "./scorers.js";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, rm, stat } from "node:fs/promises";
+import { caseScorers, checkNames, linkIn, reportFromWire, trialFolder, type EvalChecks, type EvalOptions, type EvalRan, type EvalReport, type EvalTrial } from "./evals.js";
+import { snapshotFiles } from "./scorers.js";
 import { dirname, join, resolve } from "node:path";
 import { DatasetError, datasetFromWire, type Dataset } from "./dataset.js";
 /** Snapshots up to this size, as JSON text, travel inside the scoring call; larger ones go first, in pieces of this size. */
@@ -138,14 +140,14 @@ export class Observability implements ObservabilityAdapter {
     return {files_upload:upload};
   }
   /** Sends a text that may be larger than one message, in pieces, under a name. */
-  private async sendPieces(method:string,upload:string,bytes:Buffer):Promise<void> {
+  private async sendPieces(method:string,upload:string,bytes:Buffer,withLast:Record<string,unknown>={}):Promise<void> {
     for (let start=0,index=0;;index++) {
       let end=Math.min(start+FILES_PIECE_BYTES,bytes.length);
       // Never cut inside a character.
       while (end<bytes.length&&(bytes[end]!&0xc0)===0x80) end--;
       const last=end===bytes.length;
       // With the last piece goes the fingerprint of the whole text: the engine checks that the pieces add up to it.
-      const answer=await this.request(method,{upload,index,chunk:bytes.subarray(start,end).toString("utf8"),last,...(last?{sha256:createHash("sha256").update(bytes).digest("hex")}:{})}) as Record<string,unknown>|null;
+      const answer=await this.request(method,{upload,index,chunk:bytes.subarray(start,end).toString("utf8"),last,...(last?{sha256:createHash("sha256").update(bytes).digest("hex"),...withLast}:{})}) as Record<string,unknown>|null;
       if (typeof answer?.invalid==="string") throw new HarnessError("InvalidInput",answer.invalid);
       if (last) return;
       start=end;
@@ -158,25 +160,31 @@ export class Observability implements ObservabilityAdapter {
    * Throws `DatasetError` (code `InvalidInput`) when anything is written wrongly. Its
    * message lists every problem with its line, and `problems` has them as data.
    * A `workspace.dir` of a case is not looked at here; `loadDataset` does that.
+   *
+   * `options.checks` are your own checks, written as code, by name (or only their names). A
+   * case may then list such a name as a check's `type`. A `type` that is neither ready-made
+   * nor given here is a problem. `runEvals` runs the code.
    */
-  async parseDataset(text:string):Promise<Dataset> {
+  async parseDataset(text:string,options:{checks?:EvalChecks|string[]}={}):Promise<Dataset> {
     if (typeof text!=="string") throw new HarnessError("InvalidInput","parseDataset needs the text of a dataset file");
-    return datasetFromWire(await this.readDataset(text),null);
+    return datasetFromWire(await this.readDataset(text,checkNames(options.checks)),null);
   }
   /**
    * Reads a dataset file, like `parseDataset`, and also checks that every `workspace.dir`
    * is a folder next to the file. `dir` of the result is the folder of the file.
    */
-  async loadDataset(path:string):Promise<Dataset> {
+  async loadDataset(path:string,options:{checks?:EvalChecks|string[]}={}):Promise<Dataset> {
     if (typeof path!=="string"||path==="") throw new HarnessError("InvalidInput","loadDataset needs the path of a dataset file");
     let text:string;
     try { text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(await readFile(path)); }
     catch (e) { throw new HarnessError("InvalidInput",`The dataset file ${path} cannot be read: ${e instanceof TypeError?"it is not valid UTF-8 text":e instanceof Error?e.message:String(e)}`); }
     const dir=dirname(resolve(path));
-    const dataset=datasetFromWire(await this.readDataset(text),dir);
+    const dataset=datasetFromWire(await this.readDataset(text,checkNames(options.checks)),dir);
     const missing=[];
     for (const c of dataset.cases) {
       if (c.workspace===undefined||!("dir" in c.workspace)) continue;
+      const link=await linkIn(dir,c.workspace.dir);
+      if (link!==undefined) { missing.push({line:0,id:c.id,message:`the workspace folder \`${c.workspace.dir}\` cannot be used: \`${link}\` is a link to another place, and a starting folder is plain files and folders next to the dataset file`}); continue; }
       const found=await stat(join(dir,...c.workspace.dir.split("/"))).then(s=>s.isDirectory(),()=>false);
       if (!found) missing.push({line:0,id:c.id,message:`the workspace folder \`${c.workspace.dir}\` was not found next to the dataset file`});
     }
@@ -184,12 +192,97 @@ export class Observability implements ObservabilityAdapter {
     return dataset;
   }
   /** Sends a dataset text to the engine and fetches what reading it came to. Both can be larger than one message. */
-  private async readDataset(text:string):Promise<unknown> {
+  private async readDataset(text:string,checks:string[]):Promise<unknown> {
     const upload=`dataset-${randomUUID()}`;
-    await this.sendPieces("observability/dataset-text",upload,Buffer.from(text));
+    await this.sendPieces("observability/dataset-text",upload,Buffer.from(text),checks.length?{checks}:{});
+    return await this.fetchAnswer("observability/dataset",upload);
+  }
+  /**
+   * Runs every case of a dataset `options.trials` times and returns the report.
+   *
+   * `run` is your code: it is given one trial (the case, and a new folder that holds the
+   * case's starting files), runs your agent there on `trial.case.input`, and answers with
+   * the turn. Cases and trials run one after the other. Each trial is scored with the
+   * case's checks, then `options.scorers`.
+   *
+   * The harness must record (`recording` in its options): a trial is scored from the run
+   * record of its turn.
+   *
+   * Throws `InvalidInput`, before anything is run, when the experiment's name or the number
+   * of trials cannot be used, when a case names a check of your own that is not in
+   * `options.checks`, or when a case starts from a folder and the dataset was read from
+   * text. After that nothing throws: what goes wrong in a trial is in the report, as that
+   * trial's `error`.
+   */
+  async runEvals(dataset:Dataset,run:(trial:EvalTrial)=>EvalRan|Promise<EvalRan>,options:EvalOptions):Promise<EvalReport> {
+    if (dataset===null||typeof dataset!=="object"||!Array.isArray(dataset.cases)||typeof run!=="function"||options===null||typeof options!=="object") throw new HarnessError("InvalidInput","runEvals needs a dataset, a function that runs one trial, and options with the experiment's name");
+    const trials=options.trials??1;
+    const limit=options.trialTimeoutMs??30*60*1000;
+    if (typeof limit!=="number"||!(limit>0)||limit>2147483647) throw new HarnessError("InvalidInput","trialTimeoutMs must be a number of milliseconds above 0, at most 2147483647 (about 24 days)");
+    if (options.labels!==undefined&&(options.labels===null||typeof options.labels!=="object"||Array.isArray(options.labels)||Object.values(options.labels).some(v=>typeof v!=="string"))) throw new HarnessError("InvalidInput","labels must be an object of names with text values");
+    const lists=dataset.cases.map(c=>{
+      if (c.workspace!==undefined&&"dir" in c.workspace&&dataset.dir===null) throw new HarnessError("InvalidInput",`Case \`${c.id}\` starts from the folder \`${c.workspace.dir}\`, and the dataset was read from text, so there is no folder to look in. Read the file with loadDataset`);
+      return [...caseScorers(c,options.checks),...(options.scorers??[])];
+    });
+    const startedMs=Date.now();
+    const planned=typeof trials==="number"?lists.reduce((sum,list)=>sum+list.length*trials,0):0;
+    const input=(results:unknown[],finishedMs?:number)=>({experiment:options.experiment,dataset_digest:dataset.digest,case_ids:dataset.cases.map(c=>c.id),trials,results,started_ms:startedMs,...(finishedMs===undefined?{}:{finished_ms:finishedMs}),...(options.labels?{labels:options.labels}:{}),planned_checks:planned});
+    // The engine's rules refuse a name, a count or a label they cannot use, or an experiment
+    // too large to count, before anything runs.
+    await this.countTrials(input([]));
+    const said=(e:unknown):string=>e instanceof Error?e.message:String(e);
+    const results:Record<string,unknown>[]=[];
+    for (const [n,testCase] of dataset.cases.entries()) {
+      for (let trial=1;trial<=trials;trial++) {
+        const started=Date.now();
+        const result:Record<string,unknown>={case_id:testCase.id,trial};
+        const stage=async<T>(what:string,work:()=>T|Promise<T>):Promise<T>=>{try{return await work();}catch(e){throw new Error(`${what}: ${said(e)}`);}};
+        let dir:string|undefined;
+        try {
+          if (lists[n]!.length===0) throw new Error("The case has no checks, so there is nothing to score. Give the case `checks`, or give runEvals `scorers`");
+          dir=await stage("The trial's folder could not be made",()=>trialFolder(dataset,testCase));
+          const folder=dir;
+          const before=await stage("The trial's folder could not be listed",()=>snapshotFiles(folder,options.snapshot));
+          const stop=new AbortController();
+          let timer:ReturnType<typeof setTimeout>|undefined;
+          const late=new Promise<never>((_,reject)=>{timer=setTimeout(()=>{stop.abort();reject(new Error(`The app's code did not answer within ${limit/1000} seconds, the time one trial may take`));},limit);});
+          let ran:EvalRan;
+          const running=stage("The app's code failed",()=>run({case:testCase,dir:folder,trial,signal:stop.signal}));
+          // A function that fails after its time is up has nobody waiting for it.
+          running.catch(()=>{});
+          try { ran=await Promise.race([running,late]); }
+          finally { clearTimeout(timer); }
+          if (typeof ran?.sessionId!=="string"||typeof ran?.turnId!=="string") throw new Error("The app's code failed: it must answer with { sessionId, turnId }");
+          result.session_id=ran.sessionId; result.turn_id=ran.turnId;
+          // Recorded steps are written in the background; the record is read after them.
+          await stage("The recording could not be flushed",()=>this.flush(5000));
+          const record=await stage("The run record could not be read",()=>this.runRecord(ran));
+          result.record_digest=record.digest;
+          const after=await stage("The trial's folder could not be listed",()=>snapshotFiles(folder,options.snapshot));
+          const verdict=await stage("The run could not be scored",()=>this.runScorers({record,files:{before,after}},lists[n]!,options.timeoutMs===undefined?{}:{timeoutMs:options.timeoutMs}));
+          result.results=verdict.results.map(r=>({criterion:r.criterion,outcome:r.outcome,...(r.optional?{optional:true}:{})}));
+        } catch (e) { delete result.results; result.error=said(e).slice(0,4000); }
+        // A folder that cannot be removed is left behind and named in the report; the trial's result stands.
+        if (dir!==undefined&&!await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100}).then(()=>true,()=>false)) result.left_folder=dir;
+        result.duration_ms=Date.now()-started;
+        results.push(result);
+      }
+    }
+    return await this.countTrials(input(results,Math.max(Date.now(),startedMs)));
+  }
+  /** Has the engine count what a runner collected. The results and the report can both be larger than one message. */
+  private async countTrials(input:Record<string,unknown>):Promise<EvalReport> {
+    const upload=`report-${randomUUID()}`;
+    await this.sendPieces("observability/eval-trials",upload,Buffer.from(hostJson(input)));
+    const answer=await this.fetchAnswer("observability/eval-report",upload) as Record<string,unknown>|null;
+    if (typeof answer?.invalid==="string") throw new HarnessError("InvalidInput",answer.invalid);
+    return reportFromWire(answer?.report,answer?.text);
+  }
+  /** Fetches an answer the engine made from uploaded text, piece by piece. */
+  private async fetchAnswer(method:string,upload:string):Promise<unknown> {
     let answer="",offset=0;
     for (;;) {
-      const part=await this.request("observability/dataset",{upload,offset}) as Record<string,unknown>|null;
+      const part=await this.request(method,{upload,offset}) as Record<string,unknown>|null;
       if (typeof part?.invalid==="string") throw new HarnessError("Remote",part.invalid);
       if (typeof part?.chunk!=="string") throw new HarnessError("Remote","The engine returned a malformed dataset answer");
       answer+=part.chunk;

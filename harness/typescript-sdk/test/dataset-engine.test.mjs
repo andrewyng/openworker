@@ -15,13 +15,19 @@ test('the file was read whole',()=>{
   assert.ok(shared.cases.length>=40);
 });
 
+/** One check as this SDK gives it, back in the engine's own shape. A check of the app's own is a name and its settings. */
+async function checkWire(check){
+  if(check.custom===undefined) return (await scoreItems({record:{}},[check]))[0];
+  const {type,settings}=check.custom;
+  return {custom:{type,...(Object.keys(settings).length?{settings}:{})},...(check.criterion!==type?{name:check.criterion}:{}),...(check.optional?{optional:true}:{})};
+}
 /** A case as this SDK gives it, back in the engine's own shape, to compare with the shared file. */
 async function wire(c){
   return {
     id:c.id,input:c.input,
     ...(c.expected!==undefined?{expected:c.expected}:{}),
     ...(c.workspace!==undefined?{workspace:c.workspace}:{}),
-    ...(c.checks.length?{checks:await scoreItems({record:{}},c.checks)}:{}),
+    ...(c.checks.length?{checks:await Promise.all(c.checks.map(checkWire))}:{}),
     ...(c.tags.length?{tags:c.tags}:{}),
     ...(c.metadata!==undefined?{metadata:c.metadata}:{}),
   };
@@ -64,10 +70,11 @@ test('dataset files, read by the engine',{skip:!process.env.OW_TS_TEST_HOST,time
 
   await t.test('the shared cases',async()=>{
     const wrong=[];
-    for(const {name,text,expect} of shared.cases){
+    for(const {name,text,expect,custom} of shared.cases){
       let got;
       try{
-        const dataset=await h.observability.parseDataset(text);
+        // `custom`: the names the app registered for its own checks.
+        const dataset=await h.observability.parseDataset(text,custom?{checks:custom}:{});
         assert.equal(dataset.schemaVersion,1);
         assert.equal(dataset.dir,null);
         got={cases:await Promise.all(dataset.cases.map(wire)),digest:dataset.digest};

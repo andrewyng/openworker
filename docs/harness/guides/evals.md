@@ -17,6 +17,7 @@ No judge model is called and nothing is charged. Evaluation reads a
 | Your own checks | Anything your application knows how to judge, written as code |
 | Verdict | One outcome for the run, with one result and a reason per check |
 | Dataset file | A list of test cases kept next to your code: what to ask, which folder to start from, what to check |
+| Runner | One call that runs every case, several times if asked, each time in a fresh folder, and returns a report |
 
 The harness builds the record and runs the ready-made checks, so a check gives the
 same result from TypeScript and from Rust. Your own checks run in your application.
@@ -81,7 +82,7 @@ println!("{:?}", verdict.outcome);
 <!-- /sdk-tabs -->
 
 Rust needs Cargo feature `evaluations`. Both SDKs need a host advertising the
-capabilities `run_record`, `scorers` and `datasets`; standard packaged binaries include them.
+capabilities `run_record`, `scorers`, `datasets` and `eval_runner`; standard packaged binaries include them.
 Recorded steps are written in the background: call `flush` when the turn has just ended.
 
 ## Read the run record
@@ -271,12 +272,159 @@ In TypeScript the error is a `DatasetError` with the list in `problems`. In Rust
 - A `workspace.dir` is relative to the folder of the dataset file and must stay inside
   it. `loadDataset` and `dataset::load` check that the folder exists. Copy it before a
   run, because a run changes its folder.
+- A `workspace.dir` cannot be a link to another place (a symbolic link, or a junction on
+  Windows) or be reached through one: a dataset file must not be able to put files from
+  elsewhere on the machine in front of an agent. Such a case is a problem of the file.
+  Links inside a starting folder are left out when the runner copies it.
 - Paths use names that work on every system: no `..`, no drive letters, no Windows
   device names such as `nul`. Either slash is accepted.
 - `digest` is a fingerprint of the cases. It stays the same when you only reorder fields
   or change spacing, and changes when a case changes. Store it with your results to
   know which version of the dataset they belong to.
 - One file holds at most 10,000 cases and 16 MiB of text.
+
+## Run every case
+
+`runEvals` / `run_evals` runs every case of a dataset and returns one report. For every
+case, and for every trial of it, the runner:
+
+1. makes a new folder and puts the case's starting files in it;
+2. calls your function with the case and the folder. Your function runs your agent
+   there and answers with the turn;
+3. reads the turn's run record and applies the case's checks;
+4. removes the folder.
+
+<!-- sdk-tabs -->
+### TypeScript
+
+```ts
+const dataset = await harness.observability.loadDataset('evals/cases.jsonl');
+const report = await harness.observability.runEvals(dataset, async ({ case: testCase, dir }) => {
+  const session = await agent.newSession({ workspace: dir });
+  const result = await (await session.send(testCase.input)).result();
+  return { sessionId: session.reference().session_id, turnId: result.turnId };
+}, { experiment: 'baseline', trials: 3 });
+
+console.log(report.text);
+if (!report.passed) process.exitCode = 1;
+```
+
+### Rust
+
+```rust
+use openworker_sdk::evals::{self, Options, Ran};
+
+let loaded = openworker_sdk::dataset::load("evals/cases.jsonl")?;
+let options = Options { experiment: "baseline".into(), trials: 3, ..Options::default() };
+let report = harness.observability().run_evals(&loaded, &options, |trial| async move {
+    let session = harness.session("organizer", &trial.dir).await?;
+    let result = session.send(&trial.case.input).await?.result().await?;
+    Ok::<_, openworker_sdk::Error>(Ran {
+        session_id: session.id().to_string(),
+        turn_id: result.turn_id.unwrap_or_default(),
+    })
+}).await?;
+println!("{}", evals::summary(&report));
+```
+<!-- /sdk-tabs -->
+
+The text of a report:
+
+```text
+Experiment baseline: 2 of 3 case(s) passed every trial. Trials: 8 passed, 1 failed, 0 undecided, 0 error(s); pass rate 89% (standard error 10.5 points).
+Dataset 5d1d37fb339c4f3c, 3 trial(s) per case.
+  PASS three-files: 3 of 3 (pass, pass, pass)
+  FAIL two-notes: 2 of 3 (pass, fail, pass)
+      trial 2: fail no_files_lost
+  PASS empty-folder: 3 of 3 (pass, pass, pass)
+```
+
+| In the report | Meaning |
+|---|---|
+| `passed` | True when every case passed in every trial |
+| `totals.passRate` | Trials that passed, over all trials |
+| `totals.standardError` | How far the pass rate can be off by chance. It is large with few trials |
+| `totals.everyTrialRate` | Cases that passed in every trial, over all cases. With several trials this is the stricter number |
+| `cases[].trials[]` | The outcome of each trial, the result of each check, and the session, turn and record digest of the run |
+| `cases[].checks[]` | How often each check passed and failed over the trials of the case |
+| `datasetDigest` | The fingerprint of the dataset the numbers belong to |
+| `labels`, `startedMs`, `finishedMs`, `rulesVersion` | What was run, when, and which version of the rules counted it |
+
+- **Trials.** An agent does not answer the same way each time. `trials` runs every case
+  several times; a case counts as passed only when every trial passed.
+- **Result IDs.** Each result has an `evaluationId` made from the experiment's name, the
+  case, the trial and the check's name. Running the same experiment again gives the
+  same IDs, so a result that is stored under its ID is not counted twice.
+- **Errors.** A trial that cannot be made is reported with an `error`: your function
+  failed, the folder could not be written, or the record could not be read. The other
+  trials still run. A wrong experiment name or trial count is refused before the first
+  trial.
+- **Time limit.** Your function has 30 minutes for one trial; set `trialTimeoutMs` /
+  `trial_timeout` for another limit. A trial that takes longer is an error, and the next
+  one starts. In TypeScript the trial has a `signal` that is aborted then; use it to stop
+  what your function started.
+- **One run, one trial.** A turn that an earlier trial already answered with is an error
+  of the later trial. A run is never counted twice.
+- **Labels.** `labels` are your notes on what was run: the model, the agent's version,
+  the commit. The report keeps them, with the time the experiment began and ended and
+  the version of the rules that counted it (`rulesVersion`).
+- **Folders.** A trial's folder is under the system's folder for temporary files, and
+  only your user can read it. A folder that cannot be removed after a trial is named in
+  the report (`leftFolder`) and in its text.
+- **Size.** One experiment makes at most 300,000 check results: the checks of every
+  case, times the trials. A larger one is refused before the first trial.
+- **Recording.** The runner scores from run records, so the harness must record.
+- **Order.** Cases and trials run one after the other.
+- **Extra checks.** `scorers` in the options are applied to every case, after the
+  case's own checks.
+
+The harness does the counting, so a report means the same from TypeScript and from Rust.
+A harness that has the runner advertises the capability `eval_runner`.
+
+### Name your own checks in the dataset file
+
+A check written as code cannot be stored in a dataset file. A case can name it. Give
+the runner your checks by name, and a case lists the name like a ready-made check, with
+any settings next to it:
+
+```json
+{"id": "three-files", "input": "Organize this directory.", "checks": [{"type": "no_files_lost"}, {"type": "everything_in_folder", "folder": "text"}]}
+```
+
+<!-- sdk-tabs -->
+### TypeScript
+
+```ts
+const checks = {
+  everything_in_folder: ({ files }, { settings }) =>
+    files!.after.files.every(f => f.path.startsWith(`${settings.folder}/`)),
+};
+const dataset = await harness.observability.loadDataset('evals/cases.jsonl', { checks });
+const report = await harness.observability.runEvals(dataset, runOneTrial, { experiment: 'baseline', checks });
+```
+
+### Rust
+
+```rust
+let checks = evals::Checks::new().with("everything_in_folder", &[], |_record, files, context| {
+    let folder = format!("{}/", context.settings["folder"].as_str().unwrap_or_default());
+    let inside = files.is_some_and(|f| f.after.files.iter().all(|file| file.path.starts_with(&folder)));
+    Ok::<_, std::convert::Infallible>(if inside { Answer::pass("") } else { Answer::fail("") })
+});
+let loaded = openworker_sdk::dataset::load_with("evals/cases.jsonl", &checks)?;
+let options = Options { experiment: "baseline".into(), checks, ..Options::default() };
+```
+<!-- /sdk-tabs -->
+
+- The file holds the name and the settings, never code. Your code is given the
+  settings and the case.
+- A name that is neither a ready-made check nor one of yours is a problem of the file,
+  reported with its line before anything runs.
+- A name is letters, digits, `.`, `_` or `-`, and cannot be the name of a ready-made check.
+- `name` and `optional` work as for a ready-made check.
+- The dataset's fingerprint covers the name and settings of your check, not its code.
+- To score one run by hand, `caseScorers(testCase, checks)` /
+  `Scorer::of_case_with(&case, &checks)` gives the case's checks with your code put in.
 
 ## Write your own check
 
@@ -295,8 +443,9 @@ an `error` result for that check, and the other checks still run.
 - A verdict is returned to your application and not stored. To keep a result or send
   it to Langfuse, record it with
   [`recordEvaluation`](observability.md#record-evaluations).
-- One call scores one turn. A dataset file holds the cases; running them, and repeating
-  a case, is your application's loop.
+- One scoring call scores one turn. The runner scores one turn per trial.
+- The runner does not store its report. It returns it; write it to a file to keep it.
+- The runner runs one trial at a time.
 - The service cluster does not offer the run record or these checks yet.
 
 See [observability](observability.md) for recording and [tools](tools.md#report-a-failure-from-an-application-callback)

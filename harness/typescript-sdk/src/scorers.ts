@@ -115,6 +115,12 @@ export interface Scorer {
   needs?: RunPart[];
   /** Set by `scorers.withName`: the name is yours, not the check's own. */
   renamed?: boolean;
+  /**
+   * A check of your own that a dataset file names: the name it is registered under and the
+   * settings written next to it. `runEvals` runs its code; `runScorers` does not take it
+   * until `caseScorers` has put the code in.
+   */
+  custom?: { type: string; settings: Record<string, unknown> };
 }
 export interface RunVerdict {
   schemaVersion: 1;
@@ -195,6 +201,7 @@ export async function scoreItems(run: ScoredRun, list: Scorer[], options: { time
   let frozen: ScoredRun | undefined;
   const items: Record<string, unknown>[] = [];
   for (const scorer of list) {
+    need(scorer?.custom === undefined || typeof scorer.score === "function", `\`${scorer?.custom?.type}\` is a check written as code that a dataset names. Give its code to runEvals (options.checks), or put it in with caseScorers(testCase, checks)`);
     need(scorer !== null && typeof scorer === "object" && (scorer.spec !== undefined) !== (typeof scorer.score === "function"), "every item of the list must be a scorer made with scorers.*");
     words(scorer.criterion, "a scorer's name");
     if (scorer.spec) { items.push({ [FILE_CHECKS.has(scorer.spec.type) ? "file_check" : "check"]: scorer.spec, ...(scorer.renamed ? { name: scorer.criterion } : {}), ...flag(scorer.optional, "optional") }); continue; }

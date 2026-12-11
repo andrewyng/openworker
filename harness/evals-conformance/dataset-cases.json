@@ -692,6 +692,172 @@
       },
       "name": "several problems are all reported, each with its line",
       "text": "{\"id\":\"ok\",\"input\":\"x\"}\n{\"id\":\"ok\",\"input\":\"y\"}\noops\n{\"id\":\"c\",\"input\":\"x\",\"workspace\":{\"dir\":\"..\"}}\n{\"id\":\"d\",\"input\":\"x\",\"checks\":[{\"type\":\"nope\"}]}\n"
+    },
+    {
+      "custom": [
+        "invoices_in_finance",
+        "tone.polite"
+      ],
+      "expect": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "check": {
+                  "type": "finished"
+                }
+              },
+              {
+                "custom": {
+                  "settings": {
+                    "folder": "finance"
+                  },
+                  "type": "invoices_in_finance"
+                },
+                "optional": true
+              },
+              {
+                "custom": {
+                  "type": "tone.polite"
+                },
+                "name": "polite"
+              }
+            ],
+            "id": "a",
+            "input": "Sort."
+          }
+        ],
+        "digest": "0e460054e5b60799721b717928723ff7c2743465a56855a1c0e7e714c6f48567"
+      },
+      "name": "an app's own checks are kept by name, with their settings",
+      "text": "{\"id\":\"a\",\"input\":\"Sort.\",\"checks\":[{\"type\":\"finished\"},{\"type\":\"invoices_in_finance\",\"folder\":\"finance\",\"optional\":true},{\"type\":\"tone.polite\",\"name\":\"polite\"}]}"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "check 2: `invoices_in_finance` is not a check. The checks are: reply_contains, reply_equals, reply_matches, reply_not_contains, reply_json, tool_called, tool_not_called, tool_order, max_tool_calls, no_tool_errors, no_refused_calls, no_denials, finished, max_tokens, max_duration, file_exists, file_absent, dir_exists, dir_absent, no_files_lost, files_unchanged"
+          }
+        ]
+      },
+      "name": "an own check that was not registered is refused",
+      "text": "{\"id\":\"a\",\"input\":\"Sort.\",\"checks\":[{\"type\":\"finished\"},{\"type\":\"invoices_in_finance\",\"folder\":\"finance\",\"optional\":true},{\"type\":\"tone.polite\",\"name\":\"polite\"}]}"
+    },
+    {
+      "custom": [
+        "invoices_in_finance",
+        "tone.polite"
+      ],
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "check 3: `tone.rude` is not a check. The checks are: reply_contains, reply_equals, reply_matches, reply_not_contains, reply_json, tool_called, tool_not_called, tool_order, max_tool_calls, no_tool_errors, no_refused_calls, no_denials, finished, max_tokens, max_duration, file_exists, file_absent, dir_exists, dir_absent, no_files_lost, files_unchanged. This app's own checks are: invoices_in_finance, tone.polite"
+          }
+        ]
+      },
+      "name": "a wrong name lists the app's own checks",
+      "text": "{\"id\":\"a\",\"input\":\"Sort.\",\"checks\":[{\"type\":\"finished\"},{\"type\":\"invoices_in_finance\",\"folder\":\"finance\",\"optional\":true},{\"type\":\"tone.rude\",\"name\":\"polite\"}]}"
+    },
+    {
+      "custom": [
+        "finished"
+      ],
+      "expect": {
+        "problems": [
+          {
+            "line": 0,
+            "message": "`finished` is a ready-made check. Register your own check under another name"
+          }
+        ]
+      },
+      "name": "a registered name that is a ready-made check is refused",
+      "text": "{\"id\":\"a\",\"input\":\"Sort.\"}"
+    },
+    {
+      "custom": [
+        "my check"
+      ],
+      "expect": {
+        "problems": [
+          {
+            "line": 0,
+            "message": "`my check` cannot be the name of a check: a name is 1 to 80 letters, digits, `.`, `_` or `-`, and starts with a letter or a digit"
+          }
+        ]
+      },
+      "name": "a registered name with a space is refused",
+      "text": "{\"id\":\"a\",\"input\":\"Sort.\"}"
+    },
+    {
+      "custom": [
+        "mine",
+        "mine"
+      ],
+      "expect": {
+        "problems": [
+          {
+            "line": 0,
+            "message": "the check `mine` is registered twice"
+          }
+        ]
+      },
+      "name": "a name registered twice is refused",
+      "text": "{\"id\":\"a\",\"input\":\"Sort.\"}"
+    },
+    {
+      "custom": [
+        "invoices_in_finance",
+        "tone.polite"
+      ],
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "check 2: two checks are both named tone.polite; give one of them its own name"
+          }
+        ]
+      },
+      "name": "two uses of one own check need their own names",
+      "text": "{\"id\":\"a\",\"input\":\"Sort.\",\"checks\":[{\"type\":\"tone.polite\"},{\"type\":\"tone.polite\"}]}"
+    },
+    {
+      "custom": [
+        "invoices_in_finance",
+        "tone.polite"
+      ],
+      "expect": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "custom": {
+                  "settings": {
+                    "levels": [
+                      1,
+                      2,
+                      {
+                        "deep": null
+                      }
+                    ],
+                    "strict": true
+                  },
+                  "type": "tone.polite"
+                }
+              }
+            ],
+            "id": "a",
+            "input": "Sort."
+          }
+        ],
+        "digest": "01da1aca7e6eb9309793ba515102a9de6607ff9d4627576633083e37271a5d41"
+      },
+      "name": "an own check's settings can be any JSON",
+      "text": "{\"id\":\"a\",\"input\":\"Sort.\",\"checks\":[{\"type\":\"tone.polite\",\"levels\":[1,2,{\"deep\":null}],\"strict\":true}]}"
     }
   ],
   "version": 1

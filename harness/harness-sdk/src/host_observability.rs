@@ -140,7 +140,16 @@ impl Host {
         }
         #[cfg(feature = "evaluations")]
         if method == "observability/dataset" {
-            return self.dataset_dispatch(p);
+            return self.dataset_dispatch(p, super::evals::Sent::Dataset);
+        }
+        // Counting an experiment's results takes nothing from a recording either.
+        #[cfg(feature = "evaluations")]
+        if method == "observability/eval-trials" {
+            return self.pieces_dispatch(p, super::evals::Sent::Trials);
+        }
+        #[cfg(feature = "evaluations")]
+        if method == "observability/eval-report" {
+            return self.dataset_dispatch(p, super::evals::Sent::Trials);
         }
         ensure!(self.config.recording.is_some(), "Recording is disabled");
         if method == "observability/turns" {

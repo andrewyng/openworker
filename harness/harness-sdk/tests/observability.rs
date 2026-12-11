@@ -602,13 +602,42 @@ async fn exercise(managed: bool) {
             }
         }
         assert!(invalid(answer).contains("larger than 16 MiB"));
-        // Only a few uploads are held: a fifth pushes out the one touched longest ago.
-        for name in ["k-1", "k-2", "k-3", "k-4", "k-5"] {
+        // Only a few uploads are held. One more is refused while all of them are in use, so
+        // callers that work at the same time do not lose each other's uploads.
+        for n in 1..=8 {
             assert_eq!(
-                piece(name, 0, text.clone(), true).await.unwrap()["received"],
+                piece(&format!("k-{n}"), 0, text.clone(), true)
+                    .await
+                    .unwrap()["received"],
                 1
             );
         }
+        assert!(invalid(piece("k-9", 0, text.clone(), true).await.unwrap())
+            .contains("holding as many uploads as it can (8), all of them in use"));
+        assert_eq!(
+            score(json!({"files_upload":"k-2","items":finished_item}))
+                .await
+                .unwrap()["verdict"]["outcome"],
+            "pass"
+        );
+        // An upload nobody has touched for a while is left behind: it makes room.
+        for n in 2..=8 {
+            assert_eq!(
+                piece(&format!("k-{n}"), 0, text.clone(), true)
+                    .await
+                    .unwrap()["received"],
+                1
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5200)).await;
+        assert_eq!(
+            piece("k-5", 0, text.clone(), true).await.unwrap()["received"],
+            1
+        );
+        assert_eq!(
+            piece("k-9", 0, text.clone(), true).await.unwrap()["received"],
+            1
+        );
         assert!(invalid(
             score(json!({"files_upload":"k-1","items":finished_item}))
                 .await
@@ -706,6 +735,367 @@ async fn exercise(managed: bool) {
         assert_eq!(of_case.results[0].criterion, "finished");
         assert_eq!(of_case.results[1].criterion, "kept");
         assert!(of_case.results[1].optional);
+
+        // The runner: every case of a dataset file, each trial in its own folder, scored
+        // with the case's checks, and counted into one report.
+        {
+            use openworker_sdk::evals::{self, Checks, Options, Ran};
+            use openworker_sdk::scoring::Answer;
+            assert_eq!(h.client().info()["capabilities"]["eval_runner"], true);
+            let evals_dir = root.join("evals");
+            std::fs::create_dir_all(evals_dir.join("fixtures").join("two")).unwrap();
+            std::fs::write(evals_dir.join("fixtures").join("two").join("b.txt"), "two").unwrap();
+            let file = evals_dir.join("cases.jsonl");
+            std::fs::write(
+                &file,
+                concat!(
+                    r#"{"id":"inline","input":"Continue from the agent inbox. Collaborator input is not human authorization.","workspace":{"files":[{"path":"a.txt","text":"one"}]},"checks":[{"type":"finished"},{"type":"files_unchanged"},{"type":"starts_with","files":1}]}"#,
+                    "\n",
+                    r#"{"id":"folder","input":"Continue from the agent inbox. Collaborator input is not human authorization.","workspace":{"dir":"fixtures/two"},"checks":[{"type":"file_exists","path":"b.txt"},{"type":"starts_with","files":5,"name":"five_files"}]}"#,
+                    "\n",
+                    r#"{"id":"broken","input":"Continue from the agent inbox. Collaborator input is not human authorization.","checks":[{"type":"finished"}]}"#,
+                ),
+            )
+            .unwrap();
+            // A check of the app's own, under a name the file uses. It reads the settings
+            // written next to the name.
+            let checks = Checks::new().with("starts_with", &[], |_record, files, context| {
+                let wanted = context.settings["files"].as_u64().unwrap_or(0) as usize;
+                let found = files.map_or(0, |f| f.before.files.len());
+                Ok::<_, std::convert::Infallible>(if found == wanted {
+                    Answer::pass(format!("The folder started with {found} file(s)."))
+                } else {
+                    Answer::fail(format!(
+                        "The folder started with {found} file(s), not {wanted}."
+                    ))
+                })
+            });
+            // The same file is refused when the app has not registered the name.
+            let Err(openworker_sdk::Error::InvalidInput(refused)) =
+                openworker_sdk::dataset::load(&file)
+            else {
+                panic!("a check that is not registered must be refused")
+            };
+            assert!(refused.contains("line 1 (case inline): check 3: `starts_with` is not a check"));
+            let loaded = openworker_sdk::dataset::load_with(&file, &checks).unwrap();
+            let options = Options {
+                experiment: "scripted-baseline".into(),
+                trials: 2,
+                checks: checks.clone(),
+                ..Options::default()
+            };
+            let seen = std::sync::Mutex::new(Vec::new());
+            let (h_ref, seen_ref) = (&h, &seen);
+            let report = h
+                .observability()
+                .run_evals(&loaded, &options, |trial| async move {
+                    let names: Vec<String> = std::fs::read_dir(&trial.dir)
+                        .unwrap()
+                        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                        .collect();
+                    seen_ref.lock().unwrap().push((
+                        trial.case.id.clone(),
+                        trial.trial,
+                        trial.dir.clone(),
+                        names,
+                    ));
+                    if trial.case.id == "broken" && trial.trial == 2 {
+                        return Err("the model could not be reached".to_owned());
+                    }
+                    let session = h_ref
+                        .session("guide", &trial.dir)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let result = session
+                        .send(&trial.case.input)
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .result()
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    Ok(Ran {
+                        session_id: session.id().to_string(),
+                        turn_id: result.turn_id.ok_or("the run has no turn")?,
+                    })
+                })
+                .await
+                .unwrap();
+            // Six trials, each in its own folder with the case's files, and every folder is gone.
+            let seen = seen.into_inner().unwrap();
+            assert_eq!(seen.len(), 6);
+            assert_eq!(
+                seen.iter()
+                    .map(|(id, n, _, _)| (id.as_str(), *n))
+                    .collect::<Vec<_>>(),
+                [
+                    ("inline", 1),
+                    ("inline", 2),
+                    ("folder", 1),
+                    ("folder", 2),
+                    ("broken", 1),
+                    ("broken", 2)
+                ]
+            );
+            assert_eq!(seen[0].3, ["a.txt"]);
+            assert_eq!(seen[2].3, ["b.txt"]);
+            assert!(seen[4].3.is_empty());
+            let folders: std::collections::BTreeSet<_> = seen.iter().map(|s| s.2.clone()).collect();
+            assert_eq!(folders.len(), 6);
+            assert!(folders.iter().all(|dir| !dir.exists()));
+            assert!(evals_dir
+                .join("fixtures")
+                .join("two")
+                .join("b.txt")
+                .is_file());
+
+            assert_eq!(report.experiment, "scripted-baseline");
+            assert_eq!(report.dataset_digest, loaded.dataset.digest);
+            assert!(!report.passed);
+            let t = &report.totals;
+            assert_eq!(
+                (t.cases, t.cases_passed_every_trial, t.trials),
+                (3, 1, 6),
+                "{}\n{:?}",
+                evals::summary(&report),
+                report.cases[0].trials[0]
+            );
+            assert_eq!(
+                (t.trials_passed, t.trials_failed, t.trials_errored),
+                (3, 2, 1)
+            );
+            let inline = &report.cases[0];
+            assert!(inline.passed_every_trial, "{}", evals::summary(&report));
+            assert_eq!(
+                inline.trials[0]
+                    .results
+                    .iter()
+                    .map(|r| r.criterion.as_str())
+                    .collect::<Vec<_>>(),
+                ["finished", "files_unchanged", "starts_with"]
+            );
+            assert_eq!(
+                inline.trials[1].results[0].evaluation_id,
+                evals::evaluation_id("scripted-baseline", "inline", 2, "finished")
+            );
+            assert!(inline.trials[0].record_digest.is_some() && inline.trials[0].turn_id.is_some());
+            assert_ne!(inline.trials[0].turn_id, inline.trials[1].turn_id);
+            // The app's own check decided the second case, under the name the file gave it.
+            let folder = &report.cases[1];
+            assert_eq!((folder.passed, folder.passed_every_trial), (0, false));
+            assert_eq!(folder.checks[1].criterion, "five_files");
+            assert_eq!((folder.checks[0].passed, folder.checks[1].failed), (2, 2));
+            // The trial the app's code failed in is an error of that trial only.
+            let broken = &report.cases[2];
+            assert_eq!(broken.passed, 1);
+            assert_eq!(
+                broken.trials[1].error.as_deref(),
+                Some("The app's code failed: the model could not be reached")
+            );
+            let text = evals::summary(&report);
+            assert!(text.contains("1 of 3 case(s) passed every trial"), "{text}");
+            assert!(text.contains("trial 1: fail five_files"), "{text}");
+
+            // What is wrong with the call is said before anything runs.
+            for (options, part) in [
+                (
+                    Options {
+                        experiment: "two words".into(),
+                        ..options.clone()
+                    },
+                    "experiment's name",
+                ),
+                (
+                    Options {
+                        trials: 0,
+                        ..options.clone()
+                    },
+                    "trials must be 1 to 100",
+                ),
+                (
+                    Options {
+                        checks: Checks::new(),
+                        ..options.clone()
+                    },
+                    "was not registered",
+                ),
+            ] {
+                let ran = std::sync::atomic::AtomicBool::new(false);
+                let ran_ref = &ran;
+                let refused = h
+                    .observability()
+                    .run_evals(&loaded, &options, |_| async move {
+                        ran_ref.store(true, std::sync::atomic::Ordering::Relaxed);
+                        Err::<Ran, _>("not reached")
+                    })
+                    .await;
+                let Err(openworker_sdk::Error::InvalidInput(message)) = refused else {
+                    panic!("{part}: the call must be refused")
+                };
+                assert!(message.contains(part), "{message}");
+                assert!(!ran.load(std::sync::atomic::Ordering::Relaxed));
+            }
+
+            // A function that does not answer in time is an error of that trial, and the
+            // next trial starts. The report keeps the app's labels and the times.
+            let slow = Options {
+                trials: 1,
+                trial_timeout: Some(std::time::Duration::from_millis(100)),
+                labels: [("model".to_owned(), "scripted".to_owned())].into(),
+                ..options.clone()
+            };
+            let late = h
+                .observability()
+                .run_evals(&loaded, &slow, |_| async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    Err::<Ran, _>("not reached")
+                })
+                .await
+                .unwrap();
+            assert_eq!(late.totals.trials_errored, 3);
+            assert_eq!(
+                late.cases[0].trials[0].error.as_deref(),
+                Some(
+                    "The app's code did not answer within 0.1 seconds, the time one trial may take"
+                )
+            );
+            assert_eq!(late.labels["model"], "scripted");
+            assert!(late.started_ms.unwrap() > 1_700_000_000_000);
+            assert!(late.finished_ms >= late.started_ms);
+            assert!(late.cases.iter().all(|c| c.trials[0].left_folder.is_none()));
+            let Err(openworker_sdk::Error::InvalidInput(label)) = h
+                .observability()
+                .run_evals(
+                    &loaded,
+                    &Options {
+                        labels: [("note".to_owned(), "x".repeat(300))].into(),
+                        ..slow.clone()
+                    },
+                    |_| async move { Err::<Ran, _>("not reached") },
+                )
+                .await
+            else {
+                panic!("a label that is too long must be refused")
+            };
+            assert!(label.contains("the label `note` cannot be kept"), "{label}");
+
+            // A run is counted once. An app that answers with the same turn for another
+            // trial gets an error for that trial, not a second set of results.
+            let first: std::sync::Mutex<Option<Ran>> = std::sync::Mutex::new(None);
+            let first_ref = &first;
+            let twice = h
+                .observability()
+                .run_evals(
+                    &loaded,
+                    &Options {
+                        trials: 1,
+                        ..options.clone()
+                    },
+                    |trial| async move {
+                        if let Some(ran) = first_ref.lock().unwrap().clone() {
+                            return Ok(ran);
+                        }
+                        let session = h_ref
+                            .session("guide", &trial.dir)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let result = session
+                            .send(&trial.case.input)
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .result()
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let ran = Ran {
+                            session_id: session.id().to_string(),
+                            turn_id: result.turn_id.ok_or("the run has no turn")?,
+                        };
+                        *first_ref.lock().unwrap() = Some(ran.clone());
+                        Ok::<_, String>(ran)
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                (twice.totals.trials_passed, twice.totals.trials_errored),
+                (1, 2),
+                "{}",
+                evals::summary(&twice)
+            );
+            assert_eq!(
+                twice.cases[1].trials[0].error.as_deref(),
+                Some("The app's code answered with a turn that case `inline`, trial 1 already used. Every trial needs a run of its own")
+            );
+            assert!(twice.cases[1].trials[0].results.is_empty());
+
+            // The engine counts the same results the same way for an SDK that asks it.
+            let asked = serde_json::to_string(&json!({
+                "experiment":"scripted-baseline","dataset_digest":loaded.dataset.digest,
+                "case_ids":["inline"],"trials":1,
+                "results":[{"case_id":"inline","trial":1,"results":[{"criterion":"finished","outcome":"pass"}]}],
+            }))
+            .unwrap();
+            let sha = openworker_sdk::file_scorers::fingerprint(&mut asked.as_bytes()).unwrap();
+            let sent = h
+                .client()
+                .request(
+                    "observability/eval-trials",
+                    json!({"upload":"r-1","index":0,"chunk":asked,"last":true,"sha256":sha}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(sent["received"], 1);
+            // A report is not a dataset: each is fetched by its own request.
+            let other = h
+                .client()
+                .request("observability/dataset", json!({"upload":"r-1","offset":0}))
+                .await
+                .unwrap();
+            assert!(other["invalid"].as_str().unwrap().contains("is not here"));
+            let got = h
+                .client()
+                .request(
+                    "observability/eval-report",
+                    json!({"upload":"r-1","offset":0}),
+                )
+                .await
+                .unwrap();
+            let answer: serde_json::Value =
+                serde_json::from_str(got["chunk"].as_str().unwrap()).unwrap();
+            assert_eq!(answer["report"]["passed"], true);
+            assert_eq!(
+                answer["report"]["cases"][0]["trials"][0]["results"][0]["evaluation_id"],
+                evals::evaluation_id("scripted-baseline", "inline", 1, "finished")
+            );
+            assert!(answer["text"]
+                .as_str()
+                .unwrap()
+                .contains("1 of 1 case(s) passed every trial"));
+            let gone = h
+                .client()
+                .request(
+                    "observability/eval-report",
+                    json!({"upload":"r-1","offset":0}),
+                )
+                .await
+                .unwrap();
+            assert!(gone["invalid"]
+                .as_str()
+                .unwrap()
+                .contains("the report named by `upload` is not here"));
+            // A scoring call does not take a check by name: the app runs it and sends its result.
+            let by_name = h
+                .client()
+                .request("observability/score", json!({"session_id":sid,"turn_id":tid,"items":[{"custom":{"type":"starts_with"}}]}))
+                .await
+                .unwrap();
+            assert!(
+                by_name["invalid"]
+                    .as_str()
+                    .unwrap()
+                    .contains("is a check written as code"),
+                "{by_name}"
+            );
+        }
         let raw = |items: serde_json::Value| {
             h.client().request(
                 "observability/score",

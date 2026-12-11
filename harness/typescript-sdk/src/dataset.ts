@@ -41,7 +41,10 @@ export interface EvalCase {
   /** A reference answer, for your own check or for a judge. No ready-made check reads it. */
   expected?: string;
   workspace?: CaseWorkspace;
-  /** The case's ready-made checks, ready for `runScorers`. */
+  /**
+   * The case's checks. The ready-made ones are ready for `runScorers`. A check of your own
+   * (one with `custom`) is a name until `runEvals` or `caseScorers` puts its code in.
+   */
   checks: Scorer[];
   tags: string[];
   /** Your own data for the case, as written in the file. */
@@ -107,6 +110,15 @@ export function datasetFromWire(wire: unknown, dir: string | null): Dataset {
 /** One check of a case, as the engine gives it, as a scorer for `runScorers`. */
 function scorerFromWire(item: unknown): Scorer {
   if (!isObject(item)) throw malformed();
+  if (isObject(item.custom)) {
+    // A check of the app's own: the name it is registered under, and its settings.
+    if (typeof item.custom.type !== "string") throw malformed();
+    return {
+      criterion: typeof item.name === "string" ? item.name : item.custom.type,
+      custom: { type: item.custom.type, settings: isObject(item.custom.settings) ? item.custom.settings : {} },
+      ...(item.optional === true ? { optional: true } : {}),
+    };
+  }
   const spec = item.check ?? item.file_check;
   if (!isObject(spec) || typeof spec.type !== "string") throw malformed();
   const named = typeof item.name === "string";

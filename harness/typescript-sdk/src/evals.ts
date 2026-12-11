@@ -1,0 +1,272 @@
+/**
+ * The runner: one call that runs every case of a dataset and reports the results.
+ *
+ * For every case, and for every trial of it, `harness.observability.runEvals`:
+ * 1. makes a new, empty folder and puts the case's starting files in it;
+ * 2. hands the folder and the case to your function, which runs your agent there and says
+ *    which turn it was;
+ * 3. reads that turn's run record and scores it with the case's checks;
+ * 4. removes the folder.
+ *
+ * A trial that cannot be made (the folder cannot be written, your function throws, the
+ * record cannot be read) is reported as an error of that trial. The other trials still run.
+ * The engine does the counting, by the rules every SDK shares.
+ *
+ * ```ts
+ * const checks = {
+ *   invoices_in_finance: ({ files }, { settings }) =>
+ *     files!.after.files.filter(f => f.path.includes("invoice")).every(f => f.path.startsWith(`${settings.folder}/`)),
+ * };
+ * const dataset = await harness.observability.loadDataset("evals/cases.jsonl", { checks });
+ * const report = await harness.observability.runEvals(dataset, async ({ case: testCase, dir }) => {
+ *   const session = await agent.newSession({ workspace: dir });
+ *   const result = await (await session.send(testCase.input)).result();
+ *   return { sessionId: session.reference().session_id, turnId: result.turnId };
+ * }, { experiment: "baseline", trials: 3, checks });
+ * console.log(report.text);
+ * ```
+ */
+import { lstat, mkdir, mkdtemp, readdir, copyFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { HarnessError } from "./types.js";
+import type { RunPart } from "./run-record.js";
+import { scorers, type Answer, type ScoreOutcome, type ScoredRun, type Scorer } from "./scorers.js";
+import type { Dataset, EvalCase } from "./dataset.js";
+
+/** What a check of your own is given besides the run. */
+export interface EvalCheckContext {
+  /** The fields written next to the check's name in the dataset file. */
+  settings: Record<string, unknown>;
+  /** The case that is being checked. */
+  case: EvalCase;
+}
+/** A check written as code, for the cases of a dataset that name it. `true` passes, `false` fails. */
+export type EvalCheck = (run: ScoredRun, context: EvalCheckContext) => boolean | Answer | Promise<boolean | Answer>;
+/**
+ * Your own checks, each under the name a dataset file uses for it. A case can then list
+ * `{"type": "<name>", ...}` among its checks; the other fields written there reach the code
+ * as `context.settings`. Give `needs` (the parts of the record the code reads) with the
+ * second form, as for `scorers.custom`.
+ *
+ * A name is written like a case ID (letters, digits, `.`, `_`, `-`) and cannot be the name
+ * of a ready-made check.
+ */
+export type EvalChecks = Record<string, EvalCheck | { check: EvalCheck; needs?: RunPart[] }>;
+
+/** One trial, as your function is given it. */
+export interface EvalTrial {
+  case: EvalCase;
+  /** A new folder that holds the case's starting files. Run the agent here. It is removed when the trial has been scored. */
+  dir: string;
+  /** Counted from 1. */
+  trial: number;
+  /** Aborted when the trial takes longer than `trialTimeoutMs`. Pass it on to stop work that would go on after the runner has moved to the next trial. */
+  signal: AbortSignal;
+}
+/** What your function answers: the turn that was the run. */
+export interface EvalRan { sessionId: string; turnId: string }
+export interface EvalOptions {
+  /** The experiment's name, written like a case ID. It is part of every result's ID, so running the same experiment again gives the same IDs. */
+  experiment: string;
+  /** How many times every case is run (default 1). An agent does not answer the same way each time. */
+  trials?: number;
+  /** Your own checks, for the cases that name them. */
+  checks?: EvalChecks;
+  /** Checks made on every case, after the case's own. */
+  scorers?: Scorer[];
+  /** How long one check written as code may take (default 30 seconds). */
+  timeoutMs?: number;
+  /** How the trial's folder is listed before and after the run, for the file checks: the options of `snapshotFiles`. */
+  snapshot?: { hash?: boolean; maxEntries?: number; ignore?: (string | RegExp)[] };
+  /**
+   * How long your function may take for one trial (default 30 minutes). A trial that takes
+   * longer is reported as an error, and the next one starts. Your function is not stopped:
+   * use the trial's `signal` to stop what it started.
+   */
+  trialTimeoutMs?: number;
+  /** Your notes on what is being run, such as the model, the agent's version or the commit. The report keeps them, so two reports can be told apart. */
+  labels?: Record<string, string>;
+}
+
+export interface EvalCheckResult {
+  criterion: string;
+  outcome: ScoreOutcome;
+  /** True when the check does not count toward the trial's outcome. */
+  optional: boolean;
+  /** The same for the same experiment, case, trial and check, however often it is run. */
+  evaluationId: string;
+}
+export interface EvalTrialReport {
+  trial: number;
+  /** `fail` if a check failed, else `error`, else `insufficient_evidence`, else `pass`, over the checks that are not optional. `error` too when the trial has no results. */
+  outcome: ScoreOutcome;
+  /** Why the trial has no results, when it has none. */
+  error?: string;
+  results: EvalCheckResult[];
+  sessionId?: string;
+  turnId?: string;
+  /** The `digest` of the run record that was scored. */
+  recordDigest?: string;
+  durationMs?: number;
+  /** The trial's folder, when it could not be removed. It still holds the case's files. */
+  leftFolder?: string;
+}
+/** How one check did over the trials of one case. */
+export interface EvalCheckTally { criterion: string; optional: boolean; passed: number; failed: number; undecided: number; errored: number }
+export interface EvalCaseReport {
+  id: string;
+  /** Trials whose outcome is `pass`. */
+  passed: number;
+  passRate: number;
+  passedEveryTrial: boolean;
+  trials: EvalTrialReport[];
+  checks: EvalCheckTally[];
+}
+export interface EvalReport {
+  schemaVersion: 1;
+  experiment: string;
+  /** The fingerprint of the dataset the cases came from. It covers the name and settings of a check of your own, not its code. */
+  datasetDigest: string;
+  /** How many times each case was run. */
+  trials: number;
+  /** True when every case passed in every trial. */
+  passed: boolean;
+  totals: {
+    cases: number;
+    casesPassedEveryTrial: number;
+    trials: number;
+    trialsPassed: number;
+    trialsFailed: number;
+    /** Trials a check could not decide, because the record did not hold what it needs. */
+    trialsUndecided: number;
+    trialsErrored: number;
+    /** `trialsPassed` over `trials`. */
+    passRate: number;
+    /** How far `passRate` can be off by chance. Small with many trials, large with few. */
+    standardError: number;
+    /** `casesPassedEveryTrial` over `cases`: the stricter number when there are several trials. */
+    everyTrialRate: number;
+  };
+  cases: EvalCaseReport[];
+  /** When the experiment began and ended, in milliseconds since 1970. */
+  startedMs?: number;
+  finishedMs?: number;
+  /** Your notes on what was run, as given in the options. */
+  labels: Record<string, string>;
+  /** The version of the engine's rules that counted the results. */
+  rulesVersion: string;
+  /** The report as text for a person: the totals, one line per case, and what kept a case from passing. */
+  text: string;
+}
+
+function need(ok: boolean, message: string): asserts ok { if (!ok) throw new HarnessError("InvalidInput", message); }
+const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
+
+/** The names in a set of your own checks, for reading a dataset. */
+export function checkNames(checks: EvalChecks | string[] | undefined): string[] {
+  if (checks === undefined) return [];
+  need(Array.isArray(checks) ? checks.every(name => typeof name === "string") : isObject(checks), "checks must be your own checks by name, or a list of their names");
+  return Array.isArray(checks) ? checks : Object.keys(checks);
+}
+
+/**
+ * The checks of one case as a list for `runScorers`: the ready-made ones as they are, and
+ * each check of your own with its code from `checks`. Throws `InvalidInput` when the case
+ * names one that is not there.
+ */
+export function caseScorers(testCase: EvalCase, checks: EvalChecks = {}): Scorer[] {
+  return testCase.checks.map(scorer => {
+    if (scorer.custom === undefined) return scorer;
+    const { type, settings } = scorer.custom;
+    const entry = Object.hasOwn(checks, type) ? checks[type] : undefined;
+    const code = typeof entry === "function" ? entry : entry?.check;
+    need(typeof code === "function", `Case \`${testCase.id}\` uses the check \`${type}\`, which is written as code and was not given. Given: ${Object.keys(checks).join(", ") || "none"}`);
+    const needs = typeof entry === "function" ? undefined : entry?.needs;
+    const context = { settings, case: testCase };
+    return { ...scorers.custom(scorer.criterion, run => code(run, context), needs ? { needs } : {}), ...(scorer.optional ? { optional: true } : {}) };
+  });
+}
+
+/** Copies the files and folders under `from` into `to`. Symbolic links are not followed and not copied. */
+async function copyFolder(from: string, to: string): Promise<void> {
+  for (const name of await readdir(from)) {
+    const [source, target] = [join(from, name), join(to, name)];
+    const kind = await lstat(source);
+    if (kind.isDirectory()) { await mkdir(target); await copyFolder(source, target); }
+    else if (kind.isFile()) await copyFile(source, target);
+  }
+}
+/**
+ * The first part of `written` (a `workspace.dir`, parts joined by `/`) that is a link to
+ * another place, looked up under `base`. A link would let a dataset file put files from
+ * anywhere on the machine in front of an agent, so a starting folder cannot be one or be
+ * reached through one. On Windows a junction counts as a link.
+ */
+export async function linkIn(base: string, written: string): Promise<string | undefined> {
+  let at = base;
+  const seen: string[] = [];
+  for (const part of written.split("/")) {
+    at = join(at, part);
+    seen.push(part);
+    if (await lstat(at).then(s => s.isSymbolicLink(), () => false)) return seen.join("/");
+  }
+  return undefined;
+}
+/** Makes the folder a trial starts in, with the case's starting files, and returns its path. Only this user can read the folder. */
+export async function trialFolder(dataset: Dataset, testCase: EvalCase): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "openworker-eval-"));
+  const workspace = testCase.workspace;
+  if (workspace === undefined) return dir;
+  try {
+    if ("dir" in workspace) {
+      // Looked at again here, right before the copy: the folder can have changed since the dataset was read.
+      const link = await linkIn(dataset.dir!, workspace.dir);
+      if (link !== undefined) throw new Error(`\`${link}\` is a link to another place, and a starting folder is plain files and folders`);
+      await copyFolder(join(dataset.dir!, ...workspace.dir.split("/")), dir);
+    } else for (const file of workspace.files) {
+      const path = join(dir, ...file.path.split("/"));
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, file.text);
+    }
+  } catch (e) {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    throw e;
+  }
+  return dir;
+}
+
+const malformed = (): HarnessError => new HarnessError("Remote", "The engine returned a malformed report");
+/** The engine's report, in this SDK's field names. */
+export function reportFromWire(wire: unknown, text: unknown): EvalReport {
+  if (!isObject(wire) || wire.schema_version !== 1 || !isObject(wire.totals) || !Array.isArray(wire.cases) || typeof text !== "string") throw malformed();
+  const t = wire.totals as Record<string, number>;
+  const given = (fields: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined && v !== null));
+  return {
+    schemaVersion: 1, experiment: String(wire.experiment), datasetDigest: String(wire.dataset_digest), trials: Number(wire.trials), passed: wire.passed === true,
+    totals: {
+      cases: t.cases!, casesPassedEveryTrial: t.cases_passed_every_trial!, trials: t.trials!, trialsPassed: t.trials_passed!, trialsFailed: t.trials_failed!,
+      trialsUndecided: t.trials_undecided!, trialsErrored: t.trials_errored!, passRate: t.pass_rate!, standardError: t.standard_error!, everyTrialRate: t.every_trial_rate!,
+    },
+    cases: (wire.cases as Record<string, unknown>[]).map(c => {
+      if (!isObject(c) || !Array.isArray(c.trials) || !Array.isArray(c.checks)) throw malformed();
+      return {
+        id: String(c.id), passed: Number(c.passed), passRate: Number(c.pass_rate), passedEveryTrial: c.passed_every_trial === true,
+        trials: (c.trials as Record<string, unknown>[]).map(trial => ({
+          trial: Number(trial.trial), outcome: trial.outcome as ScoreOutcome,
+          ...given({ error: trial.error, sessionId: trial.session_id, turnId: trial.turn_id, recordDigest: trial.record_digest, durationMs: trial.duration_ms, leftFolder: trial.left_folder }),
+          results: (Array.isArray(trial.results) ? trial.results as Record<string, unknown>[] : []).map(r => ({
+            criterion: String(r.criterion), outcome: r.outcome as ScoreOutcome, optional: r.optional === true, evaluationId: String(r.evaluation_id),
+          })),
+        }) as EvalTrialReport),
+        checks: (c.checks as Record<string, unknown>[]).map(k => ({
+          criterion: String(k.criterion), optional: k.optional === true, passed: Number(k.passed), failed: Number(k.failed), undecided: Number(k.undecided), errored: Number(k.errored),
+        })),
+      };
+    }),
+    ...given({ startedMs: wire.started_ms, finishedMs: wire.finished_ms }),
+    labels: isObject(wire.labels) ? wire.labels as Record<string, string> : {},
+    rulesVersion: String(wire.rules_version),
+    text,
+  };
+}

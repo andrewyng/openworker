@@ -7,6 +7,7 @@ export * from "./observability.js";
 export * from "./run-record.js";
 export * from "./scorers.js";
 export * from "./dataset.js";
+export * from "./evals.js";
 import { normalizeSafety, type SafetyOptions, type SafetyHandler, type SafetyContext, type SafetyDecision } from "./safety.js";
 export * from "./safety.js";
 import { Service, type ServiceOptions } from "./service.js";

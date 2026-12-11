@@ -15,7 +15,8 @@
 //! [`Scorer::of_case`](crate::scoring::Scorer::of_case).
 use crate::{Error, Result};
 pub use openworker_observability::dataset::{
-    check_item, digest, parse, report, Case, Dataset, File, Problem, Workspace,
+    check_item, check_item_with, custom_names, digest, parse, parse_with, report, Case, Dataset,
+    File, Problem, Workspace,
 };
 use std::path::{Path, PathBuf};
 
@@ -45,14 +46,43 @@ impl Loaded {
 /// message lists every problem. For the problems as data, read the text yourself and call
 /// [`parse`].
 pub fn load(path: impl AsRef<Path>) -> Result<Loaded> {
-    let path = path.as_ref();
+    load_named(path.as_ref(), &[])
+}
+
+/// Reads a dataset file whose cases may use checks of your own, written as code: a case
+/// lists the name a check is registered under in `checks`, with any settings next to it.
+/// A name that is neither a ready-made check nor registered is a problem, as in [`load`].
+/// The runner ([`crate::evals`]) runs the code.
+pub fn load_with(path: impl AsRef<Path>, checks: &crate::evals::Checks) -> Result<Loaded> {
+    load_named(path.as_ref(), &checks.names())
+}
+
+/// The first part of `written` (a `workspace.dir`, parts joined by `/`) that is a link to
+/// another place, looked up under `base`. A link would let a dataset file put files from
+/// anywhere on the machine in front of an agent, so a starting folder cannot be one or be
+/// reached through one. On Windows a junction counts as a link.
+pub(crate) fn link_in(base: &Path, written: &str) -> Option<String> {
+    let mut at = base.to_path_buf();
+    let mut seen = Vec::new();
+    for part in written.split('/') {
+        at.push(part);
+        seen.push(part);
+        if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Some(seen.join("/"));
+        }
+    }
+    None
+}
+
+fn load_named(path: &Path, custom: &[String]) -> Result<Loaded> {
     let text = std::fs::read_to_string(path).map_err(|error| {
         Error::InvalidInput(format!(
             "The dataset file {} cannot be read: {error}",
             path.display()
         ))
     })?;
-    let dataset = parse(&text).map_err(|problems| Error::InvalidInput(report(&problems)))?;
+    let dataset =
+        parse_with(&text, custom).map_err(|problems| Error::InvalidInput(report(&problems)))?;
     let dir = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
         _ => PathBuf::from("."),
@@ -64,16 +94,20 @@ pub fn load(path: impl AsRef<Path>) -> Result<Loaded> {
         .iter()
         .filter_map(|case| {
             let folder = loaded.workspace_dir(case)?;
-            (!folder.is_dir()).then(|| Problem {
+            let written = case.workspace.as_ref()?.dir.as_deref()?;
+            let message = match link_in(&loaded.dir, written) {
+                Some(link) => format!(
+                    "the workspace folder `{written}` cannot be used: `{link}` is a link to another place, and a starting folder is plain files and folders next to the dataset file"
+                ),
+                None if !folder.is_dir() => format!(
+                    "the workspace folder `{written}` was not found next to the dataset file"
+                ),
+                None => return None,
+            };
+            Some(Problem {
                 line: 0,
                 id: Some(case.id.clone()),
-                message: format!(
-                    "the workspace folder `{}` was not found next to the dataset file",
-                    case.workspace
-                        .as_ref()
-                        .and_then(|w| w.dir.as_deref())
-                        .unwrap_or_default()
-                ),
+                message,
             })
         })
         .collect();
