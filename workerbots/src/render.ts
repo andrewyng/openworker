@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { Json } from "@openworkerai/harness-sdk";
 import type { Usage } from "./engine.js";
 
@@ -17,24 +18,50 @@ export function makeStyle(color: boolean): Style {
     removal: color ? s => "\x1b[48;5;52m" + s + "\x1b[49m" : s => s, bold: wrap(1, 22), dim: wrap(2, 22), red: wrap(31, 39), green: wrap(32, 39), yellow: wrap(33, 39), cyan: wrap(36, 39) };
 }
 
+const mascotMinColumns = 48;
+
+function mascotVisor(closed: boolean, color: boolean): string {
+  const eyes = closed ? "  ─    ─  " : "  ◠    ◠  ";
+  return color ? "\x1b[48;5;60;38;5;231m" + eyes + "\x1b[39;49m" : eyes;
+}
+
+/** Redraw just the visor while the startup header owns the terminal. */
+export async function blinkStartupEyes(terminal: NodeJS.WriteStream, color: boolean): Promise<void> {
+  if (!terminal.isTTY || !terminal.columns || terminal.columns < mascotMinColumns || !(terminal.rows >= 8)) return;
+  let resized = false;
+  const onResize = () => { resized = true; };
+  terminal.once("resize", onResize);
+  try {
+    // Each blink closes briefly, then stays open long enough to read as a separate blink.
+    for (const pause of [170, 210]) {
+      await delay(pause);
+      if (resized) return;
+      terminal.write("\x1b7\x1b[3;5H" + mascotVisor(true, color) + "\x1b8");
+      await delay(85);
+      if (resized) return;
+      terminal.write("\x1b7\x1b[3;5H" + mascotVisor(false, color) + "\x1b8");
+    }
+  } finally {
+    terminal.off("resize", onResize);
+  }
+}
+
 /** The startup mark occupies 16 columns, including its two side sensors. */
 export function startupHeader(version: string, folder: string, columns: number, color: boolean): string {
   const style = makeStyle(color);
   const name = style.bold("WorkerBots") + "  " + style.dim("v" + version);
   const byline = style.dim("By OpenWorker team");
-  const wide = columns >= 48;
+  const wide = columns >= mascotMinColumns;
   const available = Math.max(1, columns - (wide ? 18 : 0));
   const path = Array.from(folder.replace(/[\x00-\x1f\x7f-\x9f]/g, "?"));
   const location = style.dim(path.length <= available ? path.join("") : "…" + path.slice(path.length - available + 1).join(""));
   if (!wide) return [name, byline, location].join("\n");
 
   const shell = (text: string) => color ? "\x1b[38;5;183m" + text + "\x1b[39m" : text;
-  const eyes = "  ▪    ▪  ";
-  const visor = color ? "\x1b[48;5;60;38;5;231m" + eyes + "\x1b[39;49m" : eyes;
   return [
     shell("       ▗▄"),
     shell("   ▟██████████▙") + "   " + name,
-    shell("  ▐█") + visor + shell("█▌") + "  " + byline,
+    shell("  ▐█") + mascotVisor(false, color) + shell("█▌") + "  " + byline,
     shell("   ▜▄▄▄▄▄▄▄▄▄▄▛") + "   " + location,
   ].join("\n");
 }

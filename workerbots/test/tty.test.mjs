@@ -40,6 +40,8 @@ test("a clean team profile shows both first-run choices and enters API key setup
   assert.deepEqual(readdirSync(s.work), []);
   assert.ok(existsSync(join(s.env.OW_HOME, "projects")));
   assert.ok(!existsSync(join(s.home, "projects")));
+  assert.deepEqual(screen.split("Set up a token provider")[0].match(/◠    ◠|─    ─/g),
+    ["◠    ◠","─    ─","◠    ◠","─    ─","◠    ◠"]);
   assert.match(screen, /▟██████████▙ +WorkerBots +v\S+[\s\S]*By OpenWorker team[\s\S]*Set up a token provider/);
   assert.match(screen, /\[pty\] ok, exit status 130/);
 });

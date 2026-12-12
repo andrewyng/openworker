@@ -36,7 +36,7 @@ import { EXIT, oneshot } from "./oneshot.js";
 import { Prompter } from "./prompter.js";
 import { pairLocalWorker, runInvitedWorker, workerInvite } from "./worker-client.js";
 import { connectChatGPT, registerProvider, listModels, parseModel, providerSpecs, resolveModel, savedProviderNames, saveProviderKey, usable, type ProviderSpec } from "./providers.js";
-import { makeStyle, startupHeader } from "./render.js";
+import { blinkStartupEyes, makeStyle, startupHeader } from "./render.js";
 import { SessionIndex, ago, findSession, matchSession, shortId, type SessionEntry } from "./sessions.js";
 
 const VERSION = (createRequire(import.meta.url)("../package.json") as { version: string }).version;
@@ -498,6 +498,7 @@ export async function main(argv: string[]): Promise<number> {
     else if (plan.model) config.model ??= "chatgpt/" + plan.model;
   }
   const lifecycle = gateway && !listing ? new OpenShellRun(basePaths, gateway) : undefined;
+  let startupAnimation: Promise<void> | undefined;
   let operationFailed = false;
   try {
     await lifecycle?.recover();
@@ -639,8 +640,10 @@ export async function main(argv: string[]): Promise<number> {
 
     if (attended && command==="chat" && !serving && process.stdout.isTTY && env.TERM!=="dumb") {
       const folder = openshell?.workspace ?? tildePath(workspace);
-      const header = startupHeader(VERSION, folder, process.stdout.columns || 80, !flags["no-color"] && !env.NO_COLOR);
+      const color = !flags["no-color"] && !env.NO_COLOR;
+      const header = startupHeader(VERSION, folder, process.stdout.columns || 80, color);
       process.stdout.write("\x1b[2J\x1b[H" + header + "\n\n");
+      startupAnimation = blinkStartupEyes(process.stdout, color);
     }
 
     // What a new or forked conversation uses. A plain continue keeps what the session has.
@@ -768,6 +771,7 @@ export async function main(argv: string[]): Promise<number> {
       subagents: flags.subagents === true || !!(saved && entry?.subagents),
     });
     try {
+      await startupAnimation;
       if(command==="chat" && attended && !openshell && !serving && !entry && leadRuntime==="openworker" && !specs.some(s=>usable(s,env))){
         const manager=new BoardModelSettings(engine);
         const prompt=new Prompter({input:process.stdin,output:process.stderr,isTTY:true,color:false,interactiveChoices:true});
@@ -862,6 +866,7 @@ export async function main(argv: string[]): Promise<number> {
     operationFailed = true;
     throw error;
   } finally {
+    await startupAnimation;
     try { await lifecycle?.close(); }
     catch (error) {
       if (!operationFailed) throw error;
