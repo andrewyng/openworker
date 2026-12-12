@@ -79,6 +79,12 @@ def test_compute_next_run_defaults_to_local_time():
     assert (local.hour, local.minute) == (19, 10)
 
 
+def test_compute_next_run_once_utc_z():
+    schedule = Schedule(kind="once", fire_at="2026-07-01T09:00:00Z", timezone="Asia/Tokyo")
+    expected = datetime(2026, 7, 1, 9, tzinfo=timezone.utc).timestamp()
+    assert compute_next_run(_task(schedule=schedule), after=expected - 60) == expected
+
+
 def test_compute_next_run_once_in_past_is_none():
     past = "2020-01-01T00:00:00+00:00"
     t = _task(schedule=Schedule(kind="once", fire_at=past))
