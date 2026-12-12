@@ -142,6 +142,24 @@ pub struct Intent {
     pub error: Option<String>,
 }
 impl Receipt {
+    fn pin_worktree(
+        &mut self,
+        repository: PathBuf,
+        common: PathBuf,
+        private: PathBuf,
+    ) -> Result<()> {
+        self.repository = Some(repository);
+        self.git_identity = Some(identity(&common)?);
+        self.git_dir = Some(common);
+        self.worktree_git_identity = Some(identity(&private)?);
+        self.worktree_git_dir = Some(private);
+        self.pointer_digest = Some(crate::bundle::digest(&crate::bundle::read_limited(
+            &self.path.join(".git"),
+            4096,
+        )?));
+        Ok(())
+    }
+
     /// Structural validation is safe on the trusted host even when these paths
     /// live on another machine. Filesystem identity is checked by the ToolRunner.
     pub fn validate_scope(&self, project: &Path, workspace: &Path) -> Result<()> {
@@ -259,13 +277,14 @@ impl Receipt {
                         )?)),
                 "Original worktree metadata pointer/identity changed"
             );
-            checked_absolute(&private.join("HEAD"))?;
+            let head = worktree_head(&private)?;
             ensure!(
-                fs::read_to_string(private.join("HEAD"))?.trim()
-                    == format!(
-                        "ref: refs/heads/{}",
-                        self.branch.as_deref().context("Missing worktree branch")?
-                    ),
+                match &self.branch {
+                    Some(branch) => head == format!("ref: refs/heads/{branch}"),
+                    None =>
+                        matches!(self.request.selection, Selection::Directory { .. })
+                            && detached_head(&head),
+                },
                 "Managed worktree branch changed"
             );
         }
@@ -285,6 +304,20 @@ fn checked_absolute(path: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn worktree_head(private: &Path) -> Result<String> {
+    let head = private.join("HEAD");
+    checked_absolute(&head)?;
+    Ok(
+        String::from_utf8(crate::bundle::read_limited(&head, 4096)?)?
+            .trim()
+            .to_owned(),
+    )
+}
+
+fn detached_head(head: &str) -> bool {
+    [40, 64].contains(&head.len()) && head.bytes().all(|b| b.is_ascii_hexdigit())
 }
 /// Bounded local metadata bookkeeping, after the operation's durable marker.
 /// Do not edit the project's tracked .gitignore or overwrite user patterns.
@@ -383,6 +416,60 @@ fn metadata_paths(root: &Path, project: &Path) -> Result<(PathBuf, PathBuf)> {
     );
     Ok((git, common))
 }
+
+/// Register an existing linked worktree selected by the local SDK host.
+/// The session keeps its checkout as its file-tool root.
+pub(crate) fn register_local_worktree(project: &Path, path: &Path, id: &str) -> Result<Receipt> {
+    checked_absolute(project)?;
+    checked_absolute(path)?;
+    let relative = path
+        .strip_prefix(project)
+        .context("Worktree must be inside its project")?;
+    let request = Request {
+        operation_id: id.into(),
+        scope_digest: crate::bundle::digest(path.as_os_str().as_encoded_bytes()),
+        selection: Selection::Directory {
+            path: relative
+                .to_str()
+                .context("Worktree path must be UTF-8")?
+                .into(),
+        },
+    };
+    request.validate()?;
+    let (_, common) = metadata_paths(project, project)?;
+    let (private, found) = metadata_paths(path, project)?;
+    ensure!(
+        found == common && private.parent() == Some(common.join("worktrees").as_path()),
+        "Workspace must be a linked worktree of the authorized repository"
+    );
+    let backlink = private.join("gitdir");
+    checked_absolute(&backlink)?;
+    let backlink = String::from_utf8(crate::bundle::read_limited(&backlink, 4096)?)?;
+    ensure!(
+        private.join(backlink.trim()).canonicalize()? == path.join(".git"),
+        "Git metadata belongs to another worktree"
+    );
+    let head = worktree_head(&private)?;
+    let mut receipt = Receipt {
+        request,
+        path: path.into(),
+        project_root: project.into(),
+        identity: identity(path)?,
+        repository: None,
+        git_dir: None,
+        git_identity: None,
+        worktree_git_dir: None,
+        worktree_git_identity: None,
+        pointer_digest: None,
+        branch: head.strip_prefix("ref: refs/heads/").map(str::to_owned),
+        initial_commit: detached_head(&head).then_some(head),
+        independent_git: None,
+    };
+    receipt.pin_worktree(project.into(), common, private)?;
+    receipt.verify()?;
+    Ok(receipt)
+}
+
 pub(crate) async fn repository(root: &Path, project: &Path) -> Result<PathBuf> {
     // Validate pointers before invoking Git: rev-parse itself reads repository
     // configuration. A linked worktree may reference metadata only in this project.
@@ -583,16 +670,8 @@ pub async fn prepare(root: &Path, request: Request, inspect_only: bool) -> Resul
             );
             receipt.path = path.canonicalize()?;
             receipt.identity = identity(&receipt.path)?;
-            receipt.repository = Some(repo);
-            receipt.git_identity = Some(identity(&common)?);
-            receipt.git_dir = Some(common);
             let (private, _) = metadata_paths(&receipt.path, &root)?;
-            receipt.worktree_git_identity = Some(identity(&private)?);
-            receipt.worktree_git_dir = Some(private);
-            receipt.pointer_digest = Some(crate::bundle::digest(&crate::bundle::read_limited(
-                &receipt.path.join(".git"),
-                4096,
-            )?));
+            receipt.pin_worktree(repo, common, private)?;
             receipt.branch = Some(branch.clone());
             receipt.initial_commit = Some(persisted.commit);
         }

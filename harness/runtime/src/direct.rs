@@ -395,14 +395,24 @@ pub fn doctor() -> Value {
         "error":check.err().map(|e|e.to_string()),"docker_required":false})
 }
 
+#[cfg(any(target_os = "macos", windows))]
+fn is_coding_runner(command: &[String]) -> bool {
+    command.get(1).is_some_and(|arg| arg == "mcp-coding")
+}
+
 pub struct Mcp {
+    pub identity: Identity,
+    stdio: McpStdio,
+}
+
+pub(crate) struct McpStdio {
     child: tokio::process::Child,
     input: Option<tokio::process::ChildStdin>,
     output: BufReader<tokio::process::ChildStdout>,
-    pub identity: Identity,
     sequence: u64,
     failed: bool,
 }
+
 impl Mcp {
     /// Spawn a paused supervisor. Caller MUST persist identity before start().
     pub async fn launch(runner: &Path, workspace: &Path, command: &[String]) -> Result<Self> {
@@ -415,6 +425,20 @@ impl Mcp {
             launch.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
         }
         crate::platform::clean_environment(&mut launch, workspace);
+        #[cfg(any(target_os = "macos", windows))]
+        if is_coding_runner(command) {
+            // Allow local coding commands to find installed toolchains without
+            // inheriting credentials or resolving a relative PATH entry.
+            if let Some(path) = std::env::var_os("PATH") {
+                if let Ok(path) =
+                    std::env::join_paths(std::env::split_paths(&path).filter(|p| p.is_absolute()))
+                {
+                    if !path.is_empty() {
+                        launch.env("OPENWORKER_CODING_PATH", path);
+                    }
+                }
+            }
+        }
         #[cfg(target_os = "macos")]
         launch.env(
             "OPENWORKER_OWNER_START",
@@ -429,7 +453,7 @@ impl Mcp {
                 .creation_time()?
                 .to_string(),
         );
-        let mut child = tokio::process::Command::from(launch)
+        let child = tokio::process::Command::from(launch)
             .args([
                 "direct-supervisor",
                 "--owner",
@@ -448,31 +472,101 @@ impl Mcp {
             .kill_on_drop(false)
             .spawn()?;
         let id = identity(child.id().context("Missing supervisor PID")?, &token)?;
-        let input = child.stdin.take();
-        let mut output = BufReader::new(child.stdout.take().context("Missing supervisor stdout")?);
+        let mut stdio = McpStdio::new(child)?;
         let mut ready = [0u8; 6];
-        tokio::time::timeout(Duration::from_secs(5), output.read_exact(&mut ready))
+        tokio::time::timeout(Duration::from_secs(5), stdio.output.read_exact(&mut ready))
             .await
             .context("Supervisor readiness timed out")??;
         if &ready != b"READY\n" {
             bail!("Invalid supervisor readiness");
         }
         Ok(Self {
-            child,
-            input,
-            output,
             identity: id,
-            sequence: 0,
-            failed: false,
+            stdio,
         })
     }
+
     pub async fn start(&mut self) -> Result<()> {
-        self.input
+        self.stdio
+            .input
             .as_mut()
             .context("Supervisor closed")?
             .write_all(b"START\n")
             .await?;
-        let init=self.request("initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"openworker-native","version":"0.1.0"}})).await?;
+        self.stdio.initialize().await
+    }
+
+    pub async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.request_timeout(method, params, Duration::from_secs(75))
+            .await
+    }
+
+    pub async fn request_timeout(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
+        let result = self.stdio.request_timeout(method, params, timeout).await;
+        if result.is_err() {
+            self.close().await?;
+        }
+        result
+    }
+
+    pub async fn close(&mut self) -> Result<()> {
+        self.stdio.failed = true;
+        let input = self.stdio.input.take();
+        #[cfg(not(target_os = "macos"))]
+        drop(input);
+        // On macOS the supervisor accepts STOP on a control socket. Keep its
+        // stdin open until then so EOF does not start a second shutdown path.
+        let stop = cleanup(&self.identity).await;
+        #[cfg(target_os = "macos")]
+        drop(input);
+        stop?;
+        self.stdio.wait(Duration::from_secs(2)).await
+    }
+}
+
+impl McpStdio {
+    fn new(mut child: tokio::process::Child) -> Result<Self> {
+        Ok(Self {
+            input: child.stdin.take(),
+            output: BufReader::new(child.stdout.take().context("Missing MCP stdout")?),
+            child,
+            sequence: 0,
+            failed: false,
+        })
+    }
+
+    /// The outer sandbox owns the process tree. Graceful EOF lets the coding
+    /// subprocess reap its children without the host's pidfd supervisor.
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn launch_contained(workspace: &Path, command: &[String]) -> Result<Self> {
+        let mut launch = std::process::Command::new(&command[0]);
+        crate::platform::clean_environment(&mut launch, workspace);
+        for key in crate::coding::PROXY_ENV {
+            if let Some(value) = std::env::var_os(key) {
+                launch.env(key, value);
+            }
+        }
+        let child = tokio::process::Command::from(launch)
+            .args(&command[1..])
+            .current_dir(workspace)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .context("Start the sandbox-owned coding runner")?;
+        let mut stdio = Self::new(child)?;
+        stdio.initialize().await?;
+        Ok(stdio)
+    }
+
+    async fn initialize(&mut self) -> Result<()> {
+        let init=self.request_timeout("initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"openworker-native","version":"0.1.0"}}), Duration::from_secs(75)).await?;
         if !["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
             .contains(&init["protocolVersion"].as_str().unwrap_or(""))
         {
@@ -507,11 +601,12 @@ impl Mcp {
         }
         Ok(serde_json::from_slice(&data)?)
     }
-    pub async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
         self.request_timeout(method, params, Duration::from_secs(75))
             .await
     }
-    pub async fn request_timeout(
+    async fn request_timeout(
         &mut self,
         method: &str,
         params: Value,
@@ -539,24 +634,33 @@ impl Mcp {
         }).await.context("Direct MCP request timed out").and_then(|r|r);
         if result.is_err() {
             self.failed = true;
-            self.close().await?;
         }
         result
     }
-    pub async fn close(&mut self) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn close_contained(&mut self) -> Result<()> {
         self.failed = true;
-        let input = self.input.take();
-        #[cfg(not(target_os = "macos"))]
-        drop(input);
-        // On macOS the supervisor accepts STOP on a control socket. Keep its
-        // stdin open until then so EOF does not start a second shutdown path.
-        let stop = cleanup(&self.identity).await;
-        #[cfg(target_os = "macos")]
-        drop(input);
-        stop?;
-        let status = tokio::time::timeout(Duration::from_secs(2), self.child.wait())
+        self.input.take();
+        let status = tokio::time::timeout(Duration::from_secs(25), async {
+            let mut sink = tokio::io::sink();
+            let (status, _) = tokio::try_join!(
+                self.child.wait(),
+                tokio::io::copy(&mut self.output, &mut sink)
+            )?;
+            std::io::Result::Ok(status)
+        })
+        .await
+        .context("Coding runner exit pending")??;
+        if !status.success() {
+            bail!("Coding runner exited unexpectedly; descendant cleanup cannot be confirmed");
+        }
+        Ok(())
+    }
+
+    async fn wait(&mut self, timeout: Duration) -> Result<()> {
+        let status = tokio::time::timeout(timeout, self.child.wait())
             .await
-            .context("Supervisor reap pending")??;
+            .context("MCP process exit pending")??;
         if !status.success() {
             bail!("Supervisor exited unexpectedly; descendant cleanup cannot be confirmed");
         }

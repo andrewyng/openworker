@@ -91,6 +91,7 @@ pub struct DesktopOptions {
     /// Local development only. Permit changes to registered application tools.
     #[serde(skip_serializing_if = "is_true")]
     pub tool_fingerprinting: bool,
+    pub sandbox_owned_runner: bool,
     pub session_dir: Option<PathBuf>,
     pub scratch_dir: Option<PathBuf>,
     pub compaction: openworker_runtime::compaction::Config,
@@ -112,6 +113,7 @@ impl Default for DesktopOptions {
             mcp_servers: vec![],
             persist_sessions: true,
             tool_fingerprinting: true,
+            sandbox_owned_runner: false,
             session_dir: None,
             scratch_dir: None,
             compaction: Default::default(),

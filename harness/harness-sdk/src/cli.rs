@@ -64,7 +64,9 @@ pub fn main_with_integrations(registry: ToolRegistry, integrations: crate::integ
             args.len() == 3 && args[2].len() < 64000,
             "Invalid host launch configuration"
         );
+        let bootstrapped = args[2] == "@-";
         let raw = match args[2].strip_prefix('@') {
+            Some("-") => read_launch_frame()?,
             Some(path) => String::from_utf8(openworker_runtime::bundle::read_limited(
                 std::path::Path::new(path),
                 4 * 1024 * 1024,
@@ -73,6 +75,10 @@ pub fn main_with_integrations(registry: ToolRegistry, integrations: crate::integ
         };
         let mut config: HostConfig = serde_json::from_str(&raw)
             .map_err(|_| anyhow::anyhow!("Invalid host launch configuration"))?;
+        ensure!(
+            !bootstrapped || config.desktop.sandbox_owned_runner,
+            "Stdin bootstrap requires sandbox-owned mode"
+        );
         config.desktop.integration_registry = integrations;
         config.validate()?;
         tokio::runtime::Builder::new_multi_thread()
@@ -100,5 +106,24 @@ pub fn main_with_integrations(registry: ToolRegistry, integrations: crate::integ
     if result.is_err() {
         eprintln!("Harness host failed; inspect configuration and reconcile durable sessions");
         std::process::exit(1);
+    }
+}
+
+fn read_launch_frame() -> Result<String> {
+    #[cfg(not(target_os = "linux"))]
+    anyhow::bail!("Stdin bootstrap is supported by the Linux sandbox runner");
+    #[cfg(target_os = "linux")]
+    {
+        use std::{io::Read, os::fd::AsFd};
+        // Read directly from the descriptor. A buffered stdin read could consume
+        // the first JSON-RPC request along with the private launch frame.
+        let mut stdin = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+        let mut size = [0; 4];
+        stdin.read_exact(&mut size)?;
+        let size = u32::from_be_bytes(size) as usize;
+        ensure!((1..=64_000).contains(&size), "Invalid launch frame size");
+        let mut bytes = vec![0; size];
+        stdin.read_exact(&mut bytes)?;
+        Ok(String::from_utf8(bytes)?)
     }
 }

@@ -1,0 +1,55 @@
+#!/usr/bin/env node
+// Stand-in for the headless Claude executable. Use the real assignment MCP and Git checkout.
+const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const { writeFileSync } = require("node:fs");
+const { randomUUID } = require("node:crypto");
+
+async function run() {
+  const config = JSON.parse(process.argv[process.argv.indexOf("--mcp-config") + 1]);
+  const prompt = process.argv.at(-1);
+  const id = /Work board assignment (work-\d+)/.exec(prompt)[1];
+  const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
+  async function call(name, args) {
+    const response = await fetch(config.mcpServers.openworker.url, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: randomUUID(), method: "tools/call", params: { name, arguments: args } }),
+    });
+    const result = JSON.parse((await response.json()).result.content[0].text);
+    assert.ok(!result.error, result.error);
+    return result;
+  }
+  const first = await call("work_get", { id });
+  let card = first.item;
+  if (card.closes) {
+    await call("workspace_finish_merge",{});
+    console.log(JSON.stringify({type:"result",usage:{input_tokens:10,output_tokens:2}}));
+    return;
+  }
+  if (!card.verifies) {
+    if (card.title === "Build with browser guidance") {
+      let message=first.userMessages?.[0];
+      for (let i=0; i<100 && !message; i++) {
+        message=(await call("work_get",{id})).userMessages?.[0];
+        if (!message) await new Promise(resolve=>setTimeout(resolve,50));
+      }
+      assert.equal(message?.text,"Check the mobile lobby");
+      assert.equal((await call("work_get",{id})).userMessages,undefined);
+    }
+    writeFileSync("game.txt", "tap to play\n");
+    git("add", "game.txt");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "Add game");
+    await call("workspace_submit", {});
+    card = (await call("work_get", { id })).item;
+  } else if (card.checkout !== "fresh") {
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "--allow-empty", "-qm", "Review experiment");
+    writeFileSync("review-notes.txt", "Exercised tap\n");
+  }
+  if (!card.verifies && card.procedure?.reviewer==="Implementer evidence") {
+    assert.equal(git("show","HEAD:game.txt"),"tap to play");
+    const comment=await call("work_comment",{id,expected_ticket_revision:card.revision,text:"Read game.txt from the submitted commit and confirmed the Play prompt."});
+    await call("work_report",{id,expected_ticket_revision:comment.ticket_revision,outcome:"ready_for_review",summary:"Arcade prompt verified."});
+  } else await call("work_report", { id, revision: card.revision, outcome: "review", evidence: process.cwd() });
+  console.log(JSON.stringify({ type: "result", usage: { input_tokens: 10, output_tokens: 2 } }));
+}
+run().catch(() => { process.exitCode = 1; });

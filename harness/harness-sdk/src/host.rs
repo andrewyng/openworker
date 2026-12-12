@@ -189,7 +189,9 @@ impl HostConfig {
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.desktop.tool_fingerprinting
-                || (matches!(self.storage, Storage::Sqlite) && self.sandbox == Sandbox::Off),
+                || (matches!(self.storage, Storage::Sqlite)
+                    && self.sandbox == Sandbox::Off
+                    && !self.desktop.sandbox_owned_runner),
             "toolFingerprinting: false requires local SQLite storage and sandbox: off"
         );
         ensure!(
@@ -240,6 +242,14 @@ impl HostConfig {
                 ensure!(path != &execution, "Recording must use a separate database");
             }
         }
+        ensure!(
+            !self.desktop.sandbox_owned_runner
+                || (cfg!(target_os = "linux")
+                    && self.sandbox == Sandbox::Off
+                    && self.runner.is_some()
+                    && matches!(self.storage, Storage::Sqlite)),
+            "Sandbox-owned mode requires a Linux runner with local SQLite storage"
+        );
         self.desktop.compaction.validate()?;
         self.desktop.safety.validate()?;
         ensure!(
@@ -516,7 +526,7 @@ impl Host {
         let controller = started.controller;
         let mut profiles = BTreeMap::new();
         for (c, registry, bundle) in prepared {
-            let mut rt = Runtime::open_instrumented_optional_runner(
+            let mut rt = Runtime::open_instrumented_with_runner_owner(
                 &config.state_dir.join("profiles").join(&bundle.id),
                 &c.bundle,
                 config.runner.as_deref(),
@@ -530,6 +540,7 @@ impl Host {
                     coworker: bundle.id.clone(),
                 })),
                 telemetry.clone(),
+                config.desktop.sandbox_owned_runner,
             )?;
             if flat.contains_key(&bundle.id) || private_profiles.contains(&bundle.id) {
                 Runtime::configure_sdk_session_upgrades(
@@ -764,7 +775,7 @@ impl Host {
                 }
                 let bundle =
                     openworker_runtime::bundle::Bundle::load_with_registry(&c.bundle, &registry)?;
-                let mut runtime = Runtime::open_instrumented_optional_runner(
+                let mut runtime = Runtime::open_instrumented_with_runner_owner(
                     &config.state_dir.join("profiles").join(&bundle.id),
                     &c.bundle,
                     config.runner.as_deref(),
@@ -778,6 +789,7 @@ impl Host {
                         coworker: bundle.id.clone(),
                     })),
                     telemetry.clone(),
+                    config.desktop.sandbox_owned_runner,
                 )?;
                 Runtime::configure_sdk_session_upgrades(
                     &mut runtime,
@@ -1116,6 +1128,9 @@ impl Host {
                 .map_err(|_| anyhow::anyhow!("Invalid provider test configuration"))?;
             let selection = self.connections.resolve(&choice)?;
             let mut model = openworker_runtime::model::Model::new(choice.model, false);
+            if self.config.desktop.sandbox_owned_runner {
+                model = model.with_sandbox_trust()?;
+            }
             model.connection = Some((self.connections.clone(), selection));
             model.probe().await?;
             return Ok(json!({"connected":true}));
@@ -1220,6 +1235,7 @@ impl Host {
                 );
                 c.insert("telemetry_export".into(), json!(cfg!(feature = "otlp")));
                 c.insert("turn_limits".into(), json!(true));
+                c.insert("retained_context".into(), json!(true));
                 c.insert("turn_context".into(), json!(true));
                 c.insert("application_guidance".into(), json!(true));
                 c.insert(
@@ -1248,12 +1264,25 @@ impl Host {
                 c.insert("memory_tools".into(), json!(true));
                 c.insert("scheduled_tasks".into(), json!(true));
                 c.insert("coding_tools".into(), json!(true));
-                c.insert("coding_processes".into(), json!(cfg!(target_os = "linux")));
+                c.insert("coding_processes".into(), json!(true));
+                c.insert("local_worktree_registration".into(), json!(true));
                 c.insert("model_providers".into(), json!(true));
                 c.insert("provider_probe".into(), json!(true));
                 c.insert("session_send".into(), json!(true));
+                c.insert("local_application_tool_revisions".into(), json!(true));
                 c.insert("session_state".into(), json!(true));
                 c.insert("session_validate_resume".into(), json!(true));
+                c.insert("session_approval_mode".into(), json!(true));
+                c.insert("future_call_approval_mode".into(), json!(true));
+                c.insert("gemini_api".into(), json!(true));
+                c.insert("session_context_limits".into(), json!(true));
+                c.insert("session_steering".into(), json!(true));
+                c.insert("custom_question_answers".into(), json!(true));
+                c.insert(
+                    "sandbox_owned_runner".into(),
+                    json!(self.config.desktop.sandbox_owned_runner),
+                );
+                c.insert("approval_refusal_reason".into(), json!(true));
                 c.insert("application_callbacks".into(), json!(true));
                 c.insert("application_tool_images".into(), json!(true));
                 c.insert("application_tool_failures".into(), json!(true));
@@ -1291,7 +1320,35 @@ impl Host {
                     .update_access_token(name, crate::provider_callbacks::parse_token(&p)?)?;
                 return Ok(json!({"updated":true}));
             }
-            "provider/set" => return self.connections.set_provider(p),
+            "provider/set" => {
+                if let Some(name) = p["credentials"].get("api_key_env") {
+                    let name = name
+                        .as_str()
+                        .filter(|name| {
+                            !name.is_empty()
+                                && name.len() <= 128
+                                && name.bytes().all(|c| {
+                                    c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_'
+                                })
+                        })
+                        .context("Invalid sandbox provider environment reference")?;
+                    ensure!(
+                        self.config.desktop.sandbox_owned_runner
+                            && p["credentials"]
+                                .as_object()
+                                .is_some_and(|values| values.len() == 1),
+                        "Provider environment references require sandbox-owned execution"
+                    );
+                    p["credentials"] = json!({"api_key":std::env::var(name).context("Provider key is missing in the sandbox")?,"storage":"memory"});
+                }
+                return self.connections.set_provider(p);
+            }
+            "provider/key/override" => {
+                let name = openworker_runtime::runtime::text(&p, "name", 64)?;
+                let key = openworker_runtime::runtime::text(&p, "api_key", 4096)?;
+                self.connections.override_secure_key(name, key)?;
+                return Ok(json!({"updated":true}));
+            }
             "provider/list" | "connection/list" => return self.connections.list(),
             "connection/set" => {
                 if let Some(object) = p.as_object_mut() {
@@ -1460,6 +1517,22 @@ impl Host {
                 .context("No agent registered; create an agent first")?
         };
         let rt = self.runtime(&coworker)?;
+        if method == "session/approval-mode" {
+            let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
+            let mode = serde_json::from_value(p["mode"].clone())?;
+            if p["future_calls"] == true {
+                rt.set_future_call_approval_mode(sid, mode)?;
+            } else {
+                rt.set_approval_mode(sid, mode)?;
+            }
+            return Ok(json!({"mode":mode}));
+        }
+        if method == "session/worktree/register" {
+            let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
+            let project = openworker_runtime::runtime::text(&p, "project_root", 4096)?;
+            rt.register_local_worktree(sid, std::path::Path::new(project))?;
+            return Ok(json!({"registered":true}));
+        }
         if method == "session/create" {
             ensure!(
                 !self
@@ -1517,6 +1590,11 @@ impl Host {
                 .remove("coworker");
         }
         let sid = p["session_id"].as_str().map(str::to_owned);
+        if method == "session/compact" {
+            // Summary providers and guardrails can await application callbacks.
+            drop(_admission);
+            return Box::pin(rt.dispatch(method, p)).await;
+        }
         let mut result = Box::pin(rt.dispatch(method, p)).await?;
         if method == "session/attach" {
             if let Some(sid) = sid {

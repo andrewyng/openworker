@@ -719,6 +719,24 @@ impl Manager {
             })
             .collect()
     }
+    /// Override a saved credential for this host lifetime without changing its identity or storage.
+    pub fn override_secure_key(&self, name: &str, key: &str) -> Result<()> {
+        Choice::new(name, "validation").validate()?;
+        anyhow::ensure!(
+            (8..=4096).contains(&key.len()) && key.bytes().all(|c| (33..=126).contains(&c)),
+            "Invalid provider key"
+        );
+        let mut state = self.state.lock().unwrap();
+        let kind: String = state.db.query_row(
+            "SELECT persistence FROM connections WHERE id=?1",
+            [name],
+            |r| r.get(0),
+        )?;
+        anyhow::ensure!(kind == "secure", "A saved secure credential is required");
+        state.memory.insert(name.into(), Zeroizing::new(key.into()));
+        Ok(())
+    }
+
     pub fn key(&self, selected: &Selection) -> Result<Zeroizing<String>> {
         let state = self.state.lock().unwrap();
         let (identity, kind, secret, provider): (String, String, Option<Vec<u8>>, String) = state
@@ -739,12 +757,11 @@ impl Manager {
         if kind == "none" {
             return Ok(Zeroizing::new(String::new()));
         }
+        if let Some(key) = state.memory.get(&selected.connection) {
+            return Ok(Zeroizing::new(key.to_string()));
+        }
         if kind == "memory" {
-            return state
-                .memory
-                .get(&selected.connection)
-                .map(|s| Zeroizing::new(s.to_string()))
-                .context("Credentials required: resupply this memory-only key");
+            bail!("Credentials required: resupply this memory-only key");
         }
         let encrypted = secret.context("Credentials required")?;
         let bytes = Zeroizing::new(protect(
@@ -852,6 +869,15 @@ impl Manager {
             bail!("Connection identity changed; create a new session");
         }
         if let Some(wire) = state.host_endpoints.get(&selected.connection) {
+            if wire.api == crate::model_api::Api::Gemini {
+                return Ok((
+                    wire.api,
+                    crate::gemini::endpoint(
+                        &crate::model_api::base_url(&wire.base_url)?,
+                        &selected.model,
+                    )?,
+                ));
+            }
             return Ok((
                 wire.api,
                 format!("{}/{}", wire.validated_url()?, wire.api.path()),
@@ -879,6 +905,9 @@ impl Manager {
                 (api, api.default_url().into())
             }
         };
+        if api == crate::model_api::Api::Gemini {
+            return Ok((api, crate::gemini::endpoint(&base, &selected.model)?));
+        }
         Ok((api, format!("{base}/{}", api.path())))
     }
     /// Whether a Chat Completions connection requests streaming token usage.
