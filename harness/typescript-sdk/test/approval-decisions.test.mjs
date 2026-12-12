@@ -100,10 +100,17 @@ test("approval decisions, denial context, human fallback, grants and replay", {
   const session = await human.newSession();
   const denied = await session.send("Read the value.");
   const interruption = (await denied.result()).interruptions[0];
-  await session.send({type:"approval",interactionId:interruption.id,decision:"deny"});
+  await session.respond(interruption,{decision:"deny",reason:"Keep the generated file untouched."});
   assert.equal((await denied.result()).status, "completed");
   const humanEvents = []; for await (const item of denied.events()) humanEvents.push(item);
   assert.equal(humanEvents.find(e => e.approvalDecision)?.approvalDecision.verdict, "deny");
+  assert.equal(JSON.parse(working.at(-1).messages.findLast(m => m.role === "tool").content).reason, "Keep the generated file untouched.");
+  const protectedReason = await session.send("Read with a protected response.", {
+    guardrails:{userInput:[guard.regex({name:"filter-refusal",pattern:"WITHHELD"})]},
+  });
+  const protectedInterruption = (await protectedReason.result()).interruptions[0];
+  await session.respond(protectedInterruption,{decision:"deny",reason:"WITHHELD"});
+  assert.equal((await protectedReason.result()).status, "completed");
   assert.equal(JSON.parse(working.at(-1).messages.findLast(m => m.role === "tool").content).reason, "The user declined this action.");
   const grantRun = await session.send("Read once more.");
   const grantResult = await grantRun.result();

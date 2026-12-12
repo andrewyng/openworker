@@ -12,6 +12,10 @@ Bring your choice of cloud or local models. Set permissions for your agents and 
 
 > This README mainly covers the **OpenWorker Desktop App**. For SDK setup, examples and architecture, see the [**OpenWorker harness SDK README**](harness/README.md).
 
+## WorkerBots terminal
+
+Start a project team with `workerbots`, or use `workerbots solo` for a direct coding chat. See the [WorkerBots setup and commands](workerbots/README.md).
+
 ## Use the OpenWorker Desktop App
 
 An AI coworker for your everyday work. Go from a request to a prepared brief, an organized folder, or a reviewed pull request.

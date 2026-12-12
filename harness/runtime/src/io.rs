@@ -25,7 +25,7 @@ impl Drop for Owned {
 pub struct Fd(AsyncFd<Owned>);
 impl Fd {
     pub fn new(fd: i32) -> std::io::Result<Self> {
-        let copy = unsafe { libc::dup(fd) };
+        let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
         if copy < 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -63,5 +63,24 @@ impl Fd {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl tokio::io::AsyncRead for Fd {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        loop {
+            let mut ready = std::task::ready!(self.0.poll_read_ready(cx))?;
+            if let Ok(bytes) =
+                ready.try_io(|fd| (&fd.get_ref().file).read(buf.initialize_unfilled()))
+            {
+                buf.advance(bytes?);
+                return std::task::Poll::Ready(Ok(()));
+            }
+        }
     }
 }
