@@ -31,6 +31,8 @@ mod evaluations;
 #[cfg(feature = "recording")]
 #[path = "host_evidence.rs"]
 mod evidence;
+#[path = "host_journal.rs"]
+mod journal;
 #[cfg(feature = "evaluations")]
 #[path = "host_judge.rs"]
 mod judge;
@@ -136,6 +138,9 @@ pub struct HostConfig {
     /// Eval settings that work with recording off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evals: Option<crate::EvalsConfig>,
+    /// Delete sessions whose last journal entry is older than this many days, once an hour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_retention_days: Option<u32>,
     #[serde(default)]
     pub desktop: crate::DesktopOptions,
     pub state_dir: PathBuf,
@@ -180,6 +185,7 @@ pub(crate) struct Host {
     /// Rules on agents' live turns, and what they did.
     #[cfg(feature = "evaluations")]
     watching: std::sync::Mutex<watch::Watching>,
+    journal: std::sync::Mutex<journal::Counts>,
     pub events: broadcast::Sender<openworker_runtime::store::Event>,
     pub gaps: broadcast::Sender<()>,
     pub failed: CancellationToken,
@@ -225,6 +231,16 @@ impl HostConfig {
         );
         if let Some(evals) = &self.evals {
             evals.validate(self.recording.as_ref())?;
+        }
+        if let Some(days) = self.session_retention_days {
+            ensure!(
+                (1..=3650).contains(&days),
+                "sessionRetentionDays is 1 to 3650"
+            );
+            ensure!(
+                matches!(self.storage, Storage::Sqlite),
+                "sessionRetentionDays works with the local journal; this harness keeps its sessions in PostgreSQL"
+            );
         }
         if let Some(recording) = &self.recording {
             ensure!(
@@ -616,6 +632,7 @@ impl Host {
             judging: Default::default(),
             #[cfg(feature = "evaluations")]
             watching: Default::default(),
+            journal: Default::default(),
             events,
             gaps,
             failed: CancellationToken::new(),
@@ -671,6 +688,7 @@ impl Host {
         runs::spawn_auto_approver(&host);
         #[cfg(feature = "evaluations")]
         watch::start(&host);
+        journal::start(&host);
         for rt in host.runtimes() {
             host.forward_events(&rt);
         }

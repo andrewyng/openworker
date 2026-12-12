@@ -391,12 +391,19 @@ export const scorers = {
   /**
    * A ready-made check written as data, such as
    * `{ type: "tool_not_called", tool: "files.delete_directory" }`. The same data works in
-   * every SDK, so a list of checks can be kept in a file and shared. Whether a check is
-   * written correctly is decided by the engine, when the list is scored.
+   * every SDK, so a list of checks can be kept in a file and shared. As in a dataset file,
+   * `name` names the result and `optional: true` reports it without counting it. Whether a
+   * check is written correctly is decided by the engine, when the list is scored.
    */
   fromData(check: CheckData): Scorer {
     need(check !== null && typeof check === "object" && typeof check.type === "string" && check.type !== "", "a check written as data needs a `type`");
-    return data(check);
+    const { name, optional, ...spec } = check as CheckData & { name?: unknown; optional?: unknown };
+    need(name === undefined || typeof name === "string", "a check's `name` must be a text");
+    need(optional === undefined || typeof optional === "boolean", "a check's `optional` must be true or false");
+    let made = data(spec as CheckData);
+    if (typeof name === "string") made = scorers.withName(name, made);
+    if (optional === true) made = scorers.optional(made);
+    return made;
   },
 
   /**

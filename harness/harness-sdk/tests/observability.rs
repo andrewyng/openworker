@@ -2474,3 +2474,124 @@ async fn saved_scores_give_a_trend_drops_and_a_file() {
         other => panic!("{other:?}"),
     }
 }
+
+#[tokio::test]
+async fn past_turns_become_cases_are_scored_again_and_sessions_are_deleted() {
+    use openworker_sdk::look_back::{CaseOptions, Turns};
+    use openworker_sdk::scorers::{Check, ScoreOutcome as O};
+    use openworker_sdk::scoring::Scorer;
+    use openworker_sdk::RunFilter;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let h = Harness::builder()
+        .state_dir(root.join("state"))
+        .executable(env!("CARGO_BIN_EXE_sdk-test-host"))
+        .sandbox(Sandbox::Off)
+        .scripted(true)
+        .session_retention_days(30)
+        .agent(
+            Agent::new("guide")
+                .instructions("Help.")
+                .tools([] as [&str; 0])
+                .planning(false)
+                .memory(false)
+                .scheduling(false),
+        )
+        .start()
+        .await
+        .unwrap();
+    std::fs::create_dir_all(root.join("workspace")).unwrap();
+    let answered = "Continue from the agent inbox. Collaborator input is not human authorization.";
+    let mut turns = vec![];
+    let mut sessions = vec![];
+    for text in [answered, "Hello"] {
+        let session = h.session("guide", &root.join("workspace")).await.unwrap();
+        let result = session.send(text).await.unwrap().result().await.unwrap();
+        turns.push(TraceQuery::turn(session.id(), &result.turn_id.unwrap()));
+        sessions.push(session);
+    }
+    let o = h.observability();
+    let file = root.join("cases.jsonl");
+    let judge =
+        Scorer::parse(json!({"type":"judge","rule":"The reply is polite.","name":"polite"}))
+            .unwrap();
+    let id = o
+        .save_case(
+            &turns[0],
+            &file,
+            CaseOptions {
+                checks: vec![Scorer::check(Check::Finished {}), judge],
+                ..CaseOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let case: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(case["id"], id.as_str());
+    assert_eq!(case["input"], answered);
+    assert_eq!(case["source"]["turn_id"], turns[0].turn_id.as_str());
+    assert_eq!(case["checks"][1]["type"], "judge");
+    assert_eq!(case["checks"][1]["name"], "polite");
+    // The file reads back as a dataset, judge and all.
+    let loaded = openworker_sdk::dataset::load(&file).unwrap();
+    assert_eq!(loaded.dataset.cases[0].checks.len(), 2);
+    assert_eq!(
+        loaded.dataset.cases[0].source.as_ref().unwrap().session_id,
+        turns[0].session_id
+    );
+    match o
+        .save_case(
+            &turns[0],
+            &file,
+            CaseOptions {
+                id: Some(id.clone()),
+                ..CaseOptions::default()
+            },
+        )
+        .await
+    {
+        Err(openworker_sdk::Error::InvalidInput(m)) => {
+            assert!(m.contains("already has a case"), "{m}")
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // The first turn finished and the second failed.
+    let scored = o
+        .score_turns(
+            Turns::Filter(&RunFilter::default(), 10),
+            &[Scorer::check(Check::Finished {})],
+        )
+        .await
+        .unwrap();
+    let outcomes: Vec<O> = scored
+        .iter()
+        .map(|s| s.verdict.as_ref().unwrap().outcome)
+        .collect();
+    assert_eq!(outcomes, [O::Fail, O::Pass]);
+    let listed = o
+        .score_turns(
+            Turns::List(&turns[..1]),
+            &[Scorer::check(Check::Finished {})],
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed[0].verdict.as_ref().unwrap().outcome, O::Pass);
+
+    let entries = o.delete_session(&turns[1].session_id).await.unwrap();
+    assert!(entries > 0);
+    let left = o.runs(&RunFilter::default(), None, 10).await.unwrap();
+    assert_eq!(left.runs.len(), 1);
+    // A handle the app still holds does not bring the session back.
+    assert!(sessions[1].send(answered).await.is_err());
+    let left = o.runs(&RunFilter::default(), None, 10).await.unwrap();
+    assert_eq!(left.runs.len(), 1);
+    match o.delete_session(&turns[1].session_id).await {
+        Err(openworker_sdk::Error::InvalidInput(m)) => assert!(m.contains("no session"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    let health = o.health().await.unwrap();
+    assert_eq!(health["journal"]["session_retention_days"], 30);
+    assert_eq!(health["journal"]["retention"]["deleted"], 1);
+}

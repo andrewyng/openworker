@@ -556,6 +556,8 @@ pub mod evals;
 #[cfg(feature = "evaluations")]
 pub mod evaluate;
 #[cfg(feature = "evaluations")]
+pub mod look_back;
+#[cfg(feature = "evaluations")]
 pub mod scoring;
 #[cfg(feature = "evaluations")]
 pub mod trends;

@@ -345,7 +345,7 @@
           {
             "id": "a",
             "line": 1,
-            "message": "`check` is not a field of a case. The fields are: id, input, expected, workspace, checks, tags, metadata"
+            "message": "`check` is not a field of a case. The fields are: id, input, expected, workspace, checks, tags, metadata, source"
           }
         ]
       },

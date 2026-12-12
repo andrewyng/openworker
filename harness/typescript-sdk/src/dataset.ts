@@ -49,6 +49,8 @@ export interface EvalCase {
   tags: string[];
   /** Your own data for the case, as written in the file. */
   metadata?: Record<string, unknown>;
+  /** The turn the case was saved from with `saveCase`, when it was. The runner does not read it. */
+  source?: { sessionId: string; turnId: string };
 }
 export interface Dataset {
   schemaVersion: 1;
@@ -103,6 +105,7 @@ export function datasetFromWire(wire: unknown, dir: string | null): Dataset {
       checks: (Array.isArray(c.checks) ? c.checks : []).map(scorerFromWire),
       tags: Array.isArray(c.tags) ? c.tags as string[] : [],
       ...(isObject(c.metadata) ? { metadata: c.metadata } : {}),
+      ...(isObject(c.source) && typeof c.source.session_id === "string" && typeof c.source.turn_id === "string" ? { source: { sessionId: c.source.session_id, turnId: c.source.turn_id } } : {}),
     };
   });
   return { schemaVersion: 1, digest: dataset.digest, cases, dir };

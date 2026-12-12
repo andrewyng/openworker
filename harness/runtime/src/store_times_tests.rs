@@ -209,3 +209,55 @@ fn a_new_journal_stamps_entries_by_itself() {
     let at = row.started_ms.unwrap();
     assert!((now - 5_000..=now + 1_000).contains(&at), "{at} vs {now}");
 }
+
+#[test]
+fn a_session_is_deleted_whole_and_busy_ones_are_kept() {
+    let mut store = Store::memory().unwrap();
+    session_row(&store.db, "old", "guide");
+    session_row(&store.db, "new", "guide");
+    store
+        .db
+        .execute_batch(
+            "INSERT INTO events(session_id,turn_id,kind,data,created_ms) VALUES('old','t','turn_accepted','{}',1000);
+            INSERT INTO events(session_id,turn_id,kind,data,created_ms) VALUES('old','t','turn_completed','{\"status\":\"completed\"}',2000);
+            INSERT INTO history VALUES('old',0,'{\"role\":\"user\",\"content\":\"PRIVATE\"}');
+            INSERT INTO submissions VALUES('old','k','PRIVATE','t');
+            INSERT INTO attempts VALUES('a','old','t','done','PRIVATE',0);
+            INSERT INTO events(session_id,turn_id,kind,data,created_ms) VALUES('new','u','turn_accepted','{}',9000);",
+        )
+        .unwrap();
+    // Only the session idle since before the cutoff is found.
+    assert_eq!(store.sessions_idle_before(5000, 10).unwrap(), ["old"]);
+    let gone = store.delete_session("old").unwrap();
+    assert_eq!((gone.deleted, gone.entries), (true, 2));
+    for table in ["events", "history", "submissions", "attempts"] {
+        let left: i64 = store
+            .db
+            .query_row(
+                &format!("SELECT count(*) FROM {table} WHERE session_id='old'"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0, "{table}");
+    }
+    assert!(store.metadata("old").is_err());
+    assert!(store.delete_session("old").is_err());
+    // The other session is untouched.
+    assert_eq!(
+        store
+            .turn_entries("new", "u", (1, None), &["turn_accepted"])
+            .unwrap()
+            .len(),
+        1
+    );
+    // A session with a turn that has not ended is kept, and says why.
+    store.accept("new", "k2", "Hello").unwrap();
+    assert!(!terminal(
+        &store.metadata("new").unwrap().turn.unwrap().status
+    ));
+    let kept = store.delete_session("new").unwrap();
+    assert!(!kept.deleted);
+    assert!(kept.refused.unwrap().contains("not ended"));
+    assert!(store.metadata("new").is_ok());
+}

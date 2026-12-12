@@ -104,7 +104,7 @@ impl Host {
                 .map(|e| e.health())
                 .or(evaluation_export);
             #[allow(unused_mut)]
-            let mut answer = json!({"evaluation_export":evaluation_export,"scope":"sdk_host","recording_enabled":self.config.recording.is_some(),"recording":recording,"telemetry":self.instrumentation.snapshot(),"exporter_enabled":self.config.telemetry.is_some()});
+            let mut answer = json!({"journal":self.journal_health(),"evaluation_export":evaluation_export,"scope":"sdk_host","recording_enabled":self.config.recording.is_some(),"recording":recording,"telemetry":self.instrumentation.snapshot(),"exporter_enabled":self.config.telemetry.is_some()});
             #[cfg(feature = "evaluations")]
             {
                 answer["judge"] = serde_json::to_value(self.judge_counts())?;
@@ -173,6 +173,13 @@ impl Host {
         #[cfg(feature = "evaluations")]
         if method == "observability/evals-trial" {
             return self.trial_dispatch(p);
+        }
+        if method == "observability/journal-delete" {
+            return self.journal_delete_dispatch(p);
+        }
+        #[cfg(feature = "evaluations")]
+        if method == "observability/case-from-turn" {
+            return self.case_from_turn_dispatch(p);
         }
         // Past turns across sessions read the journal only, so recording may be off.
         #[cfg(feature = "evaluations")]

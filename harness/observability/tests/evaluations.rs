@@ -211,7 +211,10 @@ fn scores_are_read_by_time_in_pages_and_old_stores_gain_the_index() {
     let path = dir.path().join("traces.sqlite");
     let mut store = Sqlite::open(&path).unwrap();
     // Nothing saved yet: nothing to read, and no table is made by reading.
-    assert!(store.scores_between("sdk", 0, u64::MAX >> 2, (0, 0), 10).unwrap().is_empty());
+    assert!(store
+        .scores_between("sdk", 0, u64::MAX >> 2, (0, 0), 10)
+        .unwrap()
+        .is_empty());
     for i in 0..5 {
         store.record_evaluation(&sample(&format!("e{i}"))).unwrap();
     }
@@ -219,8 +222,10 @@ fn scores_are_read_by_time_in_pages_and_old_stores_gain_the_index() {
     let raw = rusqlite::Connection::open(&path).unwrap();
     raw.execute_batch("DROP INDEX ow_evaluation_time").unwrap();
     // Two of the scores were saved earlier than the others.
-    raw.execute_batch("UPDATE ow_observation_evaluations SET recorded_ms=1000 WHERE id IN ('e3','e4')")
-        .unwrap();
+    raw.execute_batch(
+        "UPDATE ow_observation_evaluations SET recorded_ms=1000 WHERE id IN ('e3','e4')",
+    )
+    .unwrap();
     drop(raw);
     let now = u64::MAX >> 2;
     let mut ids = vec![];
@@ -247,5 +252,8 @@ fn scores_are_read_by_time_in_pages_and_old_stores_gain_the_index() {
     // A window leaves out what is outside it, and another deployment's scores.
     let early = store.scores_between("sdk", 0, 2000, (0, 0), 10).unwrap();
     assert_eq!(early.len(), 2);
-    assert!(store.scores_between("other", 0, now, (0, 0), 10).unwrap().is_empty());
+    assert!(store
+        .scores_between("other", 0, now, (0, 0), 10)
+        .unwrap()
+        .is_empty());
 }

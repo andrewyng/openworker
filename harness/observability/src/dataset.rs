@@ -82,6 +82,17 @@ pub struct Case {
     /// The app's own data for the case. It is passed through as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Map<String, Value>>,
+    /// The turn the case was saved from, when it was. The runner does not read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Source>,
+}
+
+/// The turn a case was saved from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    pub session_id: String,
+    pub turn_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -136,8 +147,9 @@ struct Written {
     checks: Vec<Value>,
     tags: Vec<String>,
     metadata: Option<Map<String, Value>>,
+    source: Option<Source>,
 }
-const FIELDS: [&str; 7] = [
+const FIELDS: [&str; 8] = [
     "id",
     "input",
     "expected",
@@ -145,6 +157,7 @@ const FIELDS: [&str; 7] = [
     "checks",
     "tags",
     "metadata",
+    "source",
 ];
 /// Reads the fields of one case. Every message names the field it is about.
 fn written(mut fields: Map<String, Value>) -> Result<Written, Invalid> {
@@ -200,6 +213,22 @@ fn written(mut fields: Map<String, Value>) -> Result<Written, Invalid> {
         Some(Value::Object(metadata)) => Some(metadata),
         Some(_) => return Err(Invalid("`metadata` must be an object".into())),
     };
+    let source = match fields.remove("source") {
+        None => None,
+        Some(value) => {
+            let source: Source = serde_json::from_value(value).map_err(|_| {
+                Invalid("`source` must be an object with `session_id` and `turn_id`".into())
+            })?;
+            let fits =
+                |id: &str| (1..=128).contains(&id.len()) && !id.chars().any(char::is_control);
+            if !fits(&source.session_id) || !fits(&source.turn_id) {
+                return Err(Invalid(
+                    "`source` IDs must be 1 to 128 characters without control characters".into(),
+                ));
+            }
+            Some(source)
+        }
+    };
     Ok(Written {
         id,
         input,
@@ -208,6 +237,7 @@ fn written(mut fields: Map<String, Value>) -> Result<Written, Invalid> {
         checks,
         tags,
         metadata,
+        source,
     })
 }
 
@@ -481,6 +511,7 @@ fn case(written: Written, custom: &[String]) -> Result<Case, Invalid> {
         checks,
         tags: written.tags,
         metadata: written.metadata,
+        source: written.source,
     })
 }
 

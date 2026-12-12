@@ -90,22 +90,56 @@ impl Scorer {
     }
     /// A ready-made check written as data, such as
     /// `json!({"type": "tool_not_called", "tool": "files.delete_directory"})`. The same data
-    /// works in every SDK, so a list of checks can be kept in a file and shared.
+    /// works in every SDK, so a list of checks can be kept in a file and shared. As in a
+    /// dataset file, `name` names the result and `optional: true` reports it without
+    /// counting it.
     pub fn parse(value: Value) -> Result<Self> {
         let invalid = |e: serde_json::Error| Error::InvalidInput(e.to_string());
-        if value["type"] == "judge" {
-            let mut fields = value;
-            if let Some(object) = fields.as_object_mut() {
+        let mut value = value;
+        let (name, optional) = match value.as_object_mut() {
+            Some(fields) => {
+                let name = match fields.remove("name") {
+                    None => None,
+                    Some(Value::String(name)) => Some(name),
+                    Some(_) => {
+                        return Err(Error::InvalidInput(
+                            "a check's `name` must be a text".into(),
+                        ))
+                    }
+                };
+                let optional = match fields.remove("optional") {
+                    None => false,
+                    Some(Value::Bool(optional)) => optional,
+                    Some(_) => {
+                        return Err(Error::InvalidInput(
+                            "a check's `optional` must be true or false".into(),
+                        ))
+                    }
+                };
+                (name, optional)
+            }
+            None => (None, false),
+        };
+        let mut scorer = if value["type"] == "judge" {
+            if let Some(object) = value.as_object_mut() {
                 object.remove("type");
             }
-            return Self::judge(serde_json::from_value(fields).map_err(invalid)?);
-        }
-        Ok(match value["type"].as_str() {
-            Some(kind) if openworker_observability::file_scorers::is_file_check(kind) => {
-                Self::file(serde_json::from_value(value).map_err(invalid)?)
+            Self::judge(serde_json::from_value(value).map_err(invalid)?)?
+        } else {
+            match value["type"].as_str() {
+                Some(kind) if openworker_observability::file_scorers::is_file_check(kind) => {
+                    Self::file(serde_json::from_value(value).map_err(invalid)?)
+                }
+                _ => Self::check(serde_json::from_value(value).map_err(invalid)?),
             }
-            _ => Self::check(serde_json::from_value(value).map_err(invalid)?),
-        })
+        };
+        if let Some(name) = name {
+            scorer = scorer.named(name);
+        }
+        if optional {
+            scorer = scorer.optional();
+        }
+        Ok(scorer)
     }
     /// A check answered by a model: the judge reads the user's message, the replies and,
     /// when asked, the tool calls, and says whether the run meets `judge.rule`. The engine
@@ -185,6 +219,33 @@ impl Scorer {
             .map_err(|e| Error::InvalidInput(e.to_string()))
     }
     /// The name of a check written as code.
+    /// The check as a dataset file writes it. A check written as code has no such form.
+    pub(crate) fn is_file_check(&self) -> bool {
+        matches!(self.kind, Kind::File(_))
+    }
+    pub(crate) fn dataset_value(&self) -> Result<Value> {
+        let mut value = match &self.kind {
+            Kind::Check(check) => serde_json::to_value(check),
+            Kind::File(check) => serde_json::to_value(check),
+            Kind::Judge(judge) => serde_json::to_value(judge).map(|mut v| {
+                v["type"] = "judge".into();
+                v
+            }),
+            Kind::Custom { .. } => {
+                return Err(Error::InvalidInput(
+                    "a check written as code has no form in a dataset file; name it there with a registered `type` instead".into(),
+                ))
+            }
+        }
+        .map_err(|e| Error::InvalidInput(e.to_string()))?;
+        if let Some(name) = &self.name {
+            value["name"] = name.clone().into();
+        }
+        if self.optional {
+            value["optional"] = true.into();
+        }
+        Ok(value)
+    }
     pub(crate) fn code_name(&self) -> String {
         match (&self.name, &self.kind) {
             (Some(name), _) => name.clone(),

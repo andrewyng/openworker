@@ -283,6 +283,24 @@ pub trait StateStore: Send {
         bail!("Listing runs is not offered by this store")
     }
 
+    /// Delete a session's journal: its entries, conversation, attempts, submissions and
+    /// attachments. Refused, in words, for a session that is running, part of an agent
+    /// team, or under compliance capture.
+    fn delete_session(&mut self, _sid: &str) -> Result<DeletedSession> {
+        bail!("Deleting sessions is not offered by this store")
+    }
+
+    /// The text the user sent to start a turn, as the journal kept it.
+    fn turn_request(&self, _sid: &str, _tid: &str) -> Result<Option<String>> {
+        bail!("Reading a turn's request is not offered by this store")
+    }
+
+    /// Sessions whose last journal entry was saved before `cutoff_ms`, oldest first.
+    /// Sessions with no time on their last entry are left out.
+    fn sessions_idle_before(&self, _cutoff_ms: i64, _limit: usize) -> Result<Vec<String>> {
+        bail!("Listing idle sessions is not offered by this store")
+    }
+
     /// The entries of one turn of these kinds, oldest first, with the time each was saved.
     /// `span` is the turn's first entry and its last, or `None` while it runs.
     fn turn_entries(
@@ -562,6 +580,25 @@ pub struct RunRow {
     /// The turn's last entry, once it ended.
     pub end_cursor: Option<i64>,
 }
+/// What deleting a session did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedSession {
+    pub deleted: bool,
+    /// Journal entries deleted.
+    pub entries: usize,
+    /// Why the session was kept, when it was.
+    pub refused: Option<String>,
+}
+impl DeletedSession {
+    fn refused(why: &str) -> Self {
+        Self {
+            deleted: false,
+            entries: 0,
+            refused: Some(why.to_owned()),
+        }
+    }
+}
+
 /// A journal entry with the time it was saved, when the journal kept one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TimedEntry {
@@ -1288,6 +1325,96 @@ impl Store {
 impl StateStore for Store {
     fn supports_input_attachments(&self) -> bool {
         cfg!(feature = "attachments")
+    }
+
+    fn delete_session(&mut self, sid: &str) -> Result<DeletedSession> {
+        let s = self.metadata(sid)?;
+        if let Some(turn) = &s.turn {
+            if !terminal(&turn.status) {
+                return Ok(DeletedSession::refused(
+                    "the session has a turn that has not ended",
+                ));
+            }
+        }
+        if s.agent_team.is_some() {
+            return Ok(DeletedSession::refused(
+                "the session is a member of an agent team",
+            ));
+        }
+        let raw: String =
+            self.db
+                .query_row("SELECT data FROM sessions WHERE id=?", [sid], |r| r.get(0))?;
+        let raw: Value = serde_json::from_str(&raw)?;
+        if raw.get("compliance").is_some_and(Value::is_object) {
+            return Ok(DeletedSession::refused(
+                "the session is under compliance capture, whose records have their own retention",
+            ));
+        }
+        let table = |name: &str| -> Result<bool> {
+            Ok(self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)",
+                [name],
+                |r| r.get(0),
+            )?)
+        };
+        let in_team = (table("team_members")?
+            && self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM team_members WHERE session_id=?)",
+                [sid],
+                |r| r.get::<_, bool>(0),
+            )?)
+            || (table("agent_teams")?
+                && self.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM agent_teams WHERE instr(data,?)>0)",
+                    [json!(sid).to_string()],
+                    |r| r.get::<_, bool>(0),
+                )?);
+        if in_team {
+            return Ok(DeletedSession::refused("the session belongs to a team"));
+        }
+        let mut tables = vec!["events", "history", "attempts", "submissions"];
+        for optional in ["safety_observers", "team_cancels", "input_attachments"] {
+            if table(optional)? {
+                tables.push(optional);
+            }
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut entries = 0;
+        for name in tables {
+            let n = tx.execute(&format!("DELETE FROM {name} WHERE session_id=?"), [sid])?;
+            if name == "events" {
+                entries = n;
+            }
+        }
+        tx.execute("DELETE FROM sessions WHERE id=?", [sid])?;
+        tx.commit()?;
+        Ok(DeletedSession {
+            deleted: true,
+            entries,
+            refused: None,
+        })
+    }
+
+    fn turn_request(&self, sid: &str, tid: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT text FROM submissions WHERE session_id=? AND turn_id=? ORDER BY rowid LIMIT 1",
+                params![sid, tid],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    fn sessions_idle_before(&self, cutoff_ms: i64, limit: usize) -> Result<Vec<String>> {
+        let mut statement = self.db.prepare(
+            "SELECT id FROM (SELECT s.id, (SELECT e.created_ms FROM events e WHERE e.session_id=s.id ORDER BY e.id DESC LIMIT 1) AS last FROM sessions s)
+             WHERE last IS NOT NULL AND last<?1 ORDER BY last LIMIT ?2",
+        )?;
+        let ids = statement.query_map(params![cutoff_ms, limit as i64], |r| r.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<Vec<String>>>()?)
     }
 
     fn list_runs(&self, q: &RunQuery) -> Result<Vec<RunRow>> {

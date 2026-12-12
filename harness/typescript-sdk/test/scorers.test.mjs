@@ -153,3 +153,13 @@ test('a snapshot survives files that disappear while it is taken',async t=>{
   assert.ok(snapshot.files.length>=150&&snapshot.files.length+snapshot.unreadable.length<=300);
   await assert.rejects(snapshotFiles(join(root,'missing')),{code:'ENOENT'});
 });
+
+test('fromData reads name and optional as a dataset file does',()=>{
+  const named=scorers.fromData({type:'finished',name:'done',optional:true});
+  assert.equal(named.criterion,'done');
+  assert.equal(named.renamed,true);
+  assert.equal(named.optional,true);
+  assert.deepEqual(named.spec,{type:'finished'});
+  assert.throws(()=>scorers.fromData({type:'finished',name:3}),/`name` must be a text/);
+  assert.throws(()=>scorers.fromData({type:'finished',optional:'yes'}),/`optional` must be true or false/);
+});

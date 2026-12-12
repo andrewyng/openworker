@@ -171,6 +171,7 @@ export function hostConfig(options: ResolvedHarnessOptions): object {
         : (options.sandbox ?? "openshell"),
     scripted: options.scripted ?? false,
     telemetry: options.telemetry ?? null,
+    ...(options.sessionRetentionDays !== undefined ? { session_retention_days: options.sessionRetentionDays } : {}),
     ...(options.evals?.evidence || options.evals?.judge ? { evals: {
       ...(options.evals.evidence ? { evidence: evidenceWire(options.evals.evidence) } : {}),
       ...(options.evals.judge ? { judge: given({

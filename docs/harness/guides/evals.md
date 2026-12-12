@@ -24,6 +24,7 @@ turn took (`maxDuration`), and a store for saved scores (`saveScores`,
 | Runner | One call that runs every case, several times if asked, each time in a fresh folder, and returns a report |
 | Past runs | Which turns ran in a time window, and their totals: how many failed, how long they took, the tokens they used, per agent, model and tool |
 | Trends | Saved scores per check by hour or day, the checks whose pass rate fell, an alert when one starts to fall, and a file of saved scores |
+| Look back | A past turn saved as a dataset case, new checks run over past turns, and sessions deleted on request or after a number of days |
 
 The harness builds the record and runs the ready-made checks, so a check gives the
 same result from TypeScript and from Rust. Your own checks run in your application.
@@ -859,6 +860,81 @@ Cost: no model calls. The summary reads the journal entries of every turn in the
 so a long window takes longer; it runs on the engine's machine. What leaves the machine:
 nothing.
 
+## Look back at past turns
+
+Three calls work on turns that already happened, with recording off as well as on.
+
+- **Save a turn as a case.** A try-out that went wrong, or a real turn a user complained
+  about, becomes a line of your dataset file, so every later version is tested on it.
+- **Score past turns again.** Try a new check on last week's turns before you put it on the
+  agent, or check old turns after you changed a check.
+- **Delete a session.** Remove a session's messages, replies and tool results, on a user's
+  request or after a number of days.
+
+### TypeScript
+
+```ts
+const turn = { sessionId, turnId };            // from listRuns, onFail, or your own records
+await harness.observability.saveCase(turn, "evals/cases.jsonl", {
+  id: "refund-wrong-order",                     // default: turn- and 12 characters of the turn's fingerprint
+  checks: [scorers.finished(), scorers.toolCalled("orders.refund")],   // default: finished
+  tags: ["from-live"],
+});
+
+const results = await harness.observability.scoreTurns(
+  { since: Date.now() - 7 * 24 * 3600_000, agent: "support", limit: 200 },
+  [scorers.judge("The reply answers the question.")],
+);
+for (const r of results) console.log(r.turnId, r.verdict?.outcome ?? r.error);
+
+await harness.observability.deleteSession(sessionId);
+
+// Delete sessions idle for 30 days, once an hour.
+const harness = await Harness.start({ sessionRetentionDays: 30, /* ... */ });
+```
+
+### Rust
+
+```rust
+use openworker_sdk::look_back::{CaseOptions, Turns};
+
+let o = harness.observability();
+o.save_case(&TraceQuery::turn(&session_id, &turn_id), Path::new("evals/cases.jsonl"),
+    CaseOptions { checks: vec![Scorer::check(Check::Finished {})], ..CaseOptions::default() }).await?;
+
+let week = RunFilter { agent: Some("support".into()), ..RunFilter::last_hours(24 * 7) };
+for r in o.score_turns(Turns::Filter(&week, 200), &checks).await? {
+    println!("{} {:?}", r.turn_id, r.verdict.map(|v| v.outcome));
+}
+
+o.delete_session(&session_id).await?;
+
+let harness = Harness::builder().session_retention_days(30) /* ... */ .start().await?;
+```
+
+**Saving a case.** The line holds the turn's request as `input`, the checks, the tags,
+`expected` if you give it, and `source`: the session and turn it came from (the runner does
+not read it). The file is created when there is none; an ID the file already has, a line
+that is not a case, or a check written as code (no form in a file) is refused and the file
+is left as it is. The turn must have ended. The starting folder is not saved: the journal
+holds what the agent did, not the files it started from, so add `workspace` to the line
+when the turn depended on files. For a turn of a real user, the file holds that user's
+message: keep it only where you may keep their data.
+
+**Scoring again.** Turns come from a list, or from a filter as in `listRuns` (ended turns,
+newest first, `limit` default 100, at most 1,000). They are scored one after another; each
+gets a verdict or the reason it has none. Nothing is saved; to keep a result, save it with
+`recordEvaluation`. File checks are refused: a past turn has no listing of its folder from
+before it. A judge costs one model call per turn, within the daily limits.
+
+**Deleting.** `deleteSession` deletes the session's journal entries, conversation, attempts,
+submissions and attachments; it cannot be undone. A session is kept, with the reason in
+the error, when a turn of it has not ended, when it belongs to an agent team, or when it is
+under compliance capture, whose records have their own retention. `sessionRetentionDays`
+(1 to 3650) deletes, once an hour from the start, sessions whose last journal entry is
+older; `health().journal` counts what it deleted and kept, and why. The session's folder,
+the recording's steps and saved scores (kept by their own retention) are not touched.
+
 ## Follow scores over time
 
 Saved scores, from live rules with `save`, the runner, or your own `recordEvaluation` (a
@@ -987,6 +1063,10 @@ an `error` result for that check, and the other checks still run.
   just started being saved cannot drop yet.
 - Scores go to an outside tool only through Langfuse (`evaluationSinks`) or the file; an
   OpenTelemetry event per score is not offered yet.
+- `sessionRetentionDays` goes by the time of a session's last journal entry. Sessions whose
+  entries were saved before the journal kept times have none, so they are not deleted by age;
+  delete them one by one with `deleteSession`. Saving cases, deleting sessions and retention
+  work with the local journal, not with sessions kept in PostgreSQL.
 
 See [observability](observability.md) for recording and [tools](tools.md#report-a-failure-from-an-application-callback)
 for how a tool reports an error that the model can act on.

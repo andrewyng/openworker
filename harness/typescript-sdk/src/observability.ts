@@ -6,7 +6,7 @@ import { runRecordFromWire, type RunRecord } from "./run-record.js";
 import { scoreItems, verdictFromWire, type RunVerdict, type ScoreOutcome, type ScoredRun, type Scorer } from "./scorers.js";
 import { appendFile, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { caseScorers, checkNames, comparisonFromWire, linkIn, reportFromWire, reportToWire, trialFolder, usageWire, type EvalChecks, type EvalComparison, type EvalOptions, type EvalRan, type EvalReport, type EvalTrial } from "./evals.js";
-import { snapshotFiles } from "./scorers.js";
+import { FILE_CHECKS, snapshotFiles } from "./scorers.js";
 import { dirname, join, resolve } from "node:path";
 import { DatasetError, datasetFromWire, type Dataset } from "./dataset.js";
 /** Snapshots up to this size, as JSON text, travel inside the scoring call; larger ones go first, in pieces of this size. */
@@ -563,6 +563,71 @@ export class Observability implements ObservabilityAdapter {
     };
     void ask();
     return {stop(){stopped=true;if(timer)clearTimeout(timer);}};
+  }
+  /**
+   * Deletes one session's journal: its messages, replies, tool results and attachments. Not undone.
+   * A session that is running, in an agent team or under compliance capture is kept, and the error says why.
+   */
+  async deleteSession(sessionId:string):Promise<{entries:number}> {
+    const answer=refusedInWords(await this.request("observability/journal-delete",{session_id:sessionId})) as {entries:number};
+    return {entries:answer.entries};
+  }
+  /**
+   * Adds an ended turn to a dataset file as a case: its request as `input`, the checks (default `finished`),
+   * and `source` naming the turn. Creates the file when there is none; refuses an ID it already has. Returns the
+   * case's ID. The starting folder is not saved: add `workspace` to the line when the turn depended on files.
+   */
+  async saveCase(turn:{sessionId:string;turnId:string},file:string,options:{id?:string;checks?:Scorer[];tags?:string[];expected?:string}={}):Promise<string> {
+    const checks=(options.checks??[]).map(s=>{
+      if(!s.spec)throw new HarnessError("InvalidInput","a check written as code has no form in a dataset file; name it there with a registered `type` instead");
+      return {...s.spec,...(s.renamed?{name:s.criterion}:{}),...(s.optional?{optional:true}:{})};
+    });
+    const answer=refusedInWords(await this.request("observability/case-from-turn",{session_id:turn.sessionId,turn_id:turn.turnId,tags:options.tags??[],
+      ...(checks.length?{checks}:{}),...(options.id!==undefined?{id:options.id}:{}),...(options.expected!==undefined?{expected:options.expected}:{})})) as {line:string};
+    const id=(JSON.parse(answer.line) as {id:string}).id;
+    let existing="";
+    try { existing=await readFile(file,"utf8"); } catch(e) { if((e as NodeJS.ErrnoException).code!=="ENOENT")throw e; }
+    existing.split("\n").forEach((text,n)=>{
+      if(!text.trim())return;
+      let found:unknown;
+      try { found=JSON.parse(text); } catch { throw new HarnessError("InvalidInput",`${file}: line ${n+1} is not a case, so the file was left as it is`); }
+      if((found as {id?:unknown}|null)?.id===id)throw new HarnessError("InvalidInput",`${file} already has a case \`${id}\`; give another \`id\``);
+    });
+    await appendFile(file,`${existing&&!existing.endsWith("\n")?"\n":""}${answer.line}\n`);
+    return id;
+  }
+  /**
+   * Scores past turns with these checks, one after another, and returns a verdict (or why there is none)
+   * for each. Nothing is saved. Turns come from a list, or from a filter: ended turns, newest first, at most
+   * `limit` (default 100, up to 1000). File checks need folder listings from before a turn, so they are refused.
+   */
+  async scoreTurns(turns:{sessionId:string;turnId:string}[]|(RunFilter&{limit?:number}),list:Scorer[]):Promise<{sessionId:string;turnId:string;verdict?:RunVerdict;error?:string}[]> {
+    if(!list.length)throw new HarnessError("InvalidInput","Give at least one check");
+    if(list.some(s=>s.spec&&FILE_CHECKS.has(s.spec.type)))throw new HarnessError("InvalidInput","a file check needs folder listings from before the turn, which a past turn does not have");
+    let picked:{sessionId:string;turnId:string}[];
+    if(Array.isArray(turns)){
+      if(turns.length>1000)throw new HarnessError("InvalidInput","At most 1000 turns at once");
+      picked=turns;
+    } else {
+      const limit=turns.limit??100;
+      if(!Number.isSafeInteger(limit)||limit<1||limit>1000)throw new HarnessError("InvalidInput","`limit` is 1 to 1000");
+      const {limit:_,...filter}=turns;
+      picked=[];
+      let before:number|undefined;
+      while(picked.length<limit){
+        const page=await this.listRuns({...filter,limit:500,...(before!==undefined?{before}:{})});
+        picked.push(...page.runs.filter(r=>r.status!=="running").map(r=>({sessionId:r.session_id,turnId:r.turn_id})));
+        if(page.next_before===null)break;
+        before=page.next_before;
+      }
+      picked=picked.slice(0,limit);
+    }
+    const out:{sessionId:string;turnId:string;verdict?:RunVerdict;error?:string}[]=[];
+    for(const turn of picked){
+      try { out.push({...turn,verdict:await this.runScorers({record:await this.runRecord(turn)},list)}); }
+      catch(e) { out.push({...turn,error:e instanceof Error?e.message:String(e)}); }
+    }
+    return out;
   }
   /** Past turns added up: runs, durations, tokens and failures, by agent, model and tool. */
   async runSummary(q:RunFilter={}):Promise<RunSummary> {

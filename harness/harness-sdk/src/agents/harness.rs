@@ -22,6 +22,7 @@ pub struct HarnessBuilder {
     telemetry: Option<TelemetryConfig>,
     recording: Option<crate::RecordingConfig>,
     evals: Option<crate::EvalsConfig>,
+    session_retention_days: Option<u32>,
     options: ClientOptions,
 }
 
@@ -180,6 +181,13 @@ impl HarnessBuilder {
         self.evals = Some(config);
         self
     }
+    /// Delete sessions whose last journal entry is older than `days`, once an hour: their
+    /// messages, replies and tool results. Sessions that are running, in an agent team, or
+    /// under compliance capture are kept. Local journal only.
+    pub fn session_retention_days(mut self, days: u32) -> Self {
+        self.session_retention_days = Some(days);
+        self
+    }
     pub fn options(mut self, options: ClientOptions) -> Self {
         self.options = options;
         self
@@ -224,6 +232,7 @@ impl HarnessBuilder {
             telemetry: self.telemetry.clone(),
             recording: self.recording.clone(),
             evals: self.evals.clone(),
+            session_retention_days: self.session_retention_days,
             agents: self.agents.clone(),
         })
     }
@@ -368,6 +377,7 @@ impl Harness {
             telemetry: None,
             recording: None,
             evals: None,
+            session_retention_days: None,
             options: ClientOptions::default(),
         }
     }

@@ -303,6 +303,12 @@ export interface HarnessOptions extends SafetyOptions {
   recording?: RecordingOptions;
   /** Eval settings that work with recording off. Checks and run records are read from the working journal. */
   evals?: EvalsOptions;
+  /**
+   * Delete sessions whose last journal entry is older than this many days (1 to 3650), once an hour:
+   * their messages, replies and tool results. Sessions that are running, in an agent team, or under
+   * compliance capture are kept. Local journal only.
+   */
+  sessionRetentionDays?: number;
   restart?: { maxRestarts?: number; delayMs?: number };
   requestTimeoutMs?: number;
   shutdownTimeoutMs?: number;
