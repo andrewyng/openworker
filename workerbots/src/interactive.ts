@@ -4,7 +4,7 @@ import { providerPicker } from "./provider-picker.js";
 import { BoardModelSettings } from "./board-models.js";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { basename, join, sep } from "node:path";
+import { join, sep } from "node:path";
 import type { HistoryItem, Interruption } from "@openworkerai/harness-sdk";
 import { APPROVAL_MODES, UsageError, type ApprovalMode, type CliConfig } from "./config.js";
 import type { Approval, Conversation, Engine, Question, SessionChoice, TurnHandlers, TurnResult } from "./engine.js";
@@ -758,7 +758,6 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     const sandbox = engine.options.openshell;
     const folder = sandbox?.workspace ?? tildePath(engine.options.paths.workspace);
     if (rich) {
-      say(style.dim(basename(folder) + "  ·  " + conversation.runtimeLabel));
       say(style.dim(sandbox ? "OpenShell · " + sandbox.name : "Local session · commands run with your permissions"));
     } else {
       say(`${style.bold("OpenWorker Rust")} ${style.dim(options.version)}  ${style.dim(`${conversation.runtimeLabel} · approvals: ${conversation.approvalMode} · ${folder}`)}`);

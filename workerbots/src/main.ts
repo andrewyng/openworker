@@ -31,12 +31,12 @@ import { connectOpenShell, openShellModelUrl, sandboxRef, validSandboxRef, type 
 import { OpenShellRun, openShellSessions, rememberSandbox, sandboxPaths } from "./openshell-state.js";
 import { loadTemplates } from "./procedure-store.js";
 import { guideOpenShell, projectSandboxName } from "./openshell-setup.js";
-import { interactive } from "./interactive.js";
+import { interactive, tildePath } from "./interactive.js";
 import { EXIT, oneshot } from "./oneshot.js";
 import { Prompter } from "./prompter.js";
 import { pairLocalWorker, runInvitedWorker, workerInvite } from "./worker-client.js";
 import { connectChatGPT, registerProvider, listModels, parseModel, providerSpecs, resolveModel, savedProviderNames, saveProviderKey, usable, type ProviderSpec } from "./providers.js";
-import { makeStyle } from "./render.js";
+import { makeStyle, startupHeader } from "./render.js";
 import { SessionIndex, ago, findSession, matchSession, shortId, type SessionEntry } from "./sessions.js";
 
 const VERSION = (createRequire(import.meta.url)("../package.json") as { version: string }).version;
@@ -638,16 +638,9 @@ export async function main(argv: string[]): Promise<number> {
     const attended = process.stdin.isTTY === true && process.stderr.isTTY === true && !piped;
 
     if (attended && command==="chat" && !serving && process.stdout.isTTY && env.TERM!=="dumb") {
-      process.stdout.write("\x1b[2J\x1b[H");
-      const art=[
-        "W   W            k               BBBB         t",
-        "W   W  ooo  r rr k  k  eee  r rr B   B  ooo  ttt  sss",
-        "W W W o   o rr   kkk  eeeee rr   BBBB  o   o  t   ss",
-        "WW WW o   o r    k  k e     r    B   B o   o  t     s",
-        "W   W  ooo  r    k  k  eeee r    BBBB   ooo    tt sss",
-      ];
-      process.stdout.write((process.stdout.columns>=57 ? art.join("\n") : "WorkerBots")+"\n");
-      process.stdout.write(makeStyle(!flags["no-color"] && !env.NO_COLOR).dim("By OpenWorker team")+"\n\n");
+      const folder = openshell?.workspace ?? tildePath(workspace);
+      const header = startupHeader(VERSION, folder, process.stdout.columns || 80, !flags["no-color"] && !env.NO_COLOR);
+      process.stdout.write("\x1b[2J\x1b[H" + header + "\n\n");
     }
 
     // What a new or forked conversation uses. A plain continue keeps what the session has.

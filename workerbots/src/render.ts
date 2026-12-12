@@ -17,6 +17,28 @@ export function makeStyle(color: boolean): Style {
     removal: color ? s => "\x1b[48;5;52m" + s + "\x1b[49m" : s => s, bold: wrap(1, 22), dim: wrap(2, 22), red: wrap(31, 39), green: wrap(32, 39), yellow: wrap(33, 39), cyan: wrap(36, 39) };
 }
 
+/** The startup mark occupies 16 columns, including its two side sensors. */
+export function startupHeader(version: string, folder: string, columns: number, color: boolean): string {
+  const style = makeStyle(color);
+  const name = style.bold("WorkerBots") + "  " + style.dim("v" + version);
+  const byline = style.dim("By OpenWorker team");
+  const wide = columns >= 48;
+  const available = Math.max(1, columns - (wide ? 18 : 0));
+  const path = Array.from(folder.replace(/[\x00-\x1f\x7f-\x9f]/g, "?"));
+  const location = style.dim(path.length <= available ? path.join("") : "…" + path.slice(path.length - available + 1).join(""));
+  if (!wide) return [name, byline, location].join("\n");
+
+  const shell = (text: string) => color ? "\x1b[38;5;183m" + text + "\x1b[39m" : text;
+  const eyes = "  ▪    ▪  ";
+  const visor = color ? "\x1b[48;5;60;38;5;231m" + eyes + "\x1b[39;49m" : eyes;
+  return [
+    shell("       ▗▄"),
+    shell("   ▟██████████▙") + "   " + name,
+    shell("  ▐█") + visor + shell("█▌") + "  " + byline,
+    shell("   ▜▄▄▄▄▄▄▄▄▄▄▛") + "   " + location,
+  ].join("\n");
+}
+
 export function clip(text: string, max: number): string {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length > max ? line.slice(0, max - 1) + "…" : line;
