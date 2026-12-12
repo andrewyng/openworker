@@ -16,7 +16,7 @@ VENV="$ROOT/.venv"
 PYTHON=""
 found=()
 probe='import sys; print("%d.%d.%d" % sys.version_info[:3]); sys.exit(0 if sys.version_info >= (3, 10) else 1)'
-for candidate in python3.14 python3.13 python3.12 python3.11 python3.10 python3; do
+for candidate in python3.14 python3.13 python3.12 python3.11 python3.10 python3 python; do
   path="$(command -v "$candidate" 2>/dev/null)" || continue
   if version="$("$path" -c "$probe" 2>/dev/null)"; then
     PYTHON="$path"
@@ -37,14 +37,21 @@ fi
 
 echo "Using $PYTHON ($version)"
 "$PYTHON" -m venv "$VENV"
+# A Windows Python (Git Bash included) lays the venv out as Scripts/, not bin/.
+if [ -d "$VENV/Scripts" ]; then
+  VENV_BIN="$VENV/Scripts"
+else
+  VENV_BIN="$VENV/bin"
+fi
+# pip runs through python -m: on Windows pip.exe cannot replace itself.
 # The coworker package (server, engine, connectors) + inbound-messaging extras.
 # aisuite comes in as a regular dependency (git-pinned in pyproject.toml until
 # the next PyPI release).
-"$VENV/bin/pip" install --quiet --upgrade pip
+"$VENV_BIN/python" -m pip install --quiet --upgrade pip
 # Keep the extras in step with CI (.github/workflows/ci.yml) — the bedrock test
 # suite imports boto3 directly, so skipping that extra leaves a fresh env red.
-"$VENV/bin/pip" install --quiet -e "$ROOT[messaging,dev,bedrock]"
+"$VENV_BIN/python" -m pip install --quiet -e "$ROOT[messaging,dev,bedrock]"
 
-"$VENV/bin/python" -c 'import aisuite, coworker' # fail loudly if the wiring broke
+"$VENV_BIN/python" -c 'import aisuite, coworker' # fail loudly if the wiring broke
 echo "Ready: $VENV"
-echo "  server: $VENV/bin/openworker-server --cwd /path/to/your/project --port 8765"
+echo "  server: $VENV_BIN/python -m coworker.server.run --cwd /path/to/your/project --port 8765"
