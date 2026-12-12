@@ -1497,7 +1497,10 @@ async fn exercise(managed: bool) {
             whole_turn["result"]["target"]["trace_id"],
             json!(recorded.page.steps[0].step.trace_id)
         );
-        assert_eq!(whole_turn["result"]["target"]["span_id"], serde_json::Value::Null);
+        assert_eq!(
+            whole_turn["result"]["target"]["span_id"],
+            serde_json::Value::Null
+        );
         assert!(recorded
             .page
             .steps
