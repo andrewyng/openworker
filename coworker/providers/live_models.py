@@ -978,6 +978,34 @@ def _read_sarvam(items: list[dict[str, Any]], extra: list[dict[str, Any]]) -> li
     return rows
 
 
+def _read_inferencenet(items: list[dict[str, Any]], extra: list[dict[str, Any]]) -> list[LiveModel]:
+    """Inference.net's /v1/models carries context_length, max_output_tokens, supports_tools,
+    reasoning_efforts, input_modalities, output_modalities and supported_endpoints per row."""
+    rows = []
+    for it in items:
+        mid = _ident(it, "id")
+        if not mid:
+            continue
+        inputs, outputs = _lst(it, "input_modalities"), _lst(it, "output_modalities")
+        endpoints = {str(e).lower() for e in _lst(it, "supported_endpoints")}
+        kind = _modality_kind(inputs, outputs)
+        source = "provider" if kind else "none"
+        if kind == CHAT and endpoints and not endpoints.intersection({"chat", "responses", "messages"}):
+            kind = "completion"
+        efforts = _lst(it, "reasoning_efforts")
+        reasoning = bool([e for e in efforts if str(e).lower() != "none"]) if "reasoning_efforts" in it else None
+        rows.append(_row(
+            mid, _label(it, mid, "name"), kind, source,
+            context=_first_int(it, "context_length"),
+            max_output=_first_int(it, "max_output_tokens", "max_completion_tokens"),
+            input_image=("image" in inputs) if inputs else None,
+            input_pdf=("file" in inputs or "pdf" in inputs) if inputs else None,
+            tools=_bool(it.get("supports_tools")),
+            reasoning=reasoning,
+        ))
+    return rows
+
+
 _READERS: dict[str, Callable[[list[dict[str, Any]], list[dict[str, Any]]], list[LiveModel]]] = {
     "openrouter": _read_openrouter,
     "openrouter-account": _read_openrouter,
@@ -987,6 +1015,7 @@ _READERS: dict[str, Callable[[list[dict[str, Any]], list[dict[str, Any]]], list[
     "atlascloud": _read_atlascloud,
     "together": _read_together,
     "groq": _read_groq,
+    "inferencenet": _read_inferencenet,
     "fireworks": _read_fireworks,
     "mistral": _read_mistral,
     "cohere": _read_cohere,

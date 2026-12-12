@@ -118,6 +118,22 @@ def test_build_sarvam_client_uses_v2_and_its_own_key(monkeypatch):
     assert captured["api_key"] == "sk-sarvam-env"
 
 
+def test_build_inferencenet_client_uses_base_url_and_env_key(monkeypatch):
+    captured: dict = {}
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr("openai.OpenAI", FakeOpenAI)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-must-not-leak")
+    monkeypatch.setenv("INFERENCE_API_KEY", "sk-inf-env")
+    client = build_provider_client("inferencenet", {}, secrets=None)
+    client._ensure_client()  # type: ignore[attr-defined]
+    assert captured["base_url"] == "https://api.inference.net/v1"
+    assert captured["api_key"] == "sk-inf-env"
+
+
 # -- router routing -------------------------------------------------------------
 class _Recorder(ProviderClient):
     def __init__(self, name: str):

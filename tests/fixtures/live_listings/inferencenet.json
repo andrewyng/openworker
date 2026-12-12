@@ -1,0 +1,75 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "kimi-k3.1-pro-cyber",
+      "object": "model",
+      "owned_by": "system",
+      "context_length": 1048576,
+      "max_completion_tokens": 1048576,
+      "max_output_tokens": 1048576,
+      "supports_tools": true,
+      "reasoning_efforts": ["none", "low", "high", "max"],
+      "input_modalities": ["text", "image"],
+      "output_modalities": ["text"],
+      "supported_endpoints": ["chat", "responses", "messages"],
+      "pricing": {
+        "prompt": "0.000002000000",
+        "completion": "0.000010000000",
+        "input_cache_read": "0.000000200000"
+      }
+    },
+    {
+      "id": "deepseek-v4.1-flash-1017-cyber",
+      "object": "model",
+      "owned_by": "system",
+      "context_length": 1040000,
+      "max_completion_tokens": 393216,
+      "max_output_tokens": 393216,
+      "supports_tools": true,
+      "input_modalities": ["text", "image"],
+      "output_modalities": ["text"],
+      "supported_endpoints": ["chat", "responses", "messages"],
+      "pricing": {
+        "prompt": "0.000000300000",
+        "completion": "0.000001000000",
+        "input_cache_read": "0.000000007000"
+      }
+    },
+    {
+      "id": "glm-5.3",
+      "object": "model",
+      "owned_by": "system",
+      "context_length": 1048576,
+      "max_completion_tokens": 943718,
+      "max_output_tokens": 943718,
+      "supports_tools": true,
+      "reasoning_efforts": ["low", "high", "max"],
+      "input_modalities": ["text"],
+      "output_modalities": ["text"],
+      "supported_endpoints": ["chat", "responses", "messages"],
+      "pricing": {
+        "prompt": "0.000000320000",
+        "completion": "0.000003000000",
+        "input_cache_read": "0.000000064000"
+      }
+    },
+    {
+      "id": "inference-net/schematron-v2-turbo",
+      "object": "model",
+      "owned_by": "system",
+      "context_length": 128000,
+      "max_completion_tokens": 8192,
+      "max_output_tokens": 8192,
+      "supports_tools": false,
+      "input_modalities": ["text"],
+      "output_modalities": ["text"],
+      "supported_endpoints": ["chat", "responses", "messages"],
+      "pricing": {
+        "prompt": "0.000000030000",
+        "completion": "0.000000150000",
+        "input_cache_read": "0.000000030000"
+      }
+    }
+  ]
+}

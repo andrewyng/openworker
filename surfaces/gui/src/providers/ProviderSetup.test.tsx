@@ -179,3 +179,12 @@ describe("Azure OpenAI provider presentation", () => {
     expect(container.querySelector("img")).not.toBeNull();
   });
 });
+
+describe("Inference.net provider presentation", () => {
+  it("links to the Inference.net dashboard for API keys", () => {
+    expect(KEY_HELP.inferencenet).toEqual({
+      url: "https://inference.net/dashboard/",
+      label: "inference.net",
+    });
+  });
+});
