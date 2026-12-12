@@ -149,7 +149,25 @@ impl Host {
                     );
                     Some(step.trace_id)
                 } else {
-                    None
+                    // A score on the whole turn goes on the turn's own trace, so that it can
+                    // be delivered like a score on one step. Every step of a turn carries the
+                    // same trace. With no step recorded there is no trace to name.
+                    let scope = openworker_observability::query::Scope {
+                        session_hash: session_hash.clone(),
+                        turn_hash: turn_hash.clone(),
+                    };
+                    store
+                        .timeline(&openworker_observability::query::Query {
+                            deployment: recorder.options.deployment.clone(),
+                            scopes: vec![scope],
+                            after: 0,
+                            through: None,
+                            limit: 1,
+                        })?
+                        .steps
+                        .into_iter()
+                        .next()
+                        .map(|s| s.step.trace_id)
                 };
                 let e = Evaluation {
                     version: 1,

@@ -1479,6 +1479,30 @@ async fn exercise(managed: bool) {
             .unwrap();
         assert_eq!(result["duplicate"], false);
         assert!(!result.to_string().contains("syntheticsecret"));
+        // A score on the whole turn, with no step named, goes on the turn's trace, so it
+        // can be delivered like a score on one step.
+        let whole_turn = h
+            .observability()
+            .record_evaluation(
+                q.clone(),
+                Input {
+                    id: "quality-turn".into(),
+                    ..value.clone()
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            whole_turn["result"]["target"]["trace_id"],
+            json!(recorded.page.steps[0].step.trace_id)
+        );
+        assert_eq!(whole_turn["result"]["target"]["span_id"], serde_json::Value::Null);
+        assert!(recorded
+            .page
+            .steps
+            .iter()
+            .all(|r| r.step.trace_id == recorded.page.steps[0].step.trace_id));
         assert_eq!(
             h.observability()
                 .record_evaluation(q.clone(), value.clone(), Some(span.clone()))
@@ -1516,7 +1540,7 @@ async fn exercise(managed: bool) {
                 .unwrap()
                 .results
                 .len(),
-            1
+            2
         );
     }
     h.shutdown().await.unwrap();

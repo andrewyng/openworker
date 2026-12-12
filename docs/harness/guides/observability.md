@@ -133,6 +133,10 @@ const recorded = await harness.observability.recordEvaluation(query, {
 }, modelSpanId);
 ```
 
+The last argument names one recorded step. Leave it out to score the whole turn: the
+score then goes on the turn's trace, taken from the turn's recorded steps, so it is
+delivered like a score on one step.
+
 Use a stable ID and original timestamp when retrying the same result. Identical
 writes return the existing record; conflicts fail. Corrections append a new ID
 with `supersedes` referencing the old result. `skipped` and `error` have no score.
@@ -156,8 +160,8 @@ A sink name binds to its configuration; use a new name for a different destinati
 `maxPendingEvaluations` defaults to 10,000; delivered retained results do not use
 pending capacity. `evaluationRetentionDays` defaults to 30 and pruning protects
 undelivered rows. Keep the recording database to resume pending delivery. Shutdown
-is bounded and may leave pending scores for the next host start. Scores without a
-recorded trace target and skipped/error results remain local and are explicitly
+is bounded and may leave pending scores for the next host start. Scores on a turn
+with no recorded step and skipped/error results remain local and are explicitly
 counted as not exportable. Explanations are excluded remotely unless opted in.
 
 For caller-controlled one-shot export, import `exportLangfuseScore` from

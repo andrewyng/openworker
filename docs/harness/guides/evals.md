@@ -475,7 +475,8 @@ Of the 3 case(s) both ran: 1 worse, 1 better, 1 the same.
 With `saveScores: true` / `save_scores: true`, the runner saves every check result in
 the harness's recording store, as an evaluation of the trial's turn (see
 [`recordEvaluation`](observability.md#record-evaluations)). An evaluation exporter then
-sends them on, as it does for scores your application records itself.
+sends them on, as it does for scores your application records itself. Each score goes
+on the trial turn's trace, so Langfuse shows it on that turn.
 
 - Each score is saved under its `evaluationId`, with the experiment's name and the case
   (`experiment`, `dataset_case`). `pass` and `fail` are saved as a yes or no,
