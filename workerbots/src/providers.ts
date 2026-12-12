@@ -34,6 +34,10 @@ const BUILT_IN: ProviderSpec[] = [
   {id:"openrouter-account",label:"OpenRouter account",api:"chat-completions",baseUrl:"https://openrouter.ai/api/v1",keyEnv:"OPENWORKER_OPENROUTER_ACCOUNT_KEY"},
 ];
 
+export function builtInProtocol(id: string) {
+  return BUILT_IN.find(provider => provider.id === id)?.api;
+}
+
 /** Built-in providers, a local server if one is named, and any from config.json. */
 export function providerSpecs(config: CliConfig, env: NodeJS.ProcessEnv): ProviderSpec[] {
   const specs = BUILT_IN.map((s) => ({ ...s }));

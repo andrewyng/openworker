@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { BoardModelSettings } from "./board-models.js";
 import { ChatGPTPlan } from "./chatgpt-plan.js";
-import { connectLocalProvider, providerPicker } from "./provider-picker.js";
+import { connectLocalProvider, pickProviderModel, providerPicker } from "./provider-picker.js";
 import { loadProjectEndpoints } from "./providers.js";
 import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -540,20 +540,8 @@ export async function main(argv: string[]): Promise<number> {
           const id = await providerPicker(manager,prompt,say);
           if (!id) return EXIT.interrupted;
           const models=manager.read().providers.find(p=>p.id===id)?.models ?? [];
-          if (!models.length) throw new UsageError("The provider returned no models.");
           say("Choose a model for new teams in this project");
-          let selected: string | undefined;
-          if (models.length<=16) {
-            const index=await prompt.choose(models,0);
-            selected=index===undefined ? undefined : models[index];
-          } else {
-            say("Examples: "+models.slice(0,8).join(", "));
-            const value=await prompt.ask("Model ID › ");
-            if (typeof value==="string" && value.trim()) {
-              selected=value.trim();
-              if (!models.includes(selected)) throw new UsageError("Choose a model from this provider’s catalog.");
-            }
-          }
+          const selected = await pickProviderModel(id, models, prompt);
           if (!selected) return EXIT.interrupted;
           writeJsonAtomic(join(paths.dir,"default-model.json"),id+"/"+selected);
           say("Saved "+id+"/"+selected);
@@ -798,17 +786,11 @@ export async function main(argv: string[]): Promise<number> {
           if(!id)return EXIT.interrupted;
           if(!flags.model && !config.model && !env.OPENWORKER_MODEL){
             const models=manager.read().providers.find(p=>p.id===id)?.models ?? [];
-            if(models.length && models.length<=16){
-              process.stderr.write("\nChoose your first model\n");
-              const pick=await prompt.choose(models,0);if(pick===undefined || pick<0)return EXIT.interrupted;
-              flags.model=id+"/"+models[pick];
-            }else{
-              if(models.length)process.stderr.write("Available examples: "+models.slice(0,8).join(", ")+"\n");
-              const name=await prompt.ask("Model ID › ");if(typeof name!=="string" || !name.trim())return EXIT.interrupted;
-              if((id==="ollama" || id==="vllm") && !models.includes(name.trim()))throw new UsageError("Choose a model from the server’s catalog.");
-              flags.model=id+"/"+name.trim();
-            }
-            if(id==="ollama" || id==="vllm")writeJsonAtomic(join(paths.dir,"default-model.json"),flags.model);
+            process.stderr.write("\nChoose your first model\n");
+            const selected = await pickProviderModel(id, models, prompt);
+            if (!selected) return EXIT.interrupted;
+            flags.model=id+"/"+selected;
+            writeJsonAtomic(join(paths.dir,"default-model.json"),flags.model);
           }
         }finally{prompt.close();}
       }

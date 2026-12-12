@@ -284,7 +284,7 @@ export class Prompter {
     }
     if(this.ended)return -1;
     this.dock?.release();
-    const visible=table ? Math.min(options.length,Math.max(1,((this.io.output as NodeJS.WriteStream).rows ?? 24)-5)) : options.length;
+    const visible=Math.min(options.length,Math.max(1,((this.io.output as NodeJS.WriteStream).rows ?? 24)-5));
     const rows=visible+1+(table?1:0);
     let changing=false;
     let hint=table?"↑↓ select · Tab cycle approval mode · Enter view activity · Esc back":"↑↓ choose · Enter select · Esc back";

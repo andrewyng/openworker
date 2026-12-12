@@ -2956,7 +2956,8 @@ function providerSetup(p?:ProviderRow){
   if(!p){providerField("Provider ID",name);name.placeholder="my-provider";providerField("API base URL",address);address.placeholder="https://provider.example/v1";}
   else providerBody.append(element("p",p.endpoint));
   for(const [id,title] of [["chat-completions","Chat Completions"],["responses","Responses API"],["anthropic","Anthropic Messages"],["gemini","Gemini · generateContent API"]])protocol.add(new Option(title,id));
-  protocol.value=p?.protocol ?? "chat-completions";providerField("API protocol",protocol);
+  protocol.value=p?.fixedProtocol ?? p?.protocol ?? "chat-completions";
+  if(!p?.fixedProtocol)providerField("API protocol",protocol);
   key.type="password";key.autocomplete="new-password";providerField("API key",key);
   providerBody.append(element("small","Credential storage · "+data.modelSettings!.storage));
   if(p?.configured)providerActions.append(modelButton("Test connection",async()=>{
@@ -2964,7 +2965,7 @@ function providerSetup(p?:ProviderRow){
   }));
   commitButton("Test & save",async()=>{
     if(!key.value.trim())throw Error("Enter an API key.");
-    const endpoint=address.value.trim() || (protocol.value==="gemini" && p?.protocol!=="gemini"?"https://generativelanguage.googleapis.com/v1beta":"");
+    const endpoint=address.value.trim() || (!p?.fixedProtocol && protocol.value==="gemini" && p?.protocol!=="gemini"?"https://generativelanguage.googleapis.com/v1beta":"");
     const credential=key.value;key.value="";
     await updateModels({action:"configure",provider:p?.id ?? name.value.trim(),protocol:protocol.value,endpoint,key:credential});
     providerDialog.close();renderModelSettings();

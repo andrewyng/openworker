@@ -748,6 +748,36 @@ test("TUI provider setup selects the wire protocol and persists only endpoint me
   assert.deepEqual(manager.read().providers[0].models,["test"]);
 });
 
+test("built-in API key setup uses each default protocol without a second choice",async t=>{
+  const {providerPicker}=await import("../dist/provider-picker.js");
+  const {BoardModelSettings}=await import("../dist/board-models.js");
+  const {providerSpecs}=await import("../dist/providers.js");
+  const f=await sandbox(t);
+  const settings=new BoardModelSettings({options:{env:{CODEX_HOME:f.root},paths:{dir:f.root},specs:providerSpecs({},{})}});
+  const providers=settings.read().providers.filter(p=>p.id!=="openrouter-account" && p.canSave);
+  for(const [id,protocol] of Object.entries({openai:"responses",anthropic:"anthropic",gemini:"gemini",fireworks:"chat-completions",together:"chat-completions",openrouter:"chat-completions"})){
+    let picks=0;
+    const prompt={
+      choose:async()=>{assert.equal(picks++,0);return providers.findIndex(p=>p.id===id);},
+      ask:async(label,options)=>{assert.match(label,/API key/);assert.ok(options.secret);return "fixture-key";}
+    };
+    const manager={read:()=>settings.read(),change:async args=>{assert.equal(args.protocol,protocol);assert.equal(args.endpoint,"");}};
+    assert.equal(await providerPicker(manager,prompt,()=>{},true),id);
+  }
+});
+
+test("model picker offers new OpenAI aliases and accepts an unlisted model for any catalog size",async()=>{
+  const {pickProviderModel}=await import("../dist/provider-picker.js");
+  for(const count of [0,2,30]){
+    const catalog=count?["gpt-6.3-astra","gpt-6.1-terra",...Array.from({length:count},(_,i)=>"model-"+i)]:[];
+    const prompt={choose:async labels=>{
+      if(count)assert.match(labels[0],/^GPT-6.3 Astra .*gpt-6.3-astra$/);
+      return labels.indexOf("Type a model name…");
+    },ask:async()=>"  org/new-model  "};
+    assert.equal(await pickProviderModel("openai",catalog,prompt),"org/new-model");
+  }
+});
+
 test("local provider setup discovers Ollama and vLLM models at the selected loopback endpoint", async t=>{
   const {BoardModelSettings}=await import("../dist/board-models.js");
   const {loadProjectEndpoints}=await import("../dist/providers.js");

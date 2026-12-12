@@ -7,10 +7,10 @@ import { homedir } from "node:os";
 import type { Json } from "@openworkerai/harness-sdk";
 import { readJson, writeJsonAtomic, UsageError } from "./config.js";
 import type { Engine, Conversation } from "./engine.js";
-import { listModels, registerProvider, saveProviderKey, usable, protocols, geminiEndpoint, storeEndpoint, type ProviderSpec, type ProviderProtocol } from "./providers.js";
+import { builtInProtocol, listModels, registerProvider, saveProviderKey, usable, protocols, geminiEndpoint, storeEndpoint, type ProviderSpec, type ProviderProtocol } from "./providers.js";
 
 export interface BoardModels {
-  providers:{id:string;label:string;configured:boolean;endpoint:string;protocol:ProviderProtocol;models:string[];canSave:boolean}[];
+  providers:{id:string;label:string;configured:boolean;endpoint:string;fixedProtocol?:ProviderProtocol;protocol:ProviderProtocol;models:string[];canSave:boolean}[];
   vendorLogins:Record<string,string>;vendors:Record<string,string[]>;
   lead:{runtime:string;model:string;limits?:import("./model-limits.js").ModelLimits;editable:boolean};
   customLimits:string[];
@@ -35,7 +35,7 @@ export class BoardModelSettings {
     const {specs,env,openshell,leadRuntime}=this.engine.options;
     const runtime=leadRuntime ?? "openworker";
     const model=this.conversation?.entry?.leadModel ?? (leadRuntime==="codex"?env.OPENWORKER_CODEX_MODEL:undefined) ?? this.conversation?.entry?.vendorModel ?? (leadRuntime?"":this.conversation?.entry?.model ?? "");
-    return {providers:specs.map(s=>({id:s.id,label:s.label,configured:usable(s,env),protocol:s.protocol ?? s.api,endpoint:new URL(s.baseUrl ?? (s.api==="anthropic"?"https://api.anthropic.com":s.api==="gemini"?geminiEndpoint:"https://api.openai.com")).origin,
+    return {providers:specs.map(s=>({id:s.id,label:s.label,configured:usable(s,env),fixedProtocol:builtInProtocol(s.id),protocol:s.protocol ?? s.api,endpoint:new URL(s.baseUrl ?? (s.api==="anthropic"?"https://api.anthropic.com":s.api==="gemini"?geminiEndpoint:"https://api.openai.com")).origin,
       canSave:!!s.keyEnv && !openshell,models:this.catalogs[s.id] ?? (s.defaultModel?[s.defaultModel]:[])})),
       vendorLogins:{...this.vendorLogins},vendors:{codex:[...new Set([...this.codex,...(runtime==="codex" && model?[model]:[])])],claude:["sonnet","opus","haiku"]},
       customLimits:[...(!openshell && this.engine.options.teamProtocol!=="acp"?["codex","claude"]:[]),...(!openshell && this.engine.harness?.capabilities?.session_context_limits?["openworker"]:[])],
@@ -148,7 +148,8 @@ export class BoardModelSettings {
       const protocol=args.protocol as ProviderProtocol;
       const currentEndpoint=existing?.baseUrl || (existing?.id==="anthropic"?"https://api.anthropic.com/v1":existing?.id==="openai"?"https://api.openai.com/v1":"");
       const googleCompatibility=existing?.id==="gemini" && protocol==="chat-completions" && currentEndpoint===geminiEndpoint;
-      const address=String(args.endpoint || (googleCompatibility?geminiEndpoint+"/openai":currentEndpoint));
+      const restoreGemini=existing?.id==="gemini" && protocol==="gemini" && currentEndpoint===geminiEndpoint+"/openai";
+      const address=String(args.endpoint || (restoreGemini?geminiEndpoint:googleCompatibility?geminiEndpoint+"/openai":currentEndpoint));
       let endpoint:URL;try{endpoint=new URL(address);}catch{throw new UsageError("Enter the provider’s HTTPS endpoint.");}
       if(endpoint.username || endpoint.password || endpoint.hash || endpoint.search || (endpoint.protocol!=="https:" && !(endpoint.protocol==="http:" && ["127.0.0.1","localhost","[::1]"].includes(endpoint.hostname))))throw new UsageError("Use HTTPS or loopback HTTP without URL credentials.");
       if(existing){

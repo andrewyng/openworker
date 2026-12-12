@@ -36,7 +36,7 @@ const COMMANDS: [string, string][] = [
   ["/sessions", "List this project's sessions. `/sessions 2` switches to one"],
   ["/model", "Show the model. `/model provider/name` continues in a copy with that model"],
   ["/approvals", "Show or change approval mode. Change the Board Lead’s mode between turns."],
-  ["/providers", "Choose a provider, credential and API protocol"],
+  ["/providers", "Set up a model provider and its credentials"],
   ["/compact [guidance]", "Summarize earlier conversation history"],
   ["/ui", "Open the team workspace in your browser"],
   ["/pairing start|stop|inspect CODE|accept CODE ROLE|decline CODE", "Pair a local worker"],
