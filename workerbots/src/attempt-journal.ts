@@ -209,12 +209,20 @@ export class AttemptJournal {
       }
     })();
   }
+  private retainedSkills(keys: unknown) {
+    if (!Array.isArray(keys)) return [];
+    return keys.flatMap(key => {
+      if (typeof key !== "string") return [];
+      const match = /^(project|personal|bundled):(.+)$/.exec(key);
+      return match ? [{ name: match[2]!, source: match[1]! }] : [];
+    });
+  }
   async bindContext(agent: string, session: Session, harness?: Harness) {
     const current = this.db
       .prepare("SELECT session FROM context_state WHERE board=? AND agent=?")
       .get(this.board, agent) as { session: string } | undefined;
     const state = (await session.snapshot().catch(() => null)) as {
-      session?: { skills?: unknown; compaction_config?: { context_window?: number } };
+      session?: { skills?: unknown; retained_keys?: unknown; compaction_config?: { context_window?: number } };
     } | null;
     const names = state?.session?.skills;
     if (Array.isArray(names) && names.every((name): name is string => typeof name === "string")) {
@@ -224,7 +232,7 @@ export class AttemptJournal {
         const entry = catalogue?.skills?.find(skill => skill.name === name);
         return {name, description:entry?.description, source:entry?.source ?? "coworker_bundle"};
       });
-      this.db.prepare("INSERT OR REPLACE INTO session_skills VALUES(?,?,?)").run(this.board,session.id,JSON.stringify(skills));
+      this.db.prepare("INSERT OR REPLACE INTO session_skills VALUES(?,?,?)").run(this.board,session.id,JSON.stringify([...skills,...this.retainedSkills(state?.session?.retained_keys)]));
     }
     if (current?.session === session.id) return;
     const size = state?.session?.compaction_config?.context_window;
@@ -247,6 +255,12 @@ export class AttemptJournal {
   }
   native(ref: string | null, item: RunEvent) {
     const data = item.event.data;
+    if (item.event.type === "turn_accepted" && data && typeof data === "object" && !Array.isArray(data) && Array.isArray(data.retained_keys)) {
+      const row = this.db.prepare("SELECT catalogue FROM session_skills WHERE board=? AND session=?").get(this.board,item.sessionId) as {catalogue:string} | undefined;
+      const bundle = row ? (JSON.parse(row.catalogue) as {source:string}[]).filter(s => !["personal","project","bundled"].includes(s.source)) : [];
+      this.db.prepare("INSERT OR REPLACE INTO session_skills VALUES(?,?,?)").run(this.board,item.sessionId,JSON.stringify([...bundle,...this.retainedSkills(data.retained_keys)]));
+      return;
+    }
     if (item.event.type === "compacted") {
       this.invalidateContext(item.sessionId, item.event.event_id);
       return;

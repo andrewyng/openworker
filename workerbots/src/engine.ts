@@ -1,3 +1,4 @@
+import { discoverSkills, skillContext } from "./skill-library.js";
 import { parseLimits, type ModelLimits } from "./model-limits.js";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import {
@@ -25,7 +26,7 @@ import { loadTemplates } from "./procedure-store.js";
 import { describeProcedure } from "./procedures.js";
 import { leadGuideInstructions } from "./operating-guide.js";
 import { buildAgent, projectInstructions } from "./agent.js";
-import { VendorSessionMissing, UsageError, type ApprovalMode, type ProjectPaths, type WorkerConcurrency } from "./config.js";
+import { readJson, writeJsonAtomic, VendorSessionMissing, UsageError, type ApprovalMode, type ProjectPaths, type WorkerConcurrency } from "./config.js";
 import { mcpFingerprint, registerMcp, type ProjectMcp } from "./mcp.js";
 import { Translator, type UiEvent } from "./events.js";
 import { formatModel, parseModel, registerProvider, savedProviderNames, usable, type ModelRef, type ProviderSpec } from "./providers.js";
@@ -82,6 +83,7 @@ export interface EngineOptions {
   externalWorkerEnv?: NodeJS.ProcessEnv;
   workerRuntimes?: import("./external-worker.js").WorkerRuntime[];
   boardWorkerRole?: string;
+  skillProject?: string;
   workerPersona?: WorkerPersona;
   git?: GitTeam;
   gitWorker?: boolean;
@@ -203,9 +205,10 @@ export class Engine {
     private readonly sshDirectory?: string,
   ) {
     this.index = new SessionIndex(options.paths.indexFile);
+    if (options.boardRoles && !options.leadRuntime && !options.harnessProtocol) discoverSkills(options.paths.workspace);
     const openWorker = async (paths: ProjectPaths, openshell?: OpenShellSession, persona?: WorkerPersona) => {
       const workerOptions: EngineOptions = {
-        ...options, paths, openshell,
+        ...options, paths, openshell, skillProject: options.paths.workspace,
         workers: undefined, openshellSettings: undefined, boardRoles: undefined, git: undefined,
         provisionWorker: undefined, localWorkerPaths: undefined,
         boardWorkerRole: persona?.role, workerPersona: persona, workerRole: true, harnessProtocol: undefined, leadRuntime: undefined, teamProtocol: undefined,
@@ -232,7 +235,7 @@ export class Engine {
       return openWorker(worker.paths, worker.openshell, persona);
     } : options.localWorkerPaths ? (name, persona, ref) => openWorker(options.localWorkerPaths!(name, ref), undefined, persona) : undefined,
     !!options.localWorkerPaths, options.workerConcurrency, options.workerRuntimes, options.externalWorkerEnv, options.workerRoles, options.defaultWorkerModel,
-    options.provisionWorker && (async (name, ref, saved, persona) => (await options.provisionWorker!(name, ref, saved, persona)).openshell), options.managedRoles, options.openshell,true, options.procedureDirectory, options.teamProtocol, ownedHarness?.capabilities.future_call_approval_mode===true);
+    options.provisionWorker && (async (name, ref, saved, persona) => (await options.provisionWorker!(name, ref, saved, persona)).openshell), options.managedRoles, options.openshell,true, options.procedureDirectory, options.teamProtocol, ownedHarness?.capabilities.future_call_approval_mode===true, options.paths.workspace);
   }
 
   get harness(): Harness {
@@ -616,6 +619,7 @@ export class Conversation {
     const submissionId = this.submissionId;
     if (!board || !session || !submissionId || this.cancelling || this.engine.harness.capabilities.session_steering !== true) return;
     for (const notice of board.pendingNotices()) {
+      if(notice.id.startsWith("procedure-")) continue;
       if(notice.userMessage && notice.id.startsWith("chat-") && board.hasChatAttachment(notice.id.slice(5)))continue;
       if (this.steering.has(notice.id) || notice.id === submissionId) continue;
       this.steering.add(notice.id);
@@ -636,9 +640,8 @@ export class Conversation {
   async compact(additionalInstructions?: string): Promise<"compacted" | "no_history"> {
     if (this.engine.options.leadRuntime || this.engine.options.harnessProtocol) throw new UsageError("The selected runtime manages compaction for this Lead.");
     if (!this.session) return "no_history";
-    const guide = this.engine.options.boardRoles ? leadGuideInstructions(this.engine.options.paths.workspace,this.workBoard?.publishedProcedure?.reviewer==="Implementer evidence") : undefined;
     const result = await this.session.compact({
-      additionalInstructions: [guide, additionalInstructions].filter(Boolean).join("\n\n") || undefined,
+      additionalInstructions,
       keepRecentTokens: 0,
     });
     if (!result) return "no_history";
@@ -707,6 +710,7 @@ export class Conversation {
       ...(this.choice.autoAnswer ? { autoAnswer: true } : {}),
       createdAt: now,
       updatedAt: now,
+      ...(options.skillProject ? { retainedWorkerSkills: true } : {}),
       turns: 0,
       ...(options.leadRuntime ? { leadRuntime: options.leadRuntime } : {}),
       ...(options.harnessProtocol ? {harnessProtocol:options.harnessProtocol} : {}),
@@ -722,6 +726,15 @@ export class Conversation {
     this.engine.index.save(this.entry);
   }
 
+  async selectSkill(id: string, load: boolean) {
+    await this.ensureCreated("Team skills");
+    const selected = new Set(this.entry!.selectedSkills ?? []);
+    if (load) selected.add(id);
+    else selected.delete(id);
+    this.entry = { ...this.entry!, selectedSkills: [...selected] };
+    this.engine.index.save(this.entry);
+  }
+
   /** Send a message and see the turn through, including any approvals and questions. */
   async runTurn(text: string, handlers: TurnHandlers, options: {
     reasoning?: boolean; attachments?: Attachment[]; submissionId?: string; onStarted?: () => void;
@@ -733,13 +746,22 @@ export class Conversation {
       if(file){text=message!.text;options={...options,attachments:[Attachment.fromBytes({name:file.filename,mediaType:file.mediaType,data:file.body})]};}
     }
     const { openshell, paths, boardRoles } = this.engine.options;
-    const addendum = [
-      openshell ? undefined : projectInstructions(this.workspace ?? paths.workspace),
-      boardRoles ? leadGuideInstructions(paths.workspace,this.workBoard?.publishedProcedure?.reviewer==="Implementer evidence") : undefined,
-      this.workBoard?.publishedProcedure ? "Operator-selected procedure for new tickets. Follow the procedure captured on each existing ticket.\n"+describeProcedure(this.workBoard.publishedProcedure) : undefined,
-    ].filter(Boolean).join("\n\n");
+    const guidance = () => {
+      const projectNotes = openshell ? undefined : projectInstructions(this.workspace ?? paths.workspace);
+      // An existing worker can return for conflict resolution with its original
+      // compiled custom role prompt. Retire the old inline skill sections there.
+      const legacy = this.engine.options.skillProject && !this.entry?.retainedWorkerSkills && this.engine.options.workerPersona?.instructions
+        ? "For this legacy worker, the Skill · sections of the original role prompt are superseded. Apply the current retained skills and their deactivation notices." : undefined;
+      const project = [projectNotes, legacy].filter(Boolean).join("\n\n");
+      const published = this.workBoard?.publishedProcedure;
+      const guide = boardRoles ? leadGuideInstructions(paths.workspace, published?.reviewer === "Implementer evidence") : undefined;
+      const procedure = published && "Operator-selected procedure for new tickets. Follow the procedure captured on each existing ticket.\n" + describeProcedure(published);
+      return {project, guide, procedure};
+    };
     const leadRuntime=this.engine.options.leadRuntime ?? (this.engine.options.harnessProtocol ? "openworker" : undefined);
     if (leadRuntime) {
+      const {project, guide, procedure} = guidance();
+      const addendum = [project, guide, procedure].filter(Boolean).join("\n\n");
       if (options.attachments?.length) throw new UsageError("The managed Lead currently accepts text messages.");
       if (this.managedAbort) throw new UsageError("The Lead is already processing a message.");
       const started = Date.now();
@@ -791,8 +813,25 @@ export class Conversation {
       return this.finish(result, usage, started);
     }
     const session = this.session!;
+    // A Board notice can be retried after admission but before acknowledgement.
+    // Keep the original input for that ID even when the operator edits a file meanwhile.
+    const pendingFile = options.submissionId ? join(paths.dir, "pending-guidance-" + session.id + ".json") : undefined;
+    type Prepared = { submission?: string; project: string; retained?: ReturnType<typeof skillContext> };
+    let pinned = pendingFile ? readJson<Prepared | null>(pendingFile, null) : null;
+    if (!pinned || pinned.submission !== options.submissionId) {
+      const { skillProject, boardWorkerRole } = this.engine.options;
+      const { project, guide, procedure } = guidance();
+      const retained = (boardRoles || skillProject)
+        ? skillContext(skillProject ?? paths.workspace, boardWorkerRole ?? "lead", this.entry?.selectedSkills ?? [])
+        : undefined;
+      if (retained && guide) retained["board:guide"] = { label: "team operating guide", text: guide };
+      if (retained && procedure) retained["board:procedure"] = { label: "published procedure", text: procedure };
+      pinned = { submission: options.submissionId, project, retained };
+      if (pendingFile) writeJsonAtomic(pendingFile, pinned);
+    }
     const runOptions = {
-      ...(addendum ? { instructionAddendum: addendum } : {}),
+      ...(pinned.retained ? { retainedContext: pinned.retained } : {}),
+      ...(pinned.project ? { instructionAddendum: pinned.project } : {}),
       ...(options.reasoning ? { output: { reasoning: true } } : {}),
       ...(options.submissionId ? { submissionId: options.submissionId } : {}),
     };
@@ -801,6 +840,7 @@ export class Conversation {
         ? session.runStreamed(text, options.attachments, runOptions)
         : session.runStreamed(text, runOptions));
       options.onStarted?.();
+      if (pendingFile) rmSync(pendingFile, {force:true});
       return stream;
     }, text);
   }
@@ -881,7 +921,7 @@ export class Conversation {
         runnerChanged = details?.error === "Native runner changed while runtime active";
       }
       await handlers.onJournal?.(item);
-      if (!this.engine.options.workerRole && (item.event.type==="model_usage" || item.event.type==="compacted") && item.sessionId===this.id) this.workBoard?.journal.native(null,item);
+      if (!this.engine.options.workerRole && (item.event.type==="model_usage" || item.event.type==="compacted" || item.event.type==="turn_accepted") && item.sessionId===this.id) this.workBoard?.journal.native(null,item);
       if (!this.engine.options.workerRole && item.sessionId === this.id) {
         if (item.event.type === "turn_steering_delivered") {
           const data = item.event.data;

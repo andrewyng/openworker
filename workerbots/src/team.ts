@@ -1,6 +1,7 @@
+import { discoverSkills, roleAssignments, setRoleSkills, skillChoices, skillRef } from "./skill-library.js";
 import { parseLimits, type ModelLimits } from "./model-limits.js";
 import {roleCatalog} from "./role-catalog.js";
-import {roleSkills,roleInstructions} from "./role-skills.js";
+import {roleInstructions} from "./role-skills.js";
 import { runCodexTurn } from "./codex-lead.js";
 import { runAcp } from "./acp.js";
 import { PairingWindow } from "./pairing.js";
@@ -29,7 +30,7 @@ export type WorkerLaunch = {
 type DynamicWorker = (name: string, persona: WorkerPersona, ref: GitTeamRef, target?: OpenShellSandboxRef) => Promise<WorkerLaunch>;
 type BoundAssignment = { board: WorkBoard; actor: Extract<WorkActor, { role: "worker" }>; workspace?: GitAssignment; ref?: GitTeamRef };
 type InitialControl = { approvalMode?:"auto-approve"; model?:string; limits?:ModelLimits };
-type Roster = { initialControls?:Record<string,InitialControl>; operatorAdds?:string[]; seeded?:boolean; types?:Record<string,CustomRole>; names: Record<string, WorkerPersona>; targets?: Record<string, OpenShellSandboxRef>; invited?: string[] };
+type Roster = { migratedSkillRoles?:string[]; initialControls?:Record<string,InitialControl>; operatorAdds?:string[]; seeded?:boolean; types?:Record<string,CustomRole>; names: Record<string, WorkerPersona>; targets?: Record<string, OpenShellSandboxRef>; invited?: string[] };
 type Invitation = { worker: InvitedWorker; url?: Promise<string> };
 const activeTask = (task: MailroomTask) => ["queued", "running", "waiting"].includes(task.status);
 // The shared runtime accepts four concurrent turns for a single agent profile.
@@ -143,6 +144,7 @@ export class CliTeam {
     private readonly procedureDirectory?:string,
     private readonly protocol?: "acp" | "app-server",
     private readonly liveWorkerApprovals=false,
+    private readonly skillProject = git?.repository.root,
   ) {
     this.staticWorkers = workers.map((worker) => ({ ...worker, rooms: new Map(), assignments: new Map() }));
     this.workers = [...this.staticWorkers];
@@ -175,6 +177,7 @@ export class CliTeam {
         roster.initialControls=Object.fromEntries(Object.keys(roster.names).map(name=>[name,{approvalMode:"auto-approve"}]));
         writeJsonAtomic(this.rosterPath(id),roster);
       }
+      if (this.migrateRoleSkills(roster)) writeJsonAtomic(this.rosterPath(id), roster);
       this.rosters.set(room, roster);
       for (const [name, persona] of Object.entries(roster.names)) {
         roles[name] = persona.role;
@@ -259,7 +262,7 @@ export class CliTeam {
         && !state.items.some(item => item.assignee === name && ["assigned", "running", "needs_check"].includes(item.status));
     });
     if (!name) {
-      const persona = this.rolePersona(roster,role);
+      const persona = this.rolePersona(roster,role,runtime);
       persona.model = model;
       if (runtime !== "openworker") persona.runtime = runtime;
       const prefix = role.slice(0, 32);
@@ -273,9 +276,10 @@ export class CliTeam {
 
   private rosterPath(id: string): string { return join(this.directory, `team-${id}.json`); }
 
-  private rolePersona(roster: Roster, role: string): WorkerPersona {
+  private rolePersona(roster: Roster, role: string, runtime: string): WorkerPersona {
     const type = roster.types && Object.hasOwn(roster.types,role) ? roster.types[role] : undefined;
-    return type ? {role, instructions:roleInstructions(type.prompt,type.skills,this.git?.repository.root)} : presetWorker(role);
+    if (!type) return presetWorker(role);
+    return { role, instructions: runtime === "openworker" ? type.prompt : roleInstructions(type.prompt, type.skills, this.git?.repository.root) };
   }
 
   private workerApproval(room:Mailroom,name:string){
@@ -300,6 +304,25 @@ export class CliTeam {
       runtimes:["openworker",...this.enabledRuntimes.filter(runtime=>this.sharedLocal || (this.sandboxWorker && (this.protocol!=="app-server" || runtime==="codex")))],canAdd:!!(roster && this.spawnWorker && this.gitRefs.has(room))};
   }
 
+  private migrateRoleSkills(roster: Roster) {
+    const project = this.skillProject;
+    if (!project) return false;
+    let changed = false;
+    for (const [role, type] of Object.entries(roster.types ?? {})) {
+      if (!type.skills.length || roster.migratedSkillRoles?.includes(role)) continue;
+      const library = discoverSkills(this.git?.repository.root ?? project);
+      const refs = type.skills.map(name => {
+        if (/^(project|personal|bundled):[a-zA-Z0-9]/.test(name)) return skillRef(name);
+        if (library.has("project:" + name) || !library.has("bundled:" + name)) return skillRef("project:" + name);
+        return "bundled:" + name;
+      });
+      setRoleSkills(project, role, refs, undefined);
+      roster.migratedSkillRoles = [...roster.migratedSkillRoles ?? [], role];
+      changed = true;
+    }
+    return changed;
+  }
+
   private registerMember(id:string, room:Mailroom, board:WorkBoard, name:string, persona:WorkerPersona, types?:Roster["types"], announce=false, modelOverride?:string, limits?:ModelLimits) {
     const roster=this.rosters.get(room), ref=this.gitRefs.get(room);
     if (!roster || !ref || !this.spawnWorker) throw new UsageError("Managed workers require a dynamically staffed Git team.");
@@ -307,6 +330,7 @@ export class CliTeam {
     if (Object.hasOwn(board.snapshot().roles,name)) throw new UsageError("That worker name already exists.");
     const initial:InitialControl={...(supportsWorkerReviewer(persona.runtime) ? {approvalMode:"auto-approve"} : {}),model:modelOverride,limits};
     const next={...roster,initialControls:{...roster.initialControls,[name]:initial},...(announce?{operatorAdds:[...roster.operatorAdds ?? [],name]}:{}),types:types ?? roster.types,names:{...roster.names,[name]:persona}};
+    this.migrateRoleSkills(next);
     writeJsonAtomic(this.rosterPath(id), next);
     this.rosters.set(room,next);
     this.addWorker(id,room,ref,name,persona);
@@ -367,6 +391,19 @@ export class CliTeam {
       if(args.limits && this.staffing(room!).managed[name]?.runtime==="claude" && (parseLimits(args.limits)?.contextWindow ?? 0)<100000)throw new UsageError("Claude Code needs at least 100,000 tokens.");
       return board.changeWorker(name,action,revision,model,args.limits);
     }
+    if (action === "role-skills" || action === "set-role-skills") {
+      const roles = this.staffing(room!);
+      if (role !== "lead" && !Object.hasOwn(roleCatalog, role) && !Object.hasOwn(roles.types, role) && !Object.values(board.snapshot().roles).includes(role))
+        throw new UsageError("Choose an available role.");
+      const project = this.skillProject;
+      if (!project) throw new UsageError("The Board needs a project directory.");
+      if (action === "set-role-skills") {
+        if (!Array.isArray(args.skills) || !args.skills.every(x => typeof x === "string") ||
+            !Array.isArray(args.previous) || !args.previous.every(x => typeof x === "string")) throw new UsageError("Read the current role skills first.");
+        setRoleSkills(project, role, args.skills as string[], args.previous as string[]);
+      }
+      return { skills: skillChoices(project, role), assigned: roleAssignments(project, role) };
+    }
     if (!this.git) throw new UsageError("Open a Git team first.");
     if(action==="role-template"){
       const roster=this.rosters.get(room!);
@@ -374,8 +411,10 @@ export class CliTeam {
       const saved=Object.hasOwn(roster.types ?? {},role) ? roster.types![role] : undefined;
       const base=Object.hasOwn(roleCatalog,role) ? roleCatalog[role] : undefined;
       if(!saved && !base)throw new UsageError("Select an available role.");
-      return {prompt:saved?.prompt ?? presetWorker(role).instructions ?? "",skills:saved?.skills ?? [],
-        availableSkills:[...roleSkills(this.git.repository.root)].map(([name,skill])=>({name,source:skill.source}))};
+      const project = this.skillProject ?? this.git.repository.root;
+      return { prompt: saved?.prompt ?? presetWorker(role).instructions ?? "",
+        skills: roleAssignments(project, role),
+        availableSkills: [...discoverSkills(project).values()].map(skill => ({name:skill.id,source:skill.source})) };
     }
     if(action==="duplicate"){
       const source=String(args.source ?? "");
@@ -398,9 +437,9 @@ export class CliTeam {
           throw new UsageError("This custom type already exists. Select it from the role list.");
         types={...types,[role]:type};
       } else if (!Object.hasOwn(roleCatalog,role) && !Object.hasOwn(types ?? {},role)) throw new UsageError("Choose an available role type.");
-      const persona=this.rolePersona({...roster,types},role);
       const mapped=Object.hasOwn(this.workerRoles,role) ? this.workerRoles[role] : undefined;
       const runtime=args.runtime || mapped?.runtime || "openworker";
+      const persona=this.rolePersona({...roster,types},role,String(runtime));
       if (mapped && runtime!==mapped.runtime) throw new UsageError("This role uses the configured runtime "+mapped.runtime+".");
       if (runtime!=="openworker") {
         if (!isWorkerRuntime(runtime as string) || !this.enabledRuntimes.includes(runtime as WorkerRuntime) ||
@@ -615,7 +654,9 @@ export class CliTeam {
       open: async () => {
         if (!this.spawnWorker) throw new UsageError("This team cannot provision more workers.");
         const saved = this.rosters.get(room)?.targets?.[name];
-        const launch = await this.spawnWorker(name, persona, ref, saved);
+        const type = this.rosters.get(room)?.types?.[persona.role];
+        const nativePersona = type ? { ...persona, instructions: type.prompt } : persona;
+        const launch = await this.spawnWorker(name, nativePersona, ref, saved);
         if (!saved && launch.target) {
           const roster = this.rosters.get(room)!;
           const next = { ...roster, targets: { ...roster.targets, [name]: sandboxRef(launch.target) } };

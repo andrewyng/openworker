@@ -652,3 +652,56 @@ test("a local Lead resumes its conversation and asks again for a changed Board t
   assert.deepEqual(after.workBoard.items.map(t=>t.title),["First ticket","Second ticket"]);
   next.proc.child.stdin.end("/exit\n");assert.equal((await next.proc).code,0);
 });
+
+test("native Lead retains role and personal skills across CLI resume and refresh", opts, async t => {
+  const s = await sandbox(t);
+  const { mkdir } = await import("node:fs/promises");
+  const install = async (root, name, body) => {
+    const folder = join(root, ".agents", "skills", name);
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "SKILL.md"), body);
+  };
+  await install(s.work, "game", "GAME-FIRST");
+  await install(s.work, "unused", "UNASSIGNED-FILE");
+  await install(s.home, "review", "PERSONAL-REVIEW");
+  await writeFile(join(s.work, ".agents", "skill-roles.yaml"), "roles:\n  lead: [game]\n");
+  const requests = [];
+  const contract = JSON.parse(await readFile(new URL("../../harness/runtime/src/contracts/compaction.json", import.meta.url), "utf8"));
+  const summary = contract.cases.find(c => c.op === "quality" && c.expected).text;
+  const provider = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const request = JSON.parse(Buffer.concat(chunks));
+    if (request.tools?.length) requests.push(request);
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.end("data: " + JSON.stringify({type:"response.completed",response:{status:"completed",
+      output:[{type:"message",role:"assistant",content:[{type:"output_text",text: request.tools?.length ? "Received." : summary}]}]}}) + "\n\n");
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  t.after(() => { provider.closeAllConnections(); provider.close(); });
+  const env = {...s.env, HOME:s.home, OPENWORKER_CLI_SCRIPTED:"", OPENAI_API_KEY:"local-fixture", OPENAI_BASE_URL:"http://127.0.0.1:" + provider.address().port + "/v1"};
+  const run = async (args, lines) => {
+    const r = await cli(args, {cwd:s.work, env, input:lines.join("\n") + "\n"});
+    assert.equal(r.code, 0, r.stderr + r.stdout);
+    return r;
+  };
+  await run(["mode=team", "-m", "openai/fixture"], ["Hello", "/skill load review", "Second", "Third", "/exit"]);
+  const sessions = JSON.parse((await run(["session","list","--format","json"], [])).stdout);
+  assert.equal(sessions.length, 1);
+  await install(s.work,"game","GAME-SECOND");
+  await run(["mode=team","-s",sessions[0].id], ["Fourth","/team-operating-model set Use the edited guide.", "Fifth", "/compact", "Sixth", "/exit"]);
+  assert.equal(requests.length, 6);
+  for (const [i, request] of requests.entries()) {
+    const texts = request.input.map(x => JSON.stringify(x.content));
+    for (const [marker, n] of [["GAME-FIRST",Number(i<5)],["PERSONAL-REVIEW",Number(i>0)],["GAME-SECOND",Number(i>=3)],["UNASSIGNED-FILE",0]]) {
+      assert.equal(texts.filter(text => text?.includes(marker)).length, n, marker+" on turn "+i);
+    }
+    assert.equal(texts.filter(text => text?.includes("Team Operating Guide for the Lead")).length,i === 4 ? 2 : 1);
+    assert.equal(texts.filter(text => text?.includes("Use the edited guide.")).length, Number(i >= 4));
+    assert.equal(texts.filter(text => text?.includes("Operator-selected procedure for new tickets")).length,1);
+    assert.deepEqual(request.input.at(-1), {role:"user",content:["Hello","Second","Third","Fourth","Fifth","Sixth"][i]});
+  }
+  assert.ok(requests.at(-1).input.some(row => String(row.content).includes("<compacted-history>")));
+  assert.equal(existsSync(join(s.work,".git")),false);
+});

@@ -320,7 +320,7 @@ export class WorkBoard {
     if(request!==undefined && request!==this.state.procedureRequested) return {status:409,body:{error:"This selection was already answered."}};
     const profile=typeof mode==="number" && templates.profiles[mode];
     if (!profile) return {status:400,body:{error:"Choose a procedure."}};
-    const notice={id:"procedure-"+Date.now(),text:"The user selected this operating procedure for new tickets.\n"+describeProcedure(profile)};
+    const notice={id:"procedure-"+Date.now(),text:"The user published an operating procedure for new tickets. Existing tickets keep their assigned procedure."};
     if (!this.commit({...this.state,published:profile,procedureRequested:undefined,notices:[...this.state.notices,notice]})) return {status:503,body:{error:saveError}};
     this.attention();
     return {status:200,body:{mode}};

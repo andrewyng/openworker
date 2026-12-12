@@ -41,8 +41,11 @@ export function journalTrace(model: string): (item: RunEvent) => TraceEvent[] {
     const summary = item.summary;
     const approval = item.approvalDecision;
     const data = item.event.data as {
-      kind?: string; call?: { name?: string; call_id?: string; arguments?: unknown }; executed?: boolean; result?: { isError?: boolean };
+      context_changes?: string[]; kind?: string; call?: { name?: string; call_id?: string; arguments?: unknown }; executed?: boolean; result?: { isError?: boolean };
     } | null;
+    if (item.event.type === "turn_accepted" && Array.isArray(data?.context_changes)) {
+      for (const label of data.context_changes) events.push({ kind: "tool", label, time });
+    }
     if (approval) events.push({
       kind: "approval", time, label: approval.tool, callId: approval.callId,
       detail: `${verdictLabel[approval.verdict]} · ${approval.origin.replaceAll("_", " ")}`,

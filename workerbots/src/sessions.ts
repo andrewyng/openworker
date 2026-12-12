@@ -5,6 +5,8 @@ import type { GitTeamRef } from "./git-team.js";
 /** What the CLI remembers about a session. The conversation itself lives in the runtime's store. */
 export interface SessionEntry {
   id: string;
+  selectedSkills?: string[];
+  retainedWorkerSkills?: boolean;
   agent: string;
   title: string;
   model: string;

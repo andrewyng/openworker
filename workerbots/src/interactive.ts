@@ -1,3 +1,4 @@
+import { skillChoices, roleAssignments, setRoleSkills } from "./skill-library.js";
 import { workerRoster } from "./worker-roster.js";
 import { TerminalDock } from "./terminal-dock.js";
 import { TimedApprovals, ticketApprovalScope } from "./timed-approvals.js";
@@ -24,6 +25,7 @@ import { writeJsonAtomic } from "./config.js";
 import { launchBrowser, openMailroomView } from "./ui.js";
 
 const COMMANDS: [string, string][] = [
+  ["/skill [load NAME]", "Load a conversation skill or change role assignments"],
   ["/status", "Show session, model and approval mode"],
   ["/usage", "Show tokens used in this session window"],
   ["/board [view-only | CARD | usage [CARD] | channel NAME | mcp | invite NAME | revoke NAME]", "Open the operator Board, or use /board view-only"],
@@ -91,6 +93,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
   const teamOnly = ["/settings","/board","/board-links", "/pairing", "/invite-token", "/team-operating-model"];
   const commands = COMMANDS.filter(([signature]) => {
     const name = signature.split(" ")[0]!;
+    if (name === "/skill") return !!engine.options.boardRoles && !engine.options.leadRuntime && !engine.options.harnessProtocol;
     if (teamOnly.includes(name)) return Boolean(engine.options.boardRoles);
     if (name === "/worker") return Boolean(engine.team);
     if (name === "/new") return !engine.options.boardRoles;
@@ -470,6 +473,45 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       case "/providers": {
         if(engine.options.openshell)throw new UsageError("Manage this sandbox’s credentials on the OpenShell host.");
         await providerPicker(modelsFor(conversation),prompter,say);
+        break;
+      }
+      case "/skill": {
+        if (!engine.options.boardRoles || engine.options.leadRuntime || engine.options.harnessProtocol)
+          throw new UsageError("Open a native WorkerBots Board to manage skills.");
+        const project = engine.options.paths.workspace;
+        const choices = skillChoices(project, "lead", conversation.entry?.selectedSkills);
+        if (arg) {
+          const match = /^load\s+(\S+)$/.exec(arg);
+          if (!match) throw new UsageError("Use /skill or /skill load NAME.");
+          const rows = choices.filter(s => s.available && (s.id === match[1] || s.id.split(":")[1] === match[1]));
+          if (rows.length !== 1) throw new UsageError(rows.length ? "Choose a source: " + rows.map(s => s.id).join(", ") : "Skill unavailable: " + match[1]);
+          await conversation.selectSkill(rows[0]!.id, true);
+          say("Loaded for this Lead conversation · " + rows[0]!.id);
+          break;
+        }
+        say("Skills");
+        if (!choices.length) { say("No skills installed."); break; }
+        const index = await prompter.choose(choices.map(s =>
+          [s.id, s.available ? s.description : "Missing", s.assigned && "Lead role", s.selected && "This conversation"].filter(Boolean).join(" · ")), 0);
+        const skill = index == null ? undefined : choices[index];
+        if (!skill) break;
+        const actions = [skill.selected ? "Unload from this conversation" : "Load for this conversation", "Assign to or remove from a role…"];
+        const action = await prompter.choose(actions, 0);
+        if (action === 0) {
+          if (!skill.selected && !skill.available) throw new UsageError("Skill unavailable: " + skill.id);
+          await conversation.selectSkill(skill.id, !skill.selected);
+          say((skill.selected ? "Unloaded" : "Loaded") + " for this conversation · " + skill.id);
+        } else if (action === 1) {
+          await conversation.ensureCreated("Team skills");
+          const board = conversation.workBoard!.snapshot();
+          const roles = [...new Set(["lead", ...board.staffing?.presets ?? [], ...Object.keys(board.staffing?.types ?? {}), ...Object.values(board.roles)])];
+          const assigned = roles.map(role => roleAssignments(project, role));
+          const i = await prompter.choose(roles.map((r, j) => (assigned[j]!.includes(skill.id) ? "Remove from " : "Assign to ") + r), 0);
+          if (i == null || !roles[i]) break;
+          const previous = assigned[i]!;
+          setRoleSkills(project, roles[i]!, previous.includes(skill.id) ? previous.filter(ref => ref !== skill.id) : [...previous, skill.id], previous);
+          say("Updated skills for " + roles[i]);
+        }
         break;
       }
       case "/settings": {

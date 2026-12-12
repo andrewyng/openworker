@@ -57,6 +57,6 @@ export function customRole(args: Record<string,Json>): CustomRole {
   if (!summary || summary.length > 360 || summary.split(/\r?\n/).length > 3) throw new UsageError("Use one to three short lines for the Lead.");
   if (!prompt || Buffer.byteLength(prompt)>4000) throw new UsageError("Enter a system prompt up to 4,000 bytes.");
   if (!tags.length || tags.some(tag => !capabilityTags.some(t => t === tag))) throw new UsageError("Select one or more capability tags.");
-  if (skills.length > 16 || skills.some(s => !/^[a-zA-Z0-9][\w.:/-]{0,79}$/.test(s))) throw new UsageError("Enter up to 16 installed skill names.");
+  if (skills.length > 16 || skills.some(s => !/^[a-zA-Z0-9][\w.:/-]{0,79}$/.test(s.replace(/^(project|personal|bundled):/, "")))) throw new UsageError("Enter up to 16 installed skill names.");
   return {label,summary,prompt,tags,skills};
 }

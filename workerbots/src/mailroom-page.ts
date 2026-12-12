@@ -192,7 +192,7 @@ export const page = `<!doctype html>
               <nav class="model-tabs" aria-label="Model settings"><button id="connections-tab" aria-pressed="true">Connections</button><button id="defaults-tab" aria-pressed="false">Agent defaults</button></nav>
               <div id="connections-pane"><div class="provider-toolbar"><input type="search" id="provider-search" placeholder="Search providers…" aria-label="Search providers"><button id="provider-add">＋ Add provider</button></div><div id="provider-connections"></div></div>
               <div id="defaults-pane" hidden><h3>Model for new assignments</h3><div class="provider-toolbar"><label>Role <select id="default-role"></select></label><label>Runtime <select id="default-runtime"></select></label></div>
-              <div class="provider-toolbar"><strong id="role-model-current"></strong><button id="choose-role-model">Change model</button></div><small id="default-feedback" role="status"></small></div>
+              <div class="provider-toolbar"><strong id="role-model-current"></strong><button id="choose-role-model">Change model</button><button id="choose-role-skills">Manage skills</button></div><small id="default-feedback" role="status"></small></div>
               </section>
             <form id="lead-approval-settings" class="setting-row" hidden>
               <div><label for="lead-approval-mode">Lead approval mode</label><small id="lead-approval-help"></small></div>

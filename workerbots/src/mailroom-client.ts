@@ -3038,6 +3038,26 @@ function defaultPicker(role:string,runtime:string,previous:string,workerRevision
   }
   pickProvider();
 }
+async function editRoleSkills(role: string) {
+  const { skills, assigned } = await accessRequest("role-skills", { role }) as {
+    skills: { id: string; available: boolean; description: string }[]; assigned: string[];
+  };
+  dialogStep("Skills for " + fieldLabel(role), "Agent defaults");
+  const selected = new Set(assigned);
+  for (const skill of skills) {
+    const row = element("label"), check = element("input");
+    check.type = "checkbox";
+    check.checked = selected.has(skill.id);
+    check.onchange = () => { if (check.checked) selected.add(skill.id); else selected.delete(skill.id); };
+    row.append(check, element("span", skill.id), element("small", skill.available ? skill.description : "Missing"));
+    providerBody.append(row);
+  }
+  commitButton("Save role skills", async () => {
+    await accessRequest("set-role-skills", { role, previous: assigned, skills: [...selected] });
+    providerDialog.close();
+    find("default-feedback").textContent = "Skills saved for the role’s next turn.";
+  });
+}
 let providerRevision="";
 function renderModelSettings(){
   const settings=data.modelSettings,section=find("provider-settings");section.hidden=!settings || !data.workBoard;if(section.hidden || !settings)return;
@@ -3066,6 +3086,9 @@ function renderModelSettings(){
   if([...role.options].some(o=>o.value===selected))role.value=selected;
   function selectModel(){const lead=role.value==="Lead",previous=lead?settings!.lead.model:board.roleModels?.[runtime.value+"/"+role.value] ?? "";
     find("role-model-current").textContent=previous || (!lead && role.value!=="*" && board.roleModels?.[runtime.value+"/*"]?"Workspace · "+board.roleModels[runtime.value+"/*"]:"Runtime default");button.disabled=!writeKey || (lead&&!settings!.lead.editable);
+    const skills = find<HTMLButtonElement>("choose-role-skills");
+    skills.disabled = !writeKey || role.value === "*" || runtime.value !== "openworker";
+    skills.onclick = () => { void editRoleSkills(lead ? "lead" : role.value).catch(e => { find("default-feedback").textContent = e.message; }); };
     button.onclick=()=>defaultPicker(role.value,runtime.value,previous);}
   function selectRuntime(){const route=staff?.routes[role.value],choices=role.value==="Lead"?[settings!.lead.runtime]:route?[route.runtime]:staff?.runtimes ?? ["openworker"];runtime.replaceChildren(...choices.map(r=>new Option(r,r)));if(choices.includes(priorRuntime))runtime.value=priorRuntime;runtime.disabled=choices.length===1;selectModel();}
   role.onchange=selectRuntime;runtime.onchange=selectModel;selectRuntime();

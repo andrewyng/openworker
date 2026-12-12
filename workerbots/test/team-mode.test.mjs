@@ -125,21 +125,23 @@ test("duplicating a managed worker copies its configuration and starts fresh aft
   assert.equal(again.snapshot().tasks.length,0);
 });
 
-test("custom roles inherit a preset prompt and attach selected project and bundled skill instructions",async t=>{
+test("custom roles inherit a preset prompt and load project and bundled skills separately",async t=>{
   const {team,board,work,home}=await fixture(t,false,true);
   const dir=join(work,".agents","skills","arcade-check");await mkdir(dir,{recursive:true});
   await writeFile(join(dir,"SKILL.md"),"Inspect the Arcade play label with keyboard focus.");
   const template=await team.workerAccess("s_test","role-template",{role:"journey-designer"});
   assert.equal(board.snapshot().staffing.presets.length,20);
-  assert.ok(template.availableSkills.some(s=>s.name==="arcade-check" && s.source==="Project"));
+  assert.ok(template.availableSkills.some(s=>s.name==="project:arcade-check" && s.source==="project"));
   await team.workerAccess("s_test","add",{role:"arcade-journey",typeName:"Arcade journey",name:"journey-agent",
     tags:"Design,QA",summary:"Check the player journey.",system_prompt:template.prompt,skills:"journey-mapping,arcade-check"});
   const roster=JSON.parse(await readFile(join(home,"team-s_test.json"),"utf8"));
-  assert.ok(roster.names["journey-agent"].instructions.startsWith(template.prompt));
-  assert.match(roster.names["journey-agent"].instructions,/Identify the user's starting condition/);
-  assert.match(roster.names["journey-agent"].instructions,/Inspect the Arcade play label with keyboard focus/);
+  assert.equal(roster.names["journey-agent"].instructions,template.prompt);
+  const {skillContext}=await import("../dist/skill-library.js");
+  const context=skillContext(work,"arcade-journey",[]);
+  assert.match(context["bundled:journey-mapping"].text,/Identify the user's starting condition/);
+  assert.match(context["project:arcade-check"].text,/Inspect the Arcade play label with keyboard focus/);
   const saved=await team.workerAccess("s_test","role-template",{role:"arcade-journey"});
-  assert.deepEqual(saved.skills,["journey-mapping","arcade-check"]);
+  assert.deepEqual(saved.skills,["bundled:journey-mapping","project:arcade-check"]);
   assert.equal(saved.prompt,template.prompt);
   assert.equal(board.snapshot().staffing.types["arcade-journey"].prompt,undefined);
 });
@@ -826,4 +828,49 @@ test("local provider setup discovers Ollama and vLLM models at the selected loop
   assert.deepEqual(saved.map(s=>s.id),["ollama","vllm"]);
   assert.ok(!JSON.stringify(saved).includes("fixture-local-key"));
   await assert.rejects(manager.connectLocal("vllm","https://example.org/v1"),/loopback/);
+});
+
+test("role skill edits apply across native agents and stay scoped to the assigned role",async t=>{
+  const {team,work}=await fixture(t,false,true);
+  const {skillContext,roleAssignments}=await import("../dist/skill-library.js");
+  const dir=join(work,".agents","skills","shared");
+  await mkdir(dir,{recursive:true});
+  const file=join(dir,"SKILL.md");
+  await writeFile(file,"original\r\n");
+  for(const role of ["journey-designer","verifier"]){
+    const {assigned}=await team.workerAccess("s_test","role-skills",{role});
+    await team.workerAccess("s_test","set-role-skills",{role,previous:assigned,skills:["project:shared"]});
+    assert.deepEqual(roleAssignments(work,role),["project:shared"]);
+  }
+  assert.deepEqual(skillContext(work,"lead",[]),{});
+  await writeFile(file,"edited\r\n");
+  for(const role of ["journey-designer","verifier"])
+    assert.equal(skillContext(work,role,[])["project:shared"].text,"edited\r\n");
+  await assert.rejects(team.workerAccess("s_test","set-role-skills",{role:"verifier",previous:[],skills:[]}),/changed/);
+  await team.workerAccess("s_test","set-role-skills",{role:"verifier",previous:["project:shared"],skills:[]});
+  assert.deepEqual(skillContext(work,"verifier",[]),{});
+  assert.equal(skillContext(work,"verifier",["project:shared"])["project:shared"].text,"edited\r\n");
+});
+
+test("legacy role migration keeps unavailable references and respects later unassignment", async t => {
+  const {home, work, startTeam, ref} = await fixture(t, false, true);
+  const file = join(home, "team-s_test.json");
+  const roster = JSON.parse(await readFile(file, "utf8"));
+  roster.types = { designer: {label:"Designer",summary:"Design",tags:["Design"],skills:["journey-mapping","Legacy:Custom"],prompt:"Use the design brief."} };
+  await writeFile(file, JSON.stringify(roster));
+  const reopen = () => {
+    const next = startTeam();
+    const room = next.createRoom({ model:{provider:"local",name:"lead"}, mode:"ask" });
+    next.bindLead("s_test",room,ref);
+    t.after(()=>next.close());
+    return next;
+  };
+  const next = reopen();
+  const result = await next.workerAccess("s_test","role-skills",{role:"designer"});
+  assert.ok(result.skills.some(row=>row.id==="project:Legacy:Custom" && row.assigned && !row.available));
+  assert.deepEqual(result.assigned,["bundled:journey-mapping","project:Legacy:Custom"]);
+  await next.workerAccess("s_test","set-role-skills",{role:"designer",previous:result.assigned,skills:[]});
+  assert.deepEqual((await reopen().workerAccess("s_test","role-skills",{role:"designer"})).assigned,[]);
+  const {skillContext}=await import("../dist/skill-library.js");
+  assert.deepEqual(skillContext(work,"designer",[]),{});
 });

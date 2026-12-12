@@ -59,6 +59,8 @@ Type a request and press Enter. End a line with `\` to keep typing on the next l
 | `/ui` | Opens this session's live mailroom in your browser |
 | `/board [mcp]` | Opens the Work board or prints its local MCP URL when the board is enabled |
 | `/worker` | Shows the latest task for each worker |
+| `/skill` | Browse skills, load one for the native Lead conversation, or assign it to a role |
+| `/skill load personal:release-review` | Load a personal skill into this conversation |
 | `/worker stop [NAME]` | Stops an active worker task |
 | `/worker resolve TASK completed\|stopped` | Records the outcome after you check an interrupted task |
 | `/settings` | Edit workspace operating procedures, set the default or publish a procedure for new tickets |
