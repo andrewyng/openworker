@@ -2,7 +2,7 @@
 
 A coding agent in your terminal. You type a request, and it reads your project, edits files and runs commands. It asks before it changes anything.
 
-The CLI uses the [TypeScript Harness SDK](../harness/typescript-sdk/README.md). The terminal interface runs on your machine. The Rust runtime runs on your machine by default, or inside a local OpenShell sandbox on macOS and Linux.
+The CLI uses the [OpenWorker harness SDK for TypeScript](../harness/typescript-sdk/README.md). The terminal interface runs on your machine. The Rust runtime runs on your machine by default, or inside a local OpenShell sandbox on macOS and Linux.
 
 The npm package names are `@openworkerai/bots` and `workerbots`. Once the release is published, install either with `npm install -g @openworkerai/bots` or `npm install -g workerbots`. Both provide the commands `bots` and `workerbots`. Run `workerbots` in your project directory to start or resume its team Board. Chat and Board triage can start in an empty folder. For coding work the Lead calls `workspace.prepare`, which initializes Git when needed and seeds an unborn branch with an empty commit. Commit any existing project files you want agents to see in their worktrees. Run `workerbots solo` for a single-agent conversation in any directory. In local mode, commands run with your own permissions.
 

@@ -1,6 +1,6 @@
 {
   "name": "workerbots",
-  "version": "0.1.0-beta.6",
+  "version": "0.1.0-beta.7",
   "description": "Install WorkerBots by OpenWorker",
   "type": "module",
   "private": true,
@@ -13,7 +13,7 @@
     "workerbots": "bin.js"
   },
   "dependencies": {
-    "@openworkerai/bots": "0.1.0-beta.6"
+    "@openworkerai/bots": "0.1.0-beta.7"
   },
   "files": [
     "bin.js",

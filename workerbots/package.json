@@ -1,7 +1,7 @@
 {
   "name": "@openworkerai/bots",
-  "version": "0.1.0-beta.6",
-  "description": "Interactive OpenWorker coding agent for the terminal, built on the Harness SDK",
+  "version": "0.1.0-beta.7",
+  "description": "Interactive OpenWorker coding agent for the terminal, built on the OpenWorker agent harness SDK",
   "type": "module",
   "license": "MIT",
   "private": true,
