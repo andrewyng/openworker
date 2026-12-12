@@ -22,17 +22,19 @@ await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const home=await mkdtemp(join(tmpdir(),'ow-docs-home-'));
 try {
  const programs=[['typescript',process.execPath,[join(resolve(consumer),'desktop.js')]]];
+ if(rustExecutable==='-')programs.push(['cli',process.execPath,[join(resolve(consumer),'node_modules/@openworkerai/bots/dist/main.js'),'run','-m','openai/fixture','--format','json','Make a game.']]);
  if(rustExecutable!=='-')programs.push(['rust',resolve(rustExecutable),[]]);
  for(const [name,exe,args]of programs) {
   const dir=join(home,name);await mkdir(dir);
-  const env={...process.env,HOME:dir,USERPROFILE:dir,OPENAI_API_KEY:'fixture-key-not-real',OPENWORKER_MODEL:'fixture',OPENWORKER_MODEL_URL:`http://127.0.0.1:${server.address().port}/v1`};
+  const work=join(dir,'workspace');await mkdir(work);
+  const env={...process.env,HOME:dir,USERPROFILE:dir,OPENAI_API_KEY:'fixture-key-not-real',OPENWORKER_MODEL:'fixture',OPENWORKER_MODEL_URL:`http://127.0.0.1:${server.address().port}/v1`,OPENAI_BASE_URL:`http://127.0.0.1:${server.address().port}/v1`,OPENWORKER_CLI_HOME:join(dir,'cli-home')};
   // TS must discover the installed npm runtime; Rust uses the documented explicit helper.
   delete env.OPENWORKER_EXECUTABLE;if(name==='rust')env.OPENWORKER_EXECUTABLE=resolve(helper);
   const output=await new Promise((accept,reject)=>{
-   const child=spawn(exe,args,{cwd:dir,env,stdio:['ignore','pipe','pipe']});let output='';const timer=setTimeout(()=>{child.kill();reject(Error(`${name} timeout`));},60000);
+   const child=spawn(exe,args,{cwd:name==='cli'?work:dir,env,stdio:['ignore','pipe','pipe']});let output='';const timer=setTimeout(()=>{child.kill();reject(Error(`${name} timeout`));},60000);
    child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);child.on('error',reject);child.on('close',code=>{clearTimeout(timer);code===0?accept(output):reject(Error(`${name} failed: ${output}`));});
   });
-  assert.match(output,/A tiny memory game/);assert.match(output,/completed/i);console.log(`${name}: exact Markdown program completed with streaming against local fixture`);
+  assert.match(output,/A tiny memory game/);assert.match(output,/completed/i);console.log(`${name}: completed with streaming against local fixture`);
  }
- assert.equal(requests,rustExecutable==='-'?1:2);assert.equal(fixtureError,undefined);
+ assert.equal(requests,programs.length);assert.equal(fixtureError,undefined);
 } finally {server.closeAllConnections();await new Promise(r=>server.close(r));await rm(home,{recursive:true,force:true});}

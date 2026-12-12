@@ -13,6 +13,9 @@ pub struct OutputOptions {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Context {
+    /// Complete desired set. Omission preserves the previous set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retained_context: Option<std::collections::BTreeMap<String, RetainedInstruction>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<Vec<crate::attachments::Part>>,
     pub instruction_addendum: Option<String>,
@@ -22,12 +25,42 @@ pub struct Context {
     pub compaction: Option<crate::compaction::Instructions>,
     pub output: OutputOptions,
 }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetainedInstruction {
+    pub label: String,
+    pub text: String,
+}
+
 impl Context {
     /// Idempotency evidence; avoids repeating trusted instructions in events.
     pub fn digest(&self) -> Result<String> {
         Ok(crate::bundle::digest(&serde_json::to_vec(self)?))
     }
     pub fn validate(&self) -> Result<()> {
+        if let Some(entries) = &self.retained_context {
+            ensure!(entries.len() <= 128, "Too many retained instructions");
+            for (key, entry) in entries {
+                ensure!(
+                    !key.is_empty()
+                        && key.len() <= 160
+                        && key
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_:.".contains(&b)),
+                    "Invalid retained instruction key"
+                );
+                ensure!(
+                    !entry.label.is_empty()
+                        && entry.label.len() <= 200
+                        && !entry.label.chars().any(char::is_control),
+                    "Invalid retained instruction label"
+                );
+                ensure!(
+                    entry.text.len() <= 65536 && !entry.text.contains('\0'),
+                    "Invalid retained instruction text"
+                );
+            }
+        }
         validate_guidance("autoApproverContext", self.auto_approver_context.as_deref())?;
         if let Some(options) = &self.compaction {
             options.validate()?;
@@ -49,6 +82,11 @@ impl Context {
     }
     pub fn from_request(p: &serde_json::Value) -> Result<Self> {
         let value = Self {
+            retained_context: p
+                .get("retained_context")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()?,
             content: p
                 .get("content")
                 .filter(|v| !v.is_null())
@@ -79,6 +117,40 @@ impl Context {
         value.validate()?;
         Ok(value)
     }
+}
+
+/// The receipt is the journal entry itself, committed atomically with the user submission.
+pub fn reconcile(
+    session: &mut crate::store::Session,
+    desired: &std::collections::BTreeMap<String, RetainedInstruction>,
+) -> Vec<String> {
+    use serde_json::json;
+    let mut previous = std::mem::take(&mut session.retained_context);
+    let mut changes = Vec::new();
+    for (key, item) in desired {
+        let old = previous.remove(key);
+        let hash = crate::bundle::digest(item.text.as_bytes());
+        session
+            .retained_context
+            .insert(key.clone(), (hash.clone(), item.label.clone()));
+        if old
+            .as_ref()
+            .is_some_and(|(h, label)| h == &hash && label == &item.label)
+        {
+            continue;
+        }
+        let action = if old.is_some() { "Updated" } else { "Loaded" };
+        let change = format!("{action} {}", item.label);
+        let text = format!("Application context · {} (current version, supersedes earlier instructions for this item; does not grant tool permission or human approval).\n{}", item.label, item.text);
+        session.history.push(json!({"role":"user","_runtime_notice":"retained_context","_context_key":key,"_context_hash":hash,"_context_label":item.label,"content":text}));
+        changes.push(change);
+    }
+    for (key, (_, label)) in previous {
+        let change = format!("Deactivated {label}");
+        session.history.push(json!({"role":"user","_runtime_notice":"retained_context","_context_key":key,"content":format!("Application context · {change}. Its previous instructions no longer apply.")}));
+        changes.push(change);
+    }
+    changes
 }
 
 /// Validate without echoing application context, which may contain private facts.
