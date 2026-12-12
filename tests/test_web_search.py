@@ -1,7 +1,7 @@
 """Tests for web search — provider abstraction, the tool, and config resolution.
 
 No network: a FakeProvider is injected; third-party key handling and the REST config path
-are exercised without hitting DuckDuckGo/Tavily/Brave/Serper/Exa/Firecrawl.
+are exercised without hitting DuckDuckGo/Tavily/Brave/Serper/Exa/Firecrawl/SearchApi.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from coworker.web.providers import (
     DuckDuckGoProvider,
     ExaProvider,
     FirecrawlProvider,
+    SearchApiProvider,
     SerperProvider,
     TavilyProvider,
     WebSearchProvider,
@@ -96,6 +97,10 @@ def test_build_provider_third_party_requires_key():
     with pytest.raises(ValueError):
         build_provider("firecrawl")  # no key
     assert isinstance(build_provider("firecrawl", "fc-x"), FirecrawlProvider)
+    with pytest.raises(ValueError):
+        build_provider("searchapi")  # no key
+    assert isinstance(build_provider("searchapi", "sa-x"), SearchApiProvider)
+    assert "searchapi" in provider_names()
 
 
 def test_serper_sends_correct_request_and_maps_organic_results(monkeypatch):
@@ -215,6 +220,64 @@ def test_firecrawl_maps_v2_search_response(monkeypatch):
     ]
 
 
+def test_searchapi_sends_correct_request_and_maps_organic_results(monkeypatch):
+    """SearchApi request shape (GET, bearer key, engine=google) and organic_results mapping."""
+    import httpx
+
+    sent = {}
+
+    def fake_get(url, **kwargs):
+        sent.update(url=url, **kwargs)
+        return httpx.Response(
+            200,
+            request=httpx.Request("GET", url),
+            json={
+                "organic_results": [
+                    {
+                        "position": 1,
+                        "title": "Example Title",
+                        "link": "https://example.com",
+                        "snippet": "An example snippet.",
+                    },
+                    {"position": 2, "title": "No snippet", "link": "https://example.com/2"},
+                    {"position": 3, "title": "Over the limit", "link": "https://example.com/3"},
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    results = build_provider("searchapi", "sa-test-key").search("anthropic", max_results=2)
+
+    assert sent["url"] == "https://www.searchapi.io/api/v1/search"
+    assert sent["headers"]["Authorization"] == "Bearer sa-test-key"
+    assert sent["params"] == {"engine": "google", "q": "anthropic", "num": 2}
+    assert [r.to_dict() for r in results] == [
+        {"title": "Example Title", "url": "https://example.com", "snippet": "An example snippet."},
+        {"title": "No snippet", "url": "https://example.com/2", "snippet": ""},
+    ]
+
+
+def test_searchapi_no_results_is_empty_and_other_errors_raise(monkeypatch):
+    """Google having nothing is a 200 with an `error` and no `organic_results`: that is an
+    empty list, while any other `error` without results is surfaced."""
+    import httpx
+
+    payload = {}
+
+    def fake_get(url, **kwargs):
+        return httpx.Response(200, request=httpx.Request("GET", url), json=payload)
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    provider = SearchApiProvider("k")
+
+    payload.update(error="Google didn't return any results.")
+    assert provider.search("zxqv nothing here") == []
+
+    payload.update(error="Something else went wrong.")
+    with pytest.raises(RuntimeError, match="Something else went wrong"):
+        provider.search("q")
+
+
 def test_keyed_providers_raise_on_http_errors(monkeypatch):
     """A 401/429/5xx surfaces as an error instead of an empty result list."""
     import httpx
@@ -230,6 +293,7 @@ def test_keyed_providers_raise_on_http_errors(monkeypatch):
         SerperProvider("k"),
         ExaProvider("k"),
         FirecrawlProvider("k"),
+        SearchApiProvider("k"),
         YouProvider(),
         YouProvider("k"),
     ):
