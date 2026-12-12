@@ -11,7 +11,9 @@ const execFile = promisify(execFileCallback);
 const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const githubCredentialHelper = '!f() { if test "$1" = get && test -n "$GITHUB_TOKEN"; then printf "%s\\n" "username=x-access-token" "password=$GITHUB_TOKEN"; fi; }; f';
 const statusArgs = ["status", "--porcelain=v1", "--untracked-files=normal", "-z"];
-const gitConfig = ["-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", "-c", "submodule.recurse=false",
+const windows = process.platform === "win32";
+const gitConfig = ["-c", windows ? "core.hooksPath=NUL" : "core.hooksPath=/dev/null",
+  ...(windows ? ["-c", "core.longpaths=true"] : []), "-c", "protocol.ext.allow=never", "-c", "submodule.recurse=false",
   "-c", "fetch.fsckObjects=true"];
 const mergeConfig = ["-c", "user.name=OpenWorker", "-c", "user.email=openworker@localhost",
   "-c", "rerere.enabled=false", "-c", "merge.autoStash=false"];
@@ -156,14 +158,21 @@ export class GitTeam {
     const name = this.branch(ref).split("/")[1]!;
     const project = this.repository.root;
     const parent = join(parentRoot, ".openworker", "worktrees");
-    const path = join(parent, `${name}-${label}`);
+    const leaf = `${name}-${label}`;
+    let path = join(parent, leaf);
     await mkdir(parent, { recursive: true });
     if (await realpath(parent) !== parent) throw new UsageError("The team worktree folder must be inside the repository without symlinks.");
     const common = await this.commonDirectory();
-    const existing = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    const lookup = (directory: string) => lstat(directory).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return undefined;
       throw error;
     });
+    let existing = await lookup(path);
+    if (windows && !branch && !existing) {
+      // The checkout is also the worker's home. Leave room for Git's config paths.
+      path = join(parent, createHash("sha256").update(leaf).digest("hex").slice(0, 32));
+      existing = await lookup(path);
+    }
     if (existing) {
       if (!existing.isDirectory() || await realpath(await git(path, ["rev-parse", "--show-toplevel"])) !== path
         || await realpath(await git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])) !== await realpath(common))
@@ -182,11 +191,29 @@ export class GitTeam {
         if (error.code === "ENOENT") return "";
         throw error;
       });
-      if (!list.split(/\r?\n/).includes("/.openworker/worktrees/"))
-        await appendFile(file, "\n/.openworker/worktrees/\n");
+      const patterns = ["/.openworker/worktrees/"];
+      if (windows) {
+        // The runtime uses the checkout as USERPROFILE. PowerShell writes its own startup cache.
+        patterns.push("/AppData/Local/Microsoft/Windows/PowerShell/StartupProfileData-NonInteractive");
+      }
+      const existingPatterns = new Set(list.split(/\r?\n/));
+      const missing = patterns.filter(pattern => !existingPatterns.has(pattern));
+      if (missing.length) await appendFile(file, "\n" + missing.join("\n") + "\n");
     })();
     await this.exclude;
-    await git(project, ["worktree", "add", ...(branch ? ["-b", branch] : ["--detach"]), "--", path, commit]);
+    let checkout = ["--detach"];
+    let startPoint = commit;
+    if (branch) {
+      const tip = await git(project, ["rev-parse", "--verify", "--quiet", "refs/heads/" + branch]).catch(() => "");
+      if (tip && tip !== commit) throw new UsageError("The missing integration worktree's branch has moved.");
+      // Git can create the branch before it fails to create the checkout.
+      // Reuse only the original revision. Git still checks whether the branch is in use.
+      checkout = tip ? [] : ["-b", branch];
+      if (tip) startPoint = branch;
+    }
+    // Git for Windows passes this argument to its checkout subprocess in GIT_DIR.
+    const destination = windows ? relative(project, path).split(sep).join("/") : path;
+    await git(project, ["worktree", "add", ...checkout, "--", destination, startPoint]);
     return path;
   }
 
@@ -248,8 +275,18 @@ export class GitTeam {
     return result;
   }
 
-  integration(ref: GitTeamRef): Promise<string> {
-    return this.localWorkspace(ref, "lead", ref.base, this.branch(ref),false,ref.deferred ? this.coordinator(ref) : this.repository.root);
+  async integration(ref: GitTeamRef): Promise<string> {
+    const branch = this.branch(ref);
+    let parent = this.repository.root;
+    if (ref.deferred) {
+      const coordinator = this.coordinator(ref);
+      // Preserve existing checkouts. New Windows checkouts avoid the extra profile nesting.
+      if (!windows || await lstat(join(coordinator, ".openworker", "worktrees", ref.scope + "-lead")).then(() => true, (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return false;
+        throw error;
+      })) parent = coordinator;
+    }
+    return this.localWorkspace(ref, "lead", ref.base, branch, false, parent);
   }
 
   private artifact(ref: GitTeamRef, id: string): string {

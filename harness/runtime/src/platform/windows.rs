@@ -3,7 +3,7 @@ use anyhow::{bail, Context, Result};
 use std::{
     ffi::OsStr,
     os::windows::{ffi::OsStrExt, io::AsRawHandle},
-    path::Path,
+    path::{Component, Path, Prefix},
     ptr,
 };
 use windows_sys::Win32::{
@@ -244,7 +244,16 @@ pub fn spawn_in_job(
             .collect::<Result<Vec<_>>>()?
             .join(" "),
     );
-    let cwd = wide(workspace);
+    let mut cwd = wide(workspace);
+    // CreateProcessW counts the verbatim prefix against the current directory
+    // limit. Use the equivalent drive path when removing it makes the path fit.
+    if cwd.len() > MAX_PATH as usize
+        && cwd.len() - 4 <= MAX_PATH as usize
+        && matches!(workspace.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_)))
+    {
+        cwd.drain(..4);
+    }
     let mut environment = Vec::new();
     let mut vars = std::collections::BTreeMap::new();
     for name in ["SystemRoot", "WINDIR", "SystemDrive"] {
@@ -252,6 +261,9 @@ pub fn spawn_in_job(
             vars.insert(name, std::ffi::OsString::from(value));
         }
     }
+    // Without these extensions PowerShell can launch a native command without waiting
+    // for its output or exit code, even when given its absolute path.
+    vars.insert("PATHEXT", ".COM;.EXE;.BAT;.CMD".into());
     if let Some(path) = path {
         vars.insert("PATH", path.to_owned());
     } else if let Some(root) = vars.get("SystemRoot") {

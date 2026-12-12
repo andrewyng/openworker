@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { copyFile, mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { Mailroom } from "@openworkerai/harness-sdk";
@@ -65,11 +65,36 @@ function memory() {
   return { stream, get text() { return text; } };
 }
 
+test("local Git preparation recovers its unclaimed branch in a deep workspace", async (t) => {
+  const root = await temp(t);
+  const repo = join(root, "nested-project-".repeat(6), "project with spaces");
+  const state = join(root, "nested-profile-".repeat(8), "state");
+  await mkdir(repo, { recursive: true });
+  await mkdir(state, { recursive: true });
+  const repository = await gitRepository(repo, true);
+  const team = new GitTeam({ ...repository, head: "" }, state);
+  const ref = team.newSession();
+  const branch = team.branch({ ...ref, base: repository.head });
+  execFileSync("git", ["-C", repo, "branch", branch, repository.head]);
+
+  const lead = await team.prepareProject(ref);
+  assert.equal(ref.base, repository.head);
+  assert.equal(await team.prepareProject(ref), lead);
+  assert.equal(execFileSync("git", ["-c", "core.longpaths=true", "-C", lead, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), repository.head);
+  const worker = await team.prepare(ref, "implementation");
+  assert.equal(worker.base, repository.head);
+  if (process.platform === "win32") {
+    assert.match(basename(worker.path), /^[a-f0-9]{32}$/);
+    assert.equal((await team.prepare(ref, "implementation")).path, worker.path);
+  }
+});
+
 test("Git teams verify the submitted commit in a separate worktree and integrate without touching the user's checkout", async (t) => {
   const root = await temp(t);
   const repo = join(root, "repo");
   execFileSync("git", ["init", "--quiet", repo]);
   const git = (path, ...args) => execFileSync("git", ["-C", path, ...args], { encoding: "utf8" }).trim();
+  git(repo, "config", "core.autocrlf", "false");
   const commit = (path, files, message) => {
     git(path, "add", "--", ...files);
     git(path, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "--quiet", "-m", message);
@@ -87,6 +112,11 @@ test("Git teams verify the submitted commit in a separate worktree and integrate
   const lead = await team.lead(ref);
   const worker = await team.prepare(ref, "implementation");
   await writeFile(join(worker.path, ".openworker-coding.lock"), "");
+  if (process.platform === "win32") {
+    const cache = join(worker.path, "AppData", "Local", "Microsoft", "Windows", "PowerShell");
+    await mkdir(cache, { recursive: true });
+    await writeFile(join(cache, "StartupProfileData-NonInteractive"), "cache");
+  }
   await writeFile(join(worker.path, "proof.txt"), "Proof\n");
   await assert.rejects(team.submit(ref, worker, "1".repeat(32)), /clean workspace/);
   commit(worker.path, ["proof.txt"], "proof");
