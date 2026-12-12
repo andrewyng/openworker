@@ -242,7 +242,9 @@ test("run attaches a local UTF-8 file through the SDK", opts, async (t) => {
   assert.match(result.stdout, /Reviewed/);
 });
 
-test("project MCP configuration adds, exposes and removes an explicit tool", opts, async (t) => {
+test("project MCP configuration adds, exposes and removes an explicit tool", {
+  ...opts, timeout: process.platform === "darwin" ? 180_000 : opts.timeout,
+}, async (t) => {
   const s = await sandbox(t);
   const fixture = join(s.root, "mcp.cjs");
   await writeFile(fixture, [

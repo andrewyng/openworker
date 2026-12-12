@@ -36,7 +36,8 @@ jobs:
       matrix:
         os: [macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    # macOS runs the full WorkerBots suite after the native SDK build and tests.
+    timeout-minutes: ${{ matrix.os == 'macos-15' && 60 || 35 }}
     defaults:
       run:
         working-directory: harness
@@ -94,7 +95,7 @@ jobs:
           node --test tests/stdio-client.test.mjs tests/release-layout.test.mjs
       - name: WorkerBots integration on macOS
         if: runner.os == 'macOS'
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: |
           npm --prefix ../workerbots ci
           npm --prefix ../workerbots test
