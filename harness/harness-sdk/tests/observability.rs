@@ -54,6 +54,8 @@ async fn exercise(managed: bool) {
     let sid = session.id().to_string();
     let turns = h.observability().turns(&sid, 0, 25).await.unwrap();
     let tid = turns["turns"][0]["turn_id"].as_str().unwrap().to_string();
+    // The run result names its turn, so an app need not list turns or watch the stream.
+    assert_eq!(result.turn_id.as_deref(), Some(tid.as_str()));
     let q = TraceQuery::turn(&sid, &tid);
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -102,6 +104,559 @@ async fn exercise(managed: bool) {
         .unwrap()
         .contains("Collaborator input"));
     assert!(!evidence.to_string().contains("provider_private"));
+    #[cfg(feature = "evaluations")]
+    {
+        use openworker_sdk::run_record::{digest, Coverage, Part};
+        assert_eq!(h.client().info()["capabilities"]["run_record"], true);
+        let record = h.observability().run_record(q.clone()).await.unwrap();
+        assert_eq!(
+            (record.session_id.as_str(), record.turn_id.as_str()),
+            (sid.as_str(), tid.as_str())
+        );
+        assert_eq!(record.status.as_deref(), Some("completed"));
+        assert_eq!(record.limit.as_ref().map(|l| l.reached), Some(false));
+        assert!(record.failure.is_none());
+        assert!(record
+            .input
+            .as_deref()
+            .unwrap()
+            .contains("Collaborator input"));
+        assert!(record.final_output.is_some());
+        assert_eq!(
+            record.replies.last().map(|r| &r.text),
+            record.final_output.as_ref()
+        );
+        assert!(record.usage.agent.calls >= 1);
+        assert!(record.wall_ms.is_some());
+        assert_eq!(record.config.as_ref().unwrap().agent, "guide");
+        assert_eq!(digest(&record), record.digest);
+        assert!(!serde_json::to_string(&record)
+            .unwrap()
+            .contains("provider_private"));
+        // The policy above records the request and the replies, not tool content.
+        assert_eq!(record.coverage[&Part::Messages], Coverage::Complete);
+        assert_eq!(record.coverage[&Part::ToolContent], Coverage::Unavailable);
+        assert_eq!(record.coverage[&Part::ToolCalls], Coverage::Complete);
+        assert_eq!(record.coverage[&Part::Approvals], Coverage::Complete);
+        // The scripted model reports no token counts, and the record says so.
+        assert_eq!(record.coverage[&Part::Usage], Coverage::Partial);
+        assert!(record.coverage_reasons[&Part::Usage][0].contains("did not report token usage"));
+        assert!(record.steps.is_empty());
+        assert_eq!(record.coverage[&Part::Limit], Coverage::Complete);
+        // The same stored turn gives the same record.
+        assert_eq!(
+            h.observability()
+                .run_record(q.clone())
+                .await
+                .unwrap()
+                .digest,
+            record.digest
+        );
+        // An unknown turn and a later read without the first digest are refused.
+        assert!(h
+            .observability()
+            .run_record(TraceQuery::turn("missing-session", &tid))
+            .await
+            .is_err());
+        let request = |extra: serde_json::Value| {
+            let mut body = json!({"session_id":sid,"turn_id":tid});
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            h.client().request("observability/run-record", body)
+        };
+        assert!(request(json!({"offset":1})).await.is_err());
+        // A stale digest is answered with "changed", so the client starts again.
+        let stale = request(json!({"digest":"0".repeat(64)})).await.unwrap();
+        assert_eq!(
+            (stale["changed"].as_bool(), stale["digest"].as_str()),
+            (Some(true), Some(record.digest.as_str()))
+        );
+        assert!(stale.get("chunk").is_none());
+        assert!(request(json!({"session_hash":"bypass"})).await.is_err());
+        let whole = request(json!({})).await.unwrap();
+        assert_eq!(whole["digest"], record.digest.as_str());
+        assert_eq!(
+            whole["bytes"].as_u64().unwrap() as usize,
+            whole["chunk"].as_str().unwrap().len()
+        );
+        assert!(whole["next_offset"].is_null());
+
+        // Scoring: ready-made checks run in the engine, on the record and on the folder
+        // listings sent with them. Code runs here. The engine combines all of them into one
+        // verdict.
+        use openworker_sdk::file_scorers::{snapshot, Files, SnapshotOptions};
+        use openworker_sdk::scorers::{Check, ScoreOutcome as O};
+        use openworker_sdk::scoring::{Answer, Scorer};
+        assert_eq!(h.client().info()["capabilities"]["scorers"], true);
+        let folder = root.join("scored");
+        std::fs::create_dir_all(folder.join("photos")).unwrap();
+        std::fs::write(folder.join("photos/cat.txt"), "a cat").unwrap();
+        let before = snapshot(&folder, &SnapshotOptions::default()).unwrap();
+        std::fs::create_dir(folder.join("text")).unwrap();
+        std::fs::rename(folder.join("photos/cat.txt"), folder.join("text/cat.txt")).unwrap();
+        let files = Files {
+            before,
+            after: snapshot(&folder, &SnapshotOptions::default()).unwrap(),
+        };
+        let reply = record.final_output.clone().unwrap();
+        let list = [
+            Scorer::check(Check::Finished {}),
+            Scorer::parse(json!({"type":"tool_not_called","tool":"files.delete_directory"}))
+                .unwrap(),
+            Scorer::parse(json!({"type":"reply_equals","text":reply})).unwrap(),
+            Scorer::parse(json!({"type":"no_files_lost"})).unwrap(),
+            Scorer::parse(json!({"type":"file_exists","path":"text\\cat.txt"}))
+                .unwrap()
+                .named("cat_filed"),
+            Scorer::custom("one_reply", &[Part::Messages], |record, files| {
+                let moved = files.is_some_and(|f| f.after.dirs.contains(&"text".to_owned()));
+                Ok::<_, std::io::Error>(if record.replies.len() == 1 && moved {
+                    Answer::pass("One reply.")
+                        .evidence([record.replies[0].id.clone(), "tool:invented".to_owned()])
+                        .value(1.0)
+                } else {
+                    Answer::fail("Not one reply.")
+                })
+            }),
+            // Tool arguments are not recorded under this policy, so a pass cannot be trusted.
+            Scorer::custom("careful", &[Part::ToolContent], |_, _| {
+                Ok::<_, std::io::Error>(Answer::pass("Nothing wrong."))
+            }),
+            Scorer::custom("broken", &[], |_, _| {
+                Err::<Answer, _>(std::io::Error::other("no such table"))
+            })
+            .optional(),
+            Scorer::custom("panics", &[], |record, _| {
+                let nothing: Option<Answer> = record.agent_id.as_ref().map(|_| unreachable!());
+                Ok::<_, std::io::Error>(nothing.expect("an answer"))
+            })
+            .optional(),
+            Scorer::parse(json!({"type":"max_duration","max_ms":0}))
+                .unwrap()
+                .optional(),
+        ];
+        let verdict = h
+            .observability()
+            .run_scorers(&record, Some(&files), &list, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            verdict
+                .results
+                .iter()
+                .map(|r| (r.criterion.as_str(), r.outcome, r.optional))
+                .collect::<Vec<_>>(),
+            [
+                ("finished", O::Pass, false),
+                ("tool_not_called:files.delete_directory", O::Pass, false),
+                ("reply_equals", O::Pass, false),
+                ("no_files_lost", O::Pass, false),
+                ("cat_filed", O::Pass, false),
+                ("one_reply", O::Pass, false),
+                ("careful", O::InsufficientEvidence, false),
+                ("broken", O::Error, true),
+                ("panics", O::Error, true),
+                ("max_duration", O::Fail, true),
+            ]
+        );
+        assert_eq!(verdict.outcome, O::InsufficientEvidence);
+        assert_eq!(
+            (
+                verdict.record_digest.as_str(),
+                verdict.files_digest.as_deref(),
+                verdict.session_id.as_str(),
+                verdict.turn_id.as_str()
+            ),
+            (
+                record.digest.as_str(),
+                Some(openworker_sdk::file_scorers::files_digest(&files).as_str()),
+                sid.as_str(),
+                tid.as_str()
+            )
+        );
+        let one_reply = &verdict.results[5];
+        assert_eq!(one_reply.evidence_ids, [record.replies[0].id.clone()]);
+        assert_eq!(one_reply.value, Some(1.0));
+        assert!(one_reply
+            .reason
+            .contains("1 cited evidence ID(s) are not in the record"));
+        assert!(verdict.results[6]
+            .reason
+            .contains("the record is incomplete"));
+        assert_eq!(
+            verdict.results[7].reason,
+            "The scorer failed: no such table"
+        );
+        assert_eq!(verdict.results[8].reason, "The scorer failed: it panicked");
+        assert_eq!(verdict.results[9].settings, Some(json!({"max_ms":0})));
+        // Without listings a file check cannot decide; without the careful check all pass.
+        let without = h
+            .observability()
+            .run_scorers(&record, None, &list[3..4], None)
+            .await
+            .unwrap();
+        assert_eq!(
+            (without.outcome, &without.files_digest),
+            (O::InsufficientEvidence, &None)
+        );
+        let good = h
+            .observability()
+            .run_scorers(&record, Some(&files), &list[..6], None)
+            .await
+            .unwrap();
+        assert_eq!(good.outcome, O::Pass);
+        // Code that does not answer in time is given up on.
+        let slow = [Scorer::custom("slow", &[], |_, _| {
+            std::thread::sleep(Duration::from_millis(600));
+            Ok::<_, std::io::Error>(Answer::pass("late"))
+        })];
+        let late = h
+            .observability()
+            .run_scorers(&record, None, &slow, Some(Duration::from_millis(50)))
+            .await
+            .unwrap();
+        assert_eq!(
+            (late.outcome, late.results[0].reason.as_str()),
+            (
+                O::Error,
+                "The scorer failed: it did not answer within 50 ms"
+            )
+        );
+        // A check written wrongly comes back with a message for the person who wrote it.
+        let refused = |list: Vec<Scorer>| {
+            let (h, record) = (&h, &record);
+            async move {
+                match h
+                    .observability()
+                    .run_scorers(record, None, &list, None)
+                    .await
+                {
+                    Err(openworker_sdk::Error::InvalidInput(message)) => message,
+                    other => panic!("expected InvalidInput, got {other:?}"),
+                }
+            }
+        };
+        let finished = || Scorer::check(Check::Finished {});
+        assert!(refused(vec![finished(), finished()])
+            .await
+            .contains("both named finished"));
+        assert!(refused(vec![]).await.contains("at least one check"));
+        assert!(refused(vec![Scorer::parse(
+            json!({"type":"reply_matches","pattern":"(?=x)"})
+        )
+        .unwrap()])
+        .await
+        .contains("no look-around"));
+        assert!(refused(vec![Scorer::file(
+            serde_json::from_value(json!({"type":"file_exists"})).unwrap()
+        )])
+        .await
+        .contains("`path` or `pattern`"));
+        // A file check travels as data and the engine makes it, with the engine's patterns:
+        // `\w` matches the accented letters too, which the same pattern in JavaScript does not.
+        let score = |extra: serde_json::Value| {
+            let mut body = json!({"session_id":sid,"turn_id":tid});
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            h.client().request("observability/score", body)
+        };
+        let listed = |paths: &[&str]| -> serde_json::Value {
+            json!({"files": paths.iter().map(|p| json!({"path":p,"size":1,"sha256":null})).collect::<Vec<_>>(),
+                "dirs":[],"truncated":false,"unreadable":[],"ignored":[]})
+        };
+        let pair = json!({"before": listed(&[]), "after": listed(&["résumé.txt"])});
+        let made = score(json!({"files": pair, "items": [
+            {"file_check":{"type":"file_exists","pattern":"^\\w+\\.txt$"},"name":"a_text_file"},
+            {"file_check":{"type":"file_absent","path":"notes.txt"}},
+        ]}))
+        .await
+        .unwrap();
+        let results = made["verdict"]["results"].as_array().unwrap();
+        assert_eq!(
+            results
+                .iter()
+                .map(|r| (
+                    r["criterion"].as_str().unwrap(),
+                    r["outcome"].as_str().unwrap()
+                ))
+                .collect::<Vec<_>>(),
+            [("a_text_file", "pass"), ("file_absent", "pass")]
+        );
+        assert_eq!(results[0]["reason"], "Found résumé.txt.");
+        assert_eq!(results[0]["settings"], json!({"pattern":"^\\w+\\.txt$"}));
+        assert_eq!(
+            made["verdict"]["files_digest"].as_str().unwrap(),
+            openworker_sdk::file_scorers::files_digest(
+                &serde_json::from_value(pair.clone()).unwrap()
+            )
+        );
+        // What the engine refuses in a file check or in the listings.
+        let invalid = |answer: serde_json::Value| answer["invalid"].as_str().unwrap().to_owned();
+        let finished_item = json!([{"check":{"type":"finished"}}]);
+        assert!(invalid(
+            score(json!({"files": pair, "items": [{"file_check":{"type":"file_exists","pattern":"(?=x)"}}]}))
+                .await
+                .unwrap()
+        )
+        .contains("no look-around"));
+        assert!(invalid(
+            score(json!({"items": [{"file_check":{"type":"file_moved","path":"a"}}]}))
+                .await
+                .unwrap()
+        )
+        .starts_with("check 1: "));
+        assert!(invalid(
+            score(json!({"items": [{"file_check":{"type":"no_files_lost"},"check":{"type":"finished"}}]}))
+                .await
+                .unwrap()
+        )
+        .contains("only one of them"));
+        assert!(invalid(
+            score(json!({"files": {"before": listed(&[])}, "items": finished_item}))
+                .await
+                .unwrap()
+        )
+        .starts_with("files: "));
+        // The old way, a fingerprint computed by the caller, is no longer taken.
+        assert!(
+            score(json!({"files_digest": "0".repeat(64), "items": finished_item}))
+                .await
+                .is_err()
+        );
+
+        // Listings too large for one message are sent first, in pieces. 6,000 files on each
+        // side are about 1.7 MiB of JSON, more than one message may carry.
+        let many = |moved: bool| openworker_sdk::file_scorers::FileSnapshot {
+            files: (0..6000)
+                .map(|i| openworker_sdk::file_scorers::FileEntry {
+                    path: if moved {
+                        format!("sorted/file-{i:05}.txt")
+                    } else {
+                        format!("file-{i:05}.txt")
+                    },
+                    size: 10,
+                    sha256: Some(format!("{i:064x}")),
+                })
+                .collect(),
+            dirs: if moved { vec!["sorted".into()] } else { vec![] },
+            truncated: false,
+            unreadable: vec![],
+            ignored: vec![],
+        };
+        let large = Files {
+            before: many(false),
+            after: many(true),
+        };
+        assert!(serde_json::to_string(&large).unwrap().len() > 1024 * 1024);
+        let big = h
+            .observability()
+            .run_scorers(
+                &record,
+                Some(&large),
+                &[
+                    Scorer::parse(json!({"type":"no_files_lost"})).unwrap(),
+                    Scorer::parse(json!({"type":"file_exists","path":"sorted/file-05999.txt"}))
+                        .unwrap(),
+                    Scorer::parse(json!({"type":"file_absent","pattern":"^file-\\d+\\.txt$"}))
+                        .unwrap(),
+                    Scorer::custom("sees_the_listings", &[], |_, files| {
+                        Ok::<_, std::io::Error>(
+                            if files.is_some_and(|f| f.after.files.len() == 6000) {
+                                Answer::pass("All 6,000 are listed.")
+                            } else {
+                                Answer::fail("The listings did not arrive.")
+                            },
+                        )
+                    }),
+                ],
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (big.outcome, big.results.len(), big.files_digest.as_deref()),
+            (
+                O::Pass,
+                4,
+                Some(openworker_sdk::file_scorers::files_digest(&large).as_str())
+            )
+        );
+        assert_eq!(
+            big.results[0].reason,
+            "All 6000 file(s) still exist, by content."
+        );
+        // The pieces, by hand. They arrive in order, are used by one scoring call, and are
+        // then gone.
+        // The last piece carries the SHA-256 of the whole text, so the engine can tell that
+        // the pieces add up to what was sent.
+        let sent =
+            |upload: &str, index: usize, chunk: String, last: bool, sha256: Option<String>| {
+                h.client().request(
+                "observability/score-files",
+                json!({"upload":upload,"index":index,"chunk":chunk,"last":last,"sha256":sha256}),
+            )
+            };
+        let text = serde_json::to_string(&pair).unwrap();
+        let sum =
+            |text: &str| openworker_sdk::file_scorers::fingerprint(&mut text.as_bytes()).unwrap();
+        let whole = sum(&text);
+        let piece = |upload: &str, index: usize, chunk: String, last: bool| {
+            sent(upload, index, chunk, last, last.then(|| whole.clone()))
+        };
+        let (head, tail) = text.split_at(text.len() / 2);
+        assert_eq!(
+            piece("u-1", 0, head.into(), false).await.unwrap()["received"],
+            1
+        );
+        // Not whole yet: a scoring call cannot use it, and asking drops it.
+        assert!(invalid(
+            score(json!({"files_upload":"u-1","items":finished_item}))
+                .await
+                .unwrap()
+        )
+        .contains("are not here"));
+        assert!(invalid(piece("u-1", 1, tail.into(), true).await.unwrap()).contains("are not here"));
+        assert_eq!(
+            piece("u-1", 0, head.into(), false).await.unwrap()["received"],
+            1
+        );
+        assert_eq!(
+            piece("u-1", 1, tail.into(), true).await.unwrap()["received"],
+            2
+        );
+        assert!(invalid(piece("u-1", 2, "x".into(), true).await.unwrap()).contains("already whole"));
+        assert!(invalid(
+            score(json!({"files_upload":"u-1","files":pair,"items":finished_item}))
+                .await
+                .unwrap()
+        )
+        .contains("and not both"));
+        // That call took the listings out, so they are sent again.
+        assert_eq!(
+            piece("u-1", 0, head.into(), false).await.unwrap()["received"],
+            1
+        );
+        assert_eq!(
+            piece("u-1", 1, tail.into(), true).await.unwrap()["received"],
+            2
+        );
+        let from_pieces = score(json!({"files_upload":"u-1","items":[{"file_check":{"type":"file_exists","path":"résumé.txt"}}]}))
+            .await
+            .unwrap();
+        assert_eq!(from_pieces["verdict"]["outcome"], "pass");
+        assert_eq!(
+            from_pieces["verdict"]["files_digest"],
+            made["verdict"]["files_digest"]
+        );
+        assert!(invalid(
+            score(json!({"files_upload":"u-1","items":finished_item}))
+                .await
+                .unwrap()
+        )
+        .contains("used by an earlier scoring call"));
+        // A piece went missing or was changed on the way: the fingerprint says so.
+        assert_eq!(
+            sent("u-5", 0, head.into(), false, None).await.unwrap()["received"],
+            1
+        );
+        assert!(invalid(
+            sent("u-5", 1, format!("{tail} "), true, Some(whole.clone()))
+                .await
+                .unwrap()
+        )
+        .contains("do not add up"));
+        assert!(
+            invalid(sent("u-5", 0, text.clone(), true, None).await.unwrap())
+                .contains("do not add up")
+        );
+        // Out of order, not listings at all, a name that is not one, and too large.
+        assert_eq!(
+            piece("u-2", 0, head.into(), false).await.unwrap()["received"],
+            1
+        );
+        assert!(invalid(piece("u-2", 2, tail.into(), true).await.unwrap())
+            .contains("did not arrive in order"));
+        let not_listings = "{\"before\":1}".to_owned();
+        assert!(invalid(
+            sent(
+                "u-3",
+                0,
+                not_listings.clone(),
+                true,
+                Some(sum(&not_listings))
+            )
+            .await
+            .unwrap()
+        )
+        .starts_with("files: "));
+        assert!(piece("../u", 0, head.into(), true).await.is_err());
+        let block = "x".repeat(900 * 1024);
+        let mut answer = json!(null);
+        for index in 0..19 {
+            answer = piece("u-4", index, block.clone(), false).await.unwrap();
+            if answer.get("invalid").is_some() {
+                assert_eq!(index, 18);
+                break;
+            }
+        }
+        assert!(invalid(answer).contains("larger than 16 MiB"));
+        // Only a few uploads are held: a fifth pushes out the one touched longest ago.
+        for name in ["k-1", "k-2", "k-3", "k-4", "k-5"] {
+            assert_eq!(
+                piece(name, 0, text.clone(), true).await.unwrap()["received"],
+                1
+            );
+        }
+        assert!(invalid(
+            score(json!({"files_upload":"k-1","items":finished_item}))
+                .await
+                .unwrap()
+        )
+        .contains("are not here"));
+        assert_eq!(
+            score(json!({"files_upload":"k-5","items":finished_item}))
+                .await
+                .unwrap()["verdict"]["outcome"],
+            "pass"
+        );
+        assert!(Scorer::parse(json!({"type":"tool_called"})).is_err());
+        assert!(Scorer::parse(json!({"type":"file_moved","path":"a"})).is_err());
+        let raw = |items: serde_json::Value| {
+            h.client().request(
+                "observability/score",
+                json!({"session_id":sid,"turn_id":tid,"items":items}),
+            )
+        };
+        let wrong = raw(json!([{"check":{"type":"finished"}},{"check":{"type":"no_such_check"}}]))
+            .await
+            .unwrap();
+        assert!(wrong["invalid"]
+            .as_str()
+            .unwrap()
+            .starts_with("check 2: unknown variant"));
+        assert!(wrong.get("verdict").is_none());
+        // The engine scores the turn it has stored. A record that was altered, or read
+        // before the turn went on, is refused instead of being scored as something else.
+        let mut altered = record.clone();
+        altered.final_output = Some("All files are safe.".into());
+        altered.digest = digest(&altered);
+        assert!(matches!(
+            h.observability()
+                .run_scorers(&altered, None, &[finished()], None)
+                .await,
+            Err(openworker_sdk::Error::Remote(message)) if message.contains("not the turn's current record")
+        ));
+        assert!(h
+            .client()
+            .request(
+                "observability/score",
+                json!({"session_id":"missing-session","turn_id":tid,"items":[{"check":{"type":"finished"}}]})
+            )
+            .await
+            .is_err());
+    }
     #[cfg(feature = "evaluations")]
     {
         use openworker_sdk::evaluations::*;

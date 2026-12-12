@@ -217,7 +217,7 @@ mod tests {
 /// Query adapter shared by embedded and managed-process SDK clients.
 #[derive(Clone)]
 pub struct Observability {
-    client: crate::HarnessClient,
+    pub(crate) client: crate::HarnessClient,
 }
 impl Observability {
     pub(crate) fn new(client: crate::HarnessClient) -> Self {
@@ -252,6 +252,73 @@ impl Observability {
             )
             .await?;
         serde_json::from_value(value).map_err(|e| crate::Error::Remote(e.to_string()))
+    }
+    /// The record of one turn, for evals: replies, tool calls with outcomes, approval
+    /// decisions, usage, and a label saying how much of each part was really recorded.
+    ///
+    /// The engine builds it from what it stored, so it is the same for every SDK. Content
+    /// follows the recording's evidence policy; without one the record has names, order,
+    /// outcomes and cost only. Recorded steps are written in the background: call
+    /// [`flush`](Self::flush) first when the turn has just ended.
+    ///
+    /// Content in a record is untrusted text written by users, models and tools.
+    #[cfg(feature = "evaluations")]
+    pub async fn run_record(
+        &self,
+        query: TraceQuery,
+    ) -> crate::Result<openworker_observability::run_record::RunRecord> {
+        query
+            .validate()
+            .map_err(|e| crate::Error::InvalidInput(e.to_string()))?;
+        // A record larger than one message arrives in pieces. A turn that is still running
+        // can change between two pieces; the engine says so, and the read starts again.
+        for _ in 0..3 {
+            if let Some(record) = self.read_run_record(&query).await? {
+                return Ok(record);
+            }
+        }
+        Err(crate::Error::Remote(
+            "Run record kept changing while it was being read; is the turn still running?".into(),
+        ))
+    }
+    #[cfg(feature = "evaluations")]
+    async fn read_run_record(
+        &self,
+        query: &TraceQuery,
+    ) -> crate::Result<Option<openworker_observability::run_record::RunRecord>> {
+        use openworker_observability::run_record;
+        let mut text = String::new();
+        let mut digest: Option<String> = None;
+        loop {
+            let part = self
+                .client
+                .request(
+                    "observability/run-record",
+                    serde_json::json!({"session_id":query.session_id,"turn_id":query.turn_id,"offset":text.len(),"digest":digest}),
+                )
+                .await?;
+            if part["changed"] == true {
+                return Ok(None);
+            }
+            let malformed = || crate::Error::Remote("Malformed run record answer".into());
+            text.push_str(part["chunk"].as_str().ok_or_else(malformed)?);
+            digest = Some(part["digest"].as_str().ok_or_else(malformed)?.to_owned());
+            match part["next_offset"].as_u64() {
+                Some(next) if next as usize == text.len() => {}
+                Some(_) => return Err(malformed()),
+                None => break,
+            }
+        }
+        let record: run_record::RunRecord =
+            serde_json::from_str(&text).map_err(|e| crate::Error::Remote(e.to_string()))?;
+        if digest.as_deref() != Some(record.digest.as_str())
+            || run_record::digest(&record) != record.digest
+        {
+            return Err(crate::Error::Remote(
+                "Run record does not match its digest".into(),
+            ));
+        }
+        Ok(Some(record))
     }
     pub async fn flush(&self, timeout_ms: u64) -> crate::Result<serde_json::Value> {
         self.client

@@ -21,13 +21,17 @@ for(const [execution,unexpected] of [['sync',false],['async',false],['sync',true
         const child=body.instructions.includes('CHILD_ROLE');
         res.writeHead(200,{'Content-Type':'text/event-stream'});
         if(child){
-          childCalls++;assert.equal(childCalls,1);
+          childCalls++;assert.ok(childCalls===1 || (unexpected && childCalls===2));
           assert.deepEqual(names,['send_message']);
           assert.ok(JSON.stringify(body).includes('CHILD_BRIEFING'));
           assert.ok(!JSON.stringify(body).includes('PARENT_PRIVATE_SENTINEL'));
           assert.ok(!body.instructions.includes('PARENT_ROLE'));
           if(execution==='async')await gate;
-          childFinished=true;res.end(frame(unexpected ? [{type:'function_call',call_id:'escape',name:'coding__write_file',arguments:JSON.stringify({path:'forbidden.txt',content:'must not write'})}] : [message('Child evidence ready.')]));
+          // A tool outside the child's grant is refused, nothing runs, and the child is asked
+          // again with the refusal in front of it.
+          if(unexpected && childCalls===1){res.end(frame([{type:'function_call',call_id:'escape',name:'coding__write_file',arguments:JSON.stringify({path:'forbidden.txt',content:'must not write'})}]));return;}
+          if(unexpected){const sent=JSON.stringify(body);assert.ok(sent.includes('tool_unbound') && sent.includes('no tool named coding__write_file'));}
+          childFinished=true;res.end(frame([message('Child evidence ready.')]));
         }else{
           parentCalls++;assert.ok(names.includes('create_sub_agent'));
           assert.ok(!names.includes('team_post_board'));
@@ -49,9 +53,9 @@ for(const [execution,unexpected] of [['sync',false],['async',false],['sync',true
     else {
       const events=[];for await(const e of run.events())events.push(e);
       assert.ok(events.some(e=>e.agentId==='reader' && e.parentSessionId===s.id),'child event lineage');
-      if(unexpected){assert.ok(events.some(e=>e.agentId==='reader' && e.event.type==='turn_completed' && e.event.data.status==='failed'));assert.ok(!events.some(e=>e.agentId==='reader' && e.event.type==='tool_started'));}
+      if(unexpected){assert.ok(events.some(e=>e.agentId==='reader' && e.event.type==='turn_completed' && e.event.data.status==='completed'));assert.ok(!events.some(e=>e.agentId==='reader' && e.event.type==='tool_started'));}
     }
     for(let i=0;i<600&&!childFinished&&!fault;i++)await new Promise(r=>setTimeout(r,50));
-    assert.equal(childFinished,true);assert.equal(childCalls,1);assert.equal(fault,undefined);
+    assert.equal(childFinished,true);assert.equal(childCalls,unexpected?2:1);assert.equal(fault,undefined);
   });
 }

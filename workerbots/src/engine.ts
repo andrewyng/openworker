@@ -808,7 +808,8 @@ export class Conversation {
         this.managedAbort = undefined;
         this.running = false;
       }
-      const result = { status, finalOutput, failure, interruptions: [], cursor: 0, board: null, submissionId: options.submissionId ?? null };
+      // A managed Lead runs outside the engine, so the run has no engine turn.
+      const result = { status, finalOutput, failure, interruptions: [], cursor: 0, board: null, submissionId: options.submissionId ?? null, turnId: null };
       this.trace.settle(turn, result);
       return this.finish(result, usage, started);
     }

@@ -209,9 +209,11 @@ pub(super) async fn qualify(
         .unwrap()
         .session_id
         .clone();
+    // The tool outside the child's grant is refused and nothing runs; the child's turn goes
+    // on to its end.
     assert_eq!(
         metadata(config, &restricted).await.turn.unwrap().status,
-        "failed"
+        "completed"
     );
     let journal = service
         .json(

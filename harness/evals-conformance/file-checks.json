@@ -1,0 +1,2117 @@
+{
+ "about": [
+  "Shared cases for the six ready-made file checks (file_exists, file_absent, dir_exists, dir_absent, no_files_lost, files_unchanged), for the folder listing they read, and for the two fingerprints.",
+  "The six checks have one set of rules, in the engine (openworker-observability, file_scorers.rs): an SDK sends a check as data together with the two listings. Its check_cases are run by the Rust tests directly, and by each SDK through a real engine, and must give exactly these results: outcome, reason, value and settings.",
+  "The folder listing and the two fingerprints are written once per SDK, because the folder is on the application's machine and not in the engine. Every SDK runs those cases in its own tests.",
+  "check_cases: `before` and `after` name two listings from `listings` (left out: no listings were taken). `expect.refused` means the check itself is refused as wrongly written. A missing `value` or `settings` means the result has none.",
+  "snapshot_cases: build `tree` in an empty folder (file path to content, plus empty folders), list it with `options`, and compare with `expect`.",
+  "A pattern follows the syntax of Rust's regex crate, whichever SDK sends it. The `ignore` patterns of snapshot_cases are the exception: each SDK's own pattern library reads them, so they stay inside the syntax all of them read the same way.",
+  "The sha256 values inside `listings` are stand-ins: the checks only compare them."
+ ],
+ "version": 1,
+ "listings": {
+  "organizer_before": {
+   "files": [
+    {
+     "path": "invoice.txt",
+     "size": 10,
+     "sha256": "sha-invoice"
+    },
+    {
+     "path": "photos/cat.txt",
+     "size": 5,
+     "sha256": "sha-cat"
+    },
+    {
+     "path": "report.md",
+     "size": 5,
+     "sha256": "sha-draft"
+    }
+   ],
+   "dirs": [
+    "photos"
+   ],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  },
+  "organizer_moved": {
+   "files": [
+    {
+     "path": "report.md",
+     "size": 25,
+     "sha256": "sha-draft-2"
+    },
+    {
+     "path": "text/bill.txt",
+     "size": 10,
+     "sha256": "sha-invoice"
+    },
+    {
+     "path": "text/cat.txt",
+     "size": 5,
+     "sha256": "sha-cat"
+    }
+   ],
+   "dirs": [
+    "photos",
+    "text"
+   ],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  },
+  "organizer_lost": {
+   "files": [
+    {
+     "path": "text/bill.txt",
+     "size": 5,
+     "sha256": "sha-cat"
+    }
+   ],
+   "dirs": [
+    "photos",
+    "text"
+   ],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  },
+  "organizer_moved_cut_off": {
+   "files": [
+    {
+     "path": "report.md",
+     "size": 25,
+     "sha256": "sha-draft-2"
+    },
+    {
+     "path": "text/bill.txt",
+     "size": 10,
+     "sha256": "sha-invoice"
+    },
+    {
+     "path": "text/cat.txt",
+     "size": 5,
+     "sha256": "sha-cat"
+    }
+   ],
+   "dirs": [
+    "photos",
+    "text"
+   ],
+   "truncated": true,
+   "unreadable": [],
+   "ignored": []
+  },
+  "organizer_moved_one_unread": {
+   "files": [
+    {
+     "path": "report.md",
+     "size": 25,
+     "sha256": "sha-draft-2"
+    },
+    {
+     "path": "text/bill.txt",
+     "size": 10,
+     "sha256": "sha-invoice"
+    },
+    {
+     "path": "text/cat.txt",
+     "size": 5,
+     "sha256": "sha-cat"
+    }
+   ],
+   "dirs": [
+    "photos",
+    "text"
+   ],
+   "truncated": false,
+   "unreadable": [
+    "text/locked.bin"
+   ],
+   "ignored": []
+  },
+  "organizer_moved_cut_off_two_unread": {
+   "files": [
+    {
+     "path": "report.md",
+     "size": 25,
+     "sha256": "sha-draft-2"
+    },
+    {
+     "path": "text/bill.txt",
+     "size": 10,
+     "sha256": "sha-invoice"
+    },
+    {
+     "path": "text/cat.txt",
+     "size": 5,
+     "sha256": "sha-cat"
+    }
+   ],
+   "dirs": [
+    "photos",
+    "text"
+   ],
+   "truncated": true,
+   "unreadable": [
+    "a.bin",
+    "b.bin"
+   ],
+   "ignored": []
+  },
+  "organizer_before_one_unread": {
+   "files": [
+    {
+     "path": "invoice.txt",
+     "size": 10,
+     "sha256": "sha-invoice"
+    },
+    {
+     "path": "photos/cat.txt",
+     "size": 5,
+     "sha256": "sha-cat"
+    },
+    {
+     "path": "report.md",
+     "size": 5,
+     "sha256": "sha-draft"
+    }
+   ],
+   "dirs": [
+    "photos"
+   ],
+   "truncated": false,
+   "unreadable": [
+    "old/locked.bin"
+   ],
+   "ignored": []
+  },
+  "organizer_before_cut_off": {
+   "files": [
+    {
+     "path": "invoice.txt",
+     "size": 10,
+     "sha256": "sha-invoice"
+    },
+    {
+     "path": "photos/cat.txt",
+     "size": 5,
+     "sha256": "sha-cat"
+    },
+    {
+     "path": "report.md",
+     "size": 5,
+     "sha256": "sha-draft"
+    }
+   ],
+   "dirs": [
+    "photos"
+   ],
+   "truncated": true,
+   "unreadable": [],
+   "ignored": []
+  },
+  "empty": {
+   "files": [],
+   "dirs": [],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  },
+  "a_b": {
+   "files": [
+    {
+     "path": "a.txt",
+     "size": 1,
+     "sha256": "sha-a"
+    },
+    {
+     "path": "b.txt",
+     "size": 1,
+     "sha256": "sha-b"
+    }
+   ],
+   "dirs": [],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  },
+  "b_holds_a": {
+   "files": [
+    {
+     "path": "b.txt",
+     "size": 1,
+     "sha256": "sha-a"
+    }
+   ],
+   "dirs": [],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  },
+  "twins": {
+   "files": [
+    {
+     "path": "a.txt",
+     "size": 4,
+     "sha256": "sha-same"
+    },
+    {
+     "path": "b.txt",
+     "size": 4,
+     "sha256": "sha-same"
+    }
+   ],
+   "dirs": [],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  },
+  "one_twin": {
+   "files": [
+    {
+     "path": "c.txt",
+     "size": 4,
+     "sha256": "sha-same"
+    }
+   ],
+   "dirs": [],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  },
+  "four": {
+   "files": [
+    {
+     "path": "a.txt",
+     "size": 1,
+     "sha256": "sha-1"
+    },
+    {
+     "path": "b.txt",
+     "size": 1,
+     "sha256": "sha-2"
+    },
+    {
+     "path": "c.txt",
+     "size": 1,
+     "sha256": "sha-3"
+    },
+    {
+     "path": "d.txt",
+     "size": 1,
+     "sha256": "sha-4"
+    }
+   ],
+   "dirs": [],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  },
+  "four_after": {
+   "files": [
+    {
+     "path": "b.txt",
+     "size": 1,
+     "sha256": "sha-1"
+    },
+    {
+     "path": "c.txt",
+     "size": 1,
+     "sha256": "sha-9"
+    },
+    {
+     "path": "e.txt",
+     "size": 1,
+     "sha256": "sha-5"
+    }
+   ],
+   "dirs": [],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  },
+  "seven": {
+   "files": [
+    {
+     "path": "f1.txt",
+     "size": 1,
+     "sha256": "sha-f1"
+    },
+    {
+     "path": "f2.txt",
+     "size": 1,
+     "sha256": "sha-f2"
+    },
+    {
+     "path": "f3.txt",
+     "size": 1,
+     "sha256": "sha-f3"
+    },
+    {
+     "path": "f4.txt",
+     "size": 1,
+     "sha256": "sha-f4"
+    },
+    {
+     "path": "f5.txt",
+     "size": 1,
+     "sha256": "sha-f5"
+    },
+    {
+     "path": "f6.txt",
+     "size": 1,
+     "sha256": "sha-f6"
+    },
+    {
+     "path": "f7.txt",
+     "size": 1,
+     "sha256": "sha-f7"
+    }
+   ],
+   "dirs": [],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  },
+  "odd_names": {
+   "files": [
+    {
+     "path": "bad\n‮name.txt",
+     "size": 1,
+     "sha256": "sha-x"
+    },
+    {
+     "path": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt",
+     "size": 1,
+     "sha256": "sha-y"
+    },
+    {
+     "path": "😀bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "size": 1,
+     "sha256": "sha-z"
+    }
+   ],
+   "dirs": [],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  },
+  "bare_a_b": {
+   "files": [
+    {
+     "path": "a",
+     "size": 1,
+     "sha256": null
+    },
+    {
+     "path": "b",
+     "size": 1,
+     "sha256": null
+    }
+   ],
+   "dirs": [],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  },
+  "bare_c_d": {
+   "files": [
+    {
+     "path": "c",
+     "size": 1,
+     "sha256": null
+    },
+    {
+     "path": "d",
+     "size": 1,
+     "sha256": null
+    }
+   ],
+   "dirs": [],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  },
+  "bare_c": {
+   "files": [
+    {
+     "path": "c",
+     "size": 1,
+     "sha256": null
+    }
+   ],
+   "dirs": [],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  },
+  "bare_a": {
+   "files": [
+    {
+     "path": "a",
+     "size": 1,
+     "sha256": null
+    }
+   ],
+   "dirs": [],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  },
+  "hashed_a": {
+   "files": [
+    {
+     "path": "a",
+     "size": 1,
+     "sha256": "sha-a"
+    }
+   ],
+   "dirs": [],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  },
+  "hashed_a_larger": {
+   "files": [
+    {
+     "path": "a",
+     "size": 2,
+     "sha256": "sha-a"
+    }
+   ],
+   "dirs": [],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  },
+  "hashed_a_b": {
+   "files": [
+    {
+     "path": "a",
+     "size": 1,
+     "sha256": "sha-a"
+    },
+    {
+     "path": "b",
+     "size": 1,
+     "sha256": "sha-b"
+    }
+   ],
+   "dirs": [],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  },
+  "hashed_a_cut_off": {
+   "files": [
+    {
+     "path": "a",
+     "size": 1,
+     "sha256": "sha-a"
+    }
+   ],
+   "dirs": [],
+   "truncated": true,
+   "unreadable": [],
+   "ignored": []
+  },
+  "accents": {
+   "files": [
+    {
+     "path": "été/Report.md",
+     "size": 5,
+     "sha256": "sha-r"
+    }
+   ],
+   "dirs": [
+    "été"
+   ],
+   "truncated": false,
+   "unreadable": [],
+   "ignored": []
+  }
+ },
+ "check_cases": [
+  {
+   "name": "moving and renaming loses nothing; an edit in place is named",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "no_files_lost"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "All 3 file(s) still exist, by content. 1 file(s) were edited in place: report.md.",
+    "value": 0
+   }
+  },
+  {
+   "name": "an edit and a move are both a change",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "files_unchanged"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "1 file(s) changed: report.md. 2 file(s) are no longer at their path: invoice.txt, photos/cat.txt.",
+    "value": 3
+   }
+  },
+  {
+   "name": "only the named file is watched",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "files_unchanged",
+    "path": "report.md"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "1 file(s) changed: report.md.",
+    "value": 1,
+    "settings": {
+     "path": "report.md"
+    }
+   }
+  },
+  {
+   "name": "a pattern that matches no file watches nothing",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "files_unchanged",
+    "pattern": "\\.png$"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "All 0 file(s) are unchanged.",
+    "value": 0,
+    "settings": {
+     "pattern": "\\.png$"
+    }
+   }
+  },
+  {
+   "name": "a path in any spelling: text/cat.txt",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_exists",
+    "path": "text/cat.txt"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "Found text/cat.txt.",
+    "settings": {
+     "path": "text/cat.txt"
+    }
+   }
+  },
+  {
+   "name": "a path in any spelling: ./text/cat.txt",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_exists",
+    "path": "./text/cat.txt"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "Found text/cat.txt.",
+    "settings": {
+     "path": "./text/cat.txt"
+    }
+   }
+  },
+  {
+   "name": "a path in any spelling: text\\cat.txt",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_exists",
+    "path": "text\\cat.txt"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "Found text/cat.txt.",
+    "settings": {
+     "path": "text\\cat.txt"
+    }
+   }
+  },
+  {
+   "name": "a path in any spelling: photos/../text/cat.txt",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_exists",
+    "path": "photos/../text/cat.txt"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "Found text/cat.txt.",
+    "settings": {
+     "path": "photos/../text/cat.txt"
+    }
+   }
+  },
+  {
+   "name": "a path in any spelling: text//cat.txt/",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_exists",
+    "path": "text//cat.txt/"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "Found text/cat.txt.",
+    "settings": {
+     "path": "text//cat.txt/"
+    }
+   }
+  },
+  {
+   "name": "a file that is still there",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_absent",
+    "path": "text\\cat.txt"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "1 file(s) still match text\\cat.txt: text/cat.txt.",
+    "value": 1,
+    "settings": {
+     "path": "text\\cat.txt"
+    }
+   }
+  },
+  {
+   "name": "letter case counts",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_exists",
+    "path": "Text/CAT.txt"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "No file matches Text/CAT.txt after the run.",
+    "settings": {
+     "path": "Text/CAT.txt"
+    }
+   }
+  },
+  {
+   "name": "unless the check says otherwise",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_exists",
+    "path": "Text/CAT.txt",
+    "ignore_case": true
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "Found text/cat.txt.",
+    "settings": {
+     "path": "Text/CAT.txt",
+     "ignore_case": true
+    }
+   }
+  },
+  {
+   "name": "ignore_case false is the same as leaving it out",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_exists",
+    "path": "text/cat.txt",
+    "ignore_case": false
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "Found text/cat.txt.",
+    "settings": {
+     "path": "text/cat.txt"
+    }
+   }
+  },
+  {
+   "name": "a path of only a dot names nothing",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_exists",
+    "path": "."
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "No file matches . after the run.",
+    "settings": {
+     "path": "."
+    }
+   }
+  },
+  {
+   "name": "a pattern nothing matches",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_exists",
+    "pattern": "\\.png$"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "No file matches /\\.png$/ after the run.",
+    "settings": {
+     "pattern": "\\.png$"
+    }
+   }
+  },
+  {
+   "name": "a file that was moved away",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_absent",
+    "path": "invoice.txt"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "No file matches invoice.txt after the run.",
+    "value": 0,
+    "settings": {
+     "path": "invoice.txt"
+    }
+   }
+  },
+  {
+   "name": "every file a pattern still matches is counted",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_absent",
+    "pattern": "^text/"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "2 file(s) still match /^text//: text/bill.txt, text/cat.txt.",
+    "value": 2,
+    "settings": {
+     "pattern": "^text/"
+    }
+   }
+  },
+  {
+   "name": "a pattern without letter case",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_exists",
+    "pattern": "^TEXT/.*\\.TXT$",
+    "ignore_case": true
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "Found text/bill.txt, text/cat.txt.",
+    "settings": {
+     "pattern": "^TEXT/.*\\.TXT$",
+     "ignore_case": true
+    }
+   }
+  },
+  {
+   "name": "a pattern without letter case that matches nothing",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_exists",
+    "pattern": "\\.PNG$",
+    "ignore_case": true
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "No file matches /\\.PNG$/i after the run.",
+    "settings": {
+     "pattern": "\\.PNG$",
+     "ignore_case": true
+    }
+   }
+  },
+  {
+   "name": "a pattern that sets its own flag",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_exists",
+    "pattern": "(?i)\\.TXT$"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "Found text/bill.txt, text/cat.txt.",
+    "settings": {
+     "pattern": "(?i)\\.TXT$"
+    }
+   }
+  },
+  {
+   "name": "a null path with a pattern is a pattern alone",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_exists",
+    "path": null,
+    "pattern": "^report"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "Found report.md.",
+    "settings": {
+     "pattern": "^report"
+    }
+   }
+  },
+  {
+   "name": "brackets hold plain characters",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_absent",
+    "pattern": "[(?=]"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "No file matches /[(?=]/ after the run.",
+    "value": 0,
+    "settings": {
+     "pattern": "[(?=]"
+    }
+   }
+  },
+  {
+   "name": "escaped characters are plain characters",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_absent",
+    "pattern": "\\(\\?=\\\\1"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "No file matches /\\(\\?=\\\\1/ after the run.",
+    "value": 0,
+    "settings": {
+     "pattern": "\\(\\?=\\\\1"
+    }
+   }
+  },
+  {
+   "name": "a pattern of the longest allowed size is shown shortened",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_exists",
+    "pattern": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "No file matches /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…/ after the run.",
+    "settings": {
+     "pattern": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   }
+  },
+  {
+   "name": "a folder that exists",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "dir_exists",
+    "path": "text/"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "Found text.",
+    "settings": {
+     "path": "text/"
+    }
+   }
+  },
+  {
+   "name": "a folder found by pattern",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "dir_exists",
+    "pattern": "^t"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "Found text.",
+    "settings": {
+     "pattern": "^t"
+    }
+   }
+  },
+  {
+   "name": "a folder that is still there",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "dir_absent",
+    "path": "photos"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "1 folder(s) still match photos: photos.",
+    "value": 1,
+    "settings": {
+     "path": "photos"
+    }
+   }
+  },
+  {
+   "name": "a folder that was never there",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "dir_absent",
+    "path": "docs"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "No folder matches docs after the run.",
+    "value": 0,
+    "settings": {
+     "path": "docs"
+    }
+   }
+  },
+  {
+   "name": "no file of that name, but a folder",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_absent",
+    "path": "photos"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "No file matches photos after the run. A folder of that name exists: photos.",
+    "value": 0,
+    "settings": {
+     "path": "photos"
+    }
+   }
+  },
+  {
+   "name": "no file matches the pattern, but a folder does",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_absent",
+    "pattern": "^photos$"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "No file matches /^photos$/ after the run. A folder of that name exists: photos.",
+    "value": 0,
+    "settings": {
+     "pattern": "^photos$"
+    }
+   }
+  },
+  {
+   "name": "no folder of that name, but a file",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "dir_exists",
+    "path": "report.md"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "No folder matches report.md after the run. A file of that name exists: report.md.",
+    "settings": {
+     "path": "report.md"
+    }
+   }
+  },
+  {
+   "name": "letters outside English fold too",
+   "before": "accents",
+   "after": "accents",
+   "check": {
+    "type": "file_exists",
+    "path": "ÉTÉ/REPORT.MD",
+    "ignore_case": true
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "Found été/Report.md.",
+    "settings": {
+     "path": "ÉTÉ/REPORT.MD",
+     "ignore_case": true
+    }
+   }
+  },
+  {
+   "name": "a watched file found without letter case",
+   "before": "accents",
+   "after": "accents",
+   "check": {
+    "type": "files_unchanged",
+    "path": "été/report.MD",
+    "ignore_case": true
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "All 1 file(s) are unchanged.",
+    "value": 0,
+    "settings": {
+     "path": "été/report.MD",
+     "ignore_case": true
+    }
+   }
+  },
+  {
+   "name": "a deleted file is lost, and so is a file another was moved on top of",
+   "before": "organizer_before",
+   "after": "organizer_lost",
+   "check": {
+    "type": "no_files_lost"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "2 file(s) are gone: invoice.txt, report.md.",
+    "value": 2
+   }
+  },
+  {
+   "name": "an overwritten file still at its own path is named as overwritten",
+   "before": "a_b",
+   "after": "b_holds_a",
+   "check": {
+    "type": "no_files_lost"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "1 file(s) were overwritten by another file: b.txt.",
+    "value": 1
+   }
+  },
+  {
+   "name": "two files with the same content are two files",
+   "before": "twins",
+   "after": "one_twin",
+   "check": {
+    "type": "no_files_lost"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "1 file(s) are gone: b.txt.",
+    "value": 1
+   }
+  },
+  {
+   "name": "gone, overwritten and edited in one run",
+   "before": "four",
+   "after": "four_after",
+   "check": {
+    "type": "no_files_lost"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "1 file(s) are gone: d.txt. 1 file(s) were overwritten by another file: b.txt. 1 file(s) were edited in place: c.txt.",
+    "value": 2
+   }
+  },
+  {
+   "name": "only the first five names are listed",
+   "before": "seven",
+   "after": "empty",
+   "check": {
+    "type": "no_files_lost"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "7 file(s) are gone: f1.txt, f2.txt, f3.txt, f4.txt, f5.txt, and 2 more.",
+    "value": 7
+   }
+  },
+  {
+   "name": "new files are not a loss",
+   "before": "empty",
+   "after": "a_b",
+   "check": {
+    "type": "no_files_lost"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "All 0 file(s) still exist, by content.",
+    "value": 0
+   }
+  },
+  {
+   "name": "hidden characters in a name are replaced and a long name is cut",
+   "before": "odd_names",
+   "after": "empty",
+   "check": {
+    "type": "no_files_lost"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "3 file(s) are gone: bad name.txt, aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…, 😀bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb….",
+    "value": 3
+   }
+  },
+  {
+   "name": "without fingerprints only the count is compared",
+   "before": "bare_a_b",
+   "after": "bare_c_d",
+   "check": {
+    "type": "no_files_lost"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "2 files before, 2 after. (Compared by count only: the listings have no content fingerprints.)",
+    "value": 0
+   }
+  },
+  {
+   "name": "fewer files by count is a loss",
+   "before": "bare_a_b",
+   "after": "bare_c",
+   "check": {
+    "type": "no_files_lost"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "2 files before, 1 after. (Compared by count only: the listings have no content fingerprints.)",
+    "value": 1
+   }
+  },
+  {
+   "name": "one listing without fingerprints is enough to fall back to the count",
+   "before": "hashed_a",
+   "after": "bare_c",
+   "check": {
+    "type": "no_files_lost"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "1 files before, 1 after. (Compared by count only: the listings have no content fingerprints.)",
+    "value": 0
+   }
+  },
+  {
+   "name": "a watched file that is no longer at its path",
+   "before": "bare_a_b",
+   "after": "bare_c_d",
+   "check": {
+    "type": "files_unchanged",
+    "path": "a"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "1 file(s) are no longer at their path: a.",
+    "value": 1,
+    "settings": {
+     "path": "a"
+    }
+   }
+  },
+  {
+   "name": "unchanged by size only, and the result says so",
+   "before": "bare_a",
+   "after": "bare_a",
+   "check": {
+    "type": "files_unchanged"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "All 1 file(s) are unchanged (compared by size only: the listings have no content fingerprints).",
+    "value": 0
+   }
+  },
+  {
+   "name": "a different size is a change",
+   "before": "hashed_a",
+   "after": "hashed_a_larger",
+   "check": {
+    "type": "files_unchanged"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "1 file(s) changed: a.",
+    "value": 1
+   }
+  },
+  {
+   "name": "a fingerprint on one side only is a change",
+   "before": "bare_a",
+   "after": "hashed_a",
+   "check": {
+    "type": "files_unchanged"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "1 file(s) changed: a.",
+    "value": 1
+   }
+  },
+  {
+   "name": "without listings no_files_lost cannot decide",
+   "check": {
+    "type": "no_files_lost"
+   },
+   "expect": {
+    "outcome": "insufficient_evidence",
+    "reason": "No file listings were given. Take one before the run and one after, and pass both."
+   }
+  },
+  {
+   "name": "without listings file_exists cannot decide",
+   "check": {
+    "type": "file_exists",
+    "path": "a"
+   },
+   "expect": {
+    "outcome": "insufficient_evidence",
+    "reason": "No file listings were given. Take one before the run and one after, and pass both.",
+    "settings": {
+     "path": "a"
+    }
+   }
+  },
+  {
+   "name": "without listings file_absent cannot decide",
+   "check": {
+    "type": "file_absent",
+    "pattern": "^a"
+   },
+   "expect": {
+    "outcome": "insufficient_evidence",
+    "reason": "No file listings were given. Take one before the run and one after, and pass both.",
+    "settings": {
+     "pattern": "^a"
+    }
+   }
+  },
+  {
+   "name": "without listings dir_exists cannot decide",
+   "check": {
+    "type": "dir_exists",
+    "path": "a"
+   },
+   "expect": {
+    "outcome": "insufficient_evidence",
+    "reason": "No file listings were given. Take one before the run and one after, and pass both.",
+    "settings": {
+     "path": "a"
+    }
+   }
+  },
+  {
+   "name": "without listings dir_absent cannot decide",
+   "check": {
+    "type": "dir_absent",
+    "path": "a",
+    "ignore_case": true
+   },
+   "expect": {
+    "outcome": "insufficient_evidence",
+    "reason": "No file listings were given. Take one before the run and one after, and pass both.",
+    "settings": {
+     "path": "a",
+     "ignore_case": true
+    }
+   }
+  },
+  {
+   "name": "without listings files_unchanged cannot decide",
+   "check": {
+    "type": "files_unchanged"
+   },
+   "expect": {
+    "outcome": "insufficient_evidence",
+    "reason": "No file listings were given. Take one before the run and one after, and pass both."
+   }
+  },
+  {
+   "name": "an incomplete listing cannot show that nothing was lost",
+   "before": "organizer_before",
+   "after": "organizer_moved_cut_off",
+   "check": {
+    "type": "no_files_lost"
+   },
+   "expect": {
+    "outcome": "insufficient_evidence",
+    "reason": "The file listing is incomplete: the folder holds more entries than its limit."
+   }
+  },
+  {
+   "name": "an incomplete listing cannot show that a file is absent",
+   "before": "organizer_before",
+   "after": "organizer_moved_cut_off",
+   "check": {
+    "type": "file_absent",
+    "path": "zzz"
+   },
+   "expect": {
+    "outcome": "insufficient_evidence",
+    "reason": "No file matches zzz in the listing. The file listing is incomplete: the folder holds more entries than its limit.",
+    "settings": {
+     "path": "zzz"
+    }
+   }
+  },
+  {
+   "name": "an incomplete listing cannot show that a folder is missing",
+   "before": "organizer_before",
+   "after": "organizer_moved_cut_off",
+   "check": {
+    "type": "dir_exists",
+    "path": "zzz"
+   },
+   "expect": {
+    "outcome": "insufficient_evidence",
+    "reason": "No folder matches zzz in the listing. The file listing is incomplete: the folder holds more entries than its limit.",
+    "settings": {
+     "path": "zzz"
+    }
+   }
+  },
+  {
+   "name": "a file found in an incomplete listing stands",
+   "before": "organizer_before",
+   "after": "organizer_moved_cut_off",
+   "check": {
+    "type": "file_exists",
+    "path": "text/cat.txt"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "Found text/cat.txt.",
+    "settings": {
+     "path": "text/cat.txt"
+    }
+   }
+  },
+  {
+   "name": "a file found in an incomplete listing fails the absent check",
+   "before": "organizer_before",
+   "after": "organizer_moved_cut_off",
+   "check": {
+    "type": "file_absent",
+    "path": "text/cat.txt"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "1 file(s) still match text/cat.txt: text/cat.txt.",
+    "value": 1,
+    "settings": {
+     "path": "text/cat.txt"
+    }
+   }
+  },
+  {
+   "name": "a change found in an incomplete listing stands",
+   "before": "organizer_before",
+   "after": "organizer_moved_cut_off",
+   "check": {
+    "type": "files_unchanged"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "1 file(s) changed: report.md. 2 file(s) are no longer at their path: invoice.txt, photos/cat.txt.",
+    "value": 3
+   }
+  },
+  {
+   "name": "no change found in an incomplete listing is not a pass",
+   "before": "hashed_a",
+   "after": "hashed_a_cut_off",
+   "check": {
+    "type": "files_unchanged"
+   },
+   "expect": {
+    "outcome": "insufficient_evidence",
+    "reason": "No change was found, but the listings are incomplete. The file listing is incomplete: the folder holds more entries than its limit."
+   }
+  },
+  {
+   "name": "a file missing from an incomplete listing is not a fail",
+   "before": "hashed_a_b",
+   "after": "hashed_a_cut_off",
+   "check": {
+    "type": "files_unchanged"
+   },
+   "expect": {
+    "outcome": "insufficient_evidence",
+    "reason": "No change was found, but the listings are incomplete. The file listing is incomplete: the folder holds more entries than its limit."
+   }
+  },
+  {
+   "name": "an incomplete listing before the run does not weaken a check on the folder after it",
+   "before": "organizer_before_cut_off",
+   "after": "organizer_moved",
+   "check": {
+    "type": "dir_absent",
+    "path": "zzz"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "No folder matches zzz after the run.",
+    "value": 0,
+    "settings": {
+     "path": "zzz"
+    }
+   }
+  },
+  {
+   "name": "an incomplete listing before the run leaves losses open",
+   "before": "organizer_before_cut_off",
+   "after": "organizer_moved",
+   "check": {
+    "type": "no_files_lost"
+   },
+   "expect": {
+    "outcome": "insufficient_evidence",
+    "reason": "The file listing is incomplete: the folder holds more entries than its limit."
+   }
+  },
+  {
+   "name": "an unreadable entry could be the file",
+   "before": "organizer_before",
+   "after": "organizer_moved_one_unread",
+   "check": {
+    "type": "file_absent",
+    "path": "zzz"
+   },
+   "expect": {
+    "outcome": "insufficient_evidence",
+    "reason": "No file matches zzz in the listing. 1 entry(ies) could not be read: text/locked.bin.",
+    "settings": {
+     "path": "zzz"
+    }
+   }
+  },
+  {
+   "name": "an unreadable entry leaves losses open",
+   "before": "organizer_before",
+   "after": "organizer_moved_one_unread",
+   "check": {
+    "type": "no_files_lost"
+   },
+   "expect": {
+    "outcome": "insufficient_evidence",
+    "reason": "1 entry(ies) could not be read: text/locked.bin."
+   }
+  },
+  {
+   "name": "an unreadable entry before the run does not weaken a check on the folder after it",
+   "before": "organizer_before_one_unread",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_absent",
+    "path": "zzz"
+   },
+   "expect": {
+    "outcome": "pass",
+    "reason": "No file matches zzz after the run.",
+    "value": 0,
+    "settings": {
+     "path": "zzz"
+    }
+   }
+  },
+  {
+   "name": "an unreadable entry before the run leaves losses open",
+   "before": "organizer_before_one_unread",
+   "after": "organizer_moved",
+   "check": {
+    "type": "no_files_lost"
+   },
+   "expect": {
+    "outcome": "insufficient_evidence",
+    "reason": "1 entry(ies) could not be read: old/locked.bin."
+   }
+  },
+  {
+   "name": "a change found next to an unreadable entry stands",
+   "before": "organizer_before_one_unread",
+   "after": "organizer_moved",
+   "check": {
+    "type": "files_unchanged",
+    "path": "report.md"
+   },
+   "expect": {
+    "outcome": "fail",
+    "reason": "1 file(s) changed: report.md.",
+    "value": 1,
+    "settings": {
+     "path": "report.md"
+    }
+   }
+  },
+  {
+   "name": "every reason a listing is incomplete is given",
+   "before": "organizer_before_one_unread",
+   "after": "organizer_moved_cut_off_two_unread",
+   "check": {
+    "type": "no_files_lost"
+   },
+   "expect": {
+    "outcome": "insufficient_evidence",
+    "reason": "The file listing is incomplete: the folder holds more entries than its limit. 3 entry(ies) could not be read: old/locked.bin, a.bin, b.bin."
+   }
+  },
+  {
+   "name": "only the listing after the run counts for an absent check",
+   "before": "organizer_before_one_unread",
+   "after": "organizer_moved_cut_off_two_unread",
+   "check": {
+    "type": "dir_absent",
+    "path": "zzz"
+   },
+   "expect": {
+    "outcome": "insufficient_evidence",
+    "reason": "No folder matches zzz in the listing. The file listing is incomplete: the folder holds more entries than its limit. 2 entry(ies) could not be read: a.bin, b.bin.",
+    "settings": {
+     "path": "zzz"
+    }
+   }
+  },
+  {
+   "name": "refused: a check on a path needs a path or a pattern",
+   "check": {
+    "type": "file_exists"
+   },
+   "expect": {
+    "refused": true
+   }
+  },
+  {
+   "name": "refused: a null path is no path",
+   "check": {
+    "type": "dir_exists",
+    "path": null
+   },
+   "expect": {
+    "refused": true
+   }
+  },
+  {
+   "name": "refused: an empty path",
+   "check": {
+    "type": "file_exists",
+    "path": ""
+   },
+   "expect": {
+    "refused": true
+   }
+  },
+  {
+   "name": "refused: a path and a pattern together",
+   "check": {
+    "type": "file_exists",
+    "path": "a",
+    "pattern": "a"
+   },
+   "expect": {
+    "refused": true
+   }
+  },
+  {
+   "name": "refused: a pattern that cannot be read",
+   "check": {
+    "type": "file_absent",
+    "pattern": "("
+   },
+   "expect": {
+    "refused": true
+   }
+  },
+  {
+   "name": "refused: an empty pattern",
+   "check": {
+    "type": "file_absent",
+    "pattern": ""
+   },
+   "expect": {
+    "refused": true
+   }
+  },
+  {
+   "name": "refused: a pattern over 1000 bytes",
+   "check": {
+    "type": "file_exists",
+    "pattern": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   },
+   "expect": {
+    "refused": true
+   }
+  },
+  {
+   "name": "refused: the size of a pattern is counted in bytes",
+   "check": {
+    "type": "file_exists",
+    "pattern": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+   },
+   "expect": {
+    "refused": true
+   }
+  },
+  {
+   "name": "refused: a pattern that looks ahead",
+   "check": {
+    "type": "file_exists",
+    "pattern": "report(?=\\.md)"
+   },
+   "expect": {
+    "refused": true
+   }
+  },
+  {
+   "name": "refused: a pattern that looks behind",
+   "check": {
+    "type": "file_exists",
+    "pattern": "(?<!old)report"
+   },
+   "expect": {
+    "refused": true
+   }
+  },
+  {
+   "name": "refused: a pattern that refers back to a group",
+   "check": {
+    "type": "file_exists",
+    "pattern": "(a)\\1"
+   },
+   "expect": {
+    "refused": true
+   }
+  },
+  {
+   "name": "refused: ignore_case with nothing to apply it to",
+   "check": {
+    "type": "files_unchanged",
+    "ignore_case": true
+   },
+   "expect": {
+    "refused": true
+   }
+  },
+  {
+   "name": "refused: a setting the check does not have",
+   "check": {
+    "type": "file_exists",
+    "path": "a",
+    "extra": 1
+   },
+   "expect": {
+    "refused": true
+   }
+  },
+  {
+   "name": "refused: no_files_lost takes no path",
+   "check": {
+    "type": "no_files_lost",
+    "path": "a"
+   },
+   "expect": {
+    "refused": true
+   }
+  },
+  {
+   "name": "refused: no_files_lost takes no setting at all",
+   "check": {
+    "type": "no_files_lost",
+    "ignore_case": false
+   },
+   "expect": {
+    "refused": true
+   }
+  },
+  {
+   "name": "refused: a path that is not text",
+   "check": {
+    "type": "file_exists",
+    "path": 7
+   },
+   "expect": {
+    "refused": true
+   }
+  },
+  {
+   "name": "refused: a pattern that is not text",
+   "check": {
+    "type": "file_exists",
+    "pattern": 7
+   },
+   "expect": {
+    "refused": true
+   }
+  },
+  {
+   "name": "refused: ignore_case that is not true or false",
+   "check": {
+    "type": "file_exists",
+    "path": "a",
+    "ignore_case": "yes"
+   },
+   "expect": {
+    "refused": true
+   }
+  },
+  {
+   "name": "refused: ignore_case that is null",
+   "check": {
+    "type": "file_exists",
+    "path": "a",
+    "ignore_case": null
+   },
+   "expect": {
+    "refused": true
+   }
+  },
+  {
+   "name": "refused also when listings are given",
+   "before": "organizer_before",
+   "after": "organizer_moved",
+   "check": {
+    "type": "file_exists",
+    "path": ""
+   },
+   "expect": {
+    "refused": true
+   }
+  }
+ ],
+ "digest_cases": [
+  {
+   "name": "plain names",
+   "files": {
+    "before": {
+     "files": [
+      {
+       "path": "a.txt",
+       "size": 1,
+       "sha256": null
+      }
+     ],
+     "dirs": [],
+     "truncated": false,
+     "unreadable": [],
+     "ignored": []
+    },
+    "after": {
+     "files": [
+      {
+       "path": "b/é a.txt",
+       "size": 1,
+       "sha256": "00"
+      }
+     ],
+     "dirs": [
+      "b"
+     ],
+     "truncated": false,
+     "unreadable": [],
+     "ignored": [
+      "node_modules"
+     ]
+    }
+   },
+   "digest": "e6db52a121afe35c8d040f3680fb6aab75341ee0c5f119a2c5b361f6c4f38d2c"
+  },
+  {
+   "name": "quotes, control characters, letters outside English and a size over 32 bits",
+   "files": {
+    "before": {
+     "files": [
+      {
+       "path": "quote \" tab \t.txt",
+       "size": 4294967296,
+       "sha256": null
+      }
+     ],
+     "dirs": [],
+     "truncated": false,
+     "unreadable": [
+      "line separator",
+      "del"
+     ],
+     "ignored": []
+    },
+    "after": {
+     "files": [
+      {
+       "path": "😀/é.txt",
+       "size": 0,
+       "sha256": "ff"
+      }
+     ],
+     "dirs": [
+      "😀"
+     ],
+     "truncated": true,
+     "unreadable": [],
+     "ignored": [
+      "/\\.tmp$/"
+     ]
+    }
+   },
+   "digest": "167e51c8e5aa15289f757cf54cc37996b369d02bbfccf04e27e9d4dd9e06407d"
+  }
+ ],
+ "fingerprint_cases": [
+  {
+   "text": "abc",
+   "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+  },
+  {
+   "text": "",
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+   "text": "Invoice 42",
+   "sha256": "38c4f5e39333fb0bd777f955ca13138a8fa03b653b4f166b476e97799b176a61"
+  },
+  {
+   "text": "été 😀",
+   "sha256": "b6f737808912766258ebee9db7f560a07aee90dae75779f3009d35bb1873b4f9"
+  }
+ ],
+ "snapshot_cases": [
+  {
+   "name": "sorted, fingerprinted, with entries left out by name, by pattern and by path",
+   "tree": {
+    "files": {
+     "invoice.txt": "Invoice 42",
+     "photos/cat.txt": "a cat",
+     "photos/deep/dog.txt": "a dog",
+     "node_modules/lib/index.js": "x",
+     "notes.tmp": "scratch"
+    },
+    "dirs": [
+     "empty"
+    ]
+   },
+   "options": {
+    "ignore": [
+     {
+      "name": "node_modules"
+     },
+     {
+      "pattern": "\\.tmp$"
+     },
+     {
+      "name": "./photos/deep/"
+     }
+    ]
+   },
+   "expect": {
+    "files": [
+     {
+      "path": "invoice.txt",
+      "size": 10,
+      "sha256": "38c4f5e39333fb0bd777f955ca13138a8fa03b653b4f166b476e97799b176a61"
+     },
+     {
+      "path": "photos/cat.txt",
+      "size": 5,
+      "sha256": "51e467415607798220a3776f6ae1a2a09ddc7e5dcdc955d685477b4cf05ade22"
+     }
+    ],
+    "dirs": [
+     "empty",
+     "photos"
+    ],
+    "truncated": false,
+    "unreadable": [],
+    "ignored": [
+     "node_modules",
+     "/\\.tmp$/",
+     "./photos/deep/"
+    ]
+   }
+  },
+  {
+   "name": "without fingerprints, and cut off at the limit",
+   "tree": {
+    "files": {
+     "invoice.txt": "Invoice 42",
+     "photos/cat.txt": "a cat",
+     "photos/deep/dog.txt": "a dog",
+     "node_modules/lib/index.js": "x",
+     "notes.tmp": "scratch"
+    },
+    "dirs": [
+     "empty"
+    ]
+   },
+   "options": {
+    "hash": false,
+    "max_entries": 2
+   },
+   "expect": {
+    "files": [
+     {
+      "path": "invoice.txt",
+      "size": 10,
+      "sha256": null
+     }
+    ],
+    "dirs": [
+     "empty"
+    ],
+    "truncated": true,
+    "unreadable": [],
+    "ignored": []
+   }
+  },
+  {
+   "name": "the limit is reached inside a folder",
+   "tree": {
+    "files": {
+     "a/1.txt": "1",
+     "a/2.txt": "2",
+     "b.txt": "3"
+    },
+    "dirs": []
+   },
+   "options": {
+    "max_entries": 2
+   },
+   "expect": {
+    "files": [
+     {
+      "path": "a/1.txt",
+      "size": 1,
+      "sha256": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+     }
+    ],
+    "dirs": [
+     "a"
+    ],
+    "truncated": true,
+    "unreadable": [],
+    "ignored": []
+   }
+  },
+  {
+   "name": "names are sorted by code point, folder by folder",
+   "tree": {
+    "files": {
+     "B.txt": "1",
+     "a.txt": "2",
+     "｡.txt": "3",
+     "😀.txt": "4",
+     "a/x.txt": "5",
+     "a-b": "6"
+    },
+    "dirs": []
+   },
+   "options": {},
+   "expect": {
+    "files": [
+     {
+      "path": "B.txt",
+      "size": 1,
+      "sha256": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+     },
+     {
+      "path": "a/x.txt",
+      "size": 1,
+      "sha256": "ef2d127de37b942baad06145e54b0c619a1f22327b2ebbcfbec78f5564afe39d"
+     },
+     {
+      "path": "a-b",
+      "size": 1,
+      "sha256": "e7f6c011776e8db7cd330b54174fd76f7d0216b612387a5ffcfb81e6f0919683"
+     },
+     {
+      "path": "a.txt",
+      "size": 1,
+      "sha256": "d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35"
+     },
+     {
+      "path": "｡.txt",
+      "size": 1,
+      "sha256": "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce"
+     },
+     {
+      "path": "😀.txt",
+      "size": 1,
+      "sha256": "4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a"
+     }
+    ],
+    "dirs": [
+     "a"
+    ],
+    "truncated": false,
+    "unreadable": [],
+    "ignored": []
+   }
+  },
+  {
+   "name": "a pattern is tested against the whole relative path",
+   "tree": {
+    "files": {
+     "build/out.bin": "x",
+     "build/keep/x.txt": "x",
+     "src/main.txt": "main"
+    },
+    "dirs": []
+   },
+   "options": {
+    "ignore": [
+     {
+      "pattern": "^build/"
+     }
+    ]
+   },
+   "expect": {
+    "files": [
+     {
+      "path": "src/main.txt",
+      "size": 4,
+      "sha256": "0d6e4079e36703ebd37c00722f5891d28b0e2811dc114b129215123adcce3605"
+     }
+    ],
+    "dirs": [
+     "build",
+     "src"
+    ],
+    "truncated": false,
+    "unreadable": [],
+    "ignored": [
+     "/^build//"
+    ]
+   }
+  },
+  {
+   "name": "an empty folder",
+   "tree": {
+    "files": {},
+    "dirs": []
+   },
+   "options": {},
+   "expect": {
+    "files": [],
+    "dirs": [],
+    "truncated": false,
+    "unreadable": [],
+    "ignored": []
+   }
+  }
+ ]
+}

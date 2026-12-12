@@ -1,0 +1,308 @@
+//! Scoring one run: a list of checks in, one verdict out.
+//!
+//! Three kinds of check go into one list:
+//! - a ready-made check on the run record, which the engine runs;
+//! - a ready-made check on two listings of a folder, which the engine runs too. The listings
+//!   are taken here, where the folder is, and sent with the checks;
+//! - a check written as code, which runs here.
+//!
+//! The engine combines all of them into the verdict, so the rules and the pattern engine are
+//! in one place for every SDK. The ready-made rules themselves are in
+//! `openworker-observability`; this file only carries the list and the listings to them.
+use crate::{Error, Result};
+use openworker_observability::{
+    file_scorers::{FileCheck, Files},
+    run_record::{Part, RunRecord},
+    scorers::{Check, Given, Item, ScoreOutcome, ScoredBy, Verdict},
+};
+use serde_json::{json, Value};
+use std::{sync::Arc, time::Duration};
+
+/// What a check written as code answers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Answer {
+    pub outcome: ScoreOutcome,
+    pub reason: String,
+    /// IDs of the steps, replies or approvals in the record that show it. IDs that are not
+    /// in the record are removed, and the result says so.
+    pub evidence_ids: Vec<String>,
+    pub value: Option<f64>,
+}
+impl Answer {
+    fn new(outcome: ScoreOutcome, reason: impl Into<String>) -> Self {
+        Self {
+            outcome,
+            reason: reason.into(),
+            evidence_ids: vec![],
+            value: None,
+        }
+    }
+    pub fn pass(reason: impl Into<String>) -> Self {
+        Self::new(ScoreOutcome::Pass, reason)
+    }
+    pub fn fail(reason: impl Into<String>) -> Self {
+        Self::new(ScoreOutcome::Fail, reason)
+    }
+    /// The record does not hold what the check needs to decide.
+    pub fn insufficient_evidence(reason: impl Into<String>) -> Self {
+        Self::new(ScoreOutcome::InsufficientEvidence, reason)
+    }
+    pub fn evidence(mut self, ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.evidence_ids = ids.into_iter().map(Into::into).collect();
+        self
+    }
+    pub fn value(mut self, value: f64) -> Self {
+        self.value = Some(value);
+        self
+    }
+}
+
+type Failure = Box<dyn std::error::Error + Send + Sync>;
+type Code =
+    dyn Fn(&RunRecord, Option<&Files>) -> std::result::Result<Answer, Failure> + Send + Sync;
+#[derive(Clone)]
+enum Kind {
+    Check(Check),
+    File(FileCheck),
+    Custom {
+        criterion: String,
+        needs: Vec<Part>,
+        code: Arc<Code>,
+    },
+}
+/// One check in a list.
+#[derive(Clone)]
+pub struct Scorer {
+    kind: Kind,
+    name: Option<String>,
+    optional: bool,
+}
+impl Scorer {
+    /// A ready-made check on the run record.
+    pub fn check(check: Check) -> Self {
+        Self::of(Kind::Check(check))
+    }
+    /// A ready-made check on the folder listings given to
+    /// [`crate::recording::Observability::run_scorers`]. The engine makes it.
+    pub fn file(check: FileCheck) -> Self {
+        Self::of(Kind::File(check))
+    }
+    /// A ready-made check written as data, such as
+    /// `json!({"type": "tool_not_called", "tool": "files.delete_directory"})`. The same data
+    /// works in every SDK, so a list of checks can be kept in a file and shared.
+    pub fn parse(value: Value) -> Result<Self> {
+        const FILE: [&str; 6] = [
+            "file_exists",
+            "file_absent",
+            "dir_exists",
+            "dir_absent",
+            "no_files_lost",
+            "files_unchanged",
+        ];
+        let invalid = |e: serde_json::Error| Error::InvalidInput(e.to_string());
+        Ok(match value["type"].as_str() {
+            Some(kind) if FILE.contains(&kind) => {
+                Self::file(serde_json::from_value(value).map_err(invalid)?)
+            }
+            _ => Self::check(serde_json::from_value(value).map_err(invalid)?),
+        })
+    }
+    /// A check written as code. It is given the record and, when there are any, the folder
+    /// listings.
+    ///
+    /// `needs` names the parts of the record the check reads. When one of them is incomplete,
+    /// a `pass` becomes `insufficient_evidence`: the code found nothing wrong, but it could
+    /// not see everything. A `fail` stands, because something found is found.
+    pub fn custom<F, E>(criterion: impl Into<String>, needs: &[Part], code: F) -> Self
+    where
+        F: Fn(&RunRecord, Option<&Files>) -> std::result::Result<Answer, E> + Send + Sync + 'static,
+        E: Into<Failure>,
+    {
+        Self::of(Kind::Custom {
+            criterion: criterion.into(),
+            needs: needs.to_vec(),
+            code: Arc::new(move |record, files| code(record, files).map_err(Into::into)),
+        })
+    }
+    fn of(kind: Kind) -> Self {
+        Self {
+            kind,
+            name: None,
+            optional: false,
+        }
+    }
+    /// Another name for the result. Two checks in one list cannot share a name.
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+    /// The result is reported, and does not count for the overall outcome.
+    pub fn optional(mut self) -> Self {
+        self.optional = true;
+        self
+    }
+}
+
+/// How long one check written as code may take before its result is `error`.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Listings up to this size, as JSON text, travel inside the scoring call. Larger ones are
+/// sent first, in pieces of this size, so every message stays far below the 1 MiB limit.
+const FILES_PIECE_BYTES: usize = 256 * 1024;
+
+impl crate::recording::Observability {
+    /// Runs the checks on one run and returns one verdict.
+    ///
+    /// `record` comes from [`Self::run_record`]. `files` are two listings of a folder, one
+    /// taken before the run and one after (see [`crate::file_scorers::snapshot`]); without them a
+    /// file check answers `insufficient_evidence`. The listings are sent to the engine, in
+    /// pieces when they are large; together they may be 16 MiB of JSON at most.
+    ///
+    /// A check written as code that returns an error, panics, or does not answer within
+    /// `timeout` (default 30 seconds) gives an `error` result; the others still run. Its
+    /// thread is not stopped when the time is up, so it should not wait forever.
+    ///
+    /// Fails with `InvalidInput` when a check is written wrongly, and with `Remote` when the
+    /// record is not the turn's current record.
+    pub async fn run_scorers(
+        &self,
+        record: &RunRecord,
+        files: Option<&Files>,
+        scorers: &[Scorer],
+        timeout: Option<Duration>,
+    ) -> Result<Verdict> {
+        let timeout = timeout.unwrap_or(DEFAULT_TIMEOUT);
+        // Code runs on another thread so that it can be given up on; it needs its own copy.
+        let shared = scorers
+            .iter()
+            .any(|s| matches!(s.kind, Kind::Custom { .. }))
+            .then(|| (Arc::new(record.clone()), Arc::new(files.cloned())));
+        let mut items = Vec::with_capacity(scorers.len());
+        for scorer in scorers {
+            let item = match &scorer.kind {
+                Kind::Check(check) => Item {
+                    check: Some(check.clone()),
+                    name: scorer.name.clone(),
+                    ..Item::default()
+                },
+                Kind::File(check) => Item {
+                    file_check: Some(check.clone()),
+                    name: scorer.name.clone(),
+                    ..Item::default()
+                },
+                Kind::Custom {
+                    criterion,
+                    needs,
+                    code,
+                } => {
+                    let (record, files) = shared.clone().expect("copied above");
+                    let code = code.clone();
+                    let ran = tokio::time::timeout(
+                        timeout,
+                        tokio::task::spawn_blocking(move || code(&record, files.as_ref().as_ref())),
+                    )
+                    .await;
+                    let answer = match ran {
+                        Ok(Ok(Ok(answer))) => answer,
+                        Ok(Ok(Err(error))) => failed(&error.to_string()),
+                        Ok(Err(_)) => failed("it panicked"),
+                        Err(_) => failed(&format!(
+                            "it did not answer within {} ms",
+                            timeout.as_millis()
+                        )),
+                    };
+                    Item {
+                        result: Some(Given {
+                            criterion: scorer.name.clone().unwrap_or_else(|| criterion.clone()),
+                            scored_by: ScoredBy::Rule,
+                            outcome: answer.outcome,
+                            reason: answer.reason,
+                            evidence_ids: answer.evidence_ids,
+                            value: answer.value.filter(|v| v.is_finite()),
+                            settings: None,
+                            needs: needs.clone(),
+                        }),
+                        ..Item::default()
+                    }
+                }
+            };
+            items.push(Item {
+                optional: scorer.optional,
+                ..item
+            });
+        }
+        let mut call = json!({
+            "session_id": record.session_id, "turn_id": record.turn_id, "items": items,
+            "record_digest": record.digest,
+        });
+        if let Some(files) = files {
+            let text = serde_json::to_string(files)
+                .map_err(|e| Error::InvalidInput(format!("files: {e}")))?;
+            if text.len() <= FILES_PIECE_BYTES {
+                call["files"] = serde_json::to_value(files)
+                    .map_err(|e| Error::InvalidInput(format!("files: {e}")))?;
+            } else {
+                call["files_upload"] = json!(self.send_files(&text).await?);
+            }
+        }
+        let answer = self.client.request("observability/score", call).await?;
+        if let Some(message) = answer["invalid"].as_str() {
+            return Err(Error::InvalidInput(message.to_owned()));
+        }
+        if answer["changed"] == true {
+            return Err(Error::Remote(
+                "The run record is not the turn's current record: the turn went on after it was read, or the record was altered. Read it again and score that.".into(),
+            ));
+        }
+        let verdict: Verdict = serde_json::from_value(answer["verdict"].clone())
+            .map_err(|e| Error::Remote(format!("Malformed verdict: {e}")))?;
+        if verdict.record_digest != record.digest {
+            return Err(Error::Remote(
+                "The verdict is for another run record".into(),
+            ));
+        }
+        Ok(verdict)
+    }
+
+    /// Sends listings that are too large for one message, piece by piece, and returns the
+    /// name the scoring call refers to them by.
+    async fn send_files(&self, text: &str) -> Result<String> {
+        static SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let upload = format!(
+            "files-{}-{now:x}-{}",
+            std::process::id(),
+            SENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let whole = openworker_observability::file_scorers::fingerprint(&mut text.as_bytes())
+            .map_err(|e| Error::InvalidInput(format!("files: {e}")))?;
+        let (mut start, mut index) = (0, 0);
+        while start < text.len() {
+            let mut end = (start + FILES_PIECE_BYTES).min(text.len());
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            let answer = self
+                .client
+                .request(
+                    "observability/score-files",
+                    json!({
+                        "upload": upload, "index": index, "chunk": &text[start..end],
+                        "last": end == text.len(),
+                        "sha256": (end == text.len()).then_some(&whole),
+                    }),
+                )
+                .await?;
+            if let Some(message) = answer["invalid"].as_str() {
+                return Err(Error::InvalidInput(message.to_owned()));
+            }
+            start = end;
+            index += 1;
+        }
+        Ok(upload)
+    }
+}
+fn failed(why: &str) -> Answer {
+    Answer::new(ScoreOutcome::Error, format!("The scorer failed: {why}"))
+}

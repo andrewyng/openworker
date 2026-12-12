@@ -87,7 +87,9 @@ test("session context, import, built-ins and call limits survive the managed bou
       let raw="";
       for await(const chunk of req){raw+=chunk;assert.ok(raw.length<2_000_000);}
       const body=JSON.parse(raw);requests.push(body);
-      assert.deepEqual(body.tools.map(t=>t.function.name),["app__lookup"]);
+      // The request that asks for a summary after a run was stopped offers no tools.
+      if(String(body.messages.at(-1)?.content).startsWith("Harness notice: execution stopped"))assert.equal(body.tools,undefined);
+      else assert.deepEqual(body.tools.map(t=>t.function.name),["app__lookup"]);
       if(requests.length===1){res.writeHead(503);res.end('{"error":{"message":"fixture transient"}}');return;}
       const tool=reply!=="normal" ? reply : requests.length===2 ? "app__lookup" : null;
       res.writeHead(200,{"Content-Type":"text/event-stream"});
@@ -153,7 +155,12 @@ test("session context, import, built-ins and call limits survive the managed bou
   for(const unexpected of ["ask_user","read_history"]){
     reply=unexpected;
     const rejected=await agent.newSession();
-    assert.equal((await (await rejected.send("Respond.")).result()).status,"failed");
+    // A built-in that is switched off is not one of the agent's tools. The model is told so
+    // and can go on; this one keeps asking, so the run is stopped. Nothing is executed.
+    const refused=await (await rejected.send("Respond.")).result();
+    assert.equal(refused.status,"completed");
+    assert.equal(refused.limitReached?.reason,"argument_correction_limit");
+    assert.ok(requests.some(r=>r.messages.some(m=>m.role==="tool"&&m.content.includes('"code":"tool_unbound"')&&m.content.includes(`no tool named ${unexpected}`))));
     assert.equal(effects,1);
   }
   assert.equal(fixtureError,undefined);

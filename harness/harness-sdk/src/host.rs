@@ -23,6 +23,9 @@ mod catalog;
 #[path = "host_development_tools.rs"]
 mod development_tools;
 #[cfg(feature = "evaluations")]
+#[path = "host_evals.rs"]
+mod evals;
+#[cfg(feature = "evaluations")]
 #[path = "host_evaluations.rs"]
 mod evaluations;
 #[cfg(feature = "recording")]
@@ -153,6 +156,9 @@ pub(crate) struct Host {
     recording: Option<Arc<crate::instrumentation::Recording>>,
     #[cfg(feature = "recording")]
     recording_readers: Arc<tokio::sync::Semaphore>,
+    /// Folder listings that are too large for one message, while their pieces arrive.
+    #[cfg(feature = "evaluations")]
+    score_files: std::sync::Mutex<evals::Uploads>,
     pub events: broadcast::Sender<openworker_runtime::store::Event>,
     pub gaps: broadcast::Sender<()>,
     pub failed: CancellationToken,
@@ -580,6 +586,8 @@ impl Host {
             recording: started.recording,
             #[cfg(feature = "recording")]
             recording_readers: Arc::new(tokio::sync::Semaphore::new(2)),
+            #[cfg(feature = "evaluations")]
+            score_files: Default::default(),
             events,
             gaps,
             failed: CancellationToken::new(),
@@ -1213,6 +1221,8 @@ impl Host {
                     json!(cfg!(feature = "security-adapters")),
                 );
                 c.insert("compliance".into(), json!(cfg!(feature = "compliance")));
+                c.insert("run_record".into(), json!(cfg!(feature = "evaluations")));
+                c.insert("scorers".into(), json!(cfg!(feature = "evaluations")));
                 c.insert(
                     "evaluation_export".into(),
                     json!(cfg!(feature = "evaluation-export")),
@@ -1275,6 +1285,7 @@ impl Host {
                 c.insert("approval_refusal_reason".into(), json!(true));
                 c.insert("application_callbacks".into(), json!(true));
                 c.insert("application_tool_images".into(), json!(true));
+                c.insert("application_tool_failures".into(), json!(true));
                 c.insert("provider_access_tokens".into(), json!(true));
                 c.insert(
                     "guardrails".into(),
