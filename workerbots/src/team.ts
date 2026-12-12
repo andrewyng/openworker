@@ -8,7 +8,7 @@ import { BrowserPreview,previewTool,recordTool } from "./browser-preview.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Mailroom, type ApplicationTools, type Json, type MailroomState, type MailroomTask, type MailroomWorker, type MailroomWorkerControl, type OpenShellSandboxRef, type ToolContext } from "@openworkerai/harness-sdk";
+import { Mailroom, type ApplicationTools, type Json, type Session, type MailroomState, type MailroomTask, type MailroomWorker, type MailroomWorkerControl, type OpenShellSandboxRef, type ToolContext } from "@openworkerai/harness-sdk";
 import { UsageError, writeJsonAtomic, type WorkerConcurrency, type WorkerRoles } from "./config.js";
 import type { Approval, Conversation, Engine, Question, SessionChoice, TurnHandlers } from "./engine.js";
 import { formatModel, parseModel } from "./providers.js";
@@ -101,6 +101,14 @@ export class CliTeam {
   private readonly vendorReview = new WeakMap<Mailroom,boolean>();
   setVendorWorkerReview(room:Mailroom, enabled:boolean){this.vendorReview.set(room,enabled);}
   private readonly roomChoices = new Map<Mailroom, SessionChoice>();
+  private readonly workerSessions=new WeakMap<Mailroom,Map<string,Session>>();
+  private readonly policyUpdates=new Map<string,Promise<void>>();
+  private async updatePolicy(key:string,action:()=>Promise<void>){
+    const previous=this.policyUpdates.get(key);
+    const next=(previous ?? Promise.resolve()).catch(()=>{}).then(action);
+    this.policyUpdates.set(key,next);
+    try {await next;} finally {if(this.policyUpdates.get(key)===next)this.policyUpdates.delete(key);}
+  }
   private readonly gitRefs = new Map<Mailroom, GitTeamRef>();
   private readonly rosters = new Map<Mailroom, Roster>();
   private readonly pending: PendingDecision[] = [];
@@ -130,10 +138,18 @@ export class CliTeam {
     private readonly initializeProcedure = false,
     private readonly procedureDirectory?:string,
     private readonly protocol?: "acp" | "app-server",
+    private readonly liveWorkerApprovals=false,
   ) {
     this.staticWorkers = workers.map((worker) => ({ ...worker, rooms: new Map(), assignments: new Map() }));
     this.workers = [...this.staticWorkers];
     if (roles) this.mcp = new WorkMcp();
+  }
+
+  async inspectionDirectory(room:Mailroom, fallback:string) {
+    const ref=this.gitRefs.get(room);
+    if(!ref?.deferred || !this.git)return fallback;
+    if(!ref.base)throw new UsageError("Call workspace.prepare before inspecting project files.");
+    return this.git.integration(ref);
   }
 
   get count(): number { return this.workers.length; }
@@ -184,6 +200,7 @@ export class CliTeam {
   }
 
   private allocateOwners(session:string,room:Mailroom,ref:GitTeamRef,card:WorkItem,named?:string){
+    if (!ref.base) throw new UsageError("Call workspace.prepare before assigning project work.");
     const p=card.procedure!;
     const items=this.board(room)!.snapshot().items;
     const reserved=new Set(items.flatMap(item=>Object.values(item.owners??{})));
@@ -215,6 +232,7 @@ export class CliTeam {
   private route(id: string, room: Mailroom, ref: GitTeamRef, card: WorkItem, named?: string, fresh = false): Pick<WorkItem, "assignee" | "execution"> {
     const board = this.board(room)!;
     const roster = this.rosters.get(room)!;
+    if (!ref.base) throw new UsageError("Call workspace.prepare before assigning project work.");
     const role = card.role ?? "worker";
     const mapped = card.role && Object.hasOwn(this.workerRoles, role) ? this.workerRoles[role] : undefined;
     const runtime = mapped?.runtime ?? "openworker";
@@ -267,7 +285,10 @@ export class CliTeam {
       .map(([name,p])=>{
         const defaultModel=this.board(room)?.roleModel(p.runtime ?? "openworker",p.role) ?? p.model ?? (p.runtime ? undefined : fallback);
         const override=this.board(room)?.workerControl(name).model;
-        return [name,{runtime:p.runtime ?? "openworker",model:override ?? defaultModel,defaultModel}];
+        const nativeLocal=this.sharedLocal && !p.runtime;
+        return [name,{runtime:p.runtime ?? "openworker",model:override ?? defaultModel,defaultModel,
+          ...(nativeLocal ? {approvalMode:this.board(room)?.workerControl(name).approvalMode ?? this.roomChoices.get(room)!.mode,
+            editableApprovals:this.liveWorkerApprovals} : {})}];
       }));
     return {types, managed, routes:Object.fromEntries(Object.entries(this.workerRoles).map(([role,{runtime,model}])=>[role,{runtime,model}])), catalog:roleCatalog,presets:Object.keys(roleCatalog), tags:capabilityTags,
       runtimes:["openworker",...this.enabledRuntimes.filter(runtime=>this.sharedLocal || (this.sandboxWorker && (this.protocol!=="app-server" || runtime==="codex")))],canAdd:!!(roster && this.spawnWorker && this.gitRefs.has(room))};
@@ -292,6 +313,28 @@ export class CliTeam {
     if (!board || !this.mcp) throw new UsageError("Open a team first.");
     const name = String(args.name ?? "");
     const role = String(args.role ?? "verifier");
+    if(action==="approval-mode"){
+      const mode=args.mode;
+      if(mode!=="ask" && mode!=="auto-approve")throw new UsageError("Choose Manual or Auto.");
+      await this.updatePolicy(id+"/"+name,async()=>{
+        const info=this.staffing(room!).managed[name];
+        if(!info?.editableApprovals)throw new UsageError("This runtime manages its own approval policy.");
+        if(info.approvalMode===mode)return;
+        if(info.approvalMode!==args.previous)throw new UsageError("The approval mode changed. Check its current setting.");
+        const session=this.workerSessions.get(room!)?.get(name);
+        if(session)await session.setLocalApprovalMode(mode,true);
+        try {
+          board.saveWorkerApproval(name,mode);
+        } catch (error) {
+          if(session && info.approvalMode) {
+            // A running worker can always return to manual review if its setting cannot be saved.
+            await session.setLocalApprovalMode(info.approvalMode==="auto-approve"?"auto-approve":"ask",true);
+          }
+          throw error;
+        }
+      });
+      return {mode};
+    }
     if(action==="role-model"){
       const types=this.staffing(room!);
       if((role!=="*" && !Object.hasOwn(roleCatalog,role) && !Object.hasOwn(types.types,role) && !Object.values(board.snapshot().roles).includes(role)) || typeof args.runtime!=="string" ||
@@ -753,6 +796,17 @@ export class CliTeam {
     } };
     if (!this.git) return [];
     const workspace: ApplicationTools = { namespace: "workspace", tools: {
+      ...(!this.leadSandbox ? {prepare:{
+        description:"Prepare the local Git project and integration checkout for coding work. Call before dispatch. Repeated calls reuse the same checkout.",
+        inputSchema:schema({}),
+        execute:action(async(board,room,_args,_id,turn)=>{
+          const ref=this.gitRefs.get(room);
+          if(!ref)throw new UsageError("No local project is attached.");
+          const path=await this.git!.prepareProject(ref);
+          board.recordWorkspacePrepared(turn);
+          return {path,base:ref.base};
+        }),
+      }} : {}),
       lead_stage:{
         description:"Open your assigned implementation or review checkout, or finish it with concrete evidence. For GitHub handoffs use work.report.",
         inputSchema:schema({id:{type:"string"},action:{type:"string",enum:["open","finish","blocked"]},evidence:{type:"string"}},["id","action"]),
@@ -963,9 +1017,20 @@ export class CliTeam {
             if (!conversation || workspace) {
               if (conversation?.id) member.rooms.delete(conversation.id);
               const model = card?.execution?.model ?? member.persona?.model;
-              const choiceForTask = { ...choice, ...(model ? {model:parseModel(model)} : {}),limits:card?.execution?.limits };
+              const override=board?.workerControl(member.name).approvalMode;
+              const choiceForTask = { ...choice, ...(override ? {mode:override,reviewer:override==="auto-approve" ? choice.reviewer ?? (model ? parseModel(model) : choice.model) : undefined} : {}), ...(model ? {model:parseModel(model)} : {}),limits:card?.execution?.limits };
               const created = card?.resolution ? await engine.resumeWorker(card.workerSession!,choiceForTask,workspace!.path) : engine.start(choiceForTask, workspace?.path, !!card?.verification);
               const session = await created.ensureWorkerSession("Worker for " + member.name);
+              if(this.sharedLocal && this.liveWorkerApprovals && board){
+                const leadId=[...this.leadRooms].find(([,r])=>r===room)?.[0];
+                await this.updatePolicy(leadId+"/"+member.name,async()=>{
+                  const mode=board.workerControl(member.name).approvalMode;
+                  if(mode && (mode!==choiceForTask.mode || card?.resolution))await session.setLocalApprovalMode(mode,true);
+                  const sessions=this.workerSessions.get(room) ?? new Map<string,Session>();
+                  sessions.set(member.name,session);
+                  this.workerSessions.set(room,sessions);
+                });
+              }
               if(card && !card.verifies)board!.recordWorkerSession(task.id,session.id);
               await board?.journal.bindContext(member.name,session,engine.harness);
               member.rooms.set(session.id, room);
@@ -1038,6 +1103,7 @@ export class CliTeam {
             control.signal.removeEventListener("abort", stop);
           }
         } finally {
+          this.workerSessions.get(room)?.delete(member.name);
           member.busy = false;
         }
       },

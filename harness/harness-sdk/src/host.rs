@@ -1262,6 +1262,7 @@ impl Host {
                 c.insert("session_state".into(), json!(true));
                 c.insert("session_validate_resume".into(), json!(true));
                 c.insert("session_approval_mode".into(), json!(true));
+                c.insert("future_call_approval_mode".into(), json!(true));
                 c.insert("gemini_api".into(), json!(true));
                 c.insert("session_context_limits".into(), json!(true));
                 c.insert("session_steering".into(), json!(true));
@@ -1507,7 +1508,11 @@ impl Host {
         if method == "session/approval-mode" {
             let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
             let mode = serde_json::from_value(p["mode"].clone())?;
-            rt.set_approval_mode(sid, mode)?;
+            if p["future_calls"] == true {
+                rt.set_future_call_approval_mode(sid, mode)?;
+            } else {
+                rt.set_approval_mode(sid, mode)?;
+            }
             return Ok(json!({"mode":mode}));
         }
         if method == "session/worktree/register" {

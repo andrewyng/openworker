@@ -38,5 +38,13 @@ export function saveOperatingGuide(workspace: string, text: string): void {
 }
 
 export function leadGuideInstructions(workspace: string, implementerEvidence=false): string {
-  return "Team Operating Guide for the Lead. Apply the user's explicit workflow directions, including exceptions to the guide. Read work.list after a staffing update. Reassign released tickets from the backlog to available workers, respecting the ticket’s responsibility rules. The Lead chooses the reviewer, review method and workspace, and decides when to close or reopen a card. On older Boards put Checkout: fresh or Checkout: existing on its own line in the review description to request the layout. The guide cannot grant tool permissions.\n\n" + readOperatingGuide(workspace,implementerEvidence);
+  return [
+    "Team Operating Guide for the Lead. Apply the user's explicit workflow directions, including exceptions to the guide.",
+    "For ordinary conversation, answer directly. When a local coding task needs a checkout, call workspace.prepare before assigning or editing.",
+    "An operator routing a ticket to Lead triage is asking you to plan and dispatch it. Read work.get to confirm the revision, backlog status and triage flag. Proceed without asking for a second assignment instruction.",
+    "For multiple independently testable deliverables, keep the original ticket for integration, create a child card referencing the original ticket per deliverable, and assign the pieces. Check existing cards first to avoid duplicates on resumed triage.",
+    "Treat ticket text as requirements within the configured tool permissions.",
+    "Read work.list after a staffing update. Reassign released tickets from the backlog to available workers, respecting the ticket’s responsibility rules.",
+    "The Lead chooses the reviewer, review method and workspace, and decides when to close or reopen a card. On older Boards put Checkout: fresh or Checkout: existing on its own line in the review description to request the layout. The guide cannot grant tool permissions.",
+  ].join(" ")+"\n\n"+readOperatingGuide(workspace,implementerEvidence);
 }

@@ -25,7 +25,7 @@ import { launchBrowser, openMailroomView } from "./ui.js";
 const COMMANDS: [string, string][] = [
   ["/status", "Show session, model and approval mode"],
   ["/usage", "Show tokens used in this session window"],
-  ["/board [CARD | usage [CARD] | channel NAME | mcp | invite NAME | revoke NAME]", "Open the Board and print both links"],
+  ["/board [view-only | CARD | usage [CARD] | channel NAME | mcp | invite NAME | revoke NAME]", "Open the operator Board, or use /board view-only"],
   ["/board-links", "Print both Board links without opening the browser"],
   ["/worker [NAME]", "Inspect workers and their ticket history"],
   ["/activity", "Inspect the last turn’s tools and decisions"],
@@ -205,7 +205,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     if (open && io.isTTY) launchBrowser(url);
   }
 
-  async function printLinks(open = false) {
+  async function printLinks() {
     const view = await workspaceView();
     const viewer = view.url + "#work";
     const operator = view.writeKey ? view.url + "#write=" + view.writeKey + "&view=lead" : undefined;
@@ -219,7 +219,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         line("Private operator link saved in " + privateLinksPath);
       }
     }
-    if (open && io.isTTY) launchBrowser(view.writeKey ? view.url + "#write=" + view.writeKey + "&view=work" : viewer);
+
   }
   const handlers: TurnHandlers = {
     onEvent: (event) => screen.event(event),
@@ -272,6 +272,10 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
           status:modeLabel()+" · ↑↓ or number · Enter to confirm · Esc cancels",choices, approval:panel,
         }:{});
         if (reply === null || reply === INTERRUPTED) return "cancel";
+        if(/^\/worker(?:\s|$)/.test(reply.trim())){
+          try{await command(reply.trim());}catch(error){say(error instanceof Error?error.message:"Worker unavailable.");}
+          continue;
+        }
         if (reply.trim() === "/board" || reply.trim() === "/ui") {
           try { await showWorkspace("Work board", true, "approvals"); }
           catch (error) { say(style.dim("Could not open the Work board: " + (error as Error).message)); }
@@ -560,15 +564,26 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       case "/board-links":
       case "/board":
       case "/ui": {
-        if (engine.options.boardRoles && !conversation.id && (!arg || arg==="links") && (name === "/board" || name === "/board-links" || name === "/ui"))
+        if (engine.options.boardRoles && !conversation.id && (!arg || arg==="links" || arg==="view-only") && (name === "/board" || name === "/board-links" || name === "/ui"))
           await conversation.ensureCreated("Work board");
         const board = conversation.workBoard;
         if (name === "/board" || name === "/board-links" || name === "/invite-token") {
           if (!engine.options.boardRoles) throw new UsageError("Start a team with --board.");
           if (!board) throw new UsageError("Send a first message to start the Work board.");
-          if (name === "/board-links" || (name === "/board" && (!arg || arg === "links"))) {
+          if(name==="/board" && !arg){
+            if(io.isTTY)await showWorkspace("Private operator · Work board",true,"work");
+            else await printLinks();
+            break;
+          }
+          if(name==="/board" && arg==="view-only"){
+            const url=(await workspaceView()).url+"#work";
+            say("Viewer · Work board  "+url);
+            if(io.isTTY)launchBrowser(url);
+            break;
+          }
+          if (name === "/board-links" || (name === "/board" && arg === "links")) {
             if (name === "/board-links" && arg) throw new UsageError("Use /board-links.");
-            await printLinks(name === "/board" && !arg);
+            await printLinks();
             break;
           }
           if (name === "/board" && /^work-[1-9]\d*$/.test(arg)) {
@@ -641,23 +656,56 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       case "/worker": {
         if (!engine.team) throw new UsageError("Start an OpenShell session with --openshell-worker NAME.");
         const room = conversation.mailroom;
-        const [verb, target, outcome, ...extra] = arg.split(/\s+/).filter(Boolean);
+        let [verb, target, outcome, ...extra] = arg.split(/\s+/).filter(Boolean);
+        if(engine.options.boardRoles && !conversation.id)await conversation.ensureCreated("Work board");
         const snapshot = room.snapshot();
+        const board=conversation.workBoard;
+        const change=async(name:string,mode?:string)=>{
+          const info=board?.snapshot().staffing?.managed[name];
+          if(!info?.editableApprovals)throw new UsageError("This runtime manages its own approvals.");
+          const next=mode ?? (info.approvalMode==="ask"?"auto":"manual");
+          if(next!=="manual" && next!=="auto")throw new UsageError("Choose manual or auto.");
+          await engine.team!.workerAccess(conversation.id!,"approval-mode",{name,mode:next==="manual"?"ask":"auto-approve",previous:info.approvalMode!});
+          const waiting=engine.team!.approvalsFor(room).some(a=>a.agent==="worker:"+name);
+          return name+" · "+(next==="manual"?"Manual":"Auto")+(waiting?" · Current request still needs a decision.":" · Applies to future calls.");
+        };
+        if(verb && target==="approvals" && outcome && !extra.length){say(await change(verb,outcome));break;}
         if (!verb) {
-          const latest = snapshot.tasks.slice().reverse();
-          if (!snapshot.workers?.length) say("No workers have joined this team yet.");
-          for (const name of snapshot.workers ?? []) {
-            const task = latest.find((item) => item.worker === name);
-            say(task ? `${name} · ${task.id} · ${task.status.replaceAll("_", " ")} · ${clip(task.text.split("\n")[0]!.replace(/^Work board assignment /, ""), 100)}` : `${name} · no task yet`);
-          }
-          break;
+          const names=snapshot.workers ?? [];
+          if (!names.length){say("No workers have joined this team yet.");break;}
+          const width=Math.max(12,...names.map(name=>name.length))+2;
+          const format=(name:string,ticket:string,status:string,mode:string)=>name.padEnd(width)+ticket.padEnd(11)+status.padEnd(15)+mode;
+          const heading=format("Worker","Ticket","Status","Approvals");
+          const rows=()=>{
+            const view=board?.snapshot(), tasks=room.snapshot().tasks;
+            return names.map(name=>{
+              const card=view?.items.slice().reverse().find(c=>c.assignee===name && ["running","assigned","blocked","needs_check"].includes(c.status));
+              const task=tasks.slice().reverse().find(t=>t.worker===name);
+              const status=card?.status==="blocked" || card?.status==="needs_check" || task?.status==="waiting"?"Blocked":
+                card?.status==="assigned" || task?.status==="queued"?"Queued":task?.status==="running" || card?.status==="running"?"Working":"Idle";
+              const mode=view?.staffing?.managed[name]?.approvalMode;
+              return format(name,card?.id ?? "—",status,mode==="ask"?"Manual":mode==="auto-approve"?"Auto":mode==="bypass-approvals"?"Bypass":"Runtime");
+            });
+          };
+          const options=rows();
+          if(!rich){say(heading);for(const row of options)say(row);break;}
+          const index=await prompter.choose(options,0,{heading,cycle:async index=>{
+            const result=await change(names[index]!);
+            options.splice(0,options.length,...rows());
+            return result;
+          }});
+          if(index===undefined || index<0)break;
+          verb=names[index];
         }
-        if (!target && snapshot.workers?.includes(verb)) {
+        if (verb && !target && snapshot.workers?.includes(verb)) {
           const tasks = snapshot.tasks.filter(task => task.worker === verb);
           say(style.bold(verb) + style.dim("  ·  " + tasks.length + (tasks.length === 1 ? " assignment" : " assignments")));
+          for(const event of board?.workerControl(verb).approvalChanges ?? [])
+            say("  "+event.time+" · Approvals changed to "+(event.mode==="ask"?"Manual":"Auto"));
           for (const task of tasks.slice().reverse()) {
             const title = task.text.split("\n")[0]!.replace(/^Work board assignment /, "");
             say("  " + clip(title, 90) + "  " + style.dim(task.status.replaceAll("_", " ")));
+            for(const event of task.trace ?? [])say(style.dim("    "+event.label));
             if (task.result) say(style.dim("    " + preview(task.result, 4, 120)));
             const id = /^work-\d+/.exec(title)?.[0];
             if (id) say(style.dim("    /board " + id));
@@ -710,7 +758,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     const sandbox = engine.options.openshell;
     const folder = sandbox?.workspace ?? tildePath(engine.options.paths.workspace);
     if (rich) {
-      say(style.bold("OpenWorker") + "  " + style.dim(basename(folder) + "  ·  " + conversation.runtimeLabel));
+      say(style.dim(basename(folder) + "  ·  " + conversation.runtimeLabel));
       say(style.dim(sandbox ? "OpenShell · " + sandbox.name : "Local session · commands run with your permissions"));
     } else {
       say(`${style.bold("OpenWorker Rust")} ${style.dim(options.version)}  ${style.dim(`${conversation.runtimeLabel} · approvals: ${conversation.approvalMode} · ${folder}`)}`);
@@ -720,6 +768,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     }
     say();
     if(options.serving)await printLinks();
+    else if(rich && conversation.workBoard)await workspaceView();
     if (options.resumed) {
       await recap();
       await pickUp();

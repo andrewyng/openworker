@@ -5,7 +5,7 @@ import { appendFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, stat
 import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import type { LocalOpenShell, OpenShellSandboxRef } from "@openworkerai/harness-sdk";
-import { UsageError } from "./config.js";
+import { UsageError, writeJsonAtomic } from "./config.js";
 
 const execFile = promisify(execFileCallback);
 const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -39,11 +39,11 @@ export class MergeConflict extends UsageError {
   }
 }
 
-export type GitTeamRef = { base: string; scope: string; initialMode?:number };
+export type GitTeamRef = { base: string; scope: string; initialMode?:number; deferred?:boolean };
 export type CodeSubmission = { id: string; base: string; commit: string; checksum?: string };
 export type GitAssignment = { path: string; base: string; reviewedParent?:string; target?: OpenShellSandboxRef };
 
-export async function gitRepository(directory: string, initialize = false): Promise<{ root: string; head: string } | undefined> {
+export async function gitRepository(directory: string, initialize = false, allowUnborn = false): Promise<{ root: string; head: string } | undefined> {
   let root: string;
   try {
     root = await git(directory, ["rev-parse", "--show-toplevel"]);
@@ -58,7 +58,12 @@ export async function gitRepository(directory: string, initialize = false): Prom
   try {
     return {root, head:await readHead()};
   } catch (error) {
-    if (!initialize) throw error;
+    if (!initialize) {
+      // An unborn branch can host a Board before its first coding task.
+      if (allowUnborn && await git(root, ["symbolic-ref", "-q", "HEAD"]).catch(() => "") &&
+          !(await git(root, ["rev-parse", "--verify", "HEAD"]).catch(() => ""))) return {root,head:""};
+      throw error;
+    }
   }
   // Seed the branch without reading or changing the user's index.
   const ref = await git(root, ["symbolic-ref", "HEAD"]);
@@ -119,7 +124,7 @@ export class GitTeam {
   ) {}
 
   newSession(base = this.repository.head,initialMode?:number): GitTeamRef {
-    return { base, scope: randomUUID().replaceAll("-", ""), ...(initialMode===undefined?{}:{initialMode}) };
+    return { base, ...(!base ? {deferred:true} : {}), scope: randomUUID().replaceAll("-", ""), ...(initialMode===undefined?{}:{initialMode}) };
   }
 
   branch(ref: GitTeamRef): string {
@@ -185,7 +190,30 @@ export class GitTeam {
     return path;
   }
 
-  async lead(ref: GitTeamRef, target?: OpenShellSandboxRef): Promise<string> {
+  private coordinator(ref:GitTeamRef):string {
+    if (!/^[0-9a-f]{32}$/.test(ref.scope))throw new UsageError("Invalid saved team workspace.");
+    return join(this.directory,"team-"+ref.scope);
+  }
+
+  async sessionWorkspace(ref:GitTeamRef,target?:OpenShellSandboxRef):Promise<string>{
+    if (ref.deferred) {
+      if (!/^[0-9a-f]{32}$/.test(ref.scope) || target) throw new UsageError("Invalid local team workspace.");
+      try {
+        const base:unknown = JSON.parse(await readFile(this.basePath(ref), "utf8"));
+        if (typeof base!=="string" || !objectId.test(base)) throw new UsageError("Invalid saved team base.");
+        await this.integration({...ref,base});
+        ref.base=base;
+        this.repository.head=base;
+      } catch (error) { if ((error as NodeJS.ErrnoException).code!=="ENOENT") throw error; }
+      // Keep the SDK session rooted at the same directory across preparation and resume.
+      const folder=this.coordinator(ref);
+      await mkdir(folder,{recursive:true,mode:0o700});
+      return folder;
+    }
+    return this.lead(ref,target);
+  }
+
+  async lead(ref:GitTeamRef,target?:OpenShellSandboxRef):Promise<string> {
     if(ref.initialMode===2){
       if(!target)throw new UsageError("Mode 3 requires an OpenShell Lead sandbox. Start this Board with --sandbox openshell.");
       return (await this.githubCheckout(target,ref,"lead",ref.base)).path;
@@ -195,8 +223,33 @@ export class GitTeam {
     return (await this.prepare(ref, "lead", target)).path;
   }
 
+  private basePath(ref:GitTeamRef) { return join(this.directory, "workspace-base-"+ref.scope+".json"); }
+  private preparing = new Map<string,Promise<string>>();
+
+  prepareProject(ref:GitTeamRef):Promise<string> {
+    const pending=this.preparing.get(ref.scope);
+    if (pending) return pending;
+    const prepare=async () => {
+      if (!ref.base) {
+        const current=await gitRepository(this.repository.root,false,true);
+        if(current && current.root!==this.repository.root)throw new UsageError("Reopen the Board from the current project root.");
+        const project=current?.head ? current : await gitRepository(this.repository.root,true);
+        if (!project || project.root!==this.repository.root) throw new UsageError("The project repository changed. Reopen the Board from its project directory.");
+        writeJsonAtomic(this.basePath(ref),project.head);
+        const path=await this.integration({...ref,base:project.head});
+        ref.base=project.head;
+        this.repository.head=project.head;
+        return path;
+      }
+      return await this.integration(ref);
+    };
+    const result=prepare().finally(()=>this.preparing.delete(ref.scope));
+    this.preparing.set(ref.scope,result);
+    return result;
+  }
+
   integration(ref: GitTeamRef): Promise<string> {
-    return this.localWorkspace(ref, "lead", ref.base, this.branch(ref));
+    return this.localWorkspace(ref, "lead", ref.base, this.branch(ref),false,ref.deferred ? this.coordinator(ref) : this.repository.root);
   }
 
   private artifact(ref: GitTeamRef, id: string): string {

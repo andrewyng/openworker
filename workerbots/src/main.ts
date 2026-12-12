@@ -445,8 +445,10 @@ export async function main(argv: string[]): Promise<number> {
     || !saved.workers.every(validSandboxRef) || typeof saved.keyless !== "boolean"))
     throw new UsageError("The session's saved OpenShell settings could not be read.");
   const workerNames = requestedWorkers ?? saved?.workers.map((worker) => worker.name) ?? [];
+  const deferLocalGit=((!entry && flags.board) || !!entry?.gitTeam?.deferred) && !requestingOpenShell && !saved;
   const repository = entry?.gitTeam || (flags.board && (!entry || flags.fork))
-    ? await gitRepository(basePaths.workspace, teamMode && !entry && !requestingOpenShell && !saved) : undefined;
+    ? await gitRepository(basePaths.workspace,false,deferLocalGit) ?? (deferLocalGit
+        ? {root:basePaths.workspace,head:""} : undefined) : undefined;
   if ((entry?.gitTeam || (flags.board && !requestingOpenShell && !saved)) && !repository)
     throw new UsageError("Open a Git checkout with an initial commit to use the local Work board team, or start workerbots solo in this folder.");
   let boardRoles: Record<string, string> | undefined;
@@ -635,6 +637,19 @@ export async function main(argv: string[]): Promise<number> {
     const piped = command === "run" && flags.prompt === undefined && (flags["prompt-file"] === "-" || (flags["prompt-file"] === undefined && !words.length));
     const attended = process.stdin.isTTY === true && process.stderr.isTTY === true && !piped;
 
+    if (attended && command==="chat" && !serving && process.stdout.isTTY && env.TERM!=="dumb") {
+      process.stdout.write("\x1b[2J\x1b[H");
+      const art=[
+        "W   W            k               BBBB         t",
+        "W   W  ooo  r rr k  k  eee  r rr B   B  ooo  ttt  sss",
+        "W W W o   o rr   kkk  eeeee rr   BBBB  o   o  t   ss",
+        "WW WW o   o r    k  k e     r    B   B o   o  t     s",
+        "W   W  ooo  r    k  k  eeee r    BBBB   ooo    tt sss",
+      ];
+      process.stdout.write((process.stdout.columns>=57 ? art.join("\n") : "WorkerBots")+"\n");
+      process.stdout.write(makeStyle(!flags["no-color"] && !env.NO_COLOR).dim("By OpenWorker team")+"\n\n");
+    }
+
     // What a new or forked conversation uses. A plain continue keeps what the session has.
     const choice = (): SessionChoice => {
       // Managed Leads authenticate through the vendor CLI. The native worker model is only needed on delegation.
@@ -705,8 +720,8 @@ export async function main(argv: string[]): Promise<number> {
     }
     const explicitModelUrl = flags["openshell-model-url"] ?? saved?.modelUrl;
     if (workerRuntimes.length && (!boardRoles || !repository || (openshell && !(protocol==="app-server" && workerRuntimes.every(r=>r==="codex"))))) throw new UsageError("--worker-runtime needs a Git Work board. OpenShell supports explicit Codex selection with --team-protocol app-server.");
-    const git = boardRoles && repository ? new GitTeam(repository, paths.dir, gateway, env.OPENWORKER_GITHUB_PROVIDER) : undefined;
-    const worktreeProject = git && !openshell ? await git.localMetadataProject() : undefined;
+    const git = boardRoles && repository ? new GitTeam(teamMode && !entry && !openshell ? {...repository,head:""} : repository, paths.dir, gateway, env.OPENWORKER_GITHUB_PROVIDER) : undefined;
+    const worktreeProject = git?.repository.head && !openshell ? await git.localMetadataProject() : undefined;
     const openshellSettings = openshell ? {
       lead: sandboxRef(openshell),
       workers: workers.map((worker) => sandboxRef(worker.openshell)),

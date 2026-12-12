@@ -43,6 +43,10 @@ export async function openMailroomView(
       return;
     }
     const path = request.url.slice(route.length);
+    if(path==="api/write-access" && request.method==="GET"){
+      response.writeHead(writeKey && request.headers["x-openworker-write"]===writeKey ? 204 : 403).end();
+      return;
+    }
     const agentEndpoint = /^api\/agents\/(lead|worker:[a-z][a-z0-9-]{0,39})\/messages$/.exec(path);
     const denialEndpoint=/^api\/cards\/(work-[1-9]\d*)\/denial-watch$/.exec(path);
     if (request.method === "POST" && writeKey && (agentEndpoint || denialEndpoint || path==="api/worker-access" || path==="api/model-settings" || path==="api/question-answer" || path==="api/approval-grants/revoke" || path==="api/approval-decisions" || path === "api/board-settings" || path === "api/procedures" || path === "api/procedures/publish" || path === "api/procedures/dismiss" || path === "api/cards" || /^api\/cards\/work-[1-9]\d*\/assign$/.test(path))) {
@@ -203,6 +207,7 @@ export async function openMailroomView(
       response.end(JSON.stringify(board.journal.history(conversation[1],before)));return;
     }
     switch (path) {
+      case "?operator":
       case "": response.setHeader("Content-Type", "text/html; charset=utf-8"); response.end(page); break;
       case "app.css": response.setHeader("Content-Type", "text/css; charset=utf-8"); response.end(css); break;
       case "avatar-themes.js": response.setHeader("Content-Type","text/javascript; charset=utf-8");response.end(readFileSync(new URL("./avatar-themes.js",import.meta.url)));break;

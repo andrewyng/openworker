@@ -797,11 +797,13 @@ export class Session {
   snapshot(): Promise<unknown> {
     return this.harness.read("session/attach", { session_id: this.id });
   }
-  /** Change the current session's tool approval policy between turns. */
-  async setLocalApprovalMode(mode: "ask" | "auto-approve" | "bypass"): Promise<void> {
+  /** Change a session’s approval policy between turns, or opt in to subsequent calls on a running local worker. */
+  async setLocalApprovalMode(mode: "ask" | "auto-approve" | "bypass", futureCalls = false): Promise<void> {
     if (this.harness.capabilities.session_approval_mode !== true)
       throw new HarnessError("Setup", "Update the harness host to change approval mode in place");
-    await this.harness.request("session/approval-mode", { session_id: this.id, mode });
+    if (futureCalls && !this.harness.capabilities.future_call_approval_mode)
+      throw new HarnessError("Setup", "Update the harness host to change approvals during a turn");
+    await this.harness.request("session/approval-mode", { session_id: this.id, mode, future_calls:futureCalls });
   }
   /** Before starting local tools, register the base repository for built-in Git inspection of this linked worktree. */
   async registerLocalWorktree(projectRoot: string): Promise<void> {

@@ -645,6 +645,9 @@ function renderWorkerBoardHistory(name: string) {
     ?? active?.closest<HTMLDetailsElement>(".worker-assignment")?.dataset.assignment;
   let restoreFocus: HTMLElement | undefined;
   const body = element("div",undefined,"board-activity worker-board-history");
+  for(const change of (data.workBoard?.workerControls?.[name]?.approvalChanges ?? []).slice().reverse()){
+    body.append(element("p",formatTime.format(new Date(change.time))+" · Changed approvals to "+(change.mode==="ask"?"Manual":"Auto"),"chat-note"));
+  }
   const timeline = workerAssignmentTimeline(name);
   const seen = new Set<string>();
   const repeated = new Set<string>();
@@ -857,6 +860,7 @@ const toolLabels: Record<string, [active: string, complete: string, failed: stri
   "workspace.read_file": ["Reading a file","Read a file","Couldn’t read the file"],
   "workspace.git_diff": ["Checking the commit diff","Checked the commit diff","Couldn’t read the diff"],
   "workspace.integrate": ["Integrating the reviewed commit", "Integrated the reviewed commit", "Couldn’t integrate the reviewed commit"],
+  "workspace.prepare": ["Preparing Git workspace", "Prepared Git workspace", "Couldn’t prepare Git workspace"],
   "workspace.submit": ["Submitting changes", "Submitted changes", "Couldn’t submit changes"],
   "browser.play": ["Checking the game in the browser", "Checked the game in the browser", "Browser check failed"],
   "browser.record": ["Recording gameplay", "Recorded gameplay", "Couldn’t record gameplay"],
@@ -984,7 +988,8 @@ function leadChanges(changes: LeadBoardChange[]) {
     const clock = element("time",formatTime.format(new Date(change.time)));
     clock.dateTime = change.time;
     const meta = element("div",undefined,"board-activity-meta");
-    meta.append(clock,document.createTextNode(" · "),routeLink(change.card+" · "+change.title,"task/"+change.card));
+    meta.append(clock);
+    if(change.card)meta.append(document.createTextNode(" · "),routeLink(change.card+" · "+change.title,"task/"+change.card));
     row.append(element("span",change.action,"board-activity-title"),meta);
     item.append(row);
     list.append(item);
@@ -1249,7 +1254,7 @@ function leadDisclosure(turn: TraceTurn, changes: LeadBoardChange[], pendingTool
     const match = candidates.find(s=>change.callId && s.call?.id === change.callId) ?? (inFlight.length === 1 ? inFlight[0] : undefined);
     const row = element("li",undefined,"turn-tool");
     const label = element("span",change.action+" ","turn-tool-label");
-    label.append(routeLink(change.card,"task/"+change.card));
+    if(change.card)label.append(routeLink(change.card,"task/"+change.card));
     row.append(activityIcon(tool ?? "work.assign"),label);
     if(match?.call?.decision==="Allowed · Codex reviewer") row.append(element("small","Codex reviewer"));
     const receipt:TurnStep = {time:change.time,node:row,scope:"changes",summary:change.action+" "+change.card};
@@ -1571,19 +1576,18 @@ function renderAgent(): void {
   find("agent-send").setAttribute("aria-label",lead ? (lastTurn?.status==="running"?(data.sessionTrace.runtime?"Queue message":"Steer current turn"):"Send") : active?.execution?.runtime==="openworker"?"Steer current turn":"Queue message");
   renderComposeFile();updateSend();
   input.placeholder=lead?"Message Lead…":active?"Guide "+name+" on "+active.id+"…":"Message "+name+" for its next assignment…";
-  find("agent-delivery").textContent=chatTaskId && chatTaskId !== active?.taskId ? "Viewing a past assignment. Select Chat to message this agent." :
-    !writeKey?"Viewer access · Open the private operator link from the CLI to message this agent.":!board?"Messaging requires a team Board.":lead?(data.sessionTrace.runtime && lastTurn?.status==="running"?"Queued for the Lead’s next turn.":"Message Lead · Enter to send"):active?(active.execution?.runtime==="openworker"?"Steer the current session on ":"Delivered on the next Board tool call for ")+active.id+".":"Queued for this worker’s next assignment.";
-  if (lead && writeKey && !chatTaskId && !historyMode) {
-    find("agent-delivery").textContent=lastTurn?.status==="running" ? (data.sessionTrace.runtime?"Queued for the next turn.":"Steers the current turn.") : "";
-  }
+  find("agent-delivery").textContent=!writeKey?"View-only":input.disabled?"Select Chat to message this agent.":"";
   const mode=find<HTMLSelectElement>("compose-mode"), settings=data.approvalSettings;
-  find("compose-auth").hidden=!lead || !settings || input.disabled;
-  if(settings){
-    mode.value=settings.mode;
-    mode.disabled=!settings.editable || !!settings.busy || savingApproval;
-    find("compose-auth").tabIndex=mode.disabled ? 0 : -1;
-    renderScopeTooltip();
-  }
+  const worker=board?.staffing?.managed[name];
+  find("compose-auth").hidden=lead ? !settings : !board;
+  mode.setAttribute("aria-label",(lead ? "Lead" : name)+" approval mode");
+  mode.value=lead ? settings?.mode ?? "ask" : worker?.approvalMode ?? "runtime";
+  const bypass=mode.querySelector<HTMLOptionElement>('[value="bypass-approvals"]')!;
+  bypass.hidden=!lead && mode.value!=="bypass-approvals";
+  bypass.disabled=!lead;
+  mode.disabled=input.disabled || savingApproval || (lead ? !settings?.editable || !!settings.busy : !worker?.editableApprovals);
+  find("compose-auth").tabIndex=mode.disabled ? 0 : -1;
+  renderScopeTooltip();
   const picker=find<HTMLButtonElement>("compose-model"), leadModel=data.modelSettings?.lead;
   picker.textContent=(lead ? leadModel?.model || model : model) || "Model unreported";
   picker.disabled=!(writeKey && lead && leadModel?.editable && !settings?.busy && !input.disabled);
@@ -1688,7 +1692,7 @@ compose.onsubmit=async e=>{
     if(readDraft(agent).trim()===text){saveDraft(agent,"");if(selected===agent){chatInput.value="";resizeComposer();}}
     if(composeFiles.get(agent)?.file===file)clearComposeFile(agent);
     retries.delete(agent);
-    if(selected===agent)find("agent-send-status").textContent="Queued. Delivery status appears with your message.";
+    if(selected===agent)find("agent-send-status").textContent= "";
   } catch(error){if(selected===agent)find("agent-send-status").textContent=error instanceof Error?error.message:"Delivery unconfirmed. Retry to recover the receipt.";}
   finally {chatPosting=false;agentRevision="";if(selected==="lead" || selected.startsWith("worker:"))renderAgent();}
 };
@@ -1728,7 +1732,8 @@ function renderBacklog() {
   backlogToggle.setAttribute("aria-expanded",String(backlogOpen));
   find("team-backlog").hidden = !backlogOpen;
   if (!backlogOpen) return;
-  find("backlog-create").hidden = !writeKey;
+  find("backlog-create").hidden=false;
+  find<HTMLButtonElement>("backlog-create").disabled=!writeKey;
   find("backlog-hint").textContent = !writeKey ? "Read-only. Open /ui in the CLI to create or assign tasks."
     : cards.length ? "Drop a task on Lead for triage or on a worker to assign it. You can also choose Assign." : "New tasks stay here until assigned.";
   const key = JSON.stringify(cards.map(c=>[c.id,c.revision]));
@@ -1941,6 +1946,11 @@ function grantExpiry(grant:NonNullable<SessionViewSnapshot["approvalGrants"]>[nu
   return "Expires "+new Date(grant.expiresAt).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+" · "+duration+" left";
 }
 function renderScopeTooltip(){
+  if(selected.startsWith("worker:")){
+    find("auth-tooltip").textContent=data.workBoard?.staffing?.managed[selected.slice(7)]?.editableApprovals
+      ? "Applies to future calls by this worker on this Board." : "This runtime manages its own approval mode.";
+    return;
+  }
   const grants=(data.approvalGrants ?? []).filter(g=>g.expiresAt>Date.now());
   const lines=grants.map(g=>grantScope(g)+" · "+g.action+"\n"+grantExpiry(g));
   find("auth-tooltip").textContent=lines.length ? lines.join("\n\n") : "No timed permissions active.";
@@ -2629,7 +2639,9 @@ function selectView(view: string): void {
   find("agent-view").hidden = !agent;
   find("back-board").hidden = !(working && fullTask);
   find("agent-subtitle").hidden = !agent;
-  find("new-work").hidden = !working || fullTask || !writeKey;
+  find("new-work").hidden = !working || fullTask;
+  find<HTMLButtonElement>("new-work").disabled=!writeKey;
+  find("new-work").title=writeKey?"":"Viewer access";
   title.textContent = room ? room.title : view==="team"?"Team":view==="approvals"?"Approvals":settings?"Settings":working ? (fullTask?selectedWork!:"Work board") : tracing ? "Session trace" : view === "all" ? "Mailroom" : (view === "lead" ? "Lead" : view.slice(7));
   titleIcon.hidden = !agent;
   titleIcon.textContent = agent ? "" : working ? "▥" : tracing ? "↳" : view === "all" ? "#" : view === "lead" ? "L" : "W";
@@ -2672,39 +2684,61 @@ function validWriteKey(value: string | null): value is string {
   return value !== null && /^[A-Za-z0-9_-]{32}$/.test(value);
 }
 
-function claimOperatorLink(): boolean {
-  if (!location.hash.startsWith("#write=")) return false;
-  const params = new URLSearchParams(location.hash.slice(1));
-  const key = params.get("write");
-  if (validWriteKey(key)) {
-    writeKey = key;
-    try { localStorage.setItem(keySlot,key); }
-    catch { /* Keep the credential in this page when browser storage is blocked. */ }
-  }
-  const route = params.get("view") ?? "";
-  const destination = route === "approvals" || route === "lead" || route === "team" || route === "settings" || /^task\/work-[1-9]\d*$/.test(route) ? "#" + route : "#work";
-  history.replaceState(null,"",location.pathname+destination);
-  return true;
+let browserKey:string|null=null;
+let accessCheck=0;
+function storedBrowserKey():string|null{
+  try{return localStorage.getItem(keySlot);}catch{return null;}
 }
-
-try {
-  const stored = localStorage.getItem(keySlot);
-  if (validWriteKey(stored)) writeKey = stored;
-} catch { /* A fresh operator link can still authenticate this page. */ }
-claimOperatorLink();
-window.addEventListener("hashchange", () => {
-  if (claimOperatorLink()) invalidateWriteViews();
-  applyRoute();
-});
-window.addEventListener("storage", event => {
-  if (event.storageArea !== localStorage || event.key !== keySlot) return;
-  const updated = validWriteKey(event.newValue) ? event.newValue : null;
-  if (updated === writeKey) return;
-  writeKey = updated;
+function renderBoardMode(){
+  const writing=!!writeKey;
+  find("board-mode").toggleAttribute("data-operator",writing);
+  find("mode-label").textContent=writing?"Operator mode":"View mode";
+  find("mode-viewer").setAttribute("aria-pressed",String(!writing));
+  find("mode-write").setAttribute("aria-pressed",String(writing));
+  find<HTMLButtonElement>("mode-write").disabled=!browserKey;
+  find("mode-help").textContent=browserKey ? "Create tasks and manage agents." : "Run /board in the CLI to get the operator URL.";
+}
+async function checkBrowserAccess(){
+  const check=++accessCheck;
+  const link=location.hash.startsWith("#write=") ? new URLSearchParams(location.hash.slice(1)) : undefined;
+  const candidate=link?.get("write") ?? storedBrowserKey();
+  const route=link?.get("view") ?? "";
+  if(link){
+    const destination=["lead","work","approvals","settings","team"].includes(route) || /^task\/work-[1-9]\d*$/.test(route) ? route : "work";
+    history.replaceState(null,"",location.pathname+"?operator#"+destination);
+  }
+  let valid=false;
+  if(validWriteKey(candidate)){
+    try{valid=(await fetch("api/write-access",{headers:{"X-OpenWorker-Write":candidate},cache:"no-store"})).ok;}
+    catch{/* Stay read-only when the Board cannot confirm access. */}
+  }
+  if(check!==accessCheck)return;
+  browserKey=valid?candidate:null;
+  if(valid && link){try{localStorage.setItem(keySlot,candidate!);}catch{/* This tab can still write. */}}
+  writeKey=location.search==="?operator"?browserKey:null;
+  renderBoardMode();
   invalidateWriteViews();
-  selectView(selected);
+  applyRoute();
+}
+function setBoardMode(write:boolean){
+  if(write && !browserKey)return;
+  find<HTMLDetailsElement>("board-mode").open=false;
+  if(write===!!writeKey)return;
+  if(!write && !editor.hidden)closeEditor();
+  history.replaceState(null,"",location.pathname+(write?"?operator":"")+(location.hash || "#work"));
+  writeKey=write?browserKey:null;
+  renderBoardMode();
+  invalidateWriteViews();
+  applyRoute();
+}
+find("mode-viewer").onclick=()=>setBoardMode(false);
+find("mode-write").onclick=()=>setBoardMode(true);
+find("board-mode").onkeydown=event=>{if(event.key==="Escape"){find<HTMLDetailsElement>("board-mode").open=false;find("board-mode").querySelector("summary")!.focus();}};
+window.addEventListener("storage",event=>{if(event.storageArea===localStorage && (!event.key || event.key===keySlot))void checkBrowserAccess();});
+window.addEventListener("hashchange",()=>{
+  if(location.hash.startsWith("#write="))void checkBrowserAccess();
+  else applyRoute();
 });
-
 function invalidateWriteViews(): void {
   agentRevision = "";
   workRevision = "";
@@ -2830,7 +2864,17 @@ function renderApprovalSettings(){
   find("lead-approval-help").textContent = description;
 }
 approvalSelect.onchange=()=>{find("lead-approval-status").textContent="";renderApprovalSettings();};
-find<HTMLSelectElement>("compose-mode").onchange=event=>void saveApprovalMode((event.currentTarget as HTMLSelectElement).value);
+find<HTMLSelectElement>("compose-mode").onchange=async event=>{
+  const mode=(event.currentTarget as HTMLSelectElement).value;
+  if(selected==="lead"){await saveApprovalMode(mode);return;}
+  if(!writeKey || !selected.startsWith("worker:"))return;
+  const name=selected.slice(7),agent=selected;
+  const previous=data.workBoard?.staffing?.managed[name]?.approvalMode;
+  savingApproval=true;find<HTMLSelectElement>("compose-mode").disabled=true;
+  try{await accessRequest("approval-mode",{name,mode,previous});await refresh(false);}
+  catch(error){if(selected===agent)find("agent-send-status").textContent=error instanceof Error?error.message:"Could not change approvals.";}
+  finally{savingApproval=false;agentRevision="";renderAgent();}
+};
 approvalForm.onsubmit=event=>{
   event.preventDefault();if(!approvalSelect.disabled)void saveApprovalMode(approvalSelect.value);
 };
@@ -3157,6 +3201,7 @@ function refreshRouting(): void {
 }
 
 function openEditor(card?: WorkItem): void {
+  if (!writeKey) return;
   if (!editor.hidden) { (editor.querySelector("input:enabled") as HTMLInputElement | null)?.focus(); return; }
   editor.reset();
   find<HTMLInputElement>("mute-channels").checked=card?.muteChannels ?? false;
@@ -4189,4 +4234,5 @@ async function refresh(scheduleNext=true): Promise<void> {
   }
 }
 
+void checkBrowserAccess();
 void refresh();

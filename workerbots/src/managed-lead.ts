@@ -68,7 +68,7 @@ export async function runManagedLead(input: LeadTurn, text: string, guide: strin
     ] as const) {
       registered.set("workspace_"+name,{qualified:"workspace."+name,tool:{
         description,inputSchema:{type:"object",properties:{path:{type:"string"}},required:["path"],additionalProperties:false},
-        execute:(args,ctx)=>inspectLeadFile(input.workspace,args.path,name==="git_diff",ctx.signal),
+        execute:async(args,ctx)=>inspectLeadFile(await team.inspectionDirectory(team.leadRoom(input.session)!,input.workspace),args.path,name==="git_diff",ctx.signal),
       }});
     }
   }

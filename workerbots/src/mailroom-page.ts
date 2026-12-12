@@ -1,4 +1,7 @@
 import { avatarShade, avatarShades, avatarThemes } from "./avatar-themes.js";
+const viewIcon = '<svg class="mode-icon icon-view" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
+const operatorIcon = '<svg class="mode-icon icon-operator" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16-1 5 5-1L21 7l-4-4L4 16Zm10-10 4 4"/></svg>';
+
 export const page = `<!doctype html>
 <html lang="en">
 <head>
@@ -60,8 +63,21 @@ export const page = `<!doctype html>
           <h1><span id="thread-icon" aria-hidden="true"></span><span id="thread-title">Mailroom</span></h1>
           <span id="agent-subtitle" hidden></span>
         </div>
-        <span id="connection" role="status" class="connection">Connecting</span>
-        <button id="new-work" class="work-primary" type="button" hidden>＋ New task</button>
+        <div class="toolbar-actions board-actions">
+          <span id="connection" role="status" class="connection">Connecting</span>
+          <button disabled id="new-work" class="work-primary" type="button" hidden>＋ New task</button>
+          <details id="board-mode">
+            <summary class="toggle">${viewIcon}${operatorIcon}<span id="mode-label">View mode</span><span class="mode-chevron" aria-hidden="true">▾</span></summary>
+            <div class="mode-menu">
+              <button type="button" id="mode-write" aria-pressed="false" aria-labelledby="operator-label" aria-describedby="mode-help" disabled>
+                ${operatorIcon}<span><strong id="operator-label">Operator mode</strong><small id="mode-help">Run /board in the CLI to get the operator URL.</small></span>
+              </button>
+              <button type="button" id="mode-viewer" aria-pressed="true" aria-labelledby="view-label" aria-describedby="view-help">
+                ${viewIcon}<span><strong id="view-label">View mode</strong><small id="view-help">Read tasks and follow activity.</small></span>
+              </button>
+            </div>
+          </details>
+        </div>
       </header>
       <div class="workspace-grid">
         <section class="thread" id="message-thread" aria-label="Agent messages">
@@ -139,7 +155,7 @@ export const page = `<!doctype html>
             <aside id="team-inspector" aria-label="Agent details" hidden></aside>
             <aside id="team-backlog" aria-label="Team backlog" hidden>
               <header class="inspector-title"><h2>Backlog</h2><a href="#team" class="team-icon-button" aria-label="Close backlog">×</a></header>
-              <button id="backlog-create" class="work-primary" type="button" hidden>＋ New task</button>
+              <button disabled id="backlog-create" class="work-primary" type="button" hidden>＋ New task</button>
               <p id="backlog-hint" class="team-empty"></p>
               <p id="backlog-status" role="status" hidden></p>
               <div id="backlog-items"></div><div id="backlog-editor"></div>
@@ -216,7 +232,7 @@ export const page = `<!doctype html>
             <form id="agent-compose" class="chat-compose">
               <textarea id="agent-text" rows="1" maxlength="4000" aria-label="Message to agent"></textarea>
               <div id="compose-attachment" hidden></div>
-              <footer><input type="file" id="agent-file" hidden><button id="agent-attach" class="compose-add" type="button" aria-label="Attach a file or image"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg></button><span id="compose-auth" class="auth-wrap" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2 17 5v4c0 4-3 7-7 9-4-2-7-5-7-9V5z"/><path d="m7 9 2 2 4-4"/></svg><select id="compose-mode" aria-label="Lead approval mode in chat" aria-describedby="auth-tooltip"><option value="ask">Ask me</option><option value="auto-approve">LLM reviewer</option><option value="bypass-approvals">Bypass approvals</option></select><span id="auth-tooltip" role="tooltip"></span></span><span class="compose-space"></span><button id="compose-model" type="button"></button><button id="agent-send" type="submit" aria-label="Send message"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 15V5m-5 5 5-5 5 5"/></svg></button></footer>
+              <footer><input type="file" id="agent-file" hidden><button id="agent-attach" class="compose-add" type="button" aria-label="Attach a file or image"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg></button><span id="compose-auth" class="auth-wrap" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2 17 5v4c0 4-3 7-7 9-4-2-7-5-7-9V5z"/><path d="m7 9 2 2 4-4"/></svg><select id="compose-mode" aria-label="Lead approval mode in chat" aria-describedby="auth-tooltip"><option value="ask">Ask me</option><option value="auto-approve">LLM reviewer</option><option value="bypass-approvals">Bypass approvals</option><option disabled hidden value="runtime">Managed by runtime</option></select><span id="auth-tooltip" role="tooltip"></span></span><span class="compose-space"></span><button id="compose-model" type="button"></button><button id="agent-send" type="submit" aria-label="Send message"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 15V5m-5 5 5-5 5 5"/></svg></button></footer>
               <small id="agent-delivery"></small><small id="agent-send-status" role="status"></small>
             </form>
           </div>
@@ -584,8 +600,7 @@ input, select, textarea { accent-color: var(--accent); }
 .chat-compose svg {width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .chat-compose button:disabled { opacity:.45 }
 .chat-compose[data-access="viewer"] {box-shadow:none;border-color:var(--line);background:transparent}
-.chat-compose[data-access="viewer"] textarea,.chat-compose[data-access="viewer"] button {display:none}
-#agent-send-status:empty {display:none}
+#agent-delivery:empty,#agent-send-status:empty {display:none}
 .chat-compose .compose-add,.chat-compose .remove-file {background:transparent;color:var(--muted);padding:5px}
 .chat-compose .compose-add:hover {background:var(--accent-hover)}
 #compose-attachment:not([hidden]),.sent-file {display:flex;width:fit-content;align-items:center;gap:8px;border:1px solid var(--line);border-radius:8px;padding:5px 8px;margin:4px 0;color:var(--ink);font-size:12px;overflow-wrap:anywhere}
@@ -675,6 +690,22 @@ input, select, textarea { accent-color: var(--accent); }
 #display-options label { clear:both; display:flex; align-items:center; gap:8px; padding:5px; font-size:13px; border-radius:4px; cursor:pointer }
 #display-options label:hover { background:var(--surface-muted) } #display-options input { accent-color:var(--accent) }
 .work-primary { background:var(--surface-muted); color:var(--ink); font-size:12px; font-weight:550; padding:5px 10px; border:1px solid var(--control-border); border-radius:6px }
+.toolbar:has(.board-actions) {flex-wrap:wrap}
+.board-actions {margin-inline-start:auto;justify-content:flex-end;flex-wrap:wrap;gap:8px;max-width:100%}
+.board-actions button {white-space:nowrap}
+#board-mode {position:relative}
+#board-mode summary {display:inline-flex;align-items:center;gap:6px;list-style:none;cursor:pointer;white-space:nowrap}
+#board-mode summary::-webkit-details-marker {display:none}
+.mode-icon {width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#board-mode:not([data-operator]) summary .icon-operator,#board-mode[data-operator] summary .icon-view {display:none}
+#board-mode[open] .mode-chevron {transform:rotate(180deg)}
+.mode-menu {position:absolute;right:0;top:calc(100% + 5px);z-index:12;width:max-content;max-width:calc(100vw - 32px);background:var(--surface-raised);border:1px solid var(--control-border);border-radius:8px;padding:5px;box-shadow:0 5px 20px var(--shadow)}
+.mode-menu button {display:grid;grid-template-columns:18px 1fr 14px;align-items:start;gap:9px;width:100%;border:0;border-radius:4px;background:transparent;color:var(--ink);font:inherit;text-align:left;white-space:normal;padding:8px}
+.mode-menu button:enabled:hover {background:var(--surface-muted)}
+.mode-menu button[aria-pressed="true"]::after {content:"✓";grid-column:3}
+.mode-menu button:disabled {opacity:.6}
+.mode-menu small {display:block;margin-top:3px;color:var(--muted);font-size:12px}
+.work-primary:disabled {opacity:.48;cursor:default}
 .work-primary:hover { background:var(--surface-muted) }
 .work-split { flex:1; min-height:0; min-width:0; display:flex; flex-direction:column }
 .work-columns { height:100%; display:grid; align-items:start; grid-template-columns:repeat(5,minmax(min(340px,86%),1fr)); gap:8px; overflow:auto; overscroll-behavior-x:contain; scrollbar-width:thin; padding-bottom:5px }

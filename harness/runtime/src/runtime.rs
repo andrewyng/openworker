@@ -2719,6 +2719,26 @@ impl Runtime {
 
     /// Operator-only SDK host operation, between turns on an independent session.
     pub fn set_approval_mode(&self, sid: &str, mode: permissions::Mode) -> Result<()> {
+        self.change_approval_mode(sid, mode, false)
+    }
+
+    /// A local operator can change the policy for subsequent requests while a worker runs.
+    /// Decisions already waiting on an interaction remain with that interaction.
+    pub fn set_future_call_approval_mode(&self, sid: &str, mode: permissions::Mode) -> Result<()> {
+        ensure!(
+            mode != permissions::Mode::Bypass,
+            "Choose manual or automatic review"
+        );
+        ensure!(self.backend == Backend::Off, "Requires a local session");
+        self.change_approval_mode(sid, mode, true)
+    }
+
+    fn change_approval_mode(
+        &self,
+        sid: &str,
+        mode: permissions::Mode,
+        future_calls: bool,
+    ) -> Result<()> {
         self.check_backend(sid)?;
         self.update(sid, "approval_mode_changed", json!({"mode":mode}), |s| {
             ensure!(
@@ -2732,8 +2752,9 @@ impl Runtime {
             );
             ensure!(
                 !s.closed
-                    && !self.is_busy(sid)
-                    && s.turn.as_ref().is_none_or(|t| terminal(&t.status)),
+                    && (future_calls
+                        || !self.is_busy(sid)
+                            && s.turn.as_ref().is_none_or(|t| terminal(&t.status))),
                 "Finish the active turn or approval before changing the mode"
             );
             if mode == permissions::Mode::AutoApprove && s.reviewer_selection.is_none() {
@@ -2745,6 +2766,9 @@ impl Runtime {
             }
             s.approval_grants.clear();
             s.permissions.mode = mode;
+            if future_calls {
+                s.approval_mode_overridden = true;
+            }
             Ok(())
         })?;
         Ok(())

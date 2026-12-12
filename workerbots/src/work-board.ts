@@ -98,7 +98,10 @@ export type WorkerAssignment = {
   beforeStart?: { time: string; status: "cancelled" | "blocked" | "backlog" };
   updates?: { time: string; kind: "report" | "submission"; text: string; report?: WorkReport }[];
 };
+export type WorkerApprovalMode = "ask" | "auto-approve";
 export type WorkerControl = {
+  approvalMode?:WorkerApprovalMode;
+  approvalChanges?:{mode:WorkerApprovalMode;time:string}[];
   limits?:ModelLimits;
   availability: "active" | "draining" | "paused";
   revision: number;
@@ -203,6 +206,9 @@ function readState(path: string): WorkState {
       || (state.workerControls!==undefined && (!state.workerControls || typeof state.workerControls!=="object" || Array.isArray(state.workerControls) ||
         !Object.values(state.workerControls).every(c=>c && ["active","paused","draining"].includes(c.availability) &&
           Number.isSafeInteger(c.revision) && c.revision>0 && (c.model===undefined || typeof c.model==="string") &&
+          (c.approvalMode===undefined || ["ask","auto-approve"].includes(c.approvalMode)) &&
+          (c.approvalChanges===undefined || Array.isArray(c.approvalChanges) && c.approvalChanges.every(event=>event &&
+            ["ask","auto-approve"].includes(event.mode) && typeof event.time==="string" && Number.isFinite(Date.parse(event.time)))) &&
           (c.message===undefined || typeof c.message==="string"))))
       || !state.notices.every((notice) => notice && typeof notice.id === "string" && typeof notice.text === "string"))
       throw new Error("Invalid board journal.");
@@ -519,6 +525,22 @@ export class WorkBoard {
 
   workerControl(name:string):WorkerControl {
     return (Object.hasOwn(this.state.workerControls ?? {},name) ? this.state.workerControls![name] : undefined) ?? {availability:"active",revision:0};
+  }
+
+  recordWorkspacePrepared(turn?:string) {
+    const changes=this.state.leadActivity ?? [];
+    if(changes.some(c=>c.tool==="workspace.prepare"))return;
+    const receipt={time:new Date().toISOString(),turn,tool:"workspace.prepare",action:"Prepared Git workspace",card:"",title:""};
+    if(!this.commit({...this.state,leadActivity:[...changes,receipt]}))throw new UsageError(saveError);
+  }
+
+  saveWorkerApproval(name:string,mode:WorkerApprovalMode) {
+    const previous=this.workerControl(name);
+    const change={mode,time:new Date().toISOString()};
+    const next={...previous,revision:previous.revision+1,approvalMode:mode,
+      approvalChanges:[...previous.approvalChanges ?? [],change]};
+    if (!this.commit({...this.state,workerControls:{...this.state.workerControls,[name]:next}}))
+      throw new UsageError(saveError);
   }
 
   acceptingWorker(name:string):boolean {

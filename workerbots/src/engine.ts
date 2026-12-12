@@ -209,7 +209,7 @@ export class Engine {
         workers: undefined, openshellSettings: undefined, boardRoles: undefined, git: undefined,
         provisionWorker: undefined, localWorkerPaths: undefined,
         boardWorkerRole: persona?.role, workerPersona: persona, workerRole: true, harnessProtocol: undefined, leadRuntime: undefined, teamProtocol: undefined,
-        gitWorker: !!options.git, worktreeProject: openshell ? undefined : options.worktreeProject,
+        gitWorker: !!options.git, worktreeProject: openshell ? undefined : options.worktreeProject ?? (options.git?.repository.head ? await options.git.localMetadataProject() : undefined),
         mcp: undefined,
         specs: (openshell && persona?.model && options.sandboxProviderSpecs
           ? options.sandboxProviderSpecs.filter(spec => spec.id === parseModel(persona.model!).provider) : options.specs).map(spec => ({ ...spec })),
@@ -232,7 +232,7 @@ export class Engine {
       return openWorker(worker.paths, worker.openshell, persona);
     } : options.localWorkerPaths ? (name, persona, ref) => openWorker(options.localWorkerPaths!(name, ref), undefined, persona) : undefined,
     !!options.localWorkerPaths, options.workerConcurrency, options.workerRuntimes, options.externalWorkerEnv, options.workerRoles, options.defaultWorkerModel,
-    options.provisionWorker && (async (name, ref, saved, persona) => (await options.provisionWorker!(name, ref, saved, persona)).openshell), options.managedRoles, options.openshell,true, options.procedureDirectory, options.teamProtocol);
+    options.provisionWorker && (async (name, ref, saved, persona) => (await options.provisionWorker!(name, ref, saved, persona)).openshell), options.managedRoles, options.openshell,true, options.procedureDirectory, options.teamProtocol, ownedHarness?.capabilities.future_call_approval_mode===true);
   }
 
   get harness(): Harness {
@@ -395,7 +395,7 @@ export class Engine {
     if (entry.leadRuntime !== this.options.leadRuntime) throw new UsageError("Resume the Board with its saved Lead runtime.");
     if ((entry.leadRuntime || entry.harnessProtocol) && entry.gitTeam) {
       const git = this.options.git!;
-      const conversation = new Conversation(this, choice, undefined, entry, await git.lead(entry.gitTeam,this.options.openshell));
+      const conversation = new Conversation(this, choice, undefined, entry, await git.sessionWorkspace(entry.gitTeam,this.options.openshell));
       const board = conversation.workBoard!;
       // A crash can land between the successful fast-forward and its Board receipt.
       // Read the exact team ref; recovery never moves it.
@@ -421,8 +421,8 @@ export class Engine {
       entry = { ...entry, openshell: this.options.openshellSettings };
       this.index.save(entry);
     }
-    const workspace = entry.gitTeam ? await this.options.git!.lead(entry.gitTeam, this.options.openshell) : undefined;
-    if (entry.gitTeam && this.options.worktreeProject)
+    const workspace = entry.gitTeam ? await this.options.git!.sessionWorkspace(entry.gitTeam, this.options.openshell) : undefined;
+    if (entry.gitTeam && !entry.gitTeam.deferred && this.options.worktreeProject)
       await session.registerLocalWorktree(this.options.worktreeProject);
     if (entry.boardRoles && this.harness.capabilities.session_approval_mode === true) {
       const snapshot = await session.snapshot() as {session:{permissions:{mode:string}}};
@@ -653,7 +653,7 @@ export class Conversation {
     if (!options.git || !options.boardRoles) throw new UsageError("A managed Lead requires a Git Board.");
     const templates = loadTemplates(join(options.procedureDirectory ?? options.paths.dir, "operating-procedures.json"));
     const ref = options.git.newSession(undefined, templates.defaultMode);
-    this.workspace = await options.git.lead(ref,options.openshell);
+    this.workspace = await options.git.sessionWorkspace(ref,options.openshell);
     const id = "s_" + randomUUID().replaceAll("-", "");
     this.engine.sessionTrace(id, this.trace);
     this.engine.team!.bindLead(id, this.mailroom, ref);
@@ -667,7 +667,7 @@ export class Conversation {
     const ref = options.git?.newSession(undefined,loadTemplates(join(options.procedureDirectory??options.paths.dir,"operating-procedures.json")).defaultMode);
     const definition = cliAgentDefinition(this.engine, this.choice, !!ref, this.verifies);
     const agent = harness.createAgent(definition);
-    if (ref) this.workspace = await options.git!.lead(ref, options.openshell);
+    if (ref) this.workspace = await options.git!.sessionWorkspace(ref, options.openshell);
     const base = {
       ...(this.choice.limits?{contextLimits:this.choice.limits}:{}),
       workspace: this.workspace ?? options.openshell?.workspace ?? options.paths.workspace,
@@ -683,7 +683,7 @@ export class Conversation {
         session = await agent.newSession({ ...base, initialHistory: textOnly(history) });
       }
     } else session = await agent.newSession(base);
-    if (this.workspace && options.worktreeProject)
+    if (this.workspace && !ref?.deferred && options.worktreeProject)
       await session.registerLocalWorktree(options.worktreeProject);
     this.session = session;
     this.engine.sessionTrace(session.id, this.trace);

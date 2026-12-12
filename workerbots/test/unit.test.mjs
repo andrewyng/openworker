@@ -4,7 +4,7 @@ import { openMailroomView } from "../dist/ui.js";
 import { once } from "node:events";
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { copyFile, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
@@ -1480,4 +1480,23 @@ test("local team bootstrap preserves existing files, staged work and an existing
     assert.equal((await gitRepository(dir,true)).head,repo.head);
     assert.equal(git(dir,"rev-list","--count","HEAD"),"1");
   }
+});
+
+test("a deferred Lead resumes before and after concurrent workspace preparation",async t=>{
+  const root=await realpath(await mkdtemp(join(tmpdir(),"workerbots-deferred-")));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const project=join(root,"project"), state=join(root,"state");
+  await mkdir(project);
+  const team=new GitTeam({root:project,head:""},state);
+  const ref=team.newSession(),saved={...ref};
+  const coordinator=await team.sessionWorkspace(ref);
+  assert.equal(await team.sessionWorkspace(saved),coordinator);
+  assert.deepEqual(await readdir(project),[]);
+  const [one,two]=await Promise.all([team.prepareProject(ref),team.prepareProject(ref)]);
+  assert.equal(one,two);
+  const reopened=new GitTeam(await gitRepository(project),state);
+  assert.equal(await reopened.sessionWorkspace(saved),coordinator);
+  assert.equal(saved.base,ref.base);
+  assert.equal(await reopened.prepareProject(saved),one);
+  assert.equal(execFileSync("git",["-C",project,"rev-list","--count","HEAD"],{encoding:"utf8"}).trim(),"1");
 });

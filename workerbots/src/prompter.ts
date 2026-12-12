@@ -201,7 +201,7 @@ export class Prompter {
         }
         if (this.approval.command) {
           if (key.name === "return" || key.name === "enter") {
-            if (["/board", "/ui"].includes(this.rl.line.trim())) this.settle(this.rl.line.trim());
+            if (["/board", "/ui"].includes(this.rl.line.trim()) || /^\/worker(?:\s|$)/.test(this.rl.line.trim())) this.settle(this.rl.line.trim());
             else { this.replaceLine(""); this.approval.command = false; }
             return true;
           }
@@ -270,7 +270,7 @@ export class Prompter {
     return false;
   }
 
-  async choose(options:readonly string[],initial:number):Promise<number|undefined>{
+  async choose(options:readonly string[],initial:number,table?:{heading:string;cycle:(index:number)=>Promise<string>}):Promise<number|undefined>{
     if (!this.disconnect) {
       if (!this.io.isTTY) return undefined;
       options.forEach((option, index) => this.io.output.write(`  ${index + 1}. ${option}\n`));
@@ -284,20 +284,34 @@ export class Prompter {
     }
     if(this.ended)return -1;
     this.dock?.release();
-    const rows=options.length+1;
+    const visible=table ? Math.min(options.length,Math.max(1,((this.io.output as NodeJS.WriteStream).rows ?? 24)-5)) : options.length;
+    const rows=visible+1+(table?1:0);
+    let changing=false;
+    let hint=table?"↑↓ select · Tab cycle approval mode · Enter view activity · Esc back":"↑↓ choose · Enter select · Esc back";
     let selected=initial;
     const draw=()=>{
       const width=Math.max(20,((this.io.output as NodeJS.WriteStream).columns??80)-2);
-      const lines=options.map((option,index)=>{
-        const line=((index===selected?"› ":"  ")+(index+1)+". "+option).slice(0,width);
+      const offset=Math.max(0,selected-visible+1);
+      const lines=options.slice(offset,offset+visible).map((option,position)=>{
+        const index=offset+position;
+        const line=((index===selected?"› ":"  ")+(table?"":(index+1)+". ")+option).slice(0,width);
         return index===selected && this.io.color?"\x1b[36m"+line+"\x1b[0m":line;
       });
-      this.io.output.write(lines.join("\x1b[K\n")+"\x1b[K\n↑↓ choose · Enter select · Esc back\x1b[K");
+      if(table)lines.unshift(("  "+table.heading).slice(0,width));
+      this.io.output.write(lines.join("\x1b[K\n")+"\x1b[K\n"+hint.slice(0,width)+"\x1b[K");
     };
     this.asking=true;
     try {
       const waiting=this.next();
+      const redraw=()=>{this.io.output.write("\r\x1b["+String(rows-1)+"A");draw();};
       this.pickKey=key=>{
+        if(changing)return;
+        if(table && key.name==="tab"){
+          changing=true;
+          void table.cycle(selected).then(message=>{hint=message;},error=>{hint=error instanceof Error?error.message:"Could not change approvals.";})
+            .finally(()=>{changing=false;if(this.pickKey)redraw();});
+          return;
+        }
         if(key.name==="escape" || key.name==="q" || (key.ctrl && key.name==="c"))this.settle(INTERRUPTED);
         else if(key.name==="return" || key.name==="enter")this.settle(String(selected));
         else if(key.name==="up" || key.name==="down"){

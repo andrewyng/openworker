@@ -4,7 +4,7 @@ import {createServer} from "node:http";
 import {once} from "node:events";
 import {createHash,randomUUID} from "node:crypto";
 import {execFileSync} from "node:child_process";
-import {stat} from "node:fs/promises";
+import {readdir,stat} from "node:fs/promises";
 import {join} from "node:path";
 import {SignJWT,generateKeyPair,exportJWK} from "jose";
 import {cli,sandbox,skipWithoutHost,until,privateBoard} from "./helpers.mjs";
@@ -12,8 +12,6 @@ import {cli,sandbox,skipWithoutHost,until,privateBoard} from "./helpers.mjs";
 test("one ChatGPT sign-in powers a native Lead, a native Implementer and a completed Board ticket", {skip:skipWithoutHost,timeout:160000}, async t=>{
   const f=await sandbox(t);
   const git=(...args)=>execFileSync("git",["-C",f.work,...args]);
-  git("init","-q");
-  git("-c","user.name=Fixture","-c","user.email=test@localhost","commit","--allow-empty","-qm","Start");
   const {publicKey,privateKey}=await generateKeyPair("RS256",{extractable:true});
   const jwk={...await exportJWK(publicKey),kid:"fixture",alg:"RS256"};
   let login, failure, exchanges=0, submitted, workerStep=0, leadStep=0;
@@ -48,8 +46,9 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
       const prior=raw?.structuredContent ?? (raw?.content?.[0]?.text ? JSON.parse(raw.content[0].text) : raw);
       let reply;
       if(names.includes("work__assign")){
-        if(leadStep===0)reply=call("work__create",{title:"Add a welcome file",criteria:"hello.txt contains Hello",role:"implementer"});
-        else if(leadStep===1)reply=call("work__assign",{id:prior.item.id,revision:prior.item.revision,worker:"implementer-1"});
+        if(leadStep===0)reply=call("workspace__prepare",{});
+        else if(leadStep===1)reply=call("work__create",{title:"Add a welcome file",criteria:"hello.txt contains Hello",role:"implementer"});
+        else if(leadStep===2)reply=call("work__assign",{id:prior.item.id,revision:prior.item.revision,worker:"implementer-1"});
         else if(submitted && payload.input.some(i=>i.role==="user" && JSON.stringify(i).includes("Integrate the ticket"))){
           if (prior?.item?.status === "done") reply=say("Integrated and accepted.");
           else if (prior?.item?.integrated) reply=call("work__review",{id:"work-1", revision:prior.item.revision, outcome:"accept", note:"Verified the submitted welcome file."});
@@ -92,8 +91,16 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
   const board=await until(()=>privateBoard(log));
   const snapshot=async()=>(await fetch(new URL("snapshot.json",board.url))).json();
   const check=fn=>until(async()=>{if(failure)throw failure;return fn(await snapshot());},50000);
+  assert.deepEqual(await readdir(f.work),[]);
   team.child.stdin.write("Assign the welcome file to implementer-1.\n");
-  const item=await check(s=>s.workBoard.items.find(i=>i.status==="review"));
+  const item=await check(s=>{
+    const task=s.tasks.find(t=>t.status==="failed");
+    if(task)throw Error(task.result);
+    if(s.approvals?.length)throw Error("Unexpected pending approval "+s.approvals[0].tool);
+    if(s.sessionTrace.turns.at(-1)?.status==="failed")throw Error(s.sessionTrace.turns.at(-1).result);
+    return s.workBoard.items.find(i=>i.status==="review");
+  }).catch(async e=>{const s=await snapshot();throw Error(e.message+"; "+JSON.stringify({leadStep,workerStep,items:s.workBoard.items.map(i=>[i.id,i.status]),events:s.sessionTrace.turns.at(-1)?.events?.map(e=>[e.label,e.detail])}));});
+  assert.ok((await snapshot()).workBoard.leadActivity.some(c=>c.action==="Prepared Git workspace"));
   assert.equal(item.assignee,"implementer-1");
   assert.equal(item.execution.runtime,"openworker");
   team.child.stdin.write("Integrate the ticket.\n");

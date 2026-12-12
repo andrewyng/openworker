@@ -34,7 +34,7 @@ export function workerPersona(args: Record<string, Json>): WorkerPersona {
 export const capabilityTags = ["Coding", "Design", "QA", "Research", "AI"] as const;
 export type CustomRole = { label: string; summary: string; tags: string[]; skills: string[]; prompt: string };
 export type TeamStaffing = {
-  managed: Record<string, {runtime:string; model?:string; defaultModel?:string}>;
+  managed: Record<string, {runtime:string; model?:string; defaultModel?:string; approvalMode?:import("./config.js").ApprovalMode; editableApprovals?:boolean}>;
   types: Record<string, Omit<CustomRole,"prompt">>;
   routes: Record<string,{runtime:string;model:string}>;
   catalog?: Record<string,RoleCard>;

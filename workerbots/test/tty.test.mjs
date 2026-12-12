@@ -37,7 +37,7 @@ test("a clean team profile shows both first-run choices and enters API key setup
     {expect:"1. Enter an API key.*2. Continue with ChatGPT", send:"1"},
     {expect:"Model providers.*Anthropic", send:"q"},
   ], []);
-  assert.equal(execFileSync("git", ["rev-list","--count","HEAD"], {cwd:s.work,encoding:"utf8"}).trim(), "1");
+  assert.deepEqual(readdirSync(s.work), []);
   assert.ok(existsSync(join(s.env.OW_HOME, "projects")));
   assert.ok(!existsSync(join(s.home, "projects")));
   assert.match(screen, /Set up a token provider/);
@@ -188,7 +188,7 @@ test("in a terminal: what is typed while the agent works waits for the next prom
   assert.match(screen,/Tokens/, "the draft runs as a command after Enter");
 });
 
-test("Board commands leave two links in local scrollback and ticket mentions reach the composer",opts,async t => {
+test("Board opens in write or viewer mode and prints both links on request",opts,async t => {
   const s = await sandbox(t);
   const {writeFileSync,chmodSync} = await import("node:fs");
   execFileSync("git", ["init","-q",s.work]);
@@ -201,7 +201,8 @@ test("Board commands leave two links in local scrollback and ticket mentions rea
   const output = await terminal(s, [
     {expect:PROMPT,send:"/bo"},
     {expect:"/board-links.*Tab fill",send:"\r"},
-    {expect:"Private operator · Lead chat.*› $",send:"/board-links\r"},
+    {expect:"Private operator · Work board.*› $",send:"/board view-only\r"},
+    {expect:"Viewer · Work board.*› $",send:"/board-links\r"},
     {expect:"Private operator · Lead chat.*› $",send:"/board links\r"},
     {expect:"Private operator · Lead chat.*› $",send:plan([call("work__create",{title:"Verify Snake score",criteria:"Check the score"})])+"\r"},
     {expect:"Worked for .*› $",send:"Inspect @score"},
@@ -209,11 +210,13 @@ test("Board commands leave two links in local scrollback and ticket mentions rea
     {expect:"› Inspect @work-1 $",send:"\u0015/exit\r"},
   ],["--board","--approval-mode","bypass-approvals"]);
   assert.ok(output.includes("[pty] ok, exit status 0"),"terminal interaction completed");
-  assert.equal(output.match(/Private operator · Lead chat  http:/g)?.length,3);
+  assert.equal(output.match(/Private operator · Lead chat  http:/g)?.length,2);
   const launches = readFileSync(s.env.OW_TEST_OPENED,"utf8").trim().split("\n");
-  assert.equal(launches.length,1);
-  assert.ok(launches[0].endsWith("&view=work"));
-  const key = new URLSearchParams(new URL(launches[0]).hash.slice(1)).get("write");
+  assert.equal(launches.length,2);
+  const viewer=launches.find(address=>new URL(address).hash==="#work");
+  const operator=launches.find(address=>new URLSearchParams(new URL(address).hash.slice(1)).get("view")==="work");
+  assert.ok(viewer && operator,"Expected a viewer and an operator launch: "+launches.map(u=>new URL(u).hash.replace(/write=[^&]+/,"write=<private>")).join(", "));
+  const key = new URLSearchParams(new URL(operator).hash.slice(1)).get("write");
   assert.ok(key && output.includes("#write="+key+"&view=lead"));
   const project = join(s.home,"projects",readdirSync(join(s.home,"projects"))[0]);
   for (const file of readdirSync(project).filter(f=>/^(work-board-|trace-)/.test(f)))
@@ -286,4 +289,17 @@ test("a busy Board Lead accepts terminal steering and preserves a draft across a
   const guidance=readState("work-board-").agentMessages.filter(m=>m.text==="Focus on the score display");
   assert.deepEqual(guidance.map(m=>[m.source,m.delivery]),[["CLI","turn"]]);
   assert.equal(readState("trace-").turns.length,2,"steering did not start a separate turn");
+});
+
+test("worker roster cycles only the selected worker and Enter shows its activity",opts,async t=>{
+  const s=await sandbox(t);
+  const output=await terminal(s,[
+    {expect:PROMPT,send:"/worker\r"},
+    {expect:"implementer-1.*Idle.*Manual.*Tab cycle approval",send:"\t"},
+    {expect:"implementer-1 · Auto · Applies to future calls",send:"\r"},
+    {expect:"Approvals changed to Auto.*› $",send:"/worker implementer-1 approvals manual\r"},
+    {expect:"implementer-1 · Manual.*› $",send:"/exit\r"},
+  ],["team"]);
+  assert.match(output,/implementer-2 +— +Idle +Manual/);
+  assert.deepEqual(readdirSync(s.work),[]);
 });
