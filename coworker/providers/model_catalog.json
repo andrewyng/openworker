@@ -575,6 +575,27 @@
         }
       }
     },
+    "trustedrouter": {
+      "note": "Multi-model gateway: the id after the provider prefix is sent unchanged to TrustedRouter's OpenAI-compatible API, and each preset routes the call to a model of its choosing. api.trustedrouter.com/v1/models (keyless, read 2026-12-03): context_length 1,048,576 for both; both list tools; PDF unverified over compat.",
+      "models": {
+        "trustedrouter/auto": {
+          "label": "Auto · TrustedRouter (automatic fallback)",
+          "tools": true,
+          "vision": false,
+          "pdf": false,
+          "parallel_tool_calls": true,
+          "context": 1048576
+        },
+        "trustedrouter/zdr": {
+          "label": "ZDR · TrustedRouter (zero-retention routes)",
+          "tools": true,
+          "vision": false,
+          "pdf": false,
+          "parallel_tool_calls": true,
+          "context": 1048576
+        }
+      }
+    },
     "together": {
       "note": "Windows are Together's /v1/models context_length values, read 2026-09-08 (exact per model; GLM-5.2 really is 1,048,575). Together's serverless DeepSeek V4 Pro exposes 512K, not the model-level 1M. Kimi K3 has native vision; PDF unverified over compat.",
       "models": {
