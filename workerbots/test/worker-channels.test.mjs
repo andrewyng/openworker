@@ -35,11 +35,19 @@ test(
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
         const body = JSON.parse(Buffer.concat(chunks));
+        if (body.text?.format?.name === "action_verdict") {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          return res.end("data: " + JSON.stringify({ type: "response.completed", response: { status: "completed",
+            output: [{ type: "message", role: "assistant", content: [{ type: "output_text",
+              text: JSON.stringify({ verdict: "allow", reason: "The tool call belongs to the channel delivery fixture." }) }] }],
+          } }) + "\n\n");
+        }
         const isLead = body.tools.some((tool) => tool.name === "team__spawn");
         const input = body.input;
         const last = input.filter((i) => i.type === "function_call_output").at(-1);
         const raw = last && JSON.parse(last.output);
         const prior = raw?.structuredContent ?? (raw?.content?.[0]?.text ? JSON.parse(raw.content[0].text) : raw);
+        assert.equal(prior?.error, undefined, prior?.error);
         const call = (name, args) => ({
           type: "function_call",
           name,
@@ -52,10 +60,11 @@ test(
           assert.match(JSON.stringify(body), /GUIDE_FIXTURE/);
           // Release the Lead turn after dispatch so a single-slot scheduler can run the worker.
           const requestText=JSON.stringify(input);
-          if ((leadStep===3 && !requestText.includes("Post muted notice")) ||
-              (leadStep===4 && !requestText.includes("Post visible notice"))) reply=say("Ready.");
+          if ((leadStep===4 && !requestText.includes("Post muted notice")) ||
+              (leadStep===5 && !requestText.includes("Post visible notice"))) reply=say("Ready.");
           else reply =
             [
+              () => call("workspace__prepare", {}),
               () => call("team__spawn", { name: "dev", preset: "researcher" }),
               () =>
                 call("work__create", { title: "Inspect the seed", criteria: "Report evidence", mute_channels: true }),

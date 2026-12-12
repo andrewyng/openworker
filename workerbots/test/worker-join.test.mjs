@@ -34,10 +34,18 @@ for (const pairedBuilder of [false,true]) test(pairedBuilder ? "paired Implement
       const buffers = [];
       for await (const buffer of req) buffers.push(buffer);
       const payload = JSON.parse(Buffer.concat(buffers));
+      const say = (text) => ({ type: "message", role: "assistant", content: [{ type: "output_text", text }] });
+      if (payload.text?.format?.name === "action_verdict") {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        return response.end("data: " + JSON.stringify({ type: "response.completed", response: { status: "completed",
+          output: [say(JSON.stringify({ verdict: "allow", reason: "The tool call belongs to the worker claim fixture." }))],
+        } }) + "\n\n");
+      }
       const input = payload.input;
       const output = input.filter(item => item.type === "function_call_output").at(-1);
       const raw = output && JSON.parse(output.output);
       const prior = raw?.structuredContent ?? (raw?.content?.[0]?.text ? JSON.parse(raw.content[0].text) : raw);
+      assert.equal(prior?.error, undefined, prior?.error);
       const users = input.filter(item => item.role === "user").map(item => JSON.stringify(item.content));
       const isLead = payload.tools.some(tool => tool.name === "team__spawn");
       if (isLead) for (const card of ["work-2", "work-3"]) {
@@ -49,13 +57,13 @@ for (const pairedBuilder of [false,true]) test(pairedBuilder ? "paired Implement
       const step = starts[role] ?? 0;
       starts[role] = step + 1;
       const call = (name, args) => ({ type: "function_call", call_id: `${role}-${step}`, name, arguments: JSON.stringify(args) });
-      const say = (text) => ({ type: "message", role: "assistant", content: [{ type: "output_text", text }] });
       let reply;
       if (role === "lead") {
         reply = say("Lead is ready.");
       } else if (role === "assignment") {
         const steps = [
-          () => pairedBuilder ? call("work__list",{}) : call("team__spawn", { name: "builder", preset: "implementer" }),
+          () => call("workspace__prepare", {}),
+          ...pairedBuilder ? [] : [() => call("team__spawn", { name: "builder", preset: "implementer" })],
           () => call("work__create", { title: "Fixture implementation", criteria: "Commit the proof file." }),
           () => call("work__verify", { source: "work-1", title: "First verification", criteria: "Check the submitted commit and proof file." }),
           () => call("work__verify", { source: "work-1", title: "Second verification", criteria: "Check the submitted commit independently again." }),
