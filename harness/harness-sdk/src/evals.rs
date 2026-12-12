@@ -579,6 +579,21 @@ impl crate::recording::Observability {
         }
         let (owned, base, source) = (case.clone(), loaded.dir.clone(), loaded.workspace_dir(case));
         let dir = blocking(move || prepare(&owned, &base, source.as_deref())).await?;
+        // The engine is told the folder is a trial's, so checks on live turns leave the
+        // trial's turns to the runner.
+        if let Err(error) = self
+            .client
+            .request(
+                "observability/evals-trial",
+                serde_json::json!({ "dir": dir.display().to_string(), "open": true }),
+            )
+            .await
+        {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(format!(
+                "The trial's folder could not be named to the engine: {error}"
+            ));
+        }
         let made = self
             .in_folder(&dir, case, scorers, options, run, result)
             .await;

@@ -42,6 +42,9 @@ mod named_types;
 mod observability;
 #[path = "host_runs.rs"]
 mod runs;
+#[cfg(feature = "evaluations")]
+#[path = "host_watch.rs"]
+mod watch;
 
 #[derive(Default)]
 struct Registry {
@@ -168,6 +171,9 @@ pub(crate) struct Host {
     /// What judge checks spent, and how they went.
     #[cfg(feature = "evaluations")]
     judging: std::sync::Mutex<judge::Judging>,
+    /// Rules on agents' live turns, and what they did.
+    #[cfg(feature = "evaluations")]
+    watching: std::sync::Mutex<watch::Watching>,
     pub events: broadcast::Sender<openworker_runtime::store::Event>,
     pub gaps: broadcast::Sender<()>,
     pub failed: CancellationToken,
@@ -602,6 +608,8 @@ impl Host {
             score_files: Default::default(),
             #[cfg(feature = "evaluations")]
             judging: Default::default(),
+            #[cfg(feature = "evaluations")]
+            watching: Default::default(),
             events,
             gaps,
             failed: CancellationToken::new(),
@@ -655,6 +663,8 @@ impl Host {
         });
         *host.task.lock().unwrap() = Some(task);
         runs::spawn_auto_approver(&host);
+        #[cfg(feature = "evaluations")]
+        watch::start(&host);
         for rt in host.runtimes() {
             host.forward_events(&rt);
         }

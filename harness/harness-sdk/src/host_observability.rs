@@ -108,6 +108,7 @@ impl Host {
             #[cfg(feature = "evaluations")]
             {
                 answer["judge"] = serde_json::to_value(self.judge_counts())?;
+                answer["evals"] = self.watch_health();
             }
             return Ok(answer);
         }
@@ -163,6 +164,19 @@ impl Host {
         #[cfg(feature = "evaluations")]
         if method == "observability/eval-comparison" {
             return self.dataset_dispatch(p, super::evals::Sent::Reports);
+        }
+        // Checks on live turns work with recording off; only saving their scores needs it.
+        #[cfg(feature = "evaluations")]
+        if method == "observability/evals-watch" {
+            return self.watch_dispatch(p);
+        }
+        #[cfg(feature = "evaluations")]
+        if method == "observability/evals-trial" {
+            return self.trial_dispatch(p);
+        }
+        #[cfg(feature = "evaluations")]
+        if method == "observability/evals-report" {
+            return self.report_dispatch(p).await;
         }
         // Saving scores answers in words when recording is off, so it comes before the check.
         #[cfg(feature = "evaluations")]

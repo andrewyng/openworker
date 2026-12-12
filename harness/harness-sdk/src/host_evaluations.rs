@@ -86,7 +86,7 @@ impl Host {
     /// the writing. With `any_time`, an evaluation that differs from the stored one only in
     /// its time counts as the same: a runner that saves a trial's scores again after a
     /// crash gives them a new time.
-    async fn record_evaluations(
+    pub(super) async fn record_evaluations(
         &self,
         recorder: std::sync::Arc<crate::instrumentation::Recording>,
         session_id: &str,
@@ -261,7 +261,7 @@ impl Host {
 
 /// What writing one evaluation came to.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Saved {
+pub(super) enum Saved {
     New,
     Duplicate,
     Conflict,

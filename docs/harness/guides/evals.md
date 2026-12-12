@@ -699,6 +699,88 @@ holds it under your evidence switches (the user's message, the replies, and with
 is given to the judge as data and the judge is told not to follow it, which makes it
 harder, not impossible, for a run to talk the judge into a verdict.
 
+## Check every live turn
+
+Checks written once, on an agent, run on every turn of it that ends: during development
+they score your try-outs, and after release the same lines score every real turn. Use them
+for what must hold on every turn (it finished, no tool failed, no card number in a reply)
+and, with a sample, for a judge.
+
+### TypeScript
+
+```ts
+await harness.evaluate("support", [
+  { name: "basic",
+    turn: [scorers.finished(), scorers.noToolErrors(), scorers.replyNotContains(/\d{16}/)],
+    save: true,
+    onFail: verdict => alertTeam(verdict.sessionId, verdict.turnId) },
+  { name: "tone",
+    turn: [scorers.judge("The reply is polite.", { name: "polite" })],
+    sample: 0.05 },
+]);
+```
+
+### Rust
+
+```rust
+use openworker_sdk::evaluate::EvalRule;
+
+harness
+    .evaluate("support", [
+        EvalRule::new("basic", [Scorer::check(Check::Finished {}), Scorer::parse(json!({"type": "no_tool_errors"}))?])
+            .save()
+            .on_fail(|verdict| eprintln!("turn {} failed its checks", verdict.turn_id)),
+        EvalRule::new("tone", [Scorer::judge(Judge { rule: "The reply is polite.".into(), ..Judge::default() })?])
+            .sample(0.05),
+    ])
+    .await?;
+```
+
+When a turn of the agent ends (completed, failed or cancelled), the engine scores it with
+every rule, in the background, one turn at a time. It never slows or changes the turn.
+Ready-made checks and judges run in the engine. A `scorers.custom` / `Scorer::custom` check
+runs in your app: the engine hands the turn over, your SDK scores it and sends the verdict
+back to be saved and counted.
+
+| Option | Default | What it does |
+|---|---|---|
+| `name` | required | Names the rule in counts and in saved scores. 1 to 64 letters, digits, `.`, `_` or `-`. |
+| `turn` | required | The checks. Any check except file checks: a live turn has no folder listing from before it. |
+| `sample` | 1 | The share of sessions scored, more than 0 to 1. Chosen from the session ID, so a session's turns are all scored or none are. |
+| `save` | off | Save each score in the recording's evaluation store (recording with `evaluations` on). The reason is not saved: it can quote the conversation. |
+| `onFail` / `on_fail` | none | Called with the verdict of each turn that fails. Your own code; keep it short. |
+
+The rules replace the agent's earlier rules; an empty list stops them. At most 16 rules per
+agent. A rule that cannot work is refused when you give it: a file check, `save` without
+evaluation storage, a judge with no model, or a judge when the evidence switches keep all
+message text out of the record. If a managed engine restarts, the SDK sends the rules again.
+
+Which turns are not scored:
+
+- Turns of `runEvals` / `run_evals` trials. The runner scores them itself. A trial is known
+  by its folder: create the trial's session in `trial.dir`, as the runner examples do.
+- Turns of sub-agents. A sub-agent's run is part of its parent's turn (`subRuns`).
+- Sessions outside the rule's sample.
+
+`observability.health().evals` says what each rule did since the harness started, so a
+rule that matches nothing is seen:
+
+| Count | Meaning |
+|---|---|
+| `ended` | Turns of the agent that ended while the rule was on |
+| `not_sampled`, `trials`, `sub_runs` | Left out, and why |
+| `dropped` | Not scored: 256 turns were already waiting |
+| `scored`, `passed`, `failed`, `errored`, `insufficient` | Verdicts |
+| `saved`, `save_failed` | Scores written to the store |
+| `sent_to_app`, `not_sent` | Turns handed to your app for its own checks or `onFail`; `not_sent` when your app was not reading them |
+| `last_error` | Why the last turn that could not be scored was not |
+
+`missed_streams` counts times the engine's own event stream overflowed, when turn endings
+may have been missed.
+
+What leaves the machine: nothing beyond what each check sends. A judge sends what the judge
+section above says, to the judge model's provider.
+
 ## Write your own check
 
 `scorers.custom(name, fn, {needs})` / `Scorer::custom(name, needs, fn)` runs your code
@@ -730,6 +812,11 @@ an `error` result for that check, and the other checks still run.
   tool calls, not files or earlier turns. A judge call is not recorded as a step of any
   run; its cost is on the score and in `health().judge`.
 - The tokens limit counts only the tokens the provider reports.
+- Live checks are kept in memory: the counts start again with the harness, and turns that
+  ended while the harness was not running are not scored later. A turn waiting for an
+  approval has not ended, so it is not scored until it does.
+- Saved live scores are kept like other saved scores: 30 days by default
+  (`evaluationRetentionDays`).
 
 See [observability](observability.md) for recording and [tools](tools.md#report-a-failure-from-an-application-callback)
 for how a tool reports an error that the model can act on.

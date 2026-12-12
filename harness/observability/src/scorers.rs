@@ -380,7 +380,7 @@ fn unsure(reason: String, evidence_ids: Vec<String>) -> Answer {
 }
 
 /// Removes control and text-direction characters and caps the length.
-pub(crate) fn clean(value: &str, max: usize) -> String {
+pub fn clean(value: &str, max: usize) -> String {
     let mut out = String::with_capacity(value.len().min(max + 4));
     let (mut gap, mut kept) = (false, 0);
     for c in value.chars() {

@@ -300,6 +300,8 @@ pub struct Harness {
     application_tools: std::sync::Arc<crate::application_tools::ApplicationTools>,
     provider_auth: std::sync::Arc<crate::provider_callbacks::ClientAuth>,
     safety_callbacks: std::sync::Arc<crate::safety_callbacks::ClientSafety>,
+    #[cfg(feature = "evaluations")]
+    watch: std::sync::Arc<crate::evaluate::ClientWatch>,
 }
 
 impl Harness {
@@ -385,15 +387,41 @@ impl Harness {
         let application_tools = crate::application_tools::ApplicationTools::new(&client);
         let provider_auth = crate::provider_callbacks::ClientAuth::new(&client);
         let safety_callbacks = crate::safety_callbacks::ClientSafety::new(&client);
+        #[cfg(feature = "evaluations")]
+        let watch = crate::evaluate::ClientWatch::new(&client);
         Ok(Self {
             client,
             agents,
             application_tools,
             provider_auth,
             safety_callbacks,
+            #[cfg(feature = "evaluations")]
+            watch,
         })
     }
     /// The underlying protocol client, for anything this layer does not wrap.
+    /// Checks on every future turn of `agent`, written once. When a turn of the agent ends
+    /// (completed, failed or cancelled), the engine scores it in the background with each
+    /// rule that covers it: ready-made checks and judges in the engine, checks written as
+    /// code here. It never slows or changes the turn.
+    ///
+    /// Turns of the eval runner's trials and of sub-agents are not scored: the runner scores
+    /// its own, and a sub-agent's run is part of its parent's turn. What each rule did is
+    /// counted in `observability().health()` under `evals`.
+    ///
+    /// The rules replace the agent's earlier rules; an empty list stops them. Fails with
+    /// `InvalidInput` for a rule that cannot work: a file check, `save` without evaluation
+    /// storage, a judge without a model or without message text to read.
+    #[cfg(feature = "evaluations")]
+    pub async fn evaluate(
+        &self,
+        agent: &str,
+        rules: impl IntoIterator<Item = crate::evaluate::EvalRule>,
+    ) -> crate::Result<()> {
+        self.watch
+            .register(&self.client, agent, rules.into_iter().collect())
+            .await
+    }
     pub fn observability(&self) -> crate::recording::Observability {
         crate::recording::Observability::new(self.client.clone())
     }

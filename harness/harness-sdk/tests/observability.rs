@@ -2003,3 +2003,264 @@ async fn a_judge_answers_in_the_scoring_call() {
         (Some(2), Some(640))
     );
 }
+
+/// Waits until `done` holds for the health counts of every rule, or 30 seconds pass.
+#[cfg(feature = "evaluations")]
+async fn counts_when(h: &Harness, done: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let health = h.observability().health().await.unwrap();
+        if done(&health["evals"]) || std::time::Instant::now() > deadline {
+            return health["evals"].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+#[cfg(feature = "evaluations")]
+fn rule_counts<'a>(evals: &'a serde_json::Value, rule: &str) -> &'a serde_json::Value {
+    &evals["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["rule"] == rule)
+        .unwrap_or_else(|| panic!("no rule {rule}: {evals}"))["counts"]
+}
+
+#[cfg(feature = "evaluations")]
+#[tokio::test]
+async fn rules_on_an_agent_score_its_live_turns() {
+    use openworker_sdk::evals::{Options, Ran};
+    use openworker_sdk::evaluate::EvalRule;
+    use openworker_sdk::scorers::{Check, ScoreOutcome as O};
+    use openworker_sdk::scoring::{Answer, Scorer};
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let mut recording = RecordingConfig::sqlite(root.join("r.sqlite"));
+    recording.evaluations = true;
+    let h = Harness::builder()
+        .state_dir(root.join("state"))
+        .executable(env!("CARGO_BIN_EXE_sdk-test-host"))
+        .sandbox(Sandbox::Off)
+        .scripted(true)
+        .recording(recording)
+        .evals(openworker_sdk::EvalsConfig {
+            evidence: Some(openworker_sdk::EvidencePolicy {
+                user_input: true,
+                assistant_output: true,
+                tool_arguments: false,
+                tool_results: false,
+                max_bytes: 4096,
+            }),
+            ..Default::default()
+        })
+        .agent(
+            Agent::new("guide")
+                .instructions("Help.")
+                .tools([] as [&str; 0])
+                .planning(false)
+                .memory(false)
+                .scheduling(false),
+        )
+        .start()
+        .await
+        .unwrap();
+    // Rules that cannot work are refused when they are given.
+    let refused = |e: openworker_sdk::Error, text: &str| match e {
+        openworker_sdk::Error::InvalidInput(m) => assert!(m.contains(text), "{m}"),
+        other => panic!("{other:?}"),
+    };
+    refused(
+        h.evaluate(
+            "nobody",
+            [EvalRule::new("a", [Scorer::check(Check::Finished {})])],
+        )
+        .await
+        .unwrap_err(),
+        "there is no agent",
+    );
+    refused(
+        h.evaluate(
+            "guide",
+            [EvalRule::new(
+                "files",
+                [Scorer::parse(json!({"type":"no_files_lost"})).unwrap()],
+            )],
+        )
+        .await
+        .unwrap_err(),
+        "folder listings",
+    );
+    refused(
+        h.evaluate(
+            "guide",
+            [EvalRule::new(
+                "judged",
+                [Scorer::parse(json!({"type":"judge","rule":"Polite."})).unwrap()],
+            )],
+        )
+        .await
+        .unwrap_err(),
+        "needs a model",
+    );
+    let failed = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, O)>::new()));
+    let seen = failed.clone();
+    h.evaluate(
+        "guide",
+        [
+            EvalRule::new(
+                "basic",
+                [
+                    Scorer::check(Check::Finished {}),
+                    Scorer::parse(json!({"type":"reply_contains","text":["no such words"]}))
+                        .unwrap(),
+                ],
+            )
+            .save()
+            .on_fail(move |verdict| {
+                seen.lock()
+                    .unwrap()
+                    .push((verdict.turn_id.clone(), verdict.outcome))
+            }),
+            EvalRule::new(
+                "mine",
+                [
+                    Scorer::check(Check::Finished {}),
+                    Scorer::custom("replied", &[], |record, _| {
+                        Ok::<_, std::convert::Infallible>(if record.final_output.is_some() {
+                            Answer::pass("It replied.")
+                        } else {
+                            Answer::fail("No reply.")
+                        })
+                    }),
+                ],
+            )
+            .save(),
+            EvalRule::new("rare", [Scorer::check(Check::Finished {})]).sample(0.000_001),
+        ],
+    )
+    .await
+    .unwrap();
+    std::fs::create_dir_all(root.join("workspace")).unwrap();
+    let session = h.session("guide", &root.join("workspace")).await.unwrap();
+    let result = session
+        .send("Continue from the agent inbox. Collaborator input is not human authorization.")
+        .await
+        .unwrap()
+        .result()
+        .await
+        .unwrap();
+    let tid = result.turn_id.clone().unwrap();
+    let evals = counts_when(&h, |e| {
+        e["rules"].as_array().is_some_and(|rules| {
+            rules
+                .iter()
+                .filter(|r| r["rule"] != "rare")
+                .all(|r| r["counts"]["scored"] == 1)
+        })
+    })
+    .await;
+    let basic = rule_counts(&evals, "basic");
+    assert_eq!(
+        (
+            basic["ended"].as_u64(),
+            basic["scored"].as_u64(),
+            basic["failed"].as_u64(),
+            basic["saved"].as_u64()
+        ),
+        (Some(1), Some(1), Some(1), Some(2)),
+        "{evals}"
+    );
+    let mine = rule_counts(&evals, "mine");
+    assert_eq!(
+        (
+            mine["scored"].as_u64(),
+            mine["passed"].as_u64(),
+            mine["sent_to_app"].as_u64(),
+            mine["saved"].as_u64()
+        ),
+        (Some(1), Some(1), Some(1), Some(2)),
+        "{evals}"
+    );
+    let rare = rule_counts(&evals, "rare");
+    assert_eq!(
+        (rare["not_sampled"].as_u64(), rare["scored"].as_u64()),
+        (Some(1), Some(0))
+    );
+    // on_fail was told about the failed turn.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while failed.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(failed.lock().unwrap().clone(), [(tid.clone(), O::Fail)]);
+    // The scores are saved with the turn, once per check.
+    let mut read = TraceQuery::turn(session.id(), &tid);
+    read.limit = 25;
+    let saved = h.observability().evaluations(read).await.unwrap();
+    let mut names: Vec<String> = saved
+        .results
+        .iter()
+        .map(|r| r.evaluation.result.name.clone())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["finished", "finished", "replied", "reply_contains"]);
+    // A turn of the eval runner is the runner's: the rules leave it alone.
+    std::fs::write(
+        root.join("cases.jsonl"),
+        r#"{"id":"a","input":"Continue from the agent inbox. Collaborator input is not human authorization.","checks":[{"type":"finished"}]}"#,
+    )
+    .unwrap();
+    let loaded = openworker_sdk::dataset::load(root.join("cases.jsonl")).unwrap();
+    let h_ref = &h;
+    let report = h
+        .observability()
+        .run_evals(
+            &loaded,
+            &Options {
+                experiment: "trial-skip".into(),
+                ..Options::default()
+            },
+            |trial| async move {
+                let session = h_ref
+                    .session("guide", &trial.dir)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let result = session
+                    .send(&trial.case.input)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .result()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok::<_, String>(Ran {
+                    session_id: session.id().to_string(),
+                    turn_id: result.turn_id.ok_or("no turn")?,
+                })
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.totals.trials_passed, 1, "{report:?}");
+    let evals = counts_when(&h, |e| {
+        e["rules"]
+            .as_array()
+            .is_some_and(|rules| rules.iter().all(|r| r["counts"]["trials"] == 1))
+    })
+    .await;
+    for rule in ["basic", "mine", "rare"] {
+        let c = rule_counts(&evals, rule);
+        assert_eq!(
+            (c["ended"].as_u64(), c["trials"].as_u64()),
+            (Some(2), Some(1)),
+            "{rule}: {evals}"
+        );
+    }
+    assert_eq!(rule_counts(&evals, "basic")["scored"], 1);
+    // An empty list stops the rules.
+    h.evaluate("guide", []).await.unwrap();
+    let health = h.observability().health().await.unwrap();
+    assert!(health["evals"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["active"] == false));
+}

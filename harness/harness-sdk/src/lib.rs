@@ -552,6 +552,8 @@ pub mod dataset;
 #[cfg(feature = "evaluations")]
 pub mod evals;
 #[cfg(feature = "evaluations")]
+pub mod evaluate;
+#[cfg(feature = "evaluations")]
 pub mod scoring;
 
 mod attachments;

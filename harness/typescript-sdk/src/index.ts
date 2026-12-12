@@ -3,6 +3,8 @@ import {Attachment,attachmentArgument,stageInput,userInput,type UserInput} from 
 export { Attachment } from "./attachments.js";
 export type { UserInput, InputContent, AttachmentSource } from "./attachments.js";
 import { Observability } from "./observability.js";
+import { LiveChecks, type EvalRule } from "./evaluate.js";
+export * from "./evaluate.js";
 export * from "./observability.js";
 export * from "./run-record.js";
 export * from "./scorers.js";
@@ -133,6 +135,22 @@ function interruptionOf(value: unknown): Interruption {
 /** Node.js host owner. Agent logic, storage and permission enforcement remain in Rust. */
 export class Harness {
   get observability(): Observability { return new Observability((method,args)=>this.request(method,args as Json)); }
+  private readonly live = new LiveChecks((method,args)=>this.request(method,args as Json),(key,wire,method)=>this.transport.rememberSafetyRegistration(key,wire,method));
+  /**
+   * Checks on every future turn of `agent`, written once. When a turn of the agent ends
+   * (completed, failed or cancelled), the engine scores it in the background with each rule
+   * that covers it: ready-made checks and judges in the engine, `scorers.custom` code here.
+   * It never slows or changes the turn.
+   *
+   * Turns of `runEvals` trials and of sub-agents are not scored: the runner scores its own,
+   * and a sub-agent's run is part of its parent's turn. What each rule did is counted in
+   * `observability.health()` under `evals`.
+   *
+   * The rules replace the agent's earlier rules; `[]` stops them. Throws `InvalidInput` for
+   * a rule that cannot work: a file check, `save` without evaluation storage, a judge
+   * without a model or without message text to read.
+   */
+  async evaluate(agent:string,rules:EvalRule[]):Promise<void> { await this.live.register(agent,rules); }
   static connect(options: ServiceOptions): Promise<Service> {
     return Service.connect(options);
   }
@@ -146,6 +164,7 @@ export class Harness {
     public readonly agents: readonly string[],
   ) {
     transport.onApplicationEvent((event) => {
+      if(event.kind==="evals_turn"&&event.owner==="evals"){void this.live.turn(event).catch(()=>{});return;}
       if(event.kind==="safety_call"||event.kind==="safety_cancel"){void this.safetyEvent(event).catch(()=>{});return;}
       if (
         event.kind === "provider_auth" ||

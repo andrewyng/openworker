@@ -298,6 +298,8 @@ export class Observability implements ObservabilityAdapter {
           if (lists[n]!.length===0) throw new Error("The case has no checks, so there is nothing to score. Give the case `checks`, or give runEvals `scorers`");
           dir=await stage("The trial's folder could not be made",()=>trialFolder(dataset,testCase));
           const folder=dir;
+          // The engine is told the folder is a trial's, so checks on live turns leave the trial's turns to the runner.
+          await stage("The trial's folder could not be named to the engine",()=>this.request("observability/evals-trial",{dir:folder,open:true}));
           const before=await stage("The trial's folder could not be listed",()=>snapshotFiles(folder,options.snapshot));
           const stop=new AbortController();
           let timer:ReturnType<typeof setTimeout>|undefined;

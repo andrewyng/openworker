@@ -23,6 +23,8 @@ pub mod run_record;
 pub mod scorers;
 pub mod sqlite;
 pub mod summary;
+#[cfg(feature = "evaluations")]
+pub mod watch;
 mod writer;
 pub use writer::{Controller, Recorder, RecordingSink, Snapshot, Statistics};
 

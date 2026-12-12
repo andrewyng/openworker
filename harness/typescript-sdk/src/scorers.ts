@@ -188,7 +188,7 @@ async function here(scorer: Scorer, run: ScoredRun, timeoutMs: number): Promise<
   } finally { clearTimeout(timer); }
 }
 /** The ready-made checks that are made on the folder snapshots instead of the record. */
-const FILE_CHECKS = new Set(["file_exists", "file_absent", "dir_exists", "dir_absent", "no_files_lost", "files_unchanged"]);
+export const FILE_CHECKS = new Set(["file_exists", "file_absent", "dir_exists", "dir_absent", "no_files_lost", "files_unchanged"]);
 /**
  * The list as `harness.observability.runScorers` sends it to the engine: the ready-made
  * checks as data, and the results of your own code, which runs here. Each check that runs

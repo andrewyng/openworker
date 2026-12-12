@@ -156,6 +156,42 @@ impl Scorer {
             })
             .collect()
     }
+    /// As a check of a live rule: the data the engine runs, or `None` for a check written as
+    /// code, which the app runs. A file check cannot be one: live turns have no listings.
+    pub(crate) fn live_item(&self) -> Result<Option<Value>> {
+        let item = match &self.kind {
+            Kind::Check(check) => Item {
+                check: Some(check.clone()),
+                ..Item::default()
+            },
+            Kind::Judge(judge) => Item {
+                judge: Some(judge.clone()),
+                ..Item::default()
+            },
+            Kind::File(_) => {
+                return Err(Error::InvalidInput(
+                    "a file check needs folder listings from before the turn, which a live turn does not have".into(),
+                ))
+            }
+            Kind::Custom { .. } => return Ok(None),
+        };
+        let item = Item {
+            name: self.name.clone(),
+            optional: self.optional,
+            ..item
+        };
+        serde_json::to_value(item)
+            .map(Some)
+            .map_err(|e| Error::InvalidInput(e.to_string()))
+    }
+    /// The name of a check written as code.
+    pub(crate) fn code_name(&self) -> String {
+        match (&self.name, &self.kind) {
+            (Some(name), _) => name.clone(),
+            (None, Kind::Custom { criterion, .. }) => criterion.clone(),
+            _ => String::new(),
+        }
+    }
     fn of(kind: Kind) -> Self {
         Self {
             kind,

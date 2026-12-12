@@ -493,7 +493,7 @@ impl Host {
         Ok(answer)
     }
 
-    async fn run_record(&self, sid: &str, tid: &str) -> Result<RunRecord> {
+    pub(super) async fn run_record(&self, sid: &str, tid: &str) -> Result<RunRecord> {
         // Without an evidence policy the app has not opted into content: names, order,
         // outcomes and cost only. It is given in `evals` or, as before, in `recording`.
         let policy = self
