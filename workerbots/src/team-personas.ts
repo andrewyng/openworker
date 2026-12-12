@@ -12,6 +12,10 @@ export const teamPersonas = {
 export type WorkerPersona = { model?: string; runtime?: import("./external-worker.js").WorkerRuntime; role: string; instructions?: string; preset?: keyof typeof teamPersonas };
 export const validWorkerName = /^[a-z][a-z0-9-]{0,39}$/;
 
+export function supportsWorkerReviewer(runtime = "openworker"): boolean {
+  return ["openworker","claude","codex"].includes(runtime);
+}
+
 export function presetWorker(role: string): WorkerPersona {
   const name = role.toLowerCase();
   if (!Object.hasOwn(teamPersonas, name)) return Object.hasOwn(roleCatalog,name) ? {role,instructions:roleCatalog[name]!.summary+" Record your findings and checks on the assigned ticket."} : { role };

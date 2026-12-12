@@ -95,6 +95,36 @@ test("a new local roster is lazy, supports custom types, and resumes without res
   assert.deepEqual([assigned.owners.builder,assigned.owners.reviewer],["journey-1","journey-1"]);
 });
 
+test("duplicating a managed worker copies its configuration and starts fresh after resume",async t=>{
+  const {team,board,room,startTeam,ref,home}=await fixture(t,false,true);
+  const add=(action,args)=>team.workerAccess("s_test",action,args);
+  await add("add",{name:"ux-1",role:"ux",typeName:"UX builder",summary:"Implement UI changes.",system_prompt:"Check keyboard navigation.",tags:"Coding,Design",skills:"keyboard-check"});
+  const limits={contextWindow:64000,compactAtPercent:75};
+  await add("model",{name:"ux-1",model:"local/design",limits,revision:board.workerControl("ux-1").revision});
+  board.saveWorkerApproval("ux-1","ask");
+  await add("pause",{name:"ux-1",revision:board.workerControl("ux-1").revision});
+  await add("duplicate",{name:"ux-2",source:"ux-1"});
+  await assert.rejects(add("duplicate",{name:"ux-2",source:"ux-1"}),/already exists/);
+  await team.invite("s_test","guest","verifier",60);
+  await assert.rejects(add("duplicate",{name:"guest-copy",source:"guest"}),/invitation/);
+  await add("duplicate",{name:"implementer-4",source:"implementer-1"});
+  await add("role-model",{role:"implementer",runtime:"openworker",model:"local/new-default",previous:""});
+  assert.equal(board.snapshot().staffing.managed["implementer-4"].model,"local/new-default");
+  const roster=JSON.parse(await readFile(join(home,"team-s_test.json"),"utf8"));
+  assert.deepEqual(roster.names["ux-2"],roster.names["ux-1"]);
+  assert.equal(room.snapshot().tasks.length,0);
+  const resumed=startTeam();t.after(()=>resumed.close());
+  const again=resumed.createRoom({model:{provider:"local",name:"lead"},mode:"ask"});
+  resumed.bindLead("s_test",again,ref);
+  const restored=resumed.board(again),state=restored.snapshot();
+  assert.equal(state.staffing.managed["ux-1"].approvalMode,"ask");
+  assert.equal(state.staffing.managed["ux-2"].approvalMode,"auto-approve");
+  assert.equal(restored.workerControl("ux-2").availability,"active");
+  assert.equal(restored.workerControl("ux-2").model,"local/design");
+  assert.deepEqual(restored.workerControl("ux-2").limits,limits);
+  assert.equal(again.snapshot().tasks.length,0);
+});
+
 test("custom roles inherit a preset prompt and attach selected project and bundled skill instructions",async t=>{
   const {team,board,work,home}=await fixture(t,false,true);
   const dir=join(work,".agents","skills","arcade-check");await mkdir(dir,{recursive:true});

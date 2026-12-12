@@ -14,7 +14,7 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
   const git=(...args)=>execFileSync("git",["-C",f.work,...args]);
   const {publicKey,privateKey}=await generateKeyPair("RS256",{extractable:true});
   const jwk={...await exportJWK(publicKey),kid:"fixture",alg:"RS256"};
-  let login, failure, exchanges=0, submitted, workerStep=0, leadStep=0;
+  let login, failure, exchanges=0, submitted, workerStep=0, leadStep=0, reviews=0;
   const call=(name,args)=>({type:"function_call",namespace:"openworker",name,call_id:randomUUID(),arguments:JSON.stringify(args)});
   const say=text=>({type:"message",role:"assistant",content:[{type:"output_text",text}]});
   const server=createServer(async(req,res)=>{
@@ -39,6 +39,12 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
       assert.equal(payload.store,false);
       assert.equal(payload.stream,true);
       assert.equal(payload.max_output_tokens,undefined);
+      if(payload.text?.format?.name==="action_verdict"){
+        reviews++;
+        res.writeHead(200,{"content-type":"text/event-stream"});
+        return res.end("data: "+JSON.stringify({type:"response.completed",response:{status:"completed",
+          output:[say(JSON.stringify({verdict:"allow",reason:"The action implements the requested fixture ticket."}))],usage:{input_tokens:20,output_tokens:5}}})+"\n\n");
+      }
       assert.equal(payload.tools[0]?.type,"namespace");
       const names=payload.tools[0].tools.map(tool=>tool.name);
       const output=payload.input.filter(i=>i.type==="function_call_output").at(-1);
@@ -107,6 +113,7 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
   await check(s=>s.workBoard.items.find(i=>i.status==="done" || i.status==="completed"));
   assert.equal(git("show",submitted+":hello.txt").toString(),"Hello\n");
   assert.equal(exchanges,1);
+  assert.ok(reviews>0,"the native worker used its LLM reviewer");
   team.child.stdin.end("/exit\n");
   assert.equal((await team).code,0);
 });

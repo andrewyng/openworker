@@ -59,6 +59,7 @@ export class Prompter {
   private selected = 0;
   private dismissed = false;
   private disconnect?: () => void;
+  private cancelField = false;
   private pickKey?: (key: Key)=>void;
 
   constructor(
@@ -89,6 +90,7 @@ export class Prompter {
         if(this.composer?.details?.length && key.ctrl && key.name==="o"){
           this.composer.expanded=!this.composer.expanded;this.refreshComposer(true);return;
         }
+        if(this.cancelField && key.name==="escape"){this.replaceLine("");this.settle(INTERRUPTED);return;}
         if(this.pickKey){this.pickKey(key);return}
         if (!this.handleMenu(key)) keys.emit("keypress", text, key);
         this.refreshComposer();
@@ -270,7 +272,7 @@ export class Prompter {
     return false;
   }
 
-  async choose(options:readonly string[],initial:number,table?:{heading:string;cycle:(index:number)=>Promise<string>}):Promise<number|undefined>{
+  async choose(options:readonly string[],initial:number,table?:{heading:string;cycle:(index:number)=>Promise<string>;hint:(index:number)=>string;alternate:(index:number)=>boolean;canCycle:(index:number)=>boolean}):Promise<number|undefined>{
     if (!this.disconnect) {
       if (!this.io.isTTY) return undefined;
       options.forEach((option, index) => this.io.output.write(`  ${index + 1}. ${option}\n`));
@@ -287,7 +289,7 @@ export class Prompter {
     const visible=Math.min(options.length,Math.max(1,((this.io.output as NodeJS.WriteStream).rows ?? 24)-5));
     const rows=visible+1+(table?1:0);
     let changing=false;
-    let hint=table?"↑↓ select · Tab cycle approval mode · Enter view activity · Esc back":"↑↓ choose · Enter select · Esc back";
+    let feedback="";
     let selected=initial;
     const draw=()=>{
       const width=Math.max(20,((this.io.output as NodeJS.WriteStream).columns??80)-2);
@@ -298,6 +300,7 @@ export class Prompter {
         return index===selected && this.io.color?"\x1b[36m"+line+"\x1b[0m":line;
       });
       if(table)lines.unshift(("  "+table.heading).slice(0,width));
+      const hint=feedback || table?.hint(selected) || "↑↓ choose · Enter select · Esc back";
       this.io.output.write(lines.join("\x1b[K\n")+"\x1b[K\n"+hint.slice(0,width)+"\x1b[K");
     };
     this.asking=true;
@@ -306,15 +309,17 @@ export class Prompter {
       const redraw=()=>{this.io.output.write("\r\x1b["+String(rows-1)+"A");draw();};
       this.pickKey=key=>{
         if(changing)return;
-        if(table && key.name==="tab"){
+        if(table && key.name==="d" && table.alternate(selected)){this.settle(String(selected));return;}
+        if(table && key.name==="tab" && table.canCycle(selected)){
           changing=true;
-          void table.cycle(selected).then(message=>{hint=message;},error=>{hint=error instanceof Error?error.message:"Could not change approvals.";})
+          void table.cycle(selected).then(message=>{feedback=message;},error=>{feedback=error instanceof Error?error.message:"Could not change approvals.";})
             .finally(()=>{changing=false;if(this.pickKey)redraw();});
           return;
         }
         if(key.name==="escape" || key.name==="q" || (key.ctrl && key.name==="c"))this.settle(INTERRUPTED);
         else if(key.name==="return" || key.name==="enter")this.settle(String(selected));
         else if(key.name==="up" || key.name==="down"){
+          feedback="";
           selected=(selected+(key.name==="up"?-1:1)+options.length)%options.length;
           this.io.output.write("\r\x1b["+String(rows-1)+"A");draw();
         }else if(/^[1-9]$/.test(key.sequence??"") && Number(key.sequence)<=options.length)this.settle(String(Number(key.sequence)-1));
@@ -471,7 +476,7 @@ export class Prompter {
    * Show a prompt and wait for a line. `multiline` joins a pasted block into one message
    * and lets a trailing backslash continue on the next line.
    */
-  async ask(prompt: string, options: { multiline?: boolean; continuation?: string; secret?: boolean; approval?: Pick<ApprovalPanel, "title" | "path" | "details" | "diff" | "numbered" | "question">; status?: string;details?:readonly string[]; choices?:readonly string[] } = {}): Promise<Line> {
+  async ask(prompt: string, options: { initial?: string; multiline?: boolean; continuation?: string; secret?: boolean; approval?: Pick<ApprovalPanel, "title" | "path" | "details" | "diff" | "numbered" | "question">; status?: string;details?:readonly string[]; choices?:readonly string[] } = {}): Promise<Line> {
     this.asking = true;
     this.collecting = Boolean(options.multiline);
     const readline=this.rl as Interface & {historySize:number;history?:string[]};
@@ -490,6 +495,10 @@ export class Prompter {
         this.dismissed = false;
         this.refreshComposer(true);
       } else this.showPrompt(prompt);
+      if(options.initial!==undefined){
+        this.cancelField=true;
+        if(this.disconnect)this.replaceLine(options.initial);
+      }
       const first = await this.next();
       if (typeof first !== "string" || !options.multiline) return first;
       let text = first;
@@ -510,6 +519,7 @@ export class Prompter {
         text += "\n" + more;
       }
     } finally {
+      this.cancelField=false;
       this.approval = undefined;
       this.composer = undefined;
       this.asking = false;

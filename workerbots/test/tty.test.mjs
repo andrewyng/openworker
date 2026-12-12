@@ -325,11 +325,32 @@ test("worker roster cycles only the selected worker and Enter shows its activity
   const s=await sandbox(t);
   const output=await terminal(s,[
     {expect:PROMPT,send:"/worker\r"},
-    {expect:"implementer-1.*Idle.*Manual.*Tab cycle approval",send:"\t"},
-    {expect:"implementer-1 · Auto · Applies to future calls",send:"\r"},
-    {expect:"Approvals changed to Auto.*› $",send:"/worker implementer-1 approvals manual\r"},
-    {expect:"implementer-1 · Manual.*› $",send:"/exit\r"},
+    {expect:"implementer-1.*Idle.*LLM reviewer.*Tab cycle approval",send:"\t"},
+    {expect:"implementer-1 · Manual · Applies to future calls",send:"\r"},
+    {expect:"Approvals changed to Manual.*› $",send:"/worker implementer-1 approvals auto\r"},
+    {expect:"implementer-1 · Auto.*› $",send:"/exit\r"},
   ],["team"]);
-  assert.match(output,/implementer-2 +— +Idle +Manual/);
+  assert.match(output,/implementer-2 +— +Idle +LLM reviewer/);
+  assert.deepEqual(readdirSync(s.work),[]);
+});
+
+test("worker roster adds and duplicates with the reviewer default and keeps selection",opts,async t=>{
+  const s=await sandbox(t);
+  const output=await terminal(s,[
+    {expect:PROMPT,send:"/worker\r"},
+    {expect:"D duplicate",send:"\x1b[A"},
+    {expect:"Enter add worker",send:"\r"},
+    {expect:"Choose a role.*Implementer",send:"1"},
+    {expect:"Use role default",send:"1"},
+    {expect:"Name › implementer-4",send:"\r"},
+    {expect:"› implementer-4 +— +Idle +LLM reviewer",send:"\t"},
+    {expect:"implementer-4 · Manual",send:"d"},
+    {expect:"Duplicate implementer-4.*Name › implementer-5",send:"\r"},
+    {expect:"implementer-4 +— +Idle +Manual.*› implementer-5 +— +Idle +LLM reviewer",send:"d"},
+    {expect:"Name › implementer-6",send:"\x1b"},
+    {expect:"› implementer-5 +— +Idle +LLM reviewer",send:"\r"},
+    {expect:"implementer-5.*0 assignments.*› $",send:"/exit\r"},
+  ],["team"]);
+  assert.match(output,/\[pty\] ok, exit status 0/);
   assert.deepEqual(readdirSync(s.work),[]);
 });

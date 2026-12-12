@@ -1,3 +1,4 @@
+import { workerRoster } from "./worker-roster.js";
 import { TerminalDock } from "./terminal-dock.js";
 import { TimedApprovals, ticketApprovalScope } from "./timed-approvals.js";
 import { providerPicker } from "./provider-picker.js";
@@ -27,7 +28,7 @@ const COMMANDS: [string, string][] = [
   ["/usage", "Show tokens used in this session window"],
   ["/board [view-only | CARD | usage [CARD] | channel NAME | mcp | invite NAME | revoke NAME]", "Open the operator Board, or use /board view-only"],
   ["/board-links", "Print both Board links without opening the browser"],
-  ["/worker [NAME]", "Inspect workers and their ticket history"],
+  ["/worker [NAME]", "View workers and activity, add a teammate, or duplicate a worker"],
   ["/activity", "Inspect the last turn’s tools and decisions"],
   ["/help", "Show all commands"],
   ["/new", "Start a new solo session"],
@@ -671,34 +672,12 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         };
         if(verb && target==="approvals" && outcome && !extra.length){say(await change(verb,outcome));break;}
         if (!verb) {
-          const names=snapshot.workers ?? [];
-          if (!names.length){say("No workers have joined this team yet.");break;}
-          const width=Math.max(12,...names.map(name=>name.length))+2;
-          const format=(name:string,ticket:string,status:string,mode:string)=>name.padEnd(width)+ticket.padEnd(11)+status.padEnd(15)+mode;
-          const heading=format("Worker","Ticket","Status","Approvals");
-          const rows=()=>{
-            const view=board?.snapshot(), tasks=room.snapshot().tasks;
-            return names.map(name=>{
-              const card=view?.items.slice().reverse().find(c=>c.assignee===name && ["running","assigned","blocked","needs_check"].includes(c.status));
-              const task=tasks.slice().reverse().find(t=>t.worker===name);
-              const status=card?.status==="blocked" || card?.status==="needs_check" || task?.status==="waiting"?"Blocked":
-                card?.status==="assigned" || task?.status==="queued"?"Queued":task?.status==="running" || card?.status==="running"?"Working":"Idle";
-              const mode=view?.staffing?.managed[name]?.approvalMode;
-              return format(name,card?.id ?? "—",status,mode==="ask"?"Manual":mode==="auto-approve"?"Auto":mode==="bypass-approvals"?"Bypass":"Runtime");
-            });
-          };
-          const options=rows();
-          if(!rich){say(heading);for(const row of options)say(row);break;}
-          const index=await prompter.choose(options,0,{heading,cycle:async index=>{
-            const result=await change(names[index]!);
-            options.splice(0,options.length,...rows());
-            return result;
-          }});
-          if(index===undefined || index<0)break;
-          verb=names[index];
+          verb=await workerRoster({team:engine.team,room,id:conversation.id!,prompt:prompter,rich,say,
+            models:()=>modelsFor(conversation).read(),cycle:change});
+          if(!verb)break;
         }
-        if (verb && !target && snapshot.workers?.includes(verb)) {
-          const tasks = snapshot.tasks.filter(task => task.worker === verb);
+        if (verb && !target && room.snapshot().workers?.includes(verb)) {
+          const tasks = room.snapshot().tasks.filter(task => task.worker === verb);
           say(style.bold(verb) + style.dim("  ·  " + tasks.length + (tasks.length === 1 ? " assignment" : " assignments")));
           for(const event of board?.workerControl(verb).approvalChanges ?? [])
             say("  "+event.time+" · Approvals changed to "+(event.mode==="ask"?"Manual":"Auto"));
