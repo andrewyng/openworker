@@ -1671,6 +1671,25 @@ class TurnEngine:
             cap_tokens=int(cfg["cap_tokens"]),
         )
 
+    def _summary_call_settings(self, cfg: dict[str, Any], model: str) -> dict[str, Any]:
+        """What the summary call carries besides its own output ceiling (OPE-329).
+
+        Provider routing: a session pinned to one upstream host (OpenRouter's `provider`
+        block, sent in `extra_body`) must not have its summaries served somewhere else, so
+        the block rides along when the summary uses the session's model. A different
+        summary model was picked on its own terms and may not exist on that host.
+
+        Effort: "summary_effort" in the compaction settings. Unset sends nothing, so the
+        provider's default applies, as before."""
+        settings: dict[str, Any] = {}
+        routing = (self.model_settings.get("extra_body") or {}).get("provider")
+        if routing and model == self.model:
+            settings["extra_body"] = {"provider": routing}
+        effort = cfg.get("summary_effort")
+        if effort:
+            settings["reasoning_effort"] = str(effort)
+        return settings
+
     def _compaction_record(self) -> Optional[dict[str, Any]]:
         """The compaction that just happened, as persisted on the `compacted` notice and
         carried on the COMPACTED event (OPE-170 problem 2): summary text, working state,
@@ -1772,6 +1791,7 @@ class TurnEngine:
                 prior=self.compaction_state,
                 summary_max_tokens=summary_max,
                 user_budget_tokens=user_budget,
+                summary_settings=self._summary_call_settings(cfg, model),
             )
 
         state: Optional[_compaction.CompactionState] = None

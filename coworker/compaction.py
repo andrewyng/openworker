@@ -32,6 +32,8 @@ KEEP_RECENT_FRACTION = 0.25
 # — the budget is shared with the model's thinking, and in a 15-task trial Kimi K3
 # spent it thinking on 60 of 103 summary calls, so the summary itself was cut off or never
 # started. Overridable per run ("summary_max_tokens" in the compaction settings).
+# OPE-329: a model that cannot switch thinking off can still spend all of it thinking;
+# "summary_effort" in the same settings sends a reasoning-effort level with this call.
 SUMMARY_MAX_TOKENS = 16_000
 # A summary is the coworker's ONLY memory of the span, so "not empty" is too low a bar to
 # accept one. Below this, or missing the sections, it is refused and retried (OPE-189).
@@ -540,15 +542,19 @@ def summarize_span(
     *,
     prior_summary: str = "",
     max_tokens: int = SUMMARY_MAX_TOKENS,
+    settings: Optional[dict[str, Any]] = None,
 ) -> str:
     """One summarizer round-trip (blocking — the engine runs it off-loop). Tools are
-    disabled; the Settings model override is just a different `model` id. Raises on
-    provider failure or an UNUSABLE summary — the caller owns the retry/trim policy."""
+    disabled; the Settings model override is just a different `model` id. `settings` are
+    the extra provider settings the caller wants on this call (OPE-329: the session's
+    provider routing, a reasoning-effort level); the output ceiling is always `max_tokens`.
+    Raises on provider failure or an UNUSABLE summary — the caller owns the retry/trim
+    policy."""
     turn = provider.complete(
         model=model,
         messages=summarizer_messages(span, prior_summary=prior_summary),
         tools=None,
-        max_tokens=max_tokens,
+        **{**(settings or {}), "max_tokens": max_tokens},
     )
     text = (getattr(turn, "text", None) or "").strip()
     problem = summary_quality_problem(text)
@@ -592,6 +598,7 @@ def build_state(
     prior: Optional[CompactionState] = None,
     summary_max_tokens: int = SUMMARY_MAX_TOKENS,
     user_budget_tokens: int = _USER_BUDGET_MAX,
+    summary_settings: Optional[dict[str, Any]] = None,
 ) -> Optional[CompactionState]:
     """Summarize everything older than the picked boundary into a new CompactionState.
     On repeated compaction the prior summary heads the new span. Returns None when there
@@ -608,6 +615,7 @@ def build_state(
         span,
         prior_summary=prior.summary_text if prior is not None else "",
         max_tokens=summary_max_tokens,
+        settings=summary_settings,
     )
     users, dropped = fit_user_messages(
         prior_users + extract_user_messages(span),

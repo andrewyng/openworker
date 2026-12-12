@@ -68,6 +68,7 @@ def build_trajectory(
     prices: Optional[dict] = None,
     agent_extra: Optional[dict[str, Any]] = None,
     reasoning_effort: Optional[str] = None,
+    summary_calls: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     steps: list[dict[str, Any]] = []
     pending: Optional[dict[str, Any]] = None  # the last agent step, for observations
@@ -204,6 +205,10 @@ def build_trajectory(
         # or no usage block) the total is a lower bound, and `cost_complete` says so.
         final_metrics["total_cost_usd"] = round(cost_total, 6)
         final_metrics["extra"]["cost_complete"] = not cost_unknown
+    if summary_calls:
+        # Context-summary calls are not steps, so the totals above (sums over the steps)
+        # leave them out. Their count, tokens and cost are stated here (OPE-329).
+        final_metrics["extra"]["summary_calls"] = summary_calls
 
     return {
         "schema_version": SCHEMA_VERSION,

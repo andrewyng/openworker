@@ -8,7 +8,11 @@ import asyncio
 import os
 
 from coworker import compaction as C
-from coworker.config import COMPACTION_CAP_TOKENS_ENV, load_config
+from coworker.config import (
+    COMPACTION_CAP_TOKENS_ENV,
+    COMPACTION_SUMMARY_EFFORT_ENV,
+    load_config,
+)
 from coworker.engine import TurnEngine
 from coworker.events import EventType
 from coworker.permissions import PermissionEngine
@@ -181,6 +185,104 @@ def test_engine_passes_the_configured_budgets_to_the_summarizer(tmp_path):
     _collect(engine)
     assert seen.get("max_tokens") == 7_777
     assert C.user_message_budget(400) == C._USER_BUDGET_MIN  # floor at a tiny trigger
+
+
+def _summary_call_settings(tmp_path, *, model_settings, compaction):
+    """Run one compaction and return the settings the summariser call was made with."""
+    seen: dict = {}
+
+    class Recorder(CompactingProvider):
+        def complete(self, *, model, messages, tools=None, **settings):
+            if messages and "compacting an AI coworker" in str(messages[0].get("content", "")):
+                seen["model"] = model
+                seen["settings"] = dict(settings)
+            return super().complete(model=model, messages=messages, tools=tools, **settings)
+
+    engine = TurnEngine(
+        provider=Recorder([AssistantTurn(text="done", finish_reason="stop")]),
+        registry=ToolRegistry(),
+        permissions=PermissionEngine(workspace_root=tmp_path),
+        model="gpt-5.5",
+        messages=_history(),
+        model_settings=model_settings,
+    )
+    engine.compaction_settings = lambda: {
+        "cap_tokens": 400,
+        "threshold_pct": 0.8,
+        "context_window": 100_000,
+        **compaction,
+    }
+    _collect(engine)
+    assert engine.compaction_state is not None
+    return seen
+
+
+ROUTING = {"order": ["One Host"], "allow_fallbacks": False}
+
+
+def test_summary_call_carries_the_sessions_provider_routing(tmp_path):
+    """OPE-329: a session pinned to one upstream host keeps its summaries on that host.
+    Only the routing block rides along: the output ceiling is the summariser's own, and
+    the session's effort level and other request extras are not copied."""
+    seen = _summary_call_settings(
+        tmp_path,
+        model_settings={
+            "max_tokens": 32_000,
+            "reasoning_effort": "high",
+            "extra_body": {"provider": ROUTING, "think": True},
+        },
+        compaction={},
+    )
+    assert seen["settings"] == {"extra_body": {"provider": ROUTING}, "max_tokens": C.SUMMARY_MAX_TOKENS}
+
+
+def test_summary_call_without_routing_or_effort_is_sent_as_before(tmp_path):
+    seen = _summary_call_settings(
+        tmp_path, model_settings={"reasoning_effort": "high", "extra_body": {"think": True}}, compaction={}
+    )
+    assert seen["settings"] == {"max_tokens": C.SUMMARY_MAX_TOKENS}
+
+
+def test_a_different_summary_model_does_not_inherit_the_routing(tmp_path):
+    """The pin was chosen for the session's model; another model may not be on that host."""
+    seen = _summary_call_settings(
+        tmp_path, model_settings={"extra_body": {"provider": ROUTING}}, compaction={"model": "small-summary-model"}
+    )
+    assert seen["model"] == "small-summary-model"
+    assert "extra_body" not in seen["settings"]
+
+
+def test_summary_effort_setting_reaches_the_summariser(tmp_path):
+    seen = _summary_call_settings(
+        tmp_path,
+        model_settings={"reasoning_effort": "high", "extra_body": {"provider": ROUTING}},
+        compaction={"summary_effort": "low", "summary_max_tokens": 24_000},
+    )
+    assert seen["settings"] == {
+        "extra_body": {"provider": ROUTING},
+        "reasoning_effort": "low",
+        "max_tokens": 24_000,
+    }
+
+
+def test_summary_effort_config_and_env(tmp_path, monkeypatch):
+    monkeypatch.delenv(COMPACTION_SUMMARY_EFFORT_ENV, raising=False)
+    cfg_dir = tmp_path / ".coworker"
+    cfg_dir.mkdir()
+    cfg_file = cfg_dir / "config.toml"
+    assert load_config(tmp_path, global_path=tmp_path / "no-global.toml").compaction_summary_effort is None
+    cfg_file.write_text('compaction_summary_effort = "Low"\n', encoding="utf-8")
+    cfg = load_config(tmp_path, global_path=tmp_path / "no-global.toml")
+    assert cfg.compaction_summary_effort == "low"
+    monkeypatch.setenv(COMPACTION_SUMMARY_EFFORT_ENV, "medium")
+    cfg = load_config(tmp_path, global_path=tmp_path / "no-global.toml")
+    assert cfg.compaction_summary_effort == "medium"  # env wins
+    monkeypatch.setenv(COMPACTION_SUMMARY_EFFORT_ENV, "loud")
+    try:
+        load_config(tmp_path, global_path=tmp_path / "no-global.toml")
+        raise AssertionError("an unknown level should be refused")
+    except ValueError as exc:
+        assert "compaction_summary_effort" in str(exc)
 
 
 def test_render_transcript_is_readable_and_skips_system():
