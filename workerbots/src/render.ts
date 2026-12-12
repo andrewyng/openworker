@@ -50,7 +50,7 @@ export async function blinkStartupEyes(terminal: NodeJS.WriteStream, color: bool
 export function startupHeader(version: string, folder: string, columns: number, color: boolean): string {
   const style = makeStyle(color);
   const name = style.bold("WorkerBots") + "  " + style.dim("v" + version);
-  const byline = style.dim("By OpenWorker team");
+  const byline = style.dim("by OpenWorker");
   const wide = columns >= mascotMinColumns;
   const available = Math.max(1, columns - (wide ? 18 : 0));
   const path = Array.from(folder.replace(/[\x00-\x1f\x7f-\x9f]/g, "?"));

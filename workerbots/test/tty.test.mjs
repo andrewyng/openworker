@@ -43,7 +43,7 @@ test("a clean team profile shows the cloud and local choices and enters API key 
   assert.ok(!existsSync(join(s.home, "projects")));
   assert.deepEqual(screen.split("Set up a token provider")[0].match(/◠    ◠|─    ─/g),
     ["◠    ◠","─    ─","◠    ◠","─    ─","◠    ◠"]);
-  assert.match(screen, /▟██████████▙ +WorkerBots +v\S+[\s\S]*By OpenWorker team[\s\S]*Set up a token provider/);
+  assert.match(screen, /▟██████████▙ +WorkerBots +v\S+[\s\S]*by OpenWorker[\s\S]*Set up a token provider/);
   assert.match(screen, /\[pty\] ok, exit status 130/);
 });
 
