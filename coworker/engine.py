@@ -1111,7 +1111,7 @@ class TurnEngine:
             self.permissions.clear_run_allowances()
             self._approved_plan = []
 
-    def switch_model(self, model: str) -> Optional[str]:
+    def switch_model(self, model: str, *, reason: Optional[str] = None) -> Optional[str]:
         """Rebind the session's model mid-conversation (roadmap item 3). History is
         canonical OpenAI shape and every provider converts per call, so the switch is just
         the field write — plus a persisted notice marking WHERE it happened, with a
@@ -1138,6 +1138,8 @@ class TurnEngine:
         from .providers.matrix import model_labels
 
         text = f"Model switched to {model_labels().get(model, model)}"
+        if reason:
+            text += f" — {reason}"
         try:
             caps = self.provider.capabilities(model)
         except Exception:
@@ -1150,6 +1152,31 @@ class TurnEngine:
             text += " — earlier images can't be read by this model"
         self._append_notice("model_switch", text)
         return text
+
+    _FALLBACK_PHRASES = {
+        "busy": "is busy at the provider right now",
+        "quota": "is out of quota",
+        "withdrawn": "is no longer available",
+        "no_access": "isn't available to your account",
+        "no_tools": "can't use tools",
+    }
+
+    def _fallback_for_failed_call(self, exc: Exception) -> Optional[tuple[str, str]]:
+        """(fallback model, notice reason) for a failed call, or None. Only for
+        failures the provider reports as busy/quota/withdrawn/no-access/no-tools
+        — never auth, never overflow, never after text streamed (checked by the
+        caller). The fallback comes from the failing model's saved record, so the
+        GUI, headless runner and CLI all share one source of truth."""
+        from .model_config import get as _model_config_get
+        from .providers.errors import fallback_reason
+
+        reason = fallback_reason(self.model, exc)
+        if reason is None:
+            return None
+        fallback = _model_config_get(self.model).get("fallback_model")
+        if not fallback or fallback == self.model:
+            return None
+        return fallback, f"{self.model} {self._FALLBACK_PHRASES[reason]}"
 
     def _history_has_images(self) -> bool:
         return any(
@@ -1345,6 +1372,7 @@ class TurnEngine:
     async def _loop(self) -> AsyncIterator[Event]:
         self._yield_for_wake = False
         iterations = 0
+        fell_back = False
         self._continuations = 0
         while True:
             if iterations >= self.max_iterations:
@@ -1410,6 +1438,17 @@ class TurnEngine:
                         yield Event(
                             EventType.COMPACTED, {"text": notice, "compaction": record}
                         )
+                        continue
+                if (
+                    not fell_back
+                    and not self._cancel.is_set()
+                    and not streamed
+                    and not streamed_reasoning
+                ):
+                    fallback = self._fallback_for_failed_call(exc)
+                    if fallback is not None:
+                        fell_back = True
+                        self.switch_model(fallback[0], reason=fallback[1])
                         continue
                 # Same contract as the stop path below: the partial the user watched
                 # arrive survives the failure.

@@ -666,3 +666,122 @@ def test_audit_call_id_is_overridable_by_a_call_site(tmp_path):
         call_id="other_id",
     )
     assert seen[1]["call_id"] == "other_id"
+
+
+# -- per-model fallback (issue #997) ----------------------------------------------------
+
+
+class FailOnceProvider(ScriptedProvider):
+    """Raises `error` from the first call, then answers from the queue."""
+
+    def __init__(self, turns, error):
+        super().__init__(turns)
+        self._error = error
+
+    def complete(self, *, model, messages, tools=None, **settings):
+        self.calls += 1
+        if self._error is not None:
+            error, self._error = self._error, None
+            raise error
+        return self._turns.pop(0)
+
+
+class FailAlwaysProvider(ScriptedProvider):
+    """Raises `error` from every call."""
+
+    def __init__(self, error):
+        super().__init__([])
+        self._error = error
+
+    def complete(self, *, model, messages, tools=None, **settings):
+        self.calls += 1
+        raise self._error
+
+
+class PartialStreamProvider(ScriptedProvider):
+    """Yields one text delta, then raises `error`."""
+
+    def __init__(self, error):
+        super().__init__([])
+        self._error = error
+
+    def stream(self, *, model, messages, tools=None, **settings):
+        self.calls += 1
+        yield StreamChunk(text_delta="partial")
+        raise self._error
+
+
+def _engine_with(tmp_path, provider, *, model="gpt-5.6-sol", max_iterations=12):
+    registry = ToolRegistry()
+    registry.register_all(ai.toolkits.files(root=str(tmp_path), allow_write=True))
+    permissions = PermissionEngine(workspace_root=tmp_path)
+    engine = TurnEngine(
+        provider=provider,
+        registry=registry,
+        permissions=permissions,
+        model=model,
+        max_iterations=max_iterations,
+    )
+    return engine, provider
+
+
+_BUSY = RuntimeError("Error code: 429 - This model is overloaded_error right now")
+
+
+def test_engine_falls_back_to_configured_model_on_busy_error(tmp_path):
+    from coworker import model_config
+
+    model_config.set("gpt-5.6-sol", {"fallback_model": "kimi:kimi-k2.6"})
+    engine, provider = _engine_with(tmp_path, FailOnceProvider([_text_turn("ok")], _BUSY))
+    events = _collect(engine, "hi")
+    assert engine.model == "kimi:kimi-k2.6"
+    assert provider.calls == 2  # one failed call, one fallback call
+    assert events[-1].type is EventType.TURN_END and events[-1].data["status"] == "completed"
+    assert EventType.ASSISTANT_MESSAGE in _types(events)
+    assert not any(e.type is EventType.ERROR for e in events)
+    notice = [m for m in engine.messages if m.get("kind") == "model_switch"][-1]
+    assert "gpt-5.6-sol" in notice["text"] and "Kimi K2.6" in notice["text"]
+
+
+def test_engine_falls_back_at_most_once(tmp_path):
+    from coworker import model_config
+
+    model_config.set("gpt-5.6-sol", {"fallback_model": "kimi:kimi-k2.6"})
+    engine, provider = _engine_with(tmp_path, FailAlwaysProvider(_BUSY))
+    events = _collect(engine, "hi")
+    assert engine.model == "kimi:kimi-k2.6"  # switched once...
+    assert provider.calls == 2
+    assert len([m for m in engine.messages if m.get("kind") == "model_switch"]) == 1
+    assert _types(events)[-1] is EventType.ERROR  # ...then the turn ends in error
+
+
+def test_engine_does_not_fall_back_on_auth_failure(tmp_path):
+    from coworker import model_config
+
+    model_config.set("gpt-5.6-sol", {"fallback_model": "kimi:kimi-k2.6"})
+    auth = RuntimeError("Error code: 401 - InvalidApiKey: Incorrect API key provided")
+    engine, _ = _engine_with(tmp_path, FailOnceProvider([_text_turn("ok")], auth))
+    events = _collect(engine, "hi")
+    assert engine.model == "gpt-5.6-sol"  # no switch
+    assert _types(events)[-1] is EventType.ERROR
+    assert not any(m.get("kind") == "model_switch" for m in engine.messages)
+
+
+def test_engine_does_not_fall_back_after_text_streamed(tmp_path):
+    from coworker import model_config
+
+    model_config.set("gpt-5.6-sol", {"fallback_model": "kimi:kimi-k2.6"})
+    engine, _ = _engine_with(tmp_path, PartialStreamProvider(_BUSY))
+    events = _collect(engine, "hi")
+    assert engine.model == "gpt-5.6-sol"  # no switch
+    assert _types(events)[-1] is EventType.ERROR
+    assert not any(m.get("kind") == "model_switch" for m in engine.messages)
+    # The partial the user watched arrive survives.
+    assert any("partial" in str(m.get("content", "")) for m in engine.messages)
+
+
+def test_engine_does_not_fall_back_without_config(tmp_path):
+    engine, _ = _engine_with(tmp_path, FailOnceProvider([_text_turn("ok")], _BUSY))
+    events = _collect(engine, "hi")
+    assert engine.model == "gpt-5.6-sol"
+    assert _types(events)[-1] is EventType.ERROR

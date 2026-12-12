@@ -147,3 +147,32 @@ def friendly_model_error(model: str, exc: Exception) -> Optional[str]:
     if auth_msg:
         return auth_msg
     return None
+
+
+# Short reason a failed call may automatically fall back to the model's configured
+# fallback model, or None when it must not. Categories, not sentences: the caller
+# turns the category into the transcript notice. Auth failures, context overflow
+# and anything unrecognised return None.
+_FALLBACK_REASONS = ("quota", "no_tools", "withdrawn", "no_access", "busy")
+
+
+def fallback_reason(model: str, exc: Exception) -> Optional[str]:
+    """One of _FALLBACK_REASONS for a failure the user can survive by switching
+    models (busy, quota, withdrawn, no access, no tools), or None."""
+    text = str(exc).lower()
+    bare = model.split(":", 1)[-1].lower()
+    if any(marker in text for marker in _NO_QUOTA):
+        return "quota"
+    if any(marker in text for marker in _NO_TOOLS):
+        return "no_tools"
+    if any(marker in text for marker in _WITHDRAWN) and bare in text:
+        return "withdrawn"
+    if any(marker in text for marker in _NO_ACCESS):
+        return "no_access"
+    if "not_found_error" in text and f"model: {bare}" in text:
+        return "no_access"
+    if "404" in text and bare in text and any(word in text for word in _GENERIC_REFUSAL):
+        return "no_access"
+    if any(marker in text for marker in _BUSY):
+        return "busy"
+    return None
