@@ -12,9 +12,13 @@ async function output(h, s) {
   const result=JSON.parse(item.output); assert.notEqual(result.isError,true,JSON.stringify(result));
   return JSON.parse(result.content[0].text);
 }
-async function until(fn) {
-  for(let i=0;i<300;i++) { if(await fn()) return; await new Promise(r=>setTimeout(r,50)); }
-  assert.fail("Timed out waiting for process lifecycle");
+async function until(fn, description, timeoutMs = 15_000) {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
+    if (await fn()) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.fail("Timed out waiting for " + description);
 }
 test("coding files, question policy and managed process lifecycle", {
   timeout:180000,
@@ -48,7 +52,7 @@ test("coding files, question policy and managed process lifecycle", {
   assert.equal((await start.result()).status,"completed");
   const launched=await output(h,s);
   const id=launched.process_id;
-  await until(async()=> (await readFile(join(work,launched.log_file),"utf8")).includes("started"));
+  await until(async()=> (await readFile(join(work,launched.log_file),"utf8")).includes("started"), "the process log");
   const status=await s.send(plan([call("coding__process_status",{process_id:id})]));
   assert.equal((await status.result()).status,"completed"); assert.equal((await output(h,s)).status,"running");
   if(process.platform==="win32") {
@@ -59,8 +63,16 @@ test("coding files, question policy and managed process lifecycle", {
   }
   const pid=Number((await readFile(join(work,"preview.pid"),"utf8")).trim());
   const old=h.pid; process.kill(old,"SIGKILL");
-  await until(()=>h.state==="ready"&&h.pid!==old);
-  await until(()=>{try {process.kill(pid,0);return false;}catch(e){if(e.code==="ESRCH")return true;throw e;}});
+  // Recovery can wait for the macOS supervisor to finish cleaning up the
+  // crashed host's process groups before the replacement starts accepting work.
+  await until(() => {
+    assert.notEqual(h.state, "unavailable", "The harness exhausted its restart attempts");
+    return h.state === "ready" && h.pid !== old;
+  }, "the replacement harness to become ready", 60_000);
+  await until(() => {
+    try { process.kill(pid, 0); return false; }
+    catch (error) { if (error.code === "ESRCH") return true; throw error; }
+  }, "the crashed host's preview process to exit");
   const recovered=await a.resumeSession(s.reference());
   assert.equal((await recovered.snapshot()).session.permissions.auto_skip_questions,true);
   const stale=await recovered.send(plan([call("coding__process_status",{process_id:id})]));
