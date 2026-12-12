@@ -135,6 +135,30 @@ def test_store_runs_history(tmp_path):
     assert len(runs) == 2 and runs[0].status in ("ok", "error")
 
 
+def test_store_ignores_late_run_updates_for_deleted_tasks(tmp_path):
+    store = TaskStore(tmp_path / "auto.db")
+    try:
+        deleted = store.save(_task())
+        active = store.save(_task())
+        late = store.add_run(TaskRun(task_id=deleted.id))
+        control = store.add_run(TaskRun(task_id=active.id))
+
+        assert store.delete(deleted.id)
+        assert store.runs(deleted.id) == []
+
+        late.status = "ok"
+        control.status = "ok"
+        store.add_run(late)
+        store.add_run(control)
+
+        assert store.get(deleted.id) is None
+        assert store.runs(deleted.id) == []
+        assert store.find_run(late.run_id) is None
+        assert store.find_run(control.run_id).status == "ok"
+    finally:
+        store.close()
+
+
 # -- scheduler loop ------------------------------------------------------------
 async def test_scheduler_runs_due_task_and_advances(tmp_path):
     store = TaskStore(tmp_path / "auto.db")
@@ -297,6 +321,51 @@ async def test_scheduled_run_persists_continuable_session(tmp_path, monkeypatch)
     async for _ in engine.run("tell me more"):
         pass
     assert _last_assistant_text(engine.messages) == "Sure — here is more detail."
+
+
+async def test_scheduled_run_finishing_after_delete_does_not_restore_history(
+    tmp_path, monkeypatch
+):
+    from coworker.server.manager import SessionManager
+
+    monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "state"))
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    manager = SessionManager(data_dir=tmp_path / "data")
+    task = manager.task_store.save(_task(workspace=str(workspace)))
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    class PausedEngine:
+        messages = []
+
+        async def run(self, _opening, **_kw):
+            started.set()
+            await finish.wait()
+            yield None
+
+    monkeypatch.setattr(
+        manager, "_build_task_engine", lambda _task, *, session_id: PausedEngine()
+    )
+    # Session/transcript retention is separate from task-run history.
+    monkeypatch.setattr(manager, "save", lambda *_args: None)
+    pending = asyncio.create_task(
+        manager.scheduler.run_task(task, trigger="schedule")
+    )
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        (initial,) = manager.task_store.runs(task.id)
+        assert initial.status == "running"
+        assert manager.delete_automation(task.id)["ok"]
+        assert manager.task_store.runs(task.id) == []
+    finally:
+        finish.set()
+        result = await asyncio.wait_for(pending, timeout=2)
+
+    assert result.status == "ok"
+    assert manager.task_store.get(task.id) is None
+    assert manager.task_store.runs(task.id) == []
+    assert manager.task_store.find_run(initial.run_id) is None
 
 
 def test_task_engine_has_no_scheduling_tools(tmp_path, monkeypatch):
