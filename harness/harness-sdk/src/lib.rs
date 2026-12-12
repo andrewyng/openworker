@@ -5,7 +5,10 @@ pub mod agents;
 mod evaluation_export;
 mod instrumentation;
 pub mod recording;
-pub use recording::{EvalsConfig, EvidencePolicy, RecordingConfig, RecordingDatabase, TraceQuery};
+pub use recording::{
+    EvalsConfig, EvidencePolicy, JudgeConfig, JudgeModel, RecordingConfig, RecordingDatabase,
+    TraceQuery,
+};
 mod application_tools;
 mod callbacks;
 mod provider_callbacks;
@@ -543,7 +546,7 @@ pub use openworker_observability::evaluations;
 #[cfg(feature = "evaluations")]
 pub use openworker_observability::run_record;
 #[cfg(feature = "evaluations")]
-pub use openworker_observability::{file_scorers, scorers};
+pub use openworker_observability::{file_scorers, judge, scorers};
 #[cfg(feature = "evaluations")]
 pub mod dataset;
 #[cfg(feature = "evaluations")]

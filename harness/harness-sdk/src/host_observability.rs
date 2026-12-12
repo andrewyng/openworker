@@ -103,9 +103,13 @@ impl Host {
                 .as_ref()
                 .map(|e| e.health())
                 .or(evaluation_export);
-            return Ok(
-                json!({"evaluation_export":evaluation_export,"scope":"sdk_host","recording_enabled":self.config.recording.is_some(),"recording":recording,"telemetry":self.instrumentation.snapshot(),"exporter_enabled":self.config.telemetry.is_some()}),
-            );
+            #[allow(unused_mut)]
+            let mut answer = json!({"evaluation_export":evaluation_export,"scope":"sdk_host","recording_enabled":self.config.recording.is_some(),"recording":recording,"telemetry":self.instrumentation.snapshot(),"exporter_enabled":self.config.telemetry.is_some()});
+            #[cfg(feature = "evaluations")]
+            {
+                answer["judge"] = serde_json::to_value(self.judge_counts())?;
+            }
+            return Ok(answer);
         }
         if method == "observability/flush" {
             #[derive(Deserialize)]

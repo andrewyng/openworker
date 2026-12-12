@@ -18,6 +18,7 @@ turn took (`maxDuration`), and a store for saved scores (`saveScores`,
 | Ready-made checks | Did the run finish? Was this tool called, or never called? Does the reply contain this text? |
 | File checks | Is this file there after the run? Was any file lost or changed? |
 | Your own checks | Anything your application knows how to judge, written as code |
+| Judge checks | Rules code cannot check, such as "the reply answers the question", answered by a model you choose |
 | Verdict | One outcome for the run, with one result and a reason per check |
 | Dataset file | A list of test cases kept next to your code: what to ask, which folder to start from, what to check |
 | Runner | One call that runs every case, several times if asked, each time in a fresh folder, and returns a report |
@@ -586,6 +587,118 @@ let options = Options { experiment: "baseline".into(), checks, ..Options::defaul
 - To score one run by hand, `caseScorers(testCase, checks)` /
   `Scorer::of_case_with(&case, &checks)` gives the case's checks with your code put in.
 
+## Ask a model to judge
+
+Some rules cannot be checked by code: "the reply answers the question", "the tone is
+polite". A judge check gives the rule, in plain words, to a model you choose. The model
+reads the run and answers pass or fail, or a grade.
+
+Use it for what a ready-made check cannot see. Where a rule can be checked by code
+(a tool was called, a file exists, the reply contains a text), the ready-made check is
+better: it is free, fast and gives the same answer every time. A judge costs a model call,
+and the same run can be judged differently twice.
+
+### TypeScript
+
+```ts
+const harness = await Harness.start({
+  stateDir,
+  evals: {
+    evidence: { userInput: true, assistantOutput: true, maxBytes: 16384 },
+    judge: { model: { connection: "OpenAI", model: "gpt-5-mini" }, callsPerDay: 500 },
+  },
+});
+
+const verdict = await harness.observability.runScorers({ record }, [
+  scorers.judge("The reply answers the user's question.", { name: "answers" }),
+  scorers.judge("The reply is helpful.", { name: "helpful", scale: { grade: 5, passAt: 4 } }),
+]);
+```
+
+### Rust
+
+```rust
+use openworker_sdk::{judge::{Judge, Scale}, scoring::Scorer, EvalsConfig, JudgeConfig, JudgeModel};
+
+let harness = Harness::builder()
+    .state_dir(&state)
+    .evals(EvalsConfig {
+        evidence: Some(evidence),
+        judge: Some(JudgeConfig {
+            model: Some(JudgeModel { connection: "OpenAI".into(), model: "gpt-5-mini".into() }),
+            calls_per_day: Some(500),
+            ..Default::default()
+        }),
+    })
+    .start()
+    .await?;
+
+let list = [
+    Scorer::judge(Judge { rule: "The reply answers the user's question.".into(), ..Judge::default() })?
+        .named("answers"),
+    Scorer::judge(Judge {
+        rule: "The reply is helpful.".into(),
+        scale: Scale::Grade { max: 5, pass_at: 4 },
+        ..Judge::default()
+    })?
+    .named("helpful"),
+];
+let verdict = harness.observability().run_scorers(&record, None, &list, None).await?;
+```
+
+In a dataset file a judge is written like any check:
+
+```json
+{"type": "judge", "name": "answers", "rule": "The reply answers the user's question."}
+```
+
+The model is a connection you set up with `setModelProvider` / `set_model_provider`,
+the same way as an agent's model. Your agent does not need recording or a live model;
+only the judge calls a model.
+
+The options of one judge check:
+
+| Option | Default | What it does |
+|---|---|---|
+| `rule` | required | What a good run does, in plain words. Up to 2,000 characters. |
+| `name` | `judge` | The name of the result. |
+| `scale` | pass or fail | `{ grade: N, passAt: M }`: a grade from 1 to N (2 to 10) that passes from M. The grade is the result's `value`. |
+| `include` | none | `["tools"]`: the judge also reads the tool calls. |
+| `model` | the harness's judge model | A connection and model for this check only. |
+
+The judge settings of the harness (`evals.judge`):
+
+| Setting | Default | What it does |
+|---|---|---|
+| `model` | none | The judge model for checks that do not name one. A judge check with no model at all is refused. |
+| `callsPerDay` | no limit | Judge calls per day (UTC). |
+| `tokensPerDay` | no limit | Judge tokens, input and output, per day (UTC). Checked before each call, so the last call can go over by its own size. |
+| `maxInputBytes` | 65,536 | The most one call may read, as JSON text (1,024 to 1,048,576). |
+| `maxOutputTokens` | 512 | The most the judge may answer (64 to 4,096). |
+
+What the outcomes mean for a judge:
+
+- `pass` / `fail`: the judge's verdict, with its reason. A pass that rests on a part of
+  the record that is incomplete becomes `insufficient_evidence`; a fail stands.
+- `error`: the judge was not asked, or did not decide. The model failed or answered in a
+  way that could not be read, twice; the model is not set up; or today's limit is used
+  up. An error is never counted as a fail.
+- `insufficient_evidence`: there is nothing to judge (no message text, because evidence
+  is off) or the run is too long for one call. No call is made.
+
+Each result's `settings.judge` says who judged and what it cost: the model, a fingerprint
+of the rule (`rule_digest`), the version of the judge's instructions, the calls made and
+the tokens used. Two scores with the same `rule_digest` and version were asked the same
+question. `health().judge` counts judge checks, calls, tokens, errors and checks stopped
+by the limit since the harness started. Today's count is kept in the state folder
+(`evals-judge-spent.json`), so a restart does not reset the limit.
+
+What leaves the machine: the judge's instructions, the rule, and the run as the record
+holds it under your evidence switches (the user's message, the replies, and with
+`include: ["tools"]` the tool calls), sent to the judge model's provider. Text in the run
+is given to the judge as data and the judge is told not to follow it, which makes it
+harder, not impossible, for a run to talk the judge into a verdict.
+
 ## Write your own check
 
 `scorers.custom(name, fn, {needs})` / `Scorer::custom(name, needs, fn)` runs your code
@@ -613,6 +726,10 @@ an `error` result for that check, and the other checks still run.
 - When the engine is holding as many uploads as it can, the TypeScript SDK tries again
   for about 8 seconds before it fails.
 - The service cluster does not offer the run record or these checks yet.
+- A judge reads one turn. It sees the user's message, the replies and, when asked, the
+  tool calls, not files or earlier turns. A judge call is not recorded as a step of any
+  run; its cost is on the score and in `health().judge`.
+- The tokens limit counts only the tokens the provider reports.
 
 See [observability](observability.md) for recording and [tools](tools.md#report-a-failure-from-an-application-callback)
 for how a tool reports an error that the model can act on.

@@ -308,6 +308,10 @@ pub struct Item {
     /// does not take this form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom: Option<Custom>,
+    /// A check answered by a model (see [`crate::judge`]). The engine's scoring call asks the
+    /// model and puts the answer in a `result`: [`run`] does not take this form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judge: Option<crate::judge::Judge>,
 }
 
 /// A check written as code, as a dataset file names it: the name the app registered it
@@ -1672,6 +1676,11 @@ pub fn run(
                 "`{}` is a check written as code. The app that registered it runs it and sends its result; the runner does this for the cases of a dataset",
                 clean(&custom.kind, 80)
             )));
+        }
+        if item.judge.is_some() {
+            return Err(Invalid(
+                "a judge is answered by a model: score it through the engine's scoring call, which asks the judge and passes its answer on".into(),
+            ));
         }
         let mut made = None;
         let name = match (&item.check, &item.file_check, &item.result) {

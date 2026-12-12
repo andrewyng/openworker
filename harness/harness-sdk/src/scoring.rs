@@ -64,6 +64,7 @@ type Code =
 enum Kind {
     Check(Check),
     File(FileCheck),
+    Judge(openworker_observability::judge::Judge),
     Custom {
         criterion: String,
         needs: Vec<Part>,
@@ -92,12 +93,31 @@ impl Scorer {
     /// works in every SDK, so a list of checks can be kept in a file and shared.
     pub fn parse(value: Value) -> Result<Self> {
         let invalid = |e: serde_json::Error| Error::InvalidInput(e.to_string());
+        if value["type"] == "judge" {
+            let mut fields = value;
+            if let Some(object) = fields.as_object_mut() {
+                object.remove("type");
+            }
+            return Self::judge(serde_json::from_value(fields).map_err(invalid)?);
+        }
         Ok(match value["type"].as_str() {
             Some(kind) if openworker_observability::file_scorers::is_file_check(kind) => {
                 Self::file(serde_json::from_value(value).map_err(invalid)?)
             }
             _ => Self::check(serde_json::from_value(value).map_err(invalid)?),
         })
+    }
+    /// A check answered by a model: the judge reads the user's message, the replies and,
+    /// when asked, the tool calls, and says whether the run meets `judge.rule`. The engine
+    /// calls the model named in the check, or the harness's judge model
+    /// ([`crate::JudgeConfig`]), within its daily limits.
+    ///
+    /// A judge's score is an estimate. A judge that fails, times out or answers in a way
+    /// that cannot be read twice is `error`, never `fail`. The run's evidence is sent to the
+    /// judge model's provider.
+    pub fn judge(judge: openworker_observability::judge::Judge) -> Result<Self> {
+        openworker_observability::judge::validate(&judge).map_err(|e| Error::InvalidInput(e.0))?;
+        Ok(Self::of(Kind::Judge(judge)))
     }
     /// A check written as code. It is given the record and, when there are any, the folder
     /// listings.
@@ -122,9 +142,10 @@ impl Scorer {
         case.checks
             .iter()
             .filter_map(|item| {
-                let kind = match (&item.check, &item.file_check) {
-                    (Some(check), _) => Kind::Check(check.clone()),
-                    (_, Some(check)) => Kind::File(check.clone()),
+                let kind = match (&item.check, &item.file_check, &item.judge) {
+                    (Some(check), _, _) => Kind::Check(check.clone()),
+                    (_, Some(check), _) => Kind::File(check.clone()),
+                    (_, _, Some(judge)) => Kind::Judge(judge.clone()),
                     _ => return None,
                 };
                 Some(Self {
@@ -197,6 +218,11 @@ impl crate::recording::Observability {
                 },
                 Kind::File(check) => Item {
                     file_check: Some(check.clone()),
+                    name: scorer.name.clone(),
+                    ..Item::default()
+                },
+                Kind::Judge(judge) => Item {
+                    judge: Some(judge.clone()),
                     name: scorer.name.clone(),
                     ..Item::default()
                 },

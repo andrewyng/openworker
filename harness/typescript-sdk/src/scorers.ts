@@ -204,6 +204,11 @@ export async function scoreItems(run: ScoredRun, list: Scorer[], options: { time
     need(scorer?.custom === undefined || typeof scorer.score === "function", `\`${scorer?.custom?.type}\` is a check written as code that a dataset names. Give its code to runEvals (options.checks), or put it in with caseScorers(testCase, checks)`);
     need(scorer !== null && typeof scorer === "object" && (scorer.spec !== undefined) !== (typeof scorer.score === "function"), "every item of the list must be a scorer made with scorers.*");
     words(scorer.criterion, "a scorer's name");
+    if (scorer.spec?.type === "judge") {
+      const { type: _type, ...judge } = scorer.spec;
+      items.push({ judge, ...(scorer.renamed ? { name: scorer.criterion } : {}), ...flag(scorer.optional, "optional") });
+      continue;
+    }
     if (scorer.spec) { items.push({ [FILE_CHECKS.has(scorer.spec.type) ? "file_check" : "check"]: scorer.spec, ...(scorer.renamed ? { name: scorer.criterion } : {}), ...flag(scorer.optional, "optional") }); continue; }
     frozen ??= freeze(structuredClone({ record: run.record, ...(run.files ? { files: run.files } : {}) })) as ScoredRun;
     items.push({
@@ -392,6 +397,36 @@ export const scorers = {
   fromData(check: CheckData): Scorer {
     need(check !== null && typeof check === "object" && typeof check.type === "string" && check.type !== "", "a check written as data needs a `type`");
     return data(check);
+  },
+
+  /**
+   * A check answered by a model: the judge reads the user's message, the agent's replies
+   * and, with `include: ["tools"]`, its tool calls, and says whether the run meets `rule`.
+   *
+   * The engine calls the model named in `options.model`, or the harness's judge model
+   * (`evals.judge.model`), within the harness's daily limits (`evals.judge.callsPerDay`,
+   * `tokensPerDay`). The run's evidence, as far as the evidence switches let the record
+   * hold it, is sent to that model's provider.
+   *
+   * `scale: { grade: 5, passAt: 4 }` asks for a grade from 1 to 5 that passes from 4; the
+   * grade is the result's `value`. Without it the judge answers pass or fail.
+   *
+   * A judge's score is an estimate made by a model, not a fact. A judge that fails, times
+   * out or answers in a way that cannot be read, twice, gives `error`, never `fail`. A run
+   * with no message text to read, or too long for one call, gives `insufficient_evidence`.
+   * Each result's `settings.judge` names the model, a fingerprint of the rule
+   * (`rule_digest`), the version of the judge's instructions, and the tokens used.
+   */
+  judge(rule: string, options: { name?: string; scale?: { grade: number; passAt: number }; include?: "tools"[]; model?: { connection: string; model: string } } = {}): Scorer {
+    words(rule, "a judge's rule");
+    const spec: CheckData = {
+      type: "judge", rule,
+      ...(options.scale ? { scale: { type: "grade", max: options.scale.grade, pass_at: options.scale.passAt } } : {}),
+      ...(options.include?.length ? { include: options.include } : {}),
+      ...(options.model ? { model: { connection: options.model.connection, model: options.model.model } } : {}),
+    };
+    const made = data(spec);
+    return options.name === undefined ? made : scorers.withName(options.name, made);
   },
 
   /** The final reply contains the text (or every text of a list). */

@@ -414,9 +414,74 @@ pub struct EvalsConfig {
     /// on text answer `insufficient_evidence`. Give it here or in `recording`, not both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<EvidencePolicy>,
+    /// The model that answers `judge` checks, and what judging may spend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judge: Option<JudgeConfig>,
+}
+
+/// Settings for `judge` checks: a model reads a run and says whether it meets a rule.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JudgeConfig {
+    /// The judge model, for every judge check that does not name its own: a connection set
+    /// up with the harness's model providers, and a model of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<JudgeModel>,
+    /// Judge calls allowed per day (UTC). A judge check past the limit is answered `error`,
+    /// without calling the model. Counted in the harness's state folder, so a restart does
+    /// not reset it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls_per_day: Option<u64>,
+    /// Judge tokens (input and output) allowed per day (UTC). Checked before each call, so
+    /// the last call of a day can go over by its own size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_per_day: Option<u64>,
+    /// The most a judge call may read, as JSON text: 1,024 to 1,048,576 bytes; 65,536 by
+    /// default. A longer run is answered `insufficient_evidence`, without a call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_input_bytes: Option<usize>,
+    /// The most a judge may answer, in tokens: 64 to 4,096; 512 by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<usize>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JudgeModel {
+    pub connection: String,
+    pub model: String,
+}
+impl JudgeConfig {
+    pub fn validate(&self) -> Result<()> {
+        if let Some(model) = &self.model {
+            openworker_runtime::connections::Choice::new(&model.connection, &model.model)
+                .validate()?;
+        }
+        ensure!(
+            self.calls_per_day.is_none_or(|n| n >= 1),
+            "judge callsPerDay must be at least 1"
+        );
+        ensure!(
+            self.tokens_per_day.is_none_or(|n| n >= 1),
+            "judge tokensPerDay must be at least 1"
+        );
+        ensure!(
+            self.max_input_bytes
+                .is_none_or(|n| (1024..=1024 * 1024).contains(&n)),
+            "judge maxInputBytes must be 1024..1048576"
+        );
+        ensure!(
+            self.max_output_tokens
+                .is_none_or(|n| (64..=4096).contains(&n)),
+            "judge maxOutputTokens must be 64..4096"
+        );
+        Ok(())
+    }
 }
 impl EvalsConfig {
     pub fn validate(&self, recording: Option<&RecordingConfig>) -> Result<()> {
+        if let Some(judge) = &self.judge {
+            judge.validate()?;
+        }
         if let Some(p) = &self.evidence {
             ensure!(
                 (256..=65536).contains(&p.max_bytes),

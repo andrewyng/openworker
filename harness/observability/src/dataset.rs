@@ -260,6 +260,14 @@ pub fn check_item_with(written: Value, custom: &[String]) -> Result<Item, Invali
         });
         return Ok(item);
     }
+    if kind == "judge" {
+        fields.remove("type");
+        let judge: crate::judge::Judge =
+            serde_json::from_value(Value::Object(fields)).map_err(wrong)?;
+        crate::judge::validate(&judge)?;
+        item.judge = Some(judge);
+        return Ok(item);
+    }
     need(
         file_scorers::is_file_check(&kind) || scorers::is_check(&kind),
         || {
@@ -269,7 +277,7 @@ pub fn check_item_with(written: Value, custom: &[String]) -> Result<Item, Invali
                 format!(". This app's own checks are: {}", custom.join(", "))
             };
             format!(
-                "`{}` is not a check. The checks are: {}, {}{own}",
+                "`{}` is not a check. The checks are: {}, {}, judge{own}",
                 clean(&kind, 80),
                 scorers::TYPES.join(", "),
                 file_scorers::TYPES.join(", ")
@@ -297,6 +305,9 @@ fn result_name(item: &Item) -> String {
     }
     if let Some(custom) = &item.custom {
         return custom.kind.clone();
+    }
+    if item.judge.is_some() {
+        return "judge".into();
     }
     match (&item.check, &item.file_check) {
         (Some(check), _) => scorers::criterion(check),
@@ -522,7 +533,7 @@ pub fn custom_names(names: &[String]) -> Result<(), Invalid> {
             )
         })?;
         need(
-            !scorers::is_check(name) && !file_scorers::is_file_check(name),
+            !scorers::is_check(name) && !file_scorers::is_file_check(name) && name != "judge",
             || {
                 format!(
                     "`{}` is a ready-made check. Register your own check under another name",
@@ -753,7 +764,7 @@ mod tests {
         assert!(message(9)
             .message
             .starts_with("check 2: `tool_caled` is not a check. The checks are: reply_contains, "));
-        assert!(message(9).message.ends_with(", files_unchanged"));
+        assert!(message(9).message.ends_with(", files_unchanged, judge"));
         assert!(message(10).message.starts_with("check 1: "));
         assert!(message(11)
             .message

@@ -119,7 +119,8 @@ function scorerFromWire(item: unknown): Scorer {
       ...(item.optional === true ? { optional: true } : {}),
     };
   }
-  const spec = item.check ?? item.file_check;
+  // A judge is written in a dataset with `type: "judge"`, and is kept that way here.
+  const spec = isObject(item.judge) ? { type: "judge", ...item.judge } : item.check ?? item.file_check;
   if (!isObject(spec) || typeof spec.type !== "string") throw malformed();
   const named = typeof item.name === "string";
   return { criterion: named ? item.name as string : spec.type, spec: spec as CheckData, ...(named ? { renamed: true } : {}), ...(item.optional === true ? { optional: true } : {}) };

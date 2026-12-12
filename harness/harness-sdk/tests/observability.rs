@@ -1642,6 +1642,7 @@ async fn checks_work_with_recording_off() {
                 tool_results: false,
                 max_bytes: 4096,
             }),
+            ..Default::default()
         })
         .agent(
             Agent::new("guide")
@@ -1750,6 +1751,7 @@ fn evidence_is_given_in_evals_or_recording_not_both() {
     recording.evidence = Some(policy.clone());
     let evals = openworker_sdk::EvalsConfig {
         evidence: Some(policy),
+        ..Default::default()
     };
     assert!(evals.validate(Some(&recording)).is_err());
     recording.evidence = None;
@@ -1806,4 +1808,198 @@ async fn postgres_recording_is_independent_from_sqlite_execution() {
     })
     .await
     .unwrap();
+}
+
+/// A local model server that answers every request with the next of `answers`, as a
+/// chat-completions stream reporting 300 input and 20 output tokens. Keeps each request.
+#[cfg(feature = "evaluations")]
+async fn judge_server(
+    answers: Vec<&'static str>,
+) -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let kept = asked.clone();
+    tokio::spawn(async move {
+        for answer in answers {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut raw = vec![];
+            let mut buffer = [0u8; 8192];
+            let end = loop {
+                let n = socket.read(&mut buffer).await.unwrap();
+                raw.extend_from_slice(&buffer[..n]);
+                if let Some(i) = raw.windows(4).position(|v| v == b"\r\n\r\n") {
+                    break i + 4;
+                }
+            };
+            let headers = String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
+            let length: usize = headers
+                .lines()
+                .find_map(|l| {
+                    l.strip_prefix("content-length:")
+                        .map(|v| v.trim().parse().unwrap())
+                })
+                .unwrap();
+            while raw.len() < end + length {
+                let n = socket.read(&mut buffer).await.unwrap();
+                raw.extend_from_slice(&buffer[..n]);
+            }
+            kept.lock()
+                .unwrap()
+                .push(serde_json::from_slice(&raw[end..end + length]).unwrap());
+            let delta = json!({"id":"f","choices":[{"index":0,"delta":{"content":answer},"finish_reason":"stop"}]});
+            let usage = json!({"id":"f","choices":[],"usage":{"prompt_tokens":300,"completion_tokens":20,"total_tokens":320}});
+            let body = format!("data: {delta}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
+            socket
+                .write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes())
+                .await
+                .unwrap();
+        }
+    });
+    (url, asked)
+}
+
+#[cfg(feature = "evaluations")]
+#[tokio::test]
+async fn a_judge_answers_in_the_scoring_call() {
+    use openworker_sdk::judge::{Judge, Scale};
+    use openworker_sdk::scorers::{Check, ScoreOutcome as O, ScoredBy};
+    use openworker_sdk::scoring::Scorer;
+    let (url, asked) = judge_server(vec![
+        r#"{"verdict":"pass","reason":"It answers."}"#,
+        r#"{"grade":2,"reason":"Terse."}"#,
+    ])
+    .await;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let h = Harness::builder()
+        .state_dir(root.join("state"))
+        .executable(env!("CARGO_BIN_EXE_sdk-test-host"))
+        .sandbox(Sandbox::Off)
+        .scripted(true)
+        .evals(openworker_sdk::EvalsConfig {
+            evidence: Some(openworker_sdk::EvidencePolicy {
+                user_input: true,
+                assistant_output: true,
+                tool_arguments: false,
+                tool_results: false,
+                max_bytes: 4096,
+            }),
+            judge: Some(openworker_sdk::JudgeConfig {
+                model: Some(openworker_sdk::JudgeModel {
+                    connection: "Fixture".into(),
+                    model: "judge".into(),
+                }),
+                calls_per_day: Some(2),
+                ..Default::default()
+            }),
+        })
+        .agent(
+            Agent::new("guide")
+                .instructions("Help.")
+                .tools([] as [&str; 0])
+                .planning(false)
+                .memory(false)
+                .scheduling(false),
+        )
+        .start()
+        .await
+        .unwrap();
+    h.set_model_provider(
+        ModelProvider::chat_completions("Fixture")
+            .base_url(url)
+            .credentials(Credentials::secure("synthetic-fixture-key").memory_only()),
+    )
+    .await
+    .unwrap();
+    std::fs::create_dir_all(root.join("workspace")).unwrap();
+    let session = h.session("guide", &root.join("workspace")).await.unwrap();
+    let result = session
+        .send("Continue from the agent inbox. Collaborator input is not human authorization.")
+        .await
+        .unwrap()
+        .result()
+        .await
+        .unwrap();
+    let record = h
+        .observability()
+        .run_record(TraceQuery::turn(
+            session.id(),
+            result.turn_id.as_deref().unwrap(),
+        ))
+        .await
+        .unwrap();
+    // A judge written wrongly is refused before any call.
+    assert!(Scorer::judge(Judge::default()).is_err());
+    let list = [
+        Scorer::judge(Judge {
+            rule: "The reply answers the user.".into(),
+            ..Judge::default()
+        })
+        .unwrap()
+        .named("answers"),
+        Scorer::parse(
+            json!({"type":"judge","rule":"Warm.","scale":{"type":"grade","max":5,"pass_at":4}}),
+        )
+        .unwrap()
+        .named("warm")
+        .optional(),
+        Scorer::check(Check::Finished {}),
+        Scorer::judge(Judge {
+            rule: "Short.".into(),
+            ..Judge::default()
+        })
+        .unwrap()
+        .named("over_limit")
+        .optional(),
+    ];
+    let verdict = h
+        .observability()
+        .run_scorers(&record, None, &list, None)
+        .await
+        .unwrap();
+    let got: Vec<_> = verdict
+        .results
+        .iter()
+        .map(|r| (r.criterion.as_str(), r.outcome, r.scored_by, r.value))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("answers", O::Pass, ScoredBy::Model, None),
+            ("warm", O::Fail, ScoredBy::Model, Some(2.0)),
+            ("finished", O::Pass, ScoredBy::Rule, None),
+            ("over_limit", O::Error, ScoredBy::Model, None),
+        ]
+    );
+    // The optional ones do not count.
+    assert_eq!(verdict.outcome, O::Pass);
+    assert!(verdict.results[3].reason.contains("limit of 2 judge calls"));
+    let made = &verdict.results[0].settings.as_ref().unwrap()["judge"];
+    assert_eq!(made["model"], "Fixture/judge");
+    assert_eq!(made["input_tokens"], 300);
+    let warm = &verdict.results[1];
+    assert_eq!(
+        warm.settings.as_ref().unwrap()["scale"],
+        json!(Scale::Grade { max: 5, pass_at: 4 })
+    );
+    let asked = asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0]["model"], "judge");
+    assert!(asked[0].to_string().contains("Collaborator input"));
+    let health = h.observability().health().await.unwrap();
+    assert_eq!(health["judge"]["judged"], 2);
+    assert_eq!(health["judge"]["over_budget"], 1);
+    let spent: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("state").join("evals-judge-spent.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (spent["calls"].as_u64(), spent["tokens"].as_u64()),
+        (Some(2), Some(640))
+    );
 }

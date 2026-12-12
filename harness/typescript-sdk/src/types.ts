@@ -614,6 +614,25 @@ export interface EvidenceOptions {userInput?:boolean;assistantOutput?:boolean;to
 export interface EvalsOptions {
   /** What content run records may include. Give it here or in `recording.evidence`, not both. */
   evidence?: EvidenceOptions;
+  /** The model that answers `scorers.judge` checks, and what judging may spend. */
+  judge?: JudgeOptions;
+}
+/**
+ * Settings for judge checks. Limits are per day, UTC, and are counted in the harness's
+ * state folder, so a restart does not reset them. A judge check past a limit gives `error`
+ * without calling the model.
+ */
+export interface JudgeOptions {
+  /** The judge model for every judge check that does not name its own: a connection set up with `setModelProvider`, and a model of it. */
+  model?: { connection: string; model: string };
+  /** Judge calls per day. */
+  callsPerDay?: number;
+  /** Judge tokens (input and output) per day. Checked before each call, so the last call of a day can go over by its own size. */
+  tokensPerDay?: number;
+  /** The most one judge call may read, as JSON text: 1,024 to 1,048,576 bytes; 65,536 by default. */
+  maxInputBytes?: number;
+  /** The most a judge may answer, in tokens: 64 to 4,096; 512 by default. */
+  maxOutputTokens?: number;
 }
 /** Optional diagnostics storage, independent from execution storage. */
 export interface RecordingOptions {

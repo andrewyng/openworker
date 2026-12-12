@@ -31,6 +31,9 @@ mod evaluations;
 #[cfg(feature = "recording")]
 #[path = "host_evidence.rs"]
 mod evidence;
+#[cfg(feature = "evaluations")]
+#[path = "host_judge.rs"]
+mod judge;
 #[path = "host_named_lifecycle.rs"]
 mod named_lifecycle;
 #[path = "host_named_types.rs"]
@@ -162,6 +165,9 @@ pub(crate) struct Host {
     /// Folder listings that are too large for one message, while their pieces arrive.
     #[cfg(feature = "evaluations")]
     score_files: std::sync::Mutex<evals::Uploads>,
+    /// What judge checks spent, and how they went.
+    #[cfg(feature = "evaluations")]
+    judging: std::sync::Mutex<judge::Judging>,
     pub events: broadcast::Sender<openworker_runtime::store::Event>,
     pub gaps: broadcast::Sender<()>,
     pub failed: CancellationToken,
@@ -594,6 +600,8 @@ impl Host {
             recording_readers: Arc::new(tokio::sync::Semaphore::new(2)),
             #[cfg(feature = "evaluations")]
             score_files: Default::default(),
+            #[cfg(feature = "evaluations")]
+            judging: Default::default(),
             events,
             gaps,
             failed: CancellationToken::new(),

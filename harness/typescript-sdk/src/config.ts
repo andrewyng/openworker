@@ -171,7 +171,14 @@ export function hostConfig(options: ResolvedHarnessOptions): object {
         : (options.sandbox ?? "openshell"),
     scripted: options.scripted ?? false,
     telemetry: options.telemetry ?? null,
-    ...(options.evals?.evidence ? { evals: { evidence: evidenceWire(options.evals.evidence) } } : {}),
+    ...(options.evals?.evidence || options.evals?.judge ? { evals: {
+      ...(options.evals.evidence ? { evidence: evidenceWire(options.evals.evidence) } : {}),
+      ...(options.evals.judge ? { judge: given({
+        model: options.evals.judge.model ? { connection: options.evals.judge.model.connection, model: options.evals.judge.model.model } : undefined,
+        calls_per_day: options.evals.judge.callsPerDay, tokens_per_day: options.evals.judge.tokensPerDay,
+        max_input_bytes: options.evals.judge.maxInputBytes, max_output_tokens: options.evals.judge.maxOutputTokens,
+      }) } : {}),
+    } } : {}),
     ...(options.recording ? { recording: {
       evaluations: options.recording.evaluations ?? false,
       max_pending_evaluations:options.recording.maxPendingEvaluations??10000,
@@ -186,6 +193,10 @@ export function hostConfig(options: ResolvedHarnessOptions): object {
       queue_capacity:options.recording.queueCapacity ?? 1024,
     }} : {}),
   };
+}
+/** The fields that are set. */
+function given(fields: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
 }
 function evidenceWire(e: EvidenceOptions) {
   return {user_input:e.userInput??false,assistant_output:e.assistantOutput??false,tool_arguments:e.toolArguments??false,tool_results:e.toolResults??false,max_bytes:e.maxBytes};
