@@ -763,6 +763,9 @@ impl Model {
                 if let Some(o) = v.as_object_mut() {
                     o.remove("_runtime_notice");
                     o.remove("_team_delivery");
+                    o.remove("_context_key");
+                    o.remove("_context_hash");
+                    o.remove("_context_label");
                 }
                 v
             })

@@ -1802,6 +1802,7 @@ impl Runtime {
             .collect::<Vec<_>>();
         let (messages, truncated) = db.recent_messages(sid)?;
         let mut snapshot = json!({"session":{"id":s.id,"name":s.name,"compliance":s.compliance,"coworker":s.coworker,"model":s.model,"model_provider":s.model_provider,"model_selection":s.model_selection,"reviewer_selection":s.reviewer_selection,"auto_approver_context":s.auto_approver_context,"compaction_config":s.compaction_config,"workspace":s.workspace,"closed":s.closed,"provider_blocked":s.provider_blocked,"permissions":s.permissions,"tool_policy":s.tool_policy,"resource_policy":s.resource_policy,"package":s.package,"skills":s.skills,"loaded_skills":s.loaded_skills,"sandbox":s.execution_backend,"enforcement":s.enforcement()},"turn":s.turn,"compaction":s.compaction.as_ref().map(|c|json!({"boundary":c.boundary,"trimmed":c.trimmed,"model":c.model})),"attempts":db.attempts(sid)?,"history_truncated":truncated,"messages":messages,"interactions":pending,"cursor":db.cursor(sid)?,"mode":if self.model.scripted{"scripted-test"}else{"live"}});
+        snapshot["session"]["retained_keys"] = json!(s.retained_context.keys().collect::<Vec<_>>());
         snapshot["session"]["approval_mode_overridden"] = json!(s.approval_mode_overridden);
         snapshot["session"]["compaction_policy"] = json!(s.compaction_config.effective_policy());
         snapshot["session"]["tools_requiring_approval"] = json!(s.tools_requiring_approval);
@@ -2062,6 +2063,7 @@ impl Runtime {
             package: self.bundle.manifest.clone(),
             skills: crate::skills::select(&self.bundle.skills, p.get("skills"))?,
             loaded_skills: Default::default(),
+            retained_context: Default::default(),
             plan: None,
             schedules: vec![],
             resource_policy,

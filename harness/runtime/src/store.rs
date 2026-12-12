@@ -201,6 +201,9 @@ pub struct Session {
     pub package: crate::package::Manifest,
     #[serde(default)]
     pub skills: Vec<String>,
+    /// Key to (content digest, display label), committed with the corresponding history entry.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub retained_context: std::collections::BTreeMap<String, (String, String)>,
     #[serde(default)]
     pub loaded_skills: std::collections::BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -611,7 +614,7 @@ impl Store {
         rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
     }
     pub fn recent_messages(&self, sid: &str) -> Result<(Vec<Value>, bool)> {
-        let predicate = "session_id=? AND (json_extract(data,'$.role')='user' OR json_extract(data,'$.type')='message')";
+        let predicate = "session_id=? AND json_extract(data,'$._runtime_notice') IS NOT 'retained_context' AND (json_extract(data,'$.role')='user' OR json_extract(data,'$.type')='message')";
         let count: usize = self.db.query_row(
             &format!("SELECT COUNT(*) FROM history WHERE {predicate}"),
             [sid],
@@ -1001,6 +1004,11 @@ impl Store {
             input["_runtime_notice"] = json!("team_delivery");
             input["_team_delivery"] = delivery;
         }
+        let changes = context
+            .retained_context
+            .as_ref()
+            .map(|entries| crate::turn_options::reconcile(&mut s, entries))
+            .unwrap_or_default();
         s.history.push(input);
         // A bookkeeping decision belongs to the old turn, not the next task.
         s.compaction_action = None;
@@ -1055,22 +1063,21 @@ impl Store {
             params![serde_json::to_string(&s)?, sid],
         )?;
         let tid = s.turn.as_ref().unwrap().id.clone();
+        let mut accepted = json!({"limits":limits,"safety":safety,"context_digest":context_digest});
+        if !changes.is_empty() {
+            accepted["context_changes"] = json!(changes);
+            accepted["retained_keys"] = json!(s.retained_context.keys().collect::<Vec<_>>());
+        }
         tx.execute(
             "INSERT INTO events(session_id,turn_id,kind,data) VALUES(?,?,?,?)",
-            params![
-                sid,
-                tid,
-                "turn_accepted",
-                json!({"limits":limits,"safety":safety,"context_digest":context_digest})
-                    .to_string()
-            ],
+            params![sid, tid, "turn_accepted", accepted.to_string()],
         )?;
         let e = Event {
             event_id: tx.last_insert_rowid(),
             session_id: sid.into(),
             turn_id: Some(tid),
             kind: "turn_accepted".into(),
-            data: json!({"limits":limits,"safety":safety,"context_digest":context_digest}),
+            data: accepted,
         };
         tx.commit()?;
         Ok((s, true, Some(e)))

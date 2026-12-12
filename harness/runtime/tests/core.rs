@@ -56,6 +56,7 @@ fn session() -> Session {
         package: Default::default(),
         skills: vec![],
         loaded_skills: Default::default(),
+        retained_context: Default::default(),
         plan: None,
         schedules: vec![],
         resource_policy: Default::default(),

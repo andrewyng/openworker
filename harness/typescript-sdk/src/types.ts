@@ -341,6 +341,8 @@ export interface RunResult {
 }
 export type Cursors = Record<string, number>;
 export interface RunOptions extends SafetyOptions, ApplicationGuidance {
+  /** Desired retained instructions, keyed by stable identity. Omit to preserve the set, or pass {} to clear it. */
+  retainedContext?: Record<string, { label: string; text: string }>;
   /** Trusted application instructions for this turn only, separate from user text. */
   instructionAddendum?: string;
   output?: OutputOptions;

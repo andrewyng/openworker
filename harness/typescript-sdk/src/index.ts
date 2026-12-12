@@ -880,6 +880,8 @@ export class Session {
     aborted(options.signal);
     if ((options.autoApproverContext !== undefined || options.compaction !== undefined) && this.harness.capabilities.application_guidance !== true)
       throw new HarnessError("Setup", "Update the host to configure application guidance");
+    if (options.retainedContext !== undefined && this.harness.capabilities.retained_context !== true)
+      throw new HarnessError("Setup", "Update the host to provide retained application context");
     if ((options.instructionAddendum !== undefined || options.output !== undefined) && this.harness.capabilities.turn_context !== true)
       throw new HarnessError("Setup", "Update the host to configure turn context");
     if (options.limits?.maxOutputTokensPerCall !== undefined && this.harness.capabilities.per_call_output_limit !== true)
@@ -893,7 +895,7 @@ export class Session {
       value={content:await stageInput(value as UserInput,this.id,(m,p)=>this.harness.request(m,p),options.signal)} as unknown as typeof value;
     }
     const control = value.type === "approval" || value.type === "answer";
-    if (control && (options.autoApproverContext !== undefined||options.compaction !== undefined||options.limits !== undefined||options.guardrails||options.hooks||options.blockedOutputOptions||options.instructionAddendum !== undefined||options.output !== undefined)) {
+    if (control && (options.retainedContext !== undefined || options.autoApproverContext !== undefined||options.compaction !== undefined||options.limits !== undefined||options.guardrails||options.hooks||options.blockedOutputOptions||options.instructionAddendum !== undefined||options.output !== undefined)) {
       throw new HarnessError(
         "InvalidInput",
         "Limits apply only to new message turns",
@@ -927,6 +929,7 @@ export class Session {
         submission_id: submissionId,
         input: wire,
         limits: options.limits,
+        retained_context: options.retainedContext,
         instruction_addendum: options.instructionAddendum,
         auto_approver_context: options.autoApproverContext,
         compaction: options.compaction === undefined ? undefined : { additional_instructions: options.compaction.additionalInstructions },
@@ -1037,6 +1040,8 @@ export class Session {
     aborted(options.signal);
     if ((options.autoApproverContext !== undefined || options.compaction !== undefined) && this.harness.capabilities.application_guidance !== true)
       throw new HarnessError("Setup", "Update the host to configure application guidance");
+    if (options.retainedContext !== undefined && this.harness.capabilities.retained_context !== true)
+      throw new HarnessError("Setup", "Update the host to provide retained application context");
     let content:Record<string,unknown>[]|undefined;
     if(typeof input!=="string"){
       if(this.harness.capabilities.attachments!==true)throw new HarnessError("Setup","Host does not support attachments");
@@ -1051,6 +1056,7 @@ export class Session {
           text: typeof input==="string"?input:undefined,
           content,
           limits:options.limits,
+          retained_context: options.retainedContext,
           instruction_addendum:options.instructionAddendum,
           auto_approver_context:options.autoApproverContext,
           compaction: options.compaction === undefined ? undefined : { additional_instructions: options.compaction.additionalInstructions },

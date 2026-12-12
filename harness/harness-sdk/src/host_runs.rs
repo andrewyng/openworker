@@ -176,7 +176,7 @@ impl Host {
         let started = self
             .retry_busy(
                 "turn/start",
-                json!({"session_id":sid,"submission_id":submission,"text":input,"limits":p["limits"],"safety":p["safety"],"instruction_addendum":context.instruction_addendum,"auto_approver_context":context.auto_approver_context,"compaction":context.compaction,"output":context.output,"content":context.content}),
+                json!({"session_id":sid,"submission_id":submission,"text":input,"limits":p["limits"],"safety":p["safety"],"retained_context":context.retained_context,"instruction_addendum":context.instruction_addendum,"auto_approver_context":context.auto_approver_context,"compaction":context.compaction,"output":context.output,"content":context.content}),
             )
             .await;
         match started {
@@ -297,6 +297,7 @@ impl Host {
                 "submission_id",
                 "input",
                 "limits",
+                "retained_context",
                 "instruction_addendum",
                 "auto_approver_context",
                 "compaction",
@@ -346,11 +347,12 @@ impl Host {
             "Safety overrides apply only to new turns"
         );
         if kind == "message" {
-            return Box::pin(self.run_start(&json!({"session_id":sid,"text":input["text"],"submission_id":text(p,"submission_id")?,"limits":p["limits"],"safety":p["safety"],"instruction_addendum":p["instruction_addendum"],"auto_approver_context":p["auto_approver_context"],"compaction":p["compaction"],"output":p["output"],"content":input["content"]}))).await;
+            return Box::pin(self.run_start(&json!({"session_id":sid,"text":input["text"],"submission_id":text(p,"submission_id")?,"limits":p["limits"],"safety":p["safety"],"retained_context":p["retained_context"],"instruction_addendum":p["instruction_addendum"],"auto_approver_context":p["auto_approver_context"],"compaction":p["compaction"],"output":p["output"],"content":input["content"]}))).await;
         }
         ensure!(
             p.get("auto_approver_context").is_none_or(Value::is_null)
                 && p.get("compaction").is_none_or(Value::is_null)
+                && p.get("retained_context").is_none_or(Value::is_null)
                 && p.get("instruction_addendum").is_none_or(Value::is_null)
                 && p.get("output").is_none_or(Value::is_null),
             "Turn context applies only to new message turns"
