@@ -29,14 +29,15 @@ function terminal(s, steps, args = ["solo"]) {
 const PROMPT = "› $";
 const CTRL_C = "\u0003";
 
-test("a clean team profile shows both first-run choices and enters API key setup", opts, async t => {
+test("a clean team profile shows the cloud and local choices and enters API key setup", opts, async t => {
   const s = await sandbox(t);
   delete s.env.ANTHROPIC_API_KEY;
   s.env.OW_HOME = join(s.root, "trial-profile");
   const screen = await terminal(s, [
-    {expect:"1. Enter an API key.*2. Continue with ChatGPT", send:"1"},
+    {expect:"1. Enter an API key.*2. Continue with ChatGPT.*3. Connect vLLM.*4. Connect Ollama", send:"1"},
     {expect:"Model providers.*Anthropic", send:"q"},
   ], []);
+  assert.doesNotMatch(screen,/Add custom provider/);
   assert.deepEqual(readdirSync(s.work), []);
   assert.ok(existsSync(join(s.env.OW_HOME, "projects")));
   assert.ok(!existsSync(join(s.home, "projects")));
@@ -45,6 +46,33 @@ test("a clean team profile shows both first-run choices and enters API key setup
   assert.match(screen, /▟██████████▙ +WorkerBots +v\S+[\s\S]*By OpenWorker team[\s\S]*Set up a token provider/);
   assert.match(screen, /\[pty\] ok, exit status 130/);
 });
+
+for(const [name,selection] of [["vllm","3"],["ollama","4"]]){
+  test("first-run setup starts a native team with "+name,opts,async t=>{
+    const s=await sandbox(t);
+    delete s.env.ANTHROPIC_API_KEY;
+    s.env.OW_HOME=join(s.root,"local-profile");
+    const {createServer}=await import("node:http");
+    const server=createServer((req,res)=>{
+      if(req.url!=="/v1/models"){res.writeHead(404).end();return;}
+      res.setHeader("Content-Type","application/json");
+      res.end(JSON.stringify({data:[{id:"fixture/alpha"},{id:"fixture/beta"}]}));
+    });
+    await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+    t.after(()=>new Promise(resolve=>server.close(resolve)));
+    const endpoint="http://127.0.0.1:"+server.address().port+"/v1";
+    const screen=await terminal(s,[
+      {expect:"Connect Ollama.*Esc back",send:selection},
+      {expect:"Server base URL",send:endpoint+"\r"},
+      {expect:"Choose your first model.*fixture/beta",send:"2"},
+      {expect:PROMPT,send:"/status\r"},
+      {expect:"Session.*Team lead.*"+name+"/fixture/beta.*› $",send:"/exit\r"},
+    ],[]);
+    assert.match(screen,/\[pty\] ok, exit status 0/);
+    assert.doesNotMatch(screen,/Provider ID ›|API key \(hidden\)/);
+    assert.deepEqual(readdirSync(s.work),[]);
+  });
+}
 
 test("in a terminal: type a request, approve it, see the result, leave", opts, async (t) => {
   const s = await sandbox(t);

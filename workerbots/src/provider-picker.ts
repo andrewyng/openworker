@@ -2,6 +2,14 @@ import type { BoardModelSettings } from "./board-models.js";
 import { protocols,geminiEndpoint } from "./providers.js";
 import type { Prompter } from "./prompter.js";
 
+export async function connectLocalProvider(id:"ollama"|"vllm", settings:BoardModelSettings, prompt:Prompter, say:(s:string)=>void) {
+  const endpoint=await prompt.ask("Server base URL (Enter for local default) › ");
+  if(typeof endpoint!=="string")return;
+  const models=await settings.connectLocal(id,endpoint.trim());
+  say("Connected · "+models.length+" models.");
+  return id;
+}
+
 export async function providerPicker(settings:BoardModelSettings,prompt:Prompter,say:(s:string)=>void,keysOnly=false){
   async function choose(title:string,options:string[],initial=0){
     say(title);
@@ -16,15 +24,11 @@ export async function providerPicker(settings:BoardModelSettings,prompt:Prompter
     }
   }
   const providers=settings.read().providers.filter(p=>p.id!=="openrouter-account" && p.canSave);
-  const index=await choose("Model providers",[...providers.map(p=>p.label+(p.configured?" · configured":"")),"Add custom provider",...(keysOnly?[]:["Sign in with OpenRouter account","Connect Ollama","Connect vLLM"])]);
+  const index=await choose("Model providers",[...providers.map(p=>p.label+(p.configured?" · configured":"")),...(keysOnly?[]:["Add custom provider","Sign in with OpenRouter account","Connect Ollama","Connect vLLM"])]);
   if(index<0)return;
   if(index>providers.length+1){
     const id=index===providers.length+2?"ollama":"vllm";
-    const endpoint=await prompt.ask("Server base URL (Enter for local default) › ");
-    if(typeof endpoint!=="string")return;
-    const models=await settings.connectLocal(id,endpoint.trim());
-    say("Connected · "+models.length+" models.");
-    return id;
+    return connectLocalProvider(id,settings,prompt,say);
   }
   if(index===providers.length+1){
     await settings.connectOpenRouter(say);

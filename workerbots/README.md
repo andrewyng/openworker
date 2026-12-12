@@ -145,7 +145,7 @@ server name when changing the endpoint for a previously registered MCP server.
 
 ## Models and keys
 
-Local first-run setup offers **Enter an API key** or **Continue with ChatGPT**. You can also run `workerbots providers chatgpt` on the same computer before launching a team. Open the printed link, sign in, and authorize eligible inference using your ChatGPT plan. WorkerBots selects a model from your account catalog. A local native Lead and its native Implementers can share this connection across worktrees. Use `workerbots models chatgpt` to see the account catalog, or choose a model with `-m chatgpt/MODEL`. Manage plan usage in [ChatGPT settings](https://chatgpt.com/settings/usage).
+Local first-run setup offers **Enter an API key**, **Continue with ChatGPT**, **Connect vLLM**, and **Connect Ollama**. For a local server, accept its default loopback URL or enter your own, then choose a model from its catalog for the default team. You can also run `workerbots providers chatgpt` on the same computer before launching a team. Open the printed link, sign in, and authorize eligible inference using your ChatGPT plan. WorkerBots selects a model from your account catalog. A local native Lead and its native Implementers can share this connection across worktrees. Use `workerbots models chatgpt` to see the account catalog, or choose a model with `-m chatgpt/MODEL`. Manage plan usage in [ChatGPT settings](https://chatgpt.com/settings/usage).
 
 WorkerBots keeps its renewable credential record in the CLI home as `chatgpt-plan.json` with owner-only file permissions on Unix. Token refresh is serialized across local WorkerBots processes. OpenShell workers require a separately configured sandbox provider.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { BoardModelSettings } from "./board-models.js";
 import { ChatGPTPlan } from "./chatgpt-plan.js";
-import { providerPicker } from "./provider-picker.js";
+import { connectLocalProvider, providerPicker } from "./provider-picker.js";
 import { loadProjectEndpoints } from "./providers.js";
 import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -777,8 +777,10 @@ export async function main(argv: string[]): Promise<number> {
         const prompt=new Prompter({input:process.stdin,output:process.stderr,isTTY:true,color:false,interactiveChoices:true});
         try{
           process.stderr.write("Set up a token provider\n");
-          const method = await prompt.choose(["Enter an API key", "Continue with ChatGPT"], 0);
+          const method = await prompt.choose(["Enter an API key", "Continue with ChatGPT", "Connect vLLM", "Connect Ollama"], 0);
           if (method === undefined || method < 0) return EXIT.interrupted;
+          process.stderr.write("\n");
+          const say=(line:string)=>process.stderr.write(line+"\n");
           let id: string | undefined;
           if (method === 1) {
             const model = await loginPlan();
@@ -788,21 +790,25 @@ export async function main(argv: string[]): Promise<number> {
             flags.model = "chatgpt/" + model;
             process.stderr.write("Using your ChatGPT plan for the Lead and Implementers.\n");
             id = connection.id;
+          } else if(method===2 || method===3){
+            id=await connectLocalProvider(method===2?"vllm":"ollama",manager,prompt,say);
           } else {
-            id = await providerPicker(manager,prompt,line=>process.stderr.write(line+"\n"),true);
+            id = await providerPicker(manager,prompt,say,true);
           }
           if(!id)return EXIT.interrupted;
           if(!flags.model && !config.model && !env.OPENWORKER_MODEL){
             const models=manager.read().providers.find(p=>p.id===id)?.models ?? [];
             if(models.length && models.length<=16){
-              process.stderr.write("Choose your first model\n");
+              process.stderr.write("\nChoose your first model\n");
               const pick=await prompt.choose(models,0);if(pick===undefined || pick<0)return EXIT.interrupted;
               flags.model=id+"/"+models[pick];
             }else{
               if(models.length)process.stderr.write("Available examples: "+models.slice(0,8).join(", ")+"\n");
               const name=await prompt.ask("Model ID › ");if(typeof name!=="string" || !name.trim())return EXIT.interrupted;
+              if((id==="ollama" || id==="vllm") && !models.includes(name.trim()))throw new UsageError("Choose a model from the server’s catalog.");
               flags.model=id+"/"+name.trim();
             }
+            if(id==="ollama" || id==="vllm")writeJsonAtomic(join(paths.dir,"default-model.json"),flags.model);
           }
         }finally{prompt.close();}
       }
