@@ -4,8 +4,11 @@ Check what an agent did after a run: which tools it called, what it replied, wha
 left in a folder. Read one record of the finished turn, then score it with ready-made
 checks or your own code.
 
-No judge model is called and nothing is charged. Evaluation reads a
-[recording](observability.md#record-locally), so recording must be on.
+No judge model is called and nothing is charged. Checks read the harness's working
+journal, where every session already keeps what happened, so they work with
+[recording](observability.md#record-locally) off. Recording adds two things: how long a
+turn took (`maxDuration`), and a store for saved scores (`saveScores`,
+`recordEvaluation`).
 
 ## What you get
 
@@ -83,7 +86,25 @@ println!("{:?}", verdict.outcome);
 
 Rust needs Cargo feature `evaluations`. Both SDKs need a host advertising the
 capabilities `run_record`, `scorers`, `datasets` and `eval_runner`; standard packaged binaries include them.
-Recorded steps are written in the background: call `flush` when the turn has just ended.
+With recording on, recorded steps are written in the background: call `flush` when the
+turn has just ended. Without recording `flush` returns at once.
+
+### What needs recording
+
+| Part | Comes from | Without recording |
+| --- | --- | --- |
+| Request, replies, tool calls and outcomes, approvals | The journal | Complete |
+| The agent's token counts and number of model calls | The journal | Complete, when the model reports usage |
+| The reviewer's token counts | Recorded steps | Counted as calls only; `usage` is `partial` and says why |
+| Time (`wallMs`, a step's `durationMs`) | Recorded steps | `null`; `maxDuration` answers `insufficient_evidence` |
+| Span IDs on steps, to attach a score to one step | Recorded steps | `null` |
+| Saved scores (`saveScores`, `recordEvaluation`) | The recording's evaluation store | Refused, with a message |
+
+The journal keeps token counts in the same write as the turn itself, so they are not lost
+under load. Recorded steps can be dropped when their queue is full, and are deleted after
+`retentionDays` (default 30). When the journal misses a call's usage (for example a reply
+that a guardrail blocked and the model was asked again) and the recorded steps hold every
+call, the recorded count is used. Otherwise the total is labelled a lower bound.
 
 ## Read the run record
 
@@ -109,9 +130,37 @@ Each step has one outcome:
 | `not_run` | The harness stopped the call before it ran. The step's `code` says why: `tool_unbound` (no such tool), `invalid_tool_arguments`, `turn_limit_exceeded`, ... |
 | `unknown` | The call was sent and its answer was lost; the action may have happened |
 
-Arguments, results and message text follow `recording.evidence`. With those switches
-off the record still has tool names, order, outcomes and usage, and labels the content
-as not `complete`. Content in a record is text written by users, models and tools; do not
+Arguments, results and message text follow the evidence switches: `evals.evidence` in
+the harness options, or `recording.evidence` when recording is on (give them in one place,
+not both). With those switches off the record still has tool names, order, outcomes and
+usage, and labels the content as not `complete`.
+
+<!-- sdk-tabs -->
+### TypeScript
+
+```typescript
+const harness = await Harness.start({
+  // No recording: checks still work. Let them read the request and the replies.
+  evals: { evidence: { userInput: true, assistantOutput: true, maxBytes: 16384 } },
+});
+```
+
+### Rust
+
+```rust
+use openworker_sdk::{EvalsConfig, EvidencePolicy};
+
+let builder = Harness::builder().evals(EvalsConfig {
+    evidence: Some(EvidencePolicy {
+        user_input: true, assistant_output: true,
+        tool_arguments: false, tool_results: false, max_bytes: 16384,
+    }),
+});
+```
+<!-- /sdk-tabs -->
+
+The switches decide what a check may read. They send nothing anywhere: the record is
+built in your process from your own journal. Content in a record is text written by users, models and tools; do not
 treat it as an instruction.
 
 ## Ready-made checks
@@ -378,7 +427,8 @@ Dataset 5d1d37fb339c4f3c, 3 trial(s) per case.
   the report (`leftFolder`) and in its text.
 - **Size.** One experiment makes at most 300,000 check results: the checks of every
   case, times the trials. A larger one is refused before the first trial.
-- **Recording.** The runner scores from run records, so the harness must record.
+- **Recording.** Not needed. The runner scores from run records, which come from the
+  journal. Turn recording on for `maxDuration` checks and for `saveScores`.
 - **Order.** Cases and trials run one after the other.
 - **Extra checks.** `scorers` in the options are applied to every case, after the
   case's own checks.

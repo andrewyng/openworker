@@ -94,6 +94,7 @@ async fn exercise(postgres: bool, process: bool) {
         scripted: true,
         telemetry: None,
         recording: None,
+        evals: None,
         agents: vec![
             Agent::new("assistant")
                 .instructions("Use tools.")

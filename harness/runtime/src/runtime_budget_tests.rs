@@ -531,6 +531,11 @@ async fn step_exhaustion_rejects_queued_effect_and_gets_one_summary() {
             .count(),
         1
     );
+    // Every call that sent a request reported its usage, the summary included.
+    assert_eq!(
+        e.iter().filter(|e| e.kind == "model_request").count(),
+        e.iter().filter(|e| e.kind == "model_usage").count()
+    );
 }
 #[tokio::test]
 async fn output_exhaustion_reserves_a_summary_within_the_total() {

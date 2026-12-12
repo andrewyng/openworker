@@ -165,7 +165,9 @@ impl Host {
         if method == "observability/eval-save" {
             return self.eval_save_dispatch(p).await;
         }
-        ensure!(self.config.recording.is_some(), "Recording is disabled");
+        // Listing turns, run records and checks read the working journal. Recorded steps add
+        // times and the reviewer's tokens when recording is on; without it they are labelled
+        // as not recorded, and the rest still works.
         if method == "observability/turns" {
             let q: Turns = serde_json::from_value(p)?;
             ensure!(
@@ -197,10 +199,6 @@ impl Host {
             );
         }
         #[cfg(feature = "evaluations")]
-        if method.starts_with("observability/evaluation-") {
-            return self.evaluation_dispatch(method, p).await;
-        }
-        #[cfg(feature = "evaluations")]
         if method == "observability/run-record" {
             return self.run_record_dispatch(p).await;
         }
@@ -211,6 +209,11 @@ impl Host {
         #[cfg(feature = "evaluations")]
         if method == "observability/score-files" {
             return self.pieces_dispatch(p, super::evals::Sent::Listings);
+        }
+        ensure!(self.config.recording.is_some(), "Recording is disabled");
+        #[cfg(feature = "evaluations")]
+        if method.starts_with("observability/evaluation-") {
+            return self.evaluation_dispatch(method, p).await;
         }
         #[cfg(feature = "recording")]
         if method == "observability/evidence" {

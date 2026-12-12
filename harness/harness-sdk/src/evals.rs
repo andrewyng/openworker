@@ -371,8 +371,8 @@ impl crate::recording::Observability {
     /// the case's starting files), runs your agent there on `trial.case.input`, and answers
     /// with the turn. Cases and trials run one after the other.
     ///
-    /// The harness must record (see `recording` in the harness configuration): a trial is
-    /// scored from the run record of its turn.
+    /// A trial is scored from the run record of its turn, which comes from the working
+    /// journal, so recording is not needed. `save_scores` and `max_duration` checks need it.
     ///
     /// Fails with `InvalidInput`, before anything is run, when the experiment's name or the
     /// number of trials cannot be used, or a case names a check of your own that is not in

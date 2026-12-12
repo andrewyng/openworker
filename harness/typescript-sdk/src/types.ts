@@ -301,6 +301,8 @@ export interface HarnessOptions extends SafetyOptions {
   mcpServers?: McpServer[];
   telemetry?: Telemetry;
   recording?: RecordingOptions;
+  /** Eval settings that work with recording off. Checks and run records are read from the working journal. */
+  evals?: EvalsOptions;
   restart?: { maxRestarts?: number; delayMs?: number };
   requestTimeoutMs?: number;
   shutdownTimeoutMs?: number;
@@ -602,12 +604,23 @@ export interface ComplianceActivity {
 export interface CompliancePage { activities:ComplianceActivity[]; nextAfter:number; hasMore:boolean }
 export interface ComplianceDeliveryHealth { sinks:{sink:string;cursor:number;pending:number;failures:number;nextAtMs:number;lastSuccessMs:number|null}[] }
 
+/** What content run records may include. Without it a record has names, order, outcomes and cost only, and checks on text answer `insufficient_evidence`. */
+export interface EvidenceOptions {userInput?:boolean;assistantOutput?:boolean;toolArguments?:boolean;toolResults?:boolean;maxBytes:number}
+/**
+ * Eval settings that do not need recording. Run records, ready-made checks, your own checks
+ * and `runEvals` read the working journal, so they work with recording off. Only a turn's
+ * duration and saving scores need `recording`.
+ */
+export interface EvalsOptions {
+  /** What content run records may include. Give it here or in `recording.evidence`, not both. */
+  evidence?: EvidenceOptions;
+}
 /** Optional diagnostics storage, independent from execution storage. */
 export interface RecordingOptions {
   maxPendingEvaluations?:number;
   evaluationRetentionDays?:number;
   evaluationSinks?: {name:string;url:string;authorizationEnv:string;includeExplanation?:boolean}[];
-  evidence?: {userInput?:boolean;assistantOutput?:boolean;toolArguments?:boolean;toolResults?:boolean;maxBytes:number};
+  evidence?: EvidenceOptions;
   /** Enable acknowledged evaluation-result storage (requires runtime capability). */
   evaluations?: boolean;
   database: { type: "sqlite"; path: string } | { type: "postgres"; connectionEnv: string; schema: string; caFile?: string; loopbackPlaintext?: boolean };

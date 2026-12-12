@@ -401,20 +401,59 @@ test('experiments, counted by the engine',{skip:!process.env.OW_TS_TEST_HOST,tim
   });
 });
 
-test('the runner works with recording switched off only as far as it can',{skip:!process.env.OW_TS_TEST_HOST,timeout:60000},async t=>{
+test('the runner works with recording switched off: checks read the journal',{skip:!process.env.OW_TS_TEST_HOST,timeout:120000},async t=>{
   const root=await mkdtemp(join(tmpdir(),'evals-plain-'));
-  const h=await Harness.start({executable:process.env.OW_TS_TEST_HOST,stateDir:join(root,'state'),sandbox:'off'});
+  // A model that answers "Done." and reports its token counts, as providers do.
+  const server=createServer(async(req,res)=>{
+    for await(const _ of req);
+    res.writeHead(200,{'Content-Type':'text/event-stream'});
+    res.end(`data: ${JSON.stringify({id:'fixture',choices:[{index:0,delta:{content:'Done.'},finish_reason:'stop'}]})}\n\ndata: ${JSON.stringify({id:'fixture',choices:[],usage:{prompt_tokens:120,completion_tokens:7,total_tokens:127}})}\n\ndata: [DONE]\n\n`);
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  let h;
   t.after(async()=>{
-    await h.shutdown().catch(()=>{});
+    await h?.shutdown().catch(()=>{});
+    server.closeAllConnections();
+    await new Promise(resolve=>server.close(resolve));
     await rm(root,{recursive:true,force:true});
   });
-  const dataset=await h.observability.parseDataset('{"id":"a","input":"Sort.","checks":[{"type":"finished"}]}');
-  // Counting needs no recording. Scoring does: the trial says so, and the call still returns a report.
-  const report=await h.observability.runEvals(dataset,()=>({sessionId:'s_x',turnId:'t_x'}),{experiment:'plain'});
-  assert.equal(report.totals.trialsErrored,1);
-  assert.match(report.cases[0].trials[0].error,/Recording is disabled|rejected the request|could not be/);
+  // No `recording`: what content checks may read is given in `evals`.
+  h=await Harness.start({executable:process.env.OW_TS_TEST_HOST,stateDir:join(root,'state'),sandbox:'off',
+    evals:{evidence:{userInput:true,assistantOutput:true,maxBytes:4096}}});
+  await h.setModelProvider({name:'Fixture',api:'chat-completions',baseUrl:`http://127.0.0.1:${server.address().port}/v1`,credentials:{apiKey:'synthetic-fixture-key',storage:'memory'}});
+  const agent=h.createAgent({name:'worker',instructions:'Answer.',defaultModel:{provider:'Fixture',name:'worker'},tools:[],planning:false,memory:false,scheduling:false,builtinTools:{askUser:false,readHistory:false},approvals:{mode:'never'}});
+  const dataset=await h.observability.parseDataset([
+    '{"id":"a","input":"Sort.","checks":[{"type":"finished"},{"type":"reply_contains","text":["Done"]},{"type":"max_tokens","max":1000}]}',
+    '{"id":"timed","input":"Sort.","checks":[{"type":"max_duration","max_ms":60000}]}',
+  ].join('\n'));
+  const report=await h.observability.runEvals(dataset,async trial=>{
+    const session=await agent.newSession({workspace:trial.dir,scratch:false});
+    const result=await (await session.send(trial.case.input)).result();
+    return {sessionId:session.reference().session_id,turnId:result.turnId};
+  },{experiment:'plain'});
+  const [a,timed]=report.cases;
+  assert.equal(a.trials[0].error,undefined);
+  assert.deepEqual(a.trials[0].results.map(r=>[r.criterion,r.outcome]),[['finished','pass'],['reply_contains','pass'],['max_tokens','pass']]);
+  // Token counts come from the journal.
+  assert.deepEqual([a.trials[0].inputTokens,a.trials[0].outputTokens],[120,7]);
+  // Time is the one thing only recording measures.
+  assert.deepEqual(timed.trials[0].results.map(r=>[r.criterion,r.outcome]),[['max_duration','insufficient_evidence']]);
+  // A run record read directly says the same.
+  const record=await h.observability.runRecord({sessionId:a.trials[0].sessionId,turnId:a.trials[0].turnId});
+  assert.equal(record.input,'Sort.');
+  assert.equal(record.wallMs,null);
+  assert.equal(record.coverage.usage,'complete');
   // Saving scores needs a recording: refused before anything runs.
   let ran=false;
   await assert.rejects(h.observability.runEvals(dataset,()=>{ran=true;},{experiment:'plain',saveScores:true}),e=>e instanceof HarnessError&&e.code==='InvalidInput'&&e.message.includes("Scores cannot be saved: saving scores needs the engine's recording"));
   assert.equal(ran,false);
+});
+
+test('the evidence policy is given once',{skip:!process.env.OW_TS_TEST_HOST,timeout:60000},async()=>{
+  const root=await mkdtemp(join(tmpdir(),'evals-twice-'));
+  try{
+    const evidence={userInput:true,maxBytes:4096};
+    await assert.rejects(Harness.start({executable:process.env.OW_TS_TEST_HOST,stateDir:join(root,'state'),sandbox:'off',evals:{evidence},
+      recording:{database:{type:'sqlite',path:join(root,'r.sqlite')},evidence}}),/Give the evidence policy once/);
+  }finally{await rm(root,{recursive:true,force:true});}
 });

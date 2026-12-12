@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import {
   Agent,
+  EvidenceOptions,
   HarnessError,
   HarnessOptions,
   ResolvedHarnessOptions,
@@ -14,6 +15,9 @@ import {
 export function resolveOptions(
   options: HarnessOptions = {},
 ): ResolvedHarnessOptions {
+  if (options.evals?.evidence && options.recording?.evidence) {
+    throw new HarnessError("InvalidInput","Give the evidence policy once: in evals or in recording, not both");
+  }
   if (options.insideOpenShell && (process.platform !== "linux" || !process.env.OPENSHELL_SANDBOX ||
       options.openshellSsh || options.sandbox !== "off" || !options.executable || !isAbsolute(options.executable) ||
       !options.stateDir || !isAbsolute(options.stateDir))) {
@@ -167,12 +171,13 @@ export function hostConfig(options: ResolvedHarnessOptions): object {
         : (options.sandbox ?? "openshell"),
     scripted: options.scripted ?? false,
     telemetry: options.telemetry ?? null,
+    ...(options.evals?.evidence ? { evals: { evidence: evidenceWire(options.evals.evidence) } } : {}),
     ...(options.recording ? { recording: {
       evaluations: options.recording.evaluations ?? false,
       max_pending_evaluations:options.recording.maxPendingEvaluations??10000,
       evaluation_retention_days:options.recording.evaluationRetentionDays??30,
       evaluation_sinks:(options.recording.evaluationSinks??[]).map(s=>({name:s.name,url:s.url,authorization_env:s.authorizationEnv,include_explanation:s.includeExplanation??false})),
-      evidence: options.recording.evidence ? {user_input:options.recording.evidence.userInput??false,assistant_output:options.recording.evidence.assistantOutput??false,tool_arguments:options.recording.evidence.toolArguments??false,tool_results:options.recording.evidence.toolResults??false,max_bytes:options.recording.evidence.maxBytes}:null,
+      evidence: options.recording.evidence ? evidenceWire(options.recording.evidence) : null,
       database: options.recording.database.type === "sqlite"
         ? {kind:"sqlite",path:resolve(options.recording.database.path)}
         : {kind:"postgres",connection_env:options.recording.database.connectionEnv,schema:options.recording.database.schema,ca_file:options.recording.database.caFile ?? null,loopback_plaintext:options.recording.database.loopbackPlaintext ?? false},
@@ -181,6 +186,9 @@ export function hostConfig(options: ResolvedHarnessOptions): object {
       queue_capacity:options.recording.queueCapacity ?? 1024,
     }} : {}),
   };
+}
+function evidenceWire(e: EvidenceOptions) {
+  return {user_input:e.userInput??false,assistant_output:e.assistantOutput??false,tool_arguments:e.toolArguments??false,tool_results:e.toolResults??false,max_bytes:e.maxBytes};
 }
 export function validateCompactionTokenCount(name: string, value: number | undefined, minimum: number): void {
   if (value !== undefined && (!Number.isInteger(value) || value < minimum || value > 1_000_000)) {

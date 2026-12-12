@@ -147,6 +147,9 @@ fn kept(kind: &str) -> bool {
             "tool_started"
                 | "tool_finished"
                 | "assistant_message"
+                // Token counts and the number of model calls, kept durably in the journal.
+                | "model_request"
+                | "model_usage"
                 | "interaction_required"
                 | "interaction_resolved"
         )
@@ -487,12 +490,18 @@ impl Host {
 
     async fn run_record(&self, sid: &str, tid: &str) -> Result<RunRecord> {
         // Without an evidence policy the app has not opted into content: names, order,
-        // outcomes and cost only.
+        // outcomes and cost only. It is given in `evals` or, as before, in `recording`.
         let policy = self
             .config
-            .recording
+            .evals
             .as_ref()
-            .and_then(|r| r.evidence.as_ref())
+            .and_then(|e| e.evidence.as_ref())
+            .or_else(|| {
+                self.config
+                    .recording
+                    .as_ref()
+                    .and_then(|r| r.evidence.as_ref())
+            })
             .map_or(Policy::NO_CONTENT, |e| Policy {
                 user_input: e.user_input,
                 assistant_output: e.assistant_output,

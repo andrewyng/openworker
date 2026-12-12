@@ -121,6 +121,9 @@ pub struct CoworkerConfig {
 pub struct HostConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording: Option<crate::RecordingConfig>,
+    /// Eval settings that work with recording off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evals: Option<crate::EvalsConfig>,
     #[serde(default)]
     pub desktop: crate::DesktopOptions,
     pub state_dir: PathBuf,
@@ -202,6 +205,9 @@ impl HostConfig {
             self.telemetry.is_none() || cfg!(feature = "otlp"),
             "Telemetry exporter not included; enable the otlp feature"
         );
+        if let Some(evals) = &self.evals {
+            evals.validate(self.recording.as_ref())?;
+        }
         if let Some(recording) = &self.recording {
             ensure!(
                 cfg!(feature = "recording"),

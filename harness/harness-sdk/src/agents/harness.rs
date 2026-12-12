@@ -21,6 +21,7 @@ pub struct HarnessBuilder {
     scripted: bool,
     telemetry: Option<TelemetryConfig>,
     recording: Option<crate::RecordingConfig>,
+    evals: Option<crate::EvalsConfig>,
     options: ClientOptions,
 }
 
@@ -172,6 +173,13 @@ impl HarnessBuilder {
         self.recording = Some(config);
         self
     }
+    /// Eval settings that work with recording off, such as what content run records and
+    /// checks may read. Checks and run records come from the working journal, so they need
+    /// no recording; durations and saved scores do.
+    pub fn evals(mut self, config: crate::EvalsConfig) -> Self {
+        self.evals = Some(config);
+        self
+    }
     pub fn options(mut self, options: ClientOptions) -> Self {
         self.options = options;
         self
@@ -215,6 +223,7 @@ impl HarnessBuilder {
             scripted: self.scripted,
             telemetry: self.telemetry.clone(),
             recording: self.recording.clone(),
+            evals: self.evals.clone(),
             agents: self.agents.clone(),
         })
     }
@@ -356,6 +365,7 @@ impl Harness {
             scripted: false,
             telemetry: None,
             recording: None,
+            evals: None,
             options: ClientOptions::default(),
         }
     }

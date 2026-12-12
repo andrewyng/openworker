@@ -5,7 +5,7 @@ pub mod agents;
 mod evaluation_export;
 mod instrumentation;
 pub mod recording;
-pub use recording::{RecordingConfig, RecordingDatabase, TraceQuery};
+pub use recording::{EvalsConfig, EvidencePolicy, RecordingConfig, RecordingDatabase, TraceQuery};
 mod application_tools;
 mod callbacks;
 mod provider_callbacks;

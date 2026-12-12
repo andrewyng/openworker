@@ -100,9 +100,11 @@ export class Observability implements ObservabilityAdapter {
    * usage, and a label saying how much of each part was really recorded.
    *
    * The engine builds it from what it stored, so it is the same for every SDK and can be read
-   * long after the run. Content follows the recording's `evidence` options; without them the
-   * record has names, order, outcomes and cost only. Recorded steps are written in the
-   * background: call `flush()` first when the turn has just ended. The record is frozen.
+   * long after the run. It is read from the working journal, so it works with recording off;
+   * time and the reviewer's tokens come from recorded steps and are labelled when missing.
+   * Content follows the `evidence` options (in `evals`, or in `recording`); without them the
+   * record has names, order, outcomes and cost only. With recording on, recorded steps are
+   * written in the background: call `flush()` first when the turn has just ended. The record is frozen.
    */
   async runRecord(q:{sessionId:string;turnId:string}):Promise<RunRecord> {
     checked({sessionId:q.sessionId,turnId:q.turnId});
@@ -236,8 +238,8 @@ export class Observability implements ObservabilityAdapter {
    * the turn. Cases and trials run one after the other. Each trial is scored with the
    * case's checks, then `options.scorers`.
    *
-   * The harness must record (`recording` in its options): a trial is scored from the run
-   * record of its turn.
+   * A trial is scored from the run record of its turn, which comes from the working journal,
+   * so recording is not needed. `saveScores` and `maxDuration` checks need it.
    *
    * Throws `InvalidInput`, before anything is run, when the experiment's name or the number
    * of trials cannot be used, when a case names a check of your own that is not in

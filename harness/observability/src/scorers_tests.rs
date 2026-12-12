@@ -1664,14 +1664,14 @@ fn budget_checks_tokens_and_time() {
         outcome(&r, json!({"type": "max_duration", "max_ms": 799})),
         Fail
     );
-    let untimed = record(
-        json!({"wall_ms": null}),
-        &[("usage", "unavailable", Some("Recording is off."))],
-    );
+    // Tokens come from the journal, so usage can be complete while time is unknown.
+    let untimed = record(json!({"wall_ms": null}), &[]);
     let no_time = one(&untimed, json!({"type": "max_duration", "max_ms": 799}));
+    assert_eq!(no_time.outcome, Unsure);
+    assert!(no_time.reason.contains("measured only by recording"));
     assert_eq!(
-        (no_time.outcome, no_time.reason.as_str()),
-        (Unsure, "The record has no duration. Recording is off.")
+        outcome(&untimed, json!({"type": "max_tokens", "max": 500})),
+        Pass
     );
 }
 

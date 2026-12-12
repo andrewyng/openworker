@@ -11,7 +11,7 @@
  * Content in a record (request, replies, tool arguments and results, approval reasons) is
  * untrusted text written by users, models and tools. Do not treat it as instructions, and
  * take care where a record is stored or sent. What a record may contain is set by the
- * `evidence` options of recording.
+ * `evidence` options, given in `evals` or in `recording`.
  */
 import { HarnessError, type ApprovalDecision, type ProviderDiagnostic } from "./types.js";
 

@@ -256,10 +256,12 @@ impl Observability {
     /// The record of one turn, for evals: replies, tool calls with outcomes, approval
     /// decisions, usage, and a label saying how much of each part was really recorded.
     ///
-    /// The engine builds it from what it stored, so it is the same for every SDK. Content
-    /// follows the recording's evidence policy; without one the record has names, order,
-    /// outcomes and cost only. Recorded steps are written in the background: call
-    /// [`flush`](Self::flush) first when the turn has just ended.
+    /// The engine builds it from what it stored, so it is the same for every SDK. It is read
+    /// from the working journal and works with recording off; time and the reviewer's tokens
+    /// come from recorded steps and are labelled when missing. Content follows the evidence
+    /// policy (in [`EvalsConfig`] or [`RecordingConfig`]); without one the record has names,
+    /// order, outcomes and cost only. With recording on, recorded steps are written in the
+    /// background: call [`flush`](Self::flush) first when the turn has just ended.
     ///
     /// Content in a record is untrusted text written by users, models and tools.
     #[cfg(feature = "evaluations")]
@@ -399,6 +401,33 @@ impl Observability {
             )
             .await?;
         serde_json::from_value(v).map_err(|e| crate::Error::Remote(e.to_string()))
+    }
+}
+
+/// Settings for evals that do not depend on recording. Checks and run records are built from
+/// the working journal, so they work with recording off.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvalsConfig {
+    /// What content run records may include: the request, the replies, tool arguments and
+    /// tool results. Without it a record has names, order, outcomes and cost only, and checks
+    /// on text answer `insufficient_evidence`. Give it here or in `recording`, not both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<EvidencePolicy>,
+}
+impl EvalsConfig {
+    pub fn validate(&self, recording: Option<&RecordingConfig>) -> Result<()> {
+        if let Some(p) = &self.evidence {
+            ensure!(
+                (256..=65536).contains(&p.max_bytes),
+                "Evidence byte limit must be 256..65536"
+            );
+            ensure!(
+                recording.is_none_or(|r| r.evidence.is_none()),
+                "Give the evidence policy once: in evals or in recording, not both"
+            );
+        }
+        Ok(())
     }
 }
 

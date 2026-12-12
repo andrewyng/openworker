@@ -730,6 +730,11 @@ impl Runtime {
             Err(e) if e.is::<safety::Unavailable>() || e.is::<safety::Blocked>() => return Err(e),
             Err(_) => (Vec::new(), None),
         };
+        // The summary is one more call of the agent's model, so its usage is journalled like
+        // every other call's: token counts in the journal cover the whole turn.
+        if let Some(usage) = &usage {
+            self.progress(sid, "model_usage", serde_json::to_value(usage)?)?;
+        }
         self.update(
             sid,
             "assistant_message",

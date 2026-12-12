@@ -1498,11 +1498,9 @@ fn answer(record: &RunRecord, check: &Check) -> Answer {
             }
         }
         Check::MaxDuration { max_ms } => match record.wall_ms {
+            // Time is the one thing only recorded steps hold: the journal keeps no times.
             None => unsure(
-                format!(
-                    "The record has no duration. {}",
-                    gap_text(record, &[Part::Usage])
-                ),
+                "The record has no duration: a turn's time is measured only by recording, and no recorded steps were found for this turn (recording is off, or its steps expired or were dropped).".into(),
                 vec![],
             ),
             Some(ms) if ms > *max_ms => fail(

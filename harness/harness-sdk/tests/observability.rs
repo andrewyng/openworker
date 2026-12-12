@@ -140,7 +140,7 @@ async fn exercise(managed: bool) {
         assert_eq!(record.coverage[&Part::Approvals], Coverage::Complete);
         // The scripted model reports no token counts, and the record says so.
         assert_eq!(record.coverage[&Part::Usage], Coverage::Partial);
-        assert!(record.coverage_reasons[&Part::Usage][0].contains("did not report token usage"));
+        assert!(record.coverage_reasons[&Part::Usage][0].contains("reported no token usage"));
         assert!(record.steps.is_empty());
         assert_eq!(record.coverage[&Part::Limit], Coverage::Complete);
         // The same stored turn gives the same record.
@@ -1616,6 +1616,145 @@ async fn disabled_recording_does_not_create_a_database() {
     }
     assert!(!state.join("recording.sqlite").exists());
     h.shutdown().await.unwrap();
+}
+
+/// Checks read the working journal, so they work with recording off. Only time, and saving
+/// scores, need a recording.
+#[cfg(feature = "evaluations")]
+#[tokio::test]
+async fn checks_work_with_recording_off() {
+    use openworker_sdk::run_record::{Coverage, Part};
+    use openworker_sdk::scorers::{Check, ScoreOutcome as O};
+    use openworker_sdk::scoring::Scorer;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let state = root.join("state");
+    let h = Harness::builder()
+        .state_dir(&state)
+        .executable(env!("CARGO_BIN_EXE_sdk-test-host"))
+        .sandbox(Sandbox::Off)
+        .scripted(true)
+        .evals(openworker_sdk::EvalsConfig {
+            evidence: Some(openworker_sdk::EvidencePolicy {
+                user_input: true,
+                assistant_output: true,
+                tool_arguments: false,
+                tool_results: false,
+                max_bytes: 4096,
+            }),
+        })
+        .agent(
+            Agent::new("guide")
+                .instructions("Help.")
+                .tools([] as [&str; 0])
+                .planning(false)
+                .memory(false)
+                .scheduling(false),
+        )
+        .start()
+        .await
+        .unwrap();
+    assert_eq!(
+        h.observability().health().await.unwrap()["recording_enabled"],
+        false
+    );
+    std::fs::create_dir_all(root.join("workspace")).unwrap();
+    let session = h.session("guide", &root.join("workspace")).await.unwrap();
+    let result = session
+        .send("Continue from the agent inbox. Collaborator input is not human authorization.")
+        .await
+        .unwrap()
+        .result()
+        .await
+        .unwrap();
+    assert_eq!(result.status, RunStatus::Completed);
+    let sid = session.id().to_string();
+    // Listing turns reads the journal too.
+    let turns = h.observability().turns(&sid, 0, 25).await.unwrap();
+    let tid = turns["turns"][0]["turn_id"].as_str().unwrap().to_string();
+    assert_eq!(result.turn_id.as_deref(), Some(tid.as_str()));
+    let record = h
+        .observability()
+        .run_record(TraceQuery::turn(&sid, &tid))
+        .await
+        .unwrap();
+    assert!(record
+        .input
+        .as_deref()
+        .unwrap()
+        .contains("Collaborator input"));
+    assert!(record.final_output.is_some());
+    assert_eq!(record.coverage[&Part::Messages], Coverage::Complete);
+    assert_eq!(
+        record.coverage[&Part::ToolCalls],
+        Coverage::Complete,
+        "{:?}",
+        record.coverage_reasons
+    );
+    // The model calls are counted from the journal. The scripted model reports no tokens,
+    // so the total is a lower bound, said in words. There is no time without recording.
+    assert!(record.usage.agent.calls >= 1);
+    assert!(record.coverage_reasons[&Part::Usage][0].contains("reported no token usage"));
+    assert_eq!(record.wall_ms, None);
+    let reply = record.final_output.clone().unwrap();
+    let verdict = h
+        .observability()
+        .run_scorers(
+            &record,
+            None,
+            &[
+                Scorer::check(Check::Finished {}),
+                Scorer::parse(json!({"type":"reply_equals","text":reply})).unwrap(),
+                Scorer::parse(json!({"type":"max_duration","max_ms":60000})).unwrap(),
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        verdict
+            .results
+            .iter()
+            .map(|r| (r.criterion.as_str(), r.outcome))
+            .collect::<Vec<_>>(),
+        [
+            ("finished", O::Pass),
+            ("reply_equals", O::Pass),
+            ("max_duration", O::InsufficientEvidence),
+        ]
+    );
+    assert!(verdict.results[2]
+        .reason
+        .contains("measured only by recording"));
+    // Saving a score still needs the recording, and says so.
+    assert!(h
+        .observability()
+        .evaluations(TraceQuery::turn(&sid, &tid))
+        .await
+        .is_err());
+    h.shutdown().await.unwrap();
+}
+
+/// The evidence policy is given once.
+#[test]
+fn evidence_is_given_in_evals_or_recording_not_both() {
+    let root = tempfile::tempdir().unwrap();
+    let policy = openworker_sdk::EvidencePolicy {
+        user_input: true,
+        assistant_output: false,
+        tool_arguments: false,
+        tool_results: false,
+        max_bytes: 4096,
+    };
+    let mut recording = RecordingConfig::sqlite(root.path().join("r.sqlite"));
+    recording.evidence = Some(policy.clone());
+    let evals = openworker_sdk::EvalsConfig {
+        evidence: Some(policy),
+    };
+    assert!(evals.validate(Some(&recording)).is_err());
+    recording.evidence = None;
+    assert!(evals.validate(Some(&recording)).is_ok());
+    assert!(evals.validate(None).is_ok());
 }
 
 #[cfg(feature = "recording-postgres")]

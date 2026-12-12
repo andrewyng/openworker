@@ -449,6 +449,63 @@ pub(crate) fn carried(run: &RunRecord, part: Part) -> Option<String> {
     Some(format!("Sub-agent {name}: {reason}"))
 }
 
+/// Token counts of one turn as the journal holds them.
+struct JournalUsage {
+    agent: Tokens,
+    /// Calls for other purposes, such as compacting the conversation.
+    other: Tokens,
+    /// The agent's model calls that were sent and reported no usage.
+    unreported: u64,
+}
+
+/// Counts the agent's model calls (`model_request`, one per call sent) and adds up the usage
+/// each call reported (`model_usage`). A `model_usage` entry with a purpose, such as
+/// compaction, belongs to another kind of call and has no `model_request` of its own. The
+/// rules for cached and reasoning tokens are the engine's (`provider::Usage::reported`).
+fn journal_usage(entries: &[Entry]) -> JournalUsage {
+    let mut agent = Tokens::default();
+    let mut other = Tokens::default();
+    let mut requests = 0u64;
+    let mut reported = 0u64;
+    let add = |bucket: &mut Tokens, data: &Value| {
+        let n = |key: &str| data[key].as_u64();
+        let (input, output) = (n("input_tokens"), n("output_tokens"));
+        let plus = |current: Option<u64>, more: Option<u64>| match more {
+            None => current,
+            Some(more) => Some(current.unwrap_or(0).saturating_add(more)),
+        };
+        bucket.input = plus(bucket.input, input);
+        bucket.output = plus(bucket.output, output);
+        let cache_read = n("cache_read_input_tokens").filter(|c| input.is_some_and(|i| *c <= i));
+        bucket.cache_read = plus(bucket.cache_read, cache_read);
+        let reasoning = n("reasoning_output_tokens").filter(|r| output.is_some_and(|o| *r <= o));
+        bucket.reasoning = plus(bucket.reasoning, reasoning);
+    };
+    for entry in entries {
+        match entry.kind.as_str() {
+            "model_request" => requests += 1,
+            "model_usage" => match entry.data["purpose"].as_str() {
+                None | Some("main") => {
+                    reported += 1;
+                    add(&mut agent, &entry.data);
+                }
+                Some(_) => {
+                    other.calls += 1;
+                    add(&mut other, &entry.data);
+                }
+            },
+            _ => {}
+        }
+    }
+    // A journal written before `model_request` was kept has usage entries only.
+    agent.calls = requests.max(reported);
+    JournalUsage {
+        agent,
+        other,
+        unreported: requests.saturating_sub(reported),
+    }
+}
+
 /// Build the record of one turn. Never fails: what is missing is labelled as missing, never
 /// reported as "nothing happened".
 pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
@@ -833,20 +890,96 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
     }
 
     // 5. Usage and time. Reviewer calls are kept apart: they share the agent's call limit.
+    // The agent's tokens come from the journal, which keeps every model call's reported usage
+    // in the same write as the turn's state. Recorded steps may be dropped under load and
+    // expire after the recording's retention, so they are used only for what the journal
+    // does not hold: time, and the reviewer's calls.
     let mut usage = UsageSplit::default();
     let mut wall_ms = None;
-    match &turn.summary {
-        None => labels.lower(
+    let journal = journal_usage(&turn.entries);
+    usage.agent = journal.agent.clone();
+    usage.other = journal.other.clone();
+    // A call whose reply a guardrail blocked and the engine asked again reports no usage to
+    // the journal. Recorded steps count every call. When they hold the agent's calls in full,
+    // and at least as many as the journal, they are the better count for this turn.
+    let recorded_agent = turn.summary.as_ref().and_then(|summary| {
+        let mut tokens = Tokens::default();
+        let mut found = false;
+        for group in summary
+            .models
+            .iter()
+            .filter(|g| g.purpose.as_deref() == Some("main"))
+        {
+            let u = group.usage.as_ref()?;
+            if u.input.unknown > 0 || u.output.unknown > 0 || u.input.overflow || u.output.overflow
+            {
+                return None;
+            }
+            found = true;
+            tokens.calls += group.calls;
+            let sum = |current: Option<u64>, m: &Measure| match m.total {
+                None => current,
+                Some(total) => Some(current.unwrap_or(0) + total),
+            };
+            tokens.input = sum(tokens.input, &u.input);
+            tokens.output = sum(tokens.output, &u.output);
+            tokens.cache_read = sum(tokens.cache_read, &u.cache_read);
+            tokens.reasoning = sum(tokens.reasoning, &u.reasoning);
+        }
+        let whole = !(summary.coverage.scan_truncated || summary.coverage.group_truncated);
+        (found && whole).then_some(tokens)
+    });
+    let journal_short = match &recorded_agent {
+        Some(recorded) if journal.unreported > 0 && recorded.calls >= journal.agent.calls => {
+            usage.agent = recorded.clone();
+            false
+        }
+        _ => journal.unreported > 0,
+    };
+    if journal_short {
+        labels.lower(
             Part::Usage,
-            Unavailable,
-            "Recording is off, so there is no usage summary for this turn.",
-        ),
+            Partial,
+            format!(
+                "{} of the agent's model calls reported no token usage (a call that failed may report none), so the totals are a lower bound.",
+                journal.unreported
+            ),
+        );
+    }
+    if turn.entries_truncated {
+        labels.lower(
+            Part::Usage,
+            Partial,
+            "The journal of this turn was too large to read to the end, so the token totals are a lower bound.",
+        );
+    }
+    match &turn.summary {
+        None => {
+            // Reviewer decisions name their origin; each one is one reviewer call.
+            let reviews = turn
+                .approvals
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .filter(|a| a.origin == "reviewer")
+                .count() as u64;
+            if reviews > 0 {
+                usage.reviewer.calls = reviews;
+                labels.lower(
+                    Part::Usage,
+                    Partial,
+                    "The reviewer's token counts are kept only by recording, and recording is off.",
+                );
+            }
+        }
         Some(summary) => {
             wall_ms = summary.wall_elapsed_us.map(|us| (us + 500) / 1000);
             let mut unknown = false;
             for group in &summary.models {
+                // The agent's calls and compaction are counted from the journal above. The
+                // reviewer and any other purpose are known from recorded steps only.
                 let bucket = match group.purpose.as_deref() {
-                    Some("main") => &mut usage.agent,
+                    Some("main") | Some("compaction") => continue,
                     Some("auto_approver") => &mut usage.reviewer,
                     _ => &mut usage.other,
                 };
@@ -870,14 +1003,14 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
                 labels.lower(
                     Part::Usage,
                     Partial,
-                    "Some model calls did not report token usage, so the totals are a lower bound.",
+                    "Some reviewer or other model calls did not report token usage, so the totals are a lower bound.",
                 );
             }
             if summary.coverage.scan_truncated || summary.coverage.group_truncated {
                 labels.lower(
                     Part::Usage,
                     Partial,
-                    "The usage summary for this turn was truncated.",
+                    "The recorded steps of this turn were truncated, so the reviewer's and other totals may be a lower bound.",
                 );
             }
         }
