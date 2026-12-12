@@ -1,5 +1,5 @@
 import { installedRuntime } from "./runtime-package.js";
-import { isAbsolute, dirname, join, resolve } from "node:path";
+import { isAbsolute, dirname, join, posix, resolve } from "node:path";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
@@ -14,6 +14,22 @@ import {
 export function resolveOptions(
   options: HarnessOptions = {},
 ): ResolvedHarnessOptions {
+  if (options.insideOpenShell && (process.platform !== "linux" || !process.env.OPENSHELL_SANDBOX ||
+      options.openshellSsh || options.sandbox !== "off" || !options.executable || !isAbsolute(options.executable) ||
+      !options.stateDir || !isAbsolute(options.stateDir))) {
+    throw new HarnessError("InvalidInput","The contained adapter requires an OpenShell sandbox and explicit native runtime paths.");
+  }
+  if (options.openshellSsh) {
+    if (
+      process.platform === "win32" || options.sandbox !== "off"
+      || !options.executable || !posix.isAbsolute(options.executable)
+      || !options.stateDir || !posix.isAbsolute(options.stateDir)
+      || !isAbsolute(options.openshellSsh.configPath)
+      || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}$/.test(options.openshellSsh.host)
+      || options.modelProviders?.length || options.inheritEnv?.length
+    ) throw new HarnessError("InvalidInput", "OpenShell SSH requires trusted local configuration and absolute sandbox runtime paths. Register models through the running sandbox.");
+    return { ...options, executable: options.executable, stateDir: options.stateDir };
+  }
   const entryPoint = resolve(process.argv[1] ?? process.cwd());
   let entry = dirname(entryPoint);
   try {
@@ -98,7 +114,7 @@ export function hostConfig(options: ResolvedHarnessOptions): object {
       );
   }
   const storage = options.storage;
-  if (options.toolFingerprinting === false && (options.sandbox !== "off" || storage?.type === "postgres"))
+  if (options.toolFingerprinting === false && (options.sandbox !== "off" || storage?.type === "postgres" || options.openshellSsh || options.insideOpenShell))
     throw new HarnessError("InvalidInput", 'toolFingerprinting: false requires local SQLite storage and sandbox: "off"');
   const compaction = options.compaction;
   validateCompactionTokenCount("maxTriggerTokens", compaction?.maxTriggerTokens, 512);
@@ -114,6 +130,7 @@ export function hostConfig(options: ResolvedHarnessOptions): object {
       mcp_servers: options.mcpServers ?? [],
       persist_sessions: options.sessions?.persist ?? true,
       tool_fingerprinting: options.toolFingerprinting === false ? false : undefined,
+      ...(options.openshellSsh || options.insideOpenShell ? { sandbox_owned_runner: true } : {}),
       session_dir: options.sessions?.directory,
       scratch_dir: options.scratch?.directory,
       compaction: {

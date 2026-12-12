@@ -1,4 +1,4 @@
-use super::Identity;
+use super::{is_coding_runner, Identity};
 use crate::platform::windows::*;
 use anyhow::{bail, Context, Result};
 use std::{
@@ -117,13 +117,22 @@ pub fn supervise(owner: u32, workspace: &Path, command: &[String], token: &str) 
         return Ok(0);
     }
     let null = std::fs::OpenOptions::new().write(true).open("NUL")?;
-    let child = spawn_in_job(&job, workspace, command, unsafe {
-        [
-            GetStdHandle(STD_INPUT_HANDLE),
-            GetStdHandle(STD_OUTPUT_HANDLE),
-            null.as_raw_handle(),
-        ]
-    })?;
+    let path = is_coding_runner(command)
+        .then(|| std::env::var_os("OPENWORKER_CODING_PATH"))
+        .flatten();
+    let child = spawn_in_job(
+        &job,
+        workspace,
+        command,
+        unsafe {
+            [
+                GetStdHandle(STD_INPUT_HANDLE),
+                GetStdHandle(STD_OUTPUT_HANDLE),
+                null.as_raw_handle(),
+            ]
+        },
+        path.as_deref(),
+    )?;
     while !parent.exited()? && !child.exited()? {
         std::thread::sleep(Duration::from_millis(10));
     }

@@ -136,6 +136,35 @@ Hard policy checks still run first; an unavailable or unsure reviewer asks the
 human. Compaction guidance supplements the required summary structure. These
 session/turn overrides are not yet exposed by the service-cluster REST client.
 
+## Explain a refused tool call
+
+A refusal can include a short reason for the model. In TypeScript, pass
+`{ decision: "deny", reason: "Keep the generated file untouched." }` to
+`session.respond`. In Rust, use
+`Response::DenyWithReason("Keep the generated file untouched.".into())`.
+The runtime applies the session's input checks to the explanation. The refusal
+still takes effect when the checks withhold the reason.
+
+## Deliver an update to a running session
+
+In TypeScript, use `session.steer` for collaborator updates to an active turn.
+Pass the run's submission ID and a stable ID for the update.
+
+```typescript
+const receipt = await session.steer("The verifier posted its findings.", {
+  submissionId: run.id,
+  noticeId: "verification-finished",
+});
+```
+
+On runtimes with session steering, the update enters the same turn at its next
+model step. The runtime emits a `turn_steering_delivered` journal event when it
+adds the update to model history. Tool approvals and questions continue through
+the usual response flow. If the submission is no longer active or the runtime
+does not support steering, a new update returns `accepted: false`. Repeating an
+accepted ID with the same text returns the receipt while that submission is
+current.
+
 ## Attach a file
 
 The SDK supports images, PDFs and UTF-8 files as ordered user-message

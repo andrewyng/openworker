@@ -506,6 +506,9 @@ impl VerifiedProgress {
     }
 }
 pub(crate) trait StreamDecoder {
+    fn google_api_key(&self) -> bool {
+        false
+    }
     fn event(&mut self, value: &Value) -> Result<Option<String>, Error>;
     fn done(&mut self) -> Result<(), Error> {
         Ok(())
@@ -551,7 +554,11 @@ pub(crate) async fn request_decoded<D: StreamDecoder>(
     let request = if key.is_empty() {
         request
     } else {
-        request.bearer_auth(key)
+        if decoder.google_api_key() {
+            request.header("x-goog-api-key", key)
+        } else {
+            request.bearer_auth(key)
+        }
     };
     let response = request
         .json(&body)

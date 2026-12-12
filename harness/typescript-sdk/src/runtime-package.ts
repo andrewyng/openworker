@@ -36,6 +36,18 @@ export function resolveRuntimeExecutable():string {
   if(!executable)throw new HarnessError("Setup",`No packaged runtime for ${process.platform}/${process.arch}. Install optional dependencies or supply an explicit matching executable.`);
   return executable;
 }
+/** Linux runner for the local Docker gateway, verified against this SDK release. */
+export function resolveOpenShellRuntime(arch: "arm64" | "x64", requester?: string): string {
+  const name = process.platform === "darwin" ? "harness-openshell-runtime-linux" : "harness-runtime-linux";
+  const resolve = process.platform === "darwin" && requester ? createRequire(requester).resolve : require.resolve;
+  let manifest: string;
+  try { manifest = resolve(`@openworkerai/${name}-${arch}/package.json`); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "MODULE_NOT_FOUND") throw error;
+    throw new HarnessError("Setup", `Install the matching OpenShell Linux runtime for ${arch}, or pass --openshell-install-runtime.`);
+  }
+  return validateRuntimePackage(dirname(manifest), "linux", arch);
+}
 export function validateRuntimeVersion(info:Record<string,unknown>,required=false):void {
   if((typeof info.sdk_version==="string"&&info.sdk_version!==SDK_VERSION)||(required&&info.sdk_version!==SDK_VERSION))
     throw new HarnessError("Setup",`SDK ${SDK_VERSION} requires the matching harness release; received ${String(info.sdk_version??"unversioned")}`);

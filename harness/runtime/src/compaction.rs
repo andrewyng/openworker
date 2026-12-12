@@ -343,7 +343,25 @@ pub fn outbound(raw: &[Value], state: Option<&State>) -> Vec<Value> {
     match state {
         Some(s) if s.boundary > 0 && s.boundary < raw.len() => {
             let mut result = vec![json!({"role":"user","content":block(s)})];
-            result.extend_from_slice(&raw[s.boundary..]);
+            // Restore the last active version of each item lost at the boundary.
+            // A replacement or deactivation in the retained suffix already covers that key.
+            let mut latest = std::collections::BTreeMap::new();
+            for (i, row) in raw.iter().enumerate() {
+                if let Some(key) = row["_context_key"].as_str() {
+                    latest.insert(key, i);
+                }
+            }
+            for (i, row) in raw.iter().enumerate() {
+                let keep = match row["_context_key"].as_str() {
+                    Some(key) => {
+                        latest[key] == i && (row["_context_hash"].is_string() || i >= s.boundary)
+                    }
+                    None => i >= s.boundary,
+                };
+                if keep {
+                    result.push(row.clone());
+                }
+            }
             result
         }
         _ => raw.to_vec(),
@@ -389,6 +407,9 @@ pub fn candidate(
     let mut users = prior.map_or(vec![], |s| s.users.clone());
     let mut lines = vec![];
     for msg in span {
+        if msg["_runtime_notice"] == "retained_context" {
+            continue;
+        }
         let role = msg["role"].as_str().unwrap_or("");
         let text = msg["content"]
             .as_str()

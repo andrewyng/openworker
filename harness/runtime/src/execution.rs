@@ -33,11 +33,13 @@ impl Backend {
     }
 }
 
-pub enum Client {
+pub(crate) enum Client {
     Workspace(crate::workspaces::Channel),
     Remote(Box<crate::environment_client::RemoteClient>),
     Openshell(Box<crate::sandbox::Mcp>),
     Direct(Box<crate::direct::Mcp>),
+    #[cfg(target_os = "linux")]
+    Contained(Box<crate::direct::McpStdio>),
     Http(Box<crate::http_mcp::Mcp>),
 }
 impl Client {
@@ -47,6 +49,8 @@ impl Client {
             Self::Remote(c) => c.request(method, params).await,
             Self::Openshell(c) => c.request(method, params).await,
             Self::Direct(c) => c.request(method, params).await,
+            #[cfg(target_os = "linux")]
+            Self::Contained(c) => c.request(method, params).await,
             Self::Http(c) => c.request(method, params).await,
         }
     }
@@ -56,6 +60,8 @@ impl Client {
             Self::Remote(c) => c.close().await,
             Self::Openshell(_) => Ok(()),
             Self::Direct(c) => c.close().await,
+            #[cfg(target_os = "linux")]
+            Self::Contained(c) => c.close_contained().await,
             Self::Http(c) => c.close().await,
         }
     }

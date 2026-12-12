@@ -15,6 +15,7 @@ mod environment_client;
 #[cfg(not(windows))]
 pub mod environment_openshell;
 pub mod execution;
+mod gemini;
 pub mod history_import;
 pub mod http_mcp;
 pub mod inference_options;
