@@ -92,12 +92,20 @@ jobs:
         run: |
           node --test desktop-starters/test.mjs
           node --test tests/stdio-client.test.mjs tests/release-layout.test.mjs
-      - name: OpenWorker Rust preview
+      - name: WorkerBots integration on macOS
+        if: runner.os == 'macOS'
         timeout-minutes: 20
         run: |
           npm --prefix ../workerbots ci
           npm --prefix ../workerbots test
           npm --prefix ../workerbots run test:integration
+      - name: WorkerBots native Board smoke on Windows
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        run: |
+          npm --prefix ../workerbots ci
+          npm --prefix ../workerbots run build
+          node --test --test-reporter=tap ../workerbots/test/native-smoke.test.mjs ../workerbots/test/attempt-journal.test.mjs
 
   lint:
     runs-on: ubuntu-24.04

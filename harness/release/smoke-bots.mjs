@@ -49,7 +49,7 @@ async function checkBoard(bin,project,env) {
       body:JSON.stringify({action:'role-template',role:'journey-designer'})});
     assert.equal(templateResponse.status,200);
     const template=await templateResponse.json();
-    assert.ok(template.availableSkills.some(skill=>skill.name==='journey-mapping'));
+    assert.ok(template.availableSkills.some(skill=>skill.name==='bundled:journey-mapping'));
     const image=await fetch(new URL('agent-portraits.webp',url));
     assert.equal(image.status,200);
     assert.equal(Buffer.from(await image.arrayBuffer()).toString('ascii',8,12),'WEBP');

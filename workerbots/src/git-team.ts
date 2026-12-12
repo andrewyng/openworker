@@ -165,8 +165,8 @@ export class GitTeam {
       throw error;
     });
     if (existing) {
-      if (!existing.isDirectory() || await git(path, ["rev-parse", "--show-toplevel"]) !== path
-        || await git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) !== common)
+      if (!existing.isDirectory() || await realpath(await git(path, ["rev-parse", "--show-toplevel"])) !== path
+        || await realpath(await git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])) !== await realpath(common))
         throw new UsageError("The existing team worktree could not be verified.");
       if (branch && await git(path, ["symbolic-ref", "--short", "HEAD"]) !== branch)
         throw new UsageError("The integration worktree is on an unexpected branch.");
