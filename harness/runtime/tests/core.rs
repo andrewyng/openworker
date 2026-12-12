@@ -100,6 +100,7 @@ fn imported_history_and_turn_context_are_atomic_and_durable() {
     db.save(&s, "session_created", json!({})).unwrap();
     assert!(db.get(&s.id).unwrap().turn.is_none());
     let context = Context {
+        retained_context: None,
         content: None,
         instruction_addendum: Some("TURN_PRIVATE_CONTEXT".into()),
         auto_approver_context: Some("TURN_REVIEW_GUIDANCE".into()),

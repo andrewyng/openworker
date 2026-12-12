@@ -641,7 +641,7 @@ impl Model {
             };
         if api == crate::model_api::Api::Gemini {
             let binding = crate::chat_completions::replay_binding(
-                &endpoint,
+                endpoint,
                 &self.name,
                 self.connection.as_ref().map(|(_, s)| s.identity.as_str()),
             );

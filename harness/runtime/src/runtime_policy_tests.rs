@@ -49,7 +49,9 @@ async fn fixture_with_runner(
     } else {
         example_bundle
     };
-    let rt = Runtime::open_with_backend(&tmp.path().join("state"), &bundle, &runner, model, backend).unwrap();
+    let rt =
+        Runtime::open_with_backend(&tmp.path().join("state"), &bundle, &runner, model, backend)
+            .unwrap();
     let created = rt
         .dispatch(
             "session/create",
@@ -182,22 +184,20 @@ async fn worker_mode_switch_preserves_pending_approval_and_reviews_future_calls(
     let first = rt.authorize_call(&sid, &call).await.unwrap();
     assert!(first.response.is_none());
     assert!(rt.set_approval_mode(&sid, Mode::AutoApprove).is_err());
-    assert!(
-        rt.set_future_call_approval_mode(&sid, Mode::Bypass)
-            .is_err()
-    );
+    assert!(rt
+        .set_future_call_approval_mode(&sid, Mode::Bypass)
+        .is_err());
     rt.set_future_call_approval_mode(&sid, Mode::AutoApprove)
         .unwrap();
-    assert!(
-        rt.store
-            .lock()
-            .unwrap()
-            .get(&sid)
-            .unwrap()
-            .interactions
-            .iter()
-            .any(|i| i.id == first.id && i.response.is_none())
-    );
+    assert!(rt
+        .store
+        .lock()
+        .unwrap()
+        .get(&sid)
+        .unwrap()
+        .interactions
+        .iter()
+        .any(|i| i.id == first.id && i.response.is_none()));
     let mut next = call.clone();
     next["call_id"] = json!("second_call");
     let queue = |call: &Value| {
@@ -215,13 +215,12 @@ async fn worker_mode_switch_preserves_pending_approval_and_reviews_future_calls(
     rt.set_future_call_approval_mode(&sid, Mode::Ask).unwrap();
     next["call_id"] = json!("third_call");
     queue(&next);
-    assert!(
-        rt.authorize_call(&sid, &next)
-            .await
-            .unwrap()
-            .response
-            .is_none()
-    );
+    assert!(rt
+        .authorize_call(&sid, &next)
+        .await
+        .unwrap()
+        .response
+        .is_none());
 }
 
 #[tokio::test]
@@ -1139,8 +1138,16 @@ async fn external_file_access_uses_exact_review_and_the_workspace_only_flag_wins
         if operation == "write" {
             args["content"] = json!("fixture");
         }
-        let (_tmp, rt, sid, call) =
-            fixture_with_runner(Mode::AutoApprove, false, model, alias, args.clone(), true, Backend::Openshell).await;
+        let (_tmp, rt, sid, call) = fixture_with_runner(
+            Mode::AutoApprove,
+            false,
+            model,
+            alias,
+            args.clone(),
+            true,
+            Backend::Openshell,
+        )
+        .await;
         let mut session = rt.store.lock().unwrap().metadata(&sid).unwrap();
         assert!(!session.permissions.never_allow_read_write_outside_workspace);
         let server = rt.bundle.tools.bindings[alias].server.clone();
