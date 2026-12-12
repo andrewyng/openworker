@@ -304,7 +304,7 @@ pub fn read(text: &str, judge: &Judge) -> Result<Reading, String> {
 }
 
 /// What one judging cost and who judged, as a score keeps it in its `settings`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Made {
     pub model: String,
     pub rule_digest: String,
@@ -314,6 +314,39 @@ pub struct Made {
     pub calls: u32,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+}
+
+/// Who made a saved score: the judge model and its cost for a judge's score, the engine's
+/// version for a check made by code. A judge's version names the judge's instructions and
+/// the rule's fingerprint, so a trend never mixes two questions.
+pub fn evaluator(name: &str, made: Option<&Made>) -> crate::evaluations::Evaluator {
+    use crate::evaluations::{Evaluator, Source};
+    match made {
+        Some(made) => Evaluator {
+            model: Some(made.model.clone()),
+            usage: Some(crate::Usage {
+                input: made.input_tokens,
+                output: made.output_tokens,
+                cache_read: None,
+                cache_write: None,
+                reasoning: None,
+            }),
+            name: name.to_owned(),
+            version: format!(
+                "judge-{}-{}",
+                made.version,
+                &made.rule_digest[..made.rule_digest.len().min(16)]
+            ),
+            source: Source::Model,
+        },
+        None => Evaluator {
+            model: None,
+            usage: None,
+            name: name.to_owned(),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            source: Source::Code,
+        },
+    }
 }
 
 /// The result of one judge check, in the form a scoring call takes a result the caller made.

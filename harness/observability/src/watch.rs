@@ -5,7 +5,7 @@
 //! samples, and how a live score is saved. The front door (the SDK host) watches the turns,
 //! keeps the queue and the counts, and calls these.
 use crate::{
-    evaluations::{Evaluator, Input as Saved, Score, Source, Status},
+    evaluations::{Input as Saved, Score, Status},
     scorers::{clean, need, Invalid, Item, ScoreOutcome, ScoredBy, Verdict, MAX_ITEMS},
 };
 use serde::{Deserialize, Serialize};
@@ -180,23 +180,7 @@ pub fn evaluations_of(agent: &str, rule: &str, verdict: &Verdict) -> Vec<Saved> 
                     Some("The check could not be made.".to_owned()),
                 ),
             };
-            let judge = result.settings.as_ref().map(|s| &s["judge"]);
-            let model = judge.and_then(|j| j["model"].as_str()).map(str::to_owned);
-            let usage = judge.filter(|_| model.is_some()).map(|j| crate::Usage {
-                input: j["input_tokens"].as_u64(),
-                output: j["output_tokens"].as_u64(),
-                cache_read: None,
-                cache_write: None,
-                reasoning: None,
-            });
-            let version = match judge.and_then(|j| j["rule_digest"].as_str()) {
-                Some(digest) => format!(
-                    "judge-{}-{}",
-                    crate::judge::VERSION,
-                    &digest[..digest.len().min(16)]
-                ),
-                None => env!("CARGO_PKG_VERSION").to_owned(),
-            };
+            let made = made_by(result);
             Saved {
                 id: evaluation_id(
                     agent,
@@ -206,17 +190,7 @@ pub fn evaluations_of(agent: &str, rule: &str, verdict: &Verdict) -> Vec<Saved> 
                     &result.criterion,
                 ),
                 name: result.criterion.clone(),
-                evaluator: Evaluator {
-                    model,
-                    usage,
-                    name: result.criterion.clone(),
-                    version,
-                    source: if result.scored_by == ScoredBy::Model {
-                        Source::Model
-                    } else {
-                        Source::Code
-                    },
-                },
+                evaluator: crate::judge::evaluator(&result.criterion, made.as_ref()),
                 status,
                 score,
                 created_ms: verdict.created_ms,
@@ -227,6 +201,14 @@ pub fn evaluations_of(agent: &str, rule: &str, verdict: &Verdict) -> Vec<Saved> 
             }
         })
         .collect()
+}
+
+/// What a judge's result says about the judge, or `None` for a check made by code.
+pub fn made_by(result: &crate::scorers::ScoreResult) -> Option<crate::judge::Made> {
+    if result.scored_by != ScoredBy::Model {
+        return None;
+    }
+    serde_json::from_value(result.settings.as_ref()?.get("judge")?.clone()).ok()
 }
 
 #[cfg(test)]

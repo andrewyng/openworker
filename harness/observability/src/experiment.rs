@@ -139,6 +139,10 @@ pub struct Checked {
     pub outcome: ScoreOutcome,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    /// For a judge's result: who judged and what it cost, as the result's `settings.judge`
+    /// says. A saved score names the judge model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judge: Option<crate::judge::Made>,
 }
 
 /// One trial as the runner collected it: the results of its checks, or the reason there
@@ -1052,7 +1056,7 @@ pub fn evaluations_of(
     trial: &Trial,
     created_ms: u64,
 ) -> Result<Vec<crate::evaluations::Input>, Invalid> {
-    use crate::evaluations::{Evaluator, Input as Saved, Score, Source, Status};
+    use crate::evaluations::{Input as Saved, Score, Status};
     need(name_ok(experiment), || {
         format!("the experiment's name must be 1 to {MAX_NAME} letters, digits, `.`, `_` or `-`, and start with a letter or a digit")
     })?;
@@ -1094,13 +1098,7 @@ pub fn evaluations_of(
         saved.push(Saved {
             id: evaluation_id(experiment, &trial.case_id, trial.trial, &result.criterion),
             name: result.criterion.clone(),
-            evaluator: Evaluator {
-                model: None,
-                usage: None,
-                name: result.criterion.clone(),
-                version: env!("CARGO_PKG_VERSION").to_owned(),
-                source: Source::Code,
-            },
+            evaluator: crate::judge::evaluator(&result.criterion, result.judge.as_ref()),
             status,
             score,
             created_ms,
@@ -1509,6 +1507,7 @@ mod tests {
             criterion: criterion.into(),
             outcome,
             optional: false,
+            judge: None,
         }
     }
     fn trial(case: &str, n: u32, results: Vec<Checked>) -> Trial {
@@ -1870,6 +1869,24 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("does not count"));
+        // A check made by code is saved as code's; a judge's names the judge and its cost.
+        assert_eq!(saved[0].evaluator.source, crate::evaluations::Source::Code);
+        let mut judged = ran.clone();
+        judged.results[0].judge = Some(crate::judge::Made {
+            model: "c/m".into(),
+            rule_digest: "ab".repeat(32),
+            version: "1".into(),
+            calls: 1,
+            input_tokens: Some(9),
+            output_tokens: Some(3),
+        });
+        let by_judge = &evaluations_of("baseline", &judged, 1_000).unwrap()[0];
+        assert_eq!(by_judge.evaluator.source, crate::evaluations::Source::Model);
+        assert_eq!(by_judge.evaluator.model.as_deref(), Some("c/m"));
+        assert_eq!(by_judge.evaluator.usage.as_ref().unwrap().output, Some(3));
+        // The results file keeps who judged, and reads back the same.
+        let line = serde_json::to_string(&judged).unwrap();
+        assert_eq!(serde_json::from_str::<Trial>(&line).unwrap(), judged);
         // Each one is a valid evaluation once it has a target.
         for input in saved {
             crate::evaluations::Evaluation {

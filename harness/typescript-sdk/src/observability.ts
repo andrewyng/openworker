@@ -320,7 +320,8 @@ export class Observability implements ObservabilityAdapter {
           result.usage=usageWire(record.usage);
           if (record.config) result.setup={agent:record.config.agent,model:record.config.model,bundle_digest:record.config.bundleDigest,tool_schema_digest:record.config.toolSchemaDigest};
           const verdict=await stage("The run could not be scored",()=>this.runScorers({record,files:{before,after}},lists[n]!,options.timeoutMs===undefined?{}:{timeoutMs:options.timeoutMs}));
-          result.results=verdict.results.map(r=>({criterion:r.criterion,outcome:r.outcome,...(r.optional?{optional:true}:{})}));
+          // A judge's result keeps who judged, so its saved score names the judge model.
+          result.results=verdict.results.map(r=>({criterion:r.criterion,outcome:r.outcome,...(r.optional?{optional:true}:{}),...(r.scoredBy==="model"&&r.settings?.judge?{judge:r.settings.judge}:{})}));
           outcome=verdict.outcome;
         } catch (e) { delete result.results; result.error=said(e).slice(0,4000); outcome="error"; }
         // Closed before the folder is removed: a session can hold files in it open. A session

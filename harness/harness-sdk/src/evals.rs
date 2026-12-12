@@ -460,6 +460,7 @@ impl crate::recording::Observability {
                                 criterion: r.criterion.clone(),
                                 outcome: r.outcome,
                                 optional: r.optional,
+                                judge: None,
                             })
                             .collect(),
                         ..TrialResult::default()
@@ -682,6 +683,7 @@ impl crate::recording::Observability {
             .results
             .into_iter()
             .map(|r| Checked {
+                judge: openworker_observability::watch::made_by(&r),
                 criterion: r.criterion,
                 outcome: r.outcome,
                 optional: r.optional,

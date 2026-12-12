@@ -1,4 +1,5 @@
 use super::*;
+use crate::evaluations::Source;
 use crate::scorers::ScoreResult;
 use serde_json::json;
 
@@ -138,6 +139,8 @@ fn live_scores_are_saved_once_per_turn_and_name_the_judge() {
     assert_eq!(saved[1].evaluator.model.as_deref(), Some("c/m"));
     assert_eq!(saved[1].evaluator.usage.as_ref().unwrap().input, Some(10));
     assert!(saved[1].evaluator.version.starts_with("judge-1-abab"));
+    // A result marked as a model's without the judge's own settings is a code check's.
+    assert!(made_by(&result("x", ScoreOutcome::Pass, ScoredBy::Model, None)).is_none());
     assert_eq!(saved[2].status, Status::Skipped);
     // The reason is not saved: it can quote the conversation.
     assert!(saved
