@@ -103,6 +103,7 @@ impl Interruption {
 pub enum Response {
     Approve(ApprovalDecision),
     Deny,
+    DenyWithReason(String),
     Answer(String),
     /// Leave it pending; the run returns `Interrupted`.
     Defer,
@@ -1063,6 +1064,15 @@ impl Session {
             (InterruptionKind::Approval { .. }, Response::Deny) => {
                 p["decision"] = json!(ApprovalDecision::Deny)
             }
+            (InterruptionKind::Approval { .. }, Response::DenyWithReason(reason)) => {
+                if self.client.info()["capabilities"]["approval_refusal_reason"] != true {
+                    return Err(Error::InvalidInput(
+                        "Runtime does not support refusal reasons".into(),
+                    ));
+                }
+                p["decision"] = json!(ApprovalDecision::Deny);
+                p["reason"] = json!(reason);
+            }
             (InterruptionKind::Question { .. }, Response::Answer(a)) => p["answer"] = json!(a),
             _ => {
                 return Err(Error::InvalidInput(
@@ -1073,6 +1083,9 @@ impl Session {
         let mut input = json!({"type":if p.get("decision").is_some(){"approval"}else{"answer"},"interaction_id":interruption.id,"target_session_id":interruption.session_id});
         if let Some(d) = p.get("decision") {
             input["decision"] = d.clone();
+            if let Some(reason) = p.get("reason") {
+                input["reason"] = reason.clone();
+            }
         } else {
             input["text"] = p["answer"].clone();
         }

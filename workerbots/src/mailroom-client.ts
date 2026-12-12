@@ -1,0 +1,4262 @@
+import { workshopRoles, machineRoles, avatarShade, portraitRole } from "./avatar-themes.js";
+import type { TicketArtifact } from "./ticket-artifacts.js";
+import { modes,choices,stageOwners,stages,stepDescriptions,type Procedure } from "./procedures.js";
+import type { Attempt, ChannelPost, ConversationRoom, VideoAttachment } from "./attempt-journal.js";
+import type { Json, MailroomMessage, MailroomTask, MailroomTraceEvent } from "@openworkerai/harness-sdk";
+import type { SessionViewSnapshot, TraceEvent, TraceStatus, TraceTurn } from "./trace.js";
+import type { LeadBoardChange, WorkerAssignment, WorkItem, WorkStatus } from "./work-board.js";
+
+const taskLabels = {
+  queued: "Queued", running: "Running", waiting: "Waiting", completed: "Completed",
+  failed: "Failed", cancelled: "Stopped", needs_check: "Needs check",
+};
+const topicLabels = { assignment: "Task assigned", result: "Result" };
+const turnLabels: Record<TraceStatus, string> = {
+  running: "Running", waiting: "Waiting for input", completed: "Completed",
+  failed: "Failed", cancelled: "Stopped", interrupted: "Interrupted",
+};
+const formatDate = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "short", day: "numeric" });
+const formatTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const formatTraceTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
+const formatTurnDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+function find<T extends HTMLElement>(id: string): T {
+  return document.getElementById(id) as T;
+}
+
+function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function bindAppearance(id: string, key: string, attribute: string): void {
+  const picker = find<HTMLSelectElement>(id);
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved && [...picker.options].some(option => option.value === saved)) picker.value = saved;
+  } catch {
+    // Use the default when browser storage is unavailable.
+  }
+  const apply = () => { document.documentElement.dataset[attribute] = picker.value; };
+  apply();
+  picker.addEventListener("change", () => {
+    apply();
+    try {
+      localStorage.setItem(key, picker.value);
+    } catch {
+      // The preference still applies to the current page.
+    }
+  });
+}
+
+bindAppearance("appearance", "openworker.appearance", "theme");
+bindAppearance("avatar-style", "openworker.avatarStyle", "avatars");
+
+const connection = find<HTMLSpanElement>("connection");
+const feed = find<HTMLOListElement>("messages");
+const thread = feed.parentElement!;
+const title = find<HTMLSpanElement>("thread-title");
+const titleIcon = find<HTMLSpanElement>("thread-icon");
+const workerViews = find<HTMLDivElement>("worker-views");
+const nav = workerViews.closest("nav")!;
+const storageNotice = find<HTMLParagraphElement>("storage-notice");
+const traceView = find<HTMLElement>("session-trace");
+const traceNotice = find<HTMLParagraphElement>("trace-notice");
+const turnPicker = find<HTMLLabelElement>("turn-picker");
+const turnSelect = find<HTMLSelectElement>("trace-turn");
+const turnDetail = find<HTMLDivElement>("turn-detail");
+const workLink = find<HTMLButtonElement>("work-link");
+const workView = find<HTMLElement>("work-board");
+const workColumns = find<HTMLDivElement>("work-columns");
+const workDetail = find<HTMLElement>("work-detail");
+const workNotice = find<HTMLParagraphElement>("work-notice");
+
+let selected = "all";
+let fullTask=false;
+let historyMode=false;
+let chatScroll=0;
+let runId:string|undefined;
+let chatTaskId: string | undefined;
+let data: SessionViewSnapshot = { tasks: [], messages: [], sessionTrace: { turns: [] } };
+let revision = "";
+let rosterRevision = "";
+let threadRevision = "";
+let turnOptionsRevision = "";
+let timelineRevision = "";
+let selectedWork: string | undefined;
+let workRevision = "";
+let chooseInitialView = true;
+let agentRevision = "";
+
+function workerNames(): string[] {
+  return [...new Set([...(data.workers ?? (data.worker ? [data.worker] : [])), ...Object.keys(data.workBoard?.roles ?? {})])];
+}
+
+function agentCountLabel(count: number): string {
+  return count === 1 ? "1 agent" : count + " agents";
+}
+
+function workerLabel(name: string): string {
+  return workerNames().length > 1 ? name : "Worker";
+}
+
+function setAgentPortrait(avatar:HTMLElement,name:string,role:string,index:number,category?:string){
+  const staff=data.workBoard?.staffing;
+  avatar.dataset.portrait=String(index);
+  avatar.dataset.avatarRole=portraitRole(role,category ?? staff?.catalog?.[role]?.category,staff?.types[role]?.tags);
+  avatar.dataset.shade=String(avatarShade(name));
+}
+
+function previewAvatars(){
+  const theme=find<HTMLSelectElement>("avatar-style").value;
+  const illustrated=theme==="workshop" || theme==="animal-machines";
+  const roles=theme==="animal-machines"?[...machineRoles,["robot","Other roles"]]:theme==="workshop"?workshopRoles:
+    [["lead","Lead"],["worker-1","Worker 1"],["worker-2","Worker 2"],["worker-3","Worker 3"],["worker-4","Worker 4"]];
+  const grid=find("avatar-roster-grid"),variants=find("avatar-variants");
+  grid.replaceChildren();variants.replaceChildren();
+  find("avatar-roster-note").textContent=theme==="animal-machines"?"Roles without a matching animal use a robot portrait.":"";
+  for(const [index,[role,label]] of roles.entries()){
+    const figure=element("figure"),avatar=element("span",undefined,"avatar agent-portrait");
+    setAgentPortrait(avatar,role!,role!,index%5);avatar.setAttribute("aria-hidden","true");
+    figure.append(avatar,element("figcaption",label));grid.append(figure);
+  }
+  if(illustrated){
+    variants.append(element("span","Implementer shades"));
+    for(let i=1;i<=6;i++){
+      const name="implementer-"+i,avatar=element("span",undefined,"avatar agent-portrait");
+      setAgentPortrait(avatar,name,"implementer",1);avatar.title=name;variants.append(avatar);
+    }
+  }
+}
+find("avatar-style").addEventListener("change",previewAvatars);
+previewAvatars();
+
+function workerEntry(name: string,index:number): HTMLButtonElement {
+  const button = element("button", undefined, "nav-item");
+  button.type = "button";
+  button.dataset.view = "worker:" + name;
+  const avatar = element("span", undefined, "avatar worker agent-portrait");
+  setAgentPortrait(avatar,name,data.workBoard?.roles[name] ?? "implementer",1+index%4);
+  avatar.setAttribute("aria-hidden", "true");
+  const label = element("span", name, "nav-agent");
+  const muted=data.workBoard?.telemetry?.attempts.find(a=>a.agent===name && a.muted.length);
+  button.append(avatar);
+  if (muted) {
+    const glyph=element("span",undefined,"muted-channel");
+    glyph.title="Channel updates muted · "+muted.muted.join(", ")+" · "+muted.card;
+    glyph.setAttribute("role","img"); glyph.setAttribute("aria-label",glyph.title);
+    glyph.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m3 3 18 18M9 5a6 6 0 0 1 9 5v3M6 9v4l-2 4h11M10 20a2 2 0 0 0 4 0"/></svg>';
+    button.append(glyph);
+  }
+  button.append(label);
+  return button;
+}
+
+const agentSearch=find<HTMLInputElement>("agent-search");
+function filterSidebarAgents(){
+  const buttons=find("agent-scroll").querySelectorAll<HTMLButtonElement>("button[data-view]");
+  agentSearch.hidden=buttons.length<=10;
+  find("agent-scroll").classList.toggle("long-roster",!agentSearch.hidden);
+  if(agentSearch.hidden)agentSearch.value="";
+  const query=agentSearch.value.trim().toLowerCase();
+  let matches=0;
+  for(const button of buttons){
+    const name=button.dataset.view==="lead"?"Lead":button.dataset.view!.slice(7);
+    const role=data.workBoard?.roles[name] ?? "";
+    button.hidden=!!query && ![name,role,data.workBoard?.staffing?.types[role]?.label ?? ""].join(" ").toLowerCase().includes(query);
+    if(!button.hidden)matches++;
+  }
+  find("agent-no-matches").hidden=matches!==0;
+}
+agentSearch.oninput=filterSidebarAgents;
+
+function traceEntry(event: MailroomTraceEvent): HTMLLIElement {
+  const node = element("li", undefined, "trace-event");
+  node.dataset.kind = event.kind;
+  node.append(element("strong", event.label));
+  const elapsed = event.durationMs === undefined ? "" : ` · ~${event.durationMs} ms observed`;
+  const info = `${event.kind[0]?.toUpperCase()}${event.kind.slice(1)} · ${formatTraceTime.format(new Date(event.time))}`;
+  node.append(element("span", info + (event.detail ? " · " + event.detail : "") + elapsed, "trace-meta"));
+  return node;
+}
+
+function showTask(event: MouseEvent): void {
+  if (!(event.target instanceof HTMLElement)) return;
+  const button = event.target.closest<HTMLButtonElement>("button[data-task]");
+  const task = button?.dataset.task;
+  if (!task) return;
+  const entry=data.tasks.find(t=>t.id===task);
+  if (entry) go(attemptRoute(entry));
+}
+turnDetail.addEventListener("click", showTask);
+workDetail.addEventListener("click", showTask);
+type TimelineEvent = Omit<MailroomTraceEvent, "kind"> & {
+  kind: MailroomTraceEvent["kind"] | "handoff" | "result";
+  worker?: string;
+  task?: MailroomTask;
+  text?: string;
+  since?: string;
+};
+
+function timeline(turn: TraceTurn, related: MailroomTask[]): TimelineEvent[] {
+  const events: TimelineEvent[] = [...turn.events];
+  const calls = new Map(turn.events.filter((event) => event.kind === "tool" && event.detail === "Started")
+    .map((event) => [event.callId, event.time]));
+  for (const task of related) {
+    const result = data.messages.find((message) => message.kind === "result" && message.taskId === task.id);
+    const since = calls.get(task.leadCallId);
+    events.push({
+      kind: "handoff", time: task.createdAt, label: "Delegated to " + task.worker, detail: taskLabels[task.status],
+      task, since, text: result || !task.result ? task.text : task.text + "\n\n" + task.result,
+    });
+    for (const event of task.trace ?? []) events.push({ ...event, since, worker: task.worker });
+    if (result) events.push({ kind: "result", time: result.time, since, label: "Worker result", worker: task.worker, text: result.text });
+  }
+  if (turn.finishedAt) events.push({
+    kind: "result", time: turn.finishedAt, label: "Lead result", detail: turnLabels[turn.status], text: turn.result,
+  });
+  // The callback may dispatch before the lead's tool start reaches the CLI stream.
+  const orderTime = (event: TimelineEvent) => event.since && event.since > event.time ? event.since : event.time;
+  return events.sort((a, b) => orderTime(a).localeCompare(orderTime(b)));
+}
+
+function timelineRow(event: TimelineEvent): HTMLLIElement {
+  const node = element("li", undefined, "trace-event session-event");
+  node.dataset.kind = event.kind;
+  const heading = element("div", undefined, "event-heading");
+  heading.append(element("span", event.worker ?? "Lead", "tag event-agent" + (event.worker ? " worker" : "")));
+  heading.append(element("strong", event.label));
+  const clock = element("time", formatTraceTime.format(new Date(event.time)), "trace-meta");
+  clock.dateTime = event.time;
+  heading.append(clock);
+  node.append(heading);
+  const elapsed = event.durationMs === undefined ? "" : ` · ~${event.durationMs} ms observed`;
+  if (event.detail || elapsed) node.append(element("div", (event.detail ?? "") + elapsed, "trace-meta"));
+  if (event.text) node.append(element("p", event.text));
+  if (event.task) {
+    const button = element("button", "View " + event.task.id, "task-action");
+    button.type = "button";
+    button.dataset.task = event.task.id;
+    node.append(button);
+  }
+  return node;
+}
+
+function renderSessionTrace(): void {
+  const { turns, error } = data.sessionTrace;
+  traceNotice.textContent = [error, data.error].filter(Boolean).join(" ");
+  traceNotice.hidden = !traceNotice.textContent;
+  turnPicker.hidden = turns.length === 0;
+  const optionsKey = JSON.stringify(turns.map(({ id, time, request }) => [id, time, request]));
+  if (turnOptionsRevision !== optionsKey) {
+    const chosen = turnSelect.value;
+    const options = [new Option("Latest turn", ""), ...turns.slice().reverse().map((turn) => {
+      const request = turn.request?.replace(/\s+/g, " ").slice(0, 72) || "Lead turn";
+      return new Option(formatTurnDate.format(new Date(turn.time)) + " · " + request, turn.id);
+    })];
+    turnSelect.replaceChildren(...options);
+    if (turns.some(({ id }) => id === chosen)) turnSelect.value = chosen;
+    turnOptionsRevision = optionsKey;
+  }
+  const turn = turns.find(({ id }) => id === turnSelect.value) ?? turns.at(-1);
+  const related = turn ? data.tasks.filter((task) => task.leadTurnId === turn.id) : [];
+  const events = turn ? timeline(turn, related) : [];
+  const key = JSON.stringify([turn, events, data.tasks.length > 0]);
+  if (timelineRevision === key) return;
+  timelineRevision = key;
+  if (!turn) {
+    turnDetail.replaceChildren(element("p", data.tasks.length
+      ? "New lead turns will appear here. Earlier worker traces are available in Tasks."
+      : "Send a message in the terminal to start the trace.", "empty"));
+    return;
+  }
+  const summary = element("section", undefined, "turn-summary");
+  summary.setAttribute("aria-label", "Lead request");
+  const meta = element("div", undefined, "message-meta");
+  meta.append(element("strong", "Lead request"), element("span", turnLabels[turn.status], "status " + turn.status));
+  summary.append(meta, element("div", turn.model + " · " + formatTurnDate.format(new Date(turn.time)), "trace-meta"));
+  if (turn.request) summary.append(element("p", turn.request));
+  const list = element("ol", undefined, "trace session-timeline");
+  list.append(...events.map(timelineRow));
+  turnDetail.replaceChildren(summary, list);
+}
+
+turnSelect.addEventListener("change", renderSessionTrace);
+
+function messageEntry(message: MailroomMessage, time: Date): HTMLLIElement {
+  const node = element("li", undefined, "message");
+  node.dataset.kind = message.kind;
+  const avatar = element("span", message.from === "lead" ? "L" : "W", "avatar " + message.from);
+  avatar.setAttribute("aria-hidden", "true");
+  const meta = element("div", undefined, "message-meta");
+  const clock = element("time", formatTime.format(time));
+  clock.dateTime = message.time;
+  const worker = workerLabel(message.worker);
+  meta.append(element("strong", message.from === "lead" ? "Lead" : worker),
+    element("span", "→ " + (message.to === "lead" ? "Lead" : worker), "recipient"), clock);
+  if (message.kind !== "message") meta.append(element("span", topicLabels[message.kind], "tag " + message.kind));
+  const body = element("div");
+  body.append(meta, element("p", message.text));
+  node.append(avatar, body);
+  return node;
+}
+
+function renderThread(): void {
+  const visible = data.messages;
+  const current = [selected, visible[0]?.id, visible.at(-1)?.id].join(":");
+  if (threadRevision === current) return;
+  const shouldFollow = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 56;
+  const rows = document.createDocumentFragment();
+  let day = "";
+  for (const message of visible) {
+    const time = new Date(message.time);
+    const messageDay = time.toDateString();
+    if (messageDay !== day) {
+      const divider = element("li", undefined, "day");
+      const date = element("time", formatDate.format(time));
+      date.dateTime = message.time;
+      divider.append(date);
+      rows.append(divider);
+      day = messageDay;
+    }
+    rows.append(messageEntry(message, time));
+  }
+  if (!visible.length) rows.append(element("li", "No messages yet.", "empty"));
+  feed.replaceChildren(rows);
+  if (shouldFollow) thread.scrollTop = thread.scrollHeight;
+  threadRevision = current;
+}
+
+function routeLink(label: string, route: string, cls = "page-link"): HTMLAnchorElement {
+  const link = element("a", label, cls);
+  link.href = "#" + route;
+  return link;
+}
+
+function go(route: string): void {
+  if (location.hash === "#" + route) applyRoute();
+  else location.hash = route;
+}
+
+function attemptRoute(task: MailroomTask): string {
+  return "worker/" + encodeURIComponent(task.worker) + "/attempt/" + task.id;
+}
+
+let receiptNotice:{id:string;revision:number;timer:number}|undefined;
+function clearWorkReceipt():void {
+  if (!receiptNotice) return;
+  clearTimeout(receiptNotice.timer);
+  receiptNotice = undefined;
+  find("work-receipt").hidden = true;
+}
+
+function applyRoute(): void {
+  let [page, id, kind, attempt] = location.hash.slice(1).split("/");
+  if (page === "lead" && id === "history" && kind) {
+    id = "chat";
+    history.replaceState(null,"","#lead/chat/"+kind);
+  }
+  if (page === "list" && data.workBoard) {
+    setLayout("list", true);
+    history.replaceState(null,"","#work");
+  }
+  selectedWork = (page === "task" || page === "work") && /^work-[1-9]\d*$/.test(id ?? "") ? id : undefined;
+  fullTask = !!selectedWork;
+  if (receiptNotice && receiptNotice.id !== selectedWork) clearWorkReceipt();
+  if (page === "work" && selectedWork) history.replaceState(null,"","#task/"+selectedWork);
+  if (!find("agent-view").hidden && !historyMode) chatScroll=find("agent-feed").scrollTop;
+  historyMode = page==="lead" ? (id==="history" || id==="activity") : page==="worker" && (kind==="history" || kind==="attempt" || kind==="board-history");
+  runId=historyMode ? (page==="lead" ? kind : attempt) : undefined;
+  chatTaskId = page === "worker" && kind === "chat" && /^task-[1-9]\d*$/.test(attempt ?? "") ? attempt : undefined;
+  const target = page === "team" && (id === "lead" || (id?.startsWith("worker:") && workerNames().includes(id.slice(7)))) ? id : undefined;
+  if (target !== inspected) { inspected = target; chosenTab = undefined; }
+  const view = page === "worker" && id && workerNames().includes(id) ? "worker:" + id
+    : page==="room" && data.workBoard?.rooms?.some(r=>r.id===id) ? "room/"+id
+    : data.workBoard && (page==="team" || page==="approvals") ? page
+    : ["all","mailroom","trace","lead","settings"].includes(page ?? "") ? (page === "mailroom" ? "all" : page!)
+    : data.workBoard ? "work" : "all";
+  hideTeamPeek();
+  if (!editor.hidden) closeEditor();
+  clearBacklogDrag();
+  backlogOpen = page === "team" && id === "backlog";
+  workRevision = "";
+  selectView(view);
+  if (view === "lead" && id === "chat" && kind) {
+    const turn = data.sessionTrace.turns.find(t => encodeURIComponent(t.id) === kind);
+    const row = turn && find("agent-feed").querySelector<HTMLElement>(`[data-chat-row="work-${CSS.escape(turn.id)}"]`);
+    if (row) {
+      row.scrollIntoView({block:"center"});
+      row.querySelector("summary")?.focus({preventScroll:true});
+    }
+  }
+  if (chatTaskId && view.startsWith("worker:")) {
+    const row = find("agent-feed").querySelector<HTMLDetailsElement>(`[data-chat-row="activity-${chatTaskId}"]`);
+    const details=row?.querySelector("details.lead-work");
+    if(details instanceof HTMLDetailsElement)details.open=true;
+    row?.scrollIntoView({block:"nearest"});
+    row?.querySelector("summary")?.focus({preventScroll:true});
+  }
+  if (view === "work" && selectedWork) find("back-board").focus({preventScroll:true});
+}
+
+function conversationRow(author: string, text: string, time: string | undefined, kind: string, note?: string): HTMLElement {
+  const row = element("article", undefined, "chat-message " + kind);
+  const avatar = element("span", author.slice(0, 1).toUpperCase(), "chat-avatar");
+  avatar.setAttribute("aria-hidden", "true");
+  const body = element("div", undefined, "chat-body");
+  const head = element("header");
+  head.append(element("strong", author));
+  if (time) {
+    const clock = element("time", formatTime.format(new Date(time)));
+    clock.dateTime = time;
+    head.append(clock);
+  }
+  body.append(head);
+  const message = element("p",undefined,"chat-text");
+  appendChatLinks(message,text);
+  body.append(chatMessageContent(message));
+  if (note) body.append(element("small", note, "chat-note"));
+  row.append(avatar, body);
+  return row;
+}
+
+const collapsedMessageLines = 4;
+const expandedMessageLines = 18;
+let nextMessageWindow = 0;
+
+function chatMessageContent(message: HTMLElement) {
+  const content = element("div",undefined,"chat-content");
+  const view = element("div",undefined,"chat-message-window");
+  const toggle = element("button","more…","chat-more");
+  toggle.type = "button";
+  toggle.hidden = true;
+  view.id = "chat-message-window-" + ++nextMessageWindow;
+  toggle.setAttribute("aria-controls",view.id);
+  toggle.setAttribute("aria-expanded","false");
+  toggle.onclick = () => {
+    const expanded = toggle.getAttribute("aria-expanded") !== "true";
+    content.classList.toggle("expanded",expanded);
+    toggle.setAttribute("aria-expanded",String(expanded));
+    toggle.textContent = expanded ? "less…" : "more…";
+    if (!expanded) view.scrollTop = 0;
+    queueMessageLayout();
+  };
+  view.append(message);
+  content.append(view,toggle);
+  queueMessageLayout();
+  return content;
+}
+
+let messageLayoutFrame = 0;
+function queueMessageLayout() {
+  if (messageLayoutFrame) return;
+  messageLayoutFrame = requestAnimationFrame(() => {
+    messageLayoutFrame = 0;
+    layoutMessages(document);
+  });
+}
+
+function layoutMessages(root: ParentNode) {
+  for (const view of root.querySelectorAll<HTMLElement>(".chat-message-window")) {
+    if (!view.clientWidth) continue;
+    const toggle = view.nextElementSibling as HTMLButtonElement;
+    const expanded = toggle.getAttribute("aria-expanded") === "true";
+    const lineHeight = Number.parseFloat(getComputedStyle(view).lineHeight);
+    toggle.hidden = view.scrollHeight <= lineHeight * collapsedMessageLines + 1;
+    if (expanded && view.scrollHeight > lineHeight * expandedMessageLines + 1) {
+      view.setAttribute("aria-label","Full message");
+      view.tabIndex = 0;
+    } else {
+      view.removeAttribute("aria-label");
+      view.removeAttribute("tabindex");
+    }
+  }
+}
+
+const messageResize = new ResizeObserver(queueMessageLayout);
+for (const id of ["agent-feed","agent-history","room-messages"]) messageResize.observe(find(id));
+
+function replaceChatChildren(root: HTMLElement, ...children: (Node | string)[]) {
+  const opened = new Map<string,number>();
+  let focused: string | undefined;
+  for (const row of root.querySelectorAll<HTMLElement>("[data-message]")) {
+    const toggle = row.querySelector<HTMLButtonElement>(".chat-more");
+    if (toggle?.getAttribute("aria-expanded") === "true")
+      opened.set(row.dataset.message!, row.querySelector(".chat-message-window")!.scrollTop);
+    if (toggle && toggle === document.activeElement) focused = row.dataset.message;
+  }
+  const failureKey=(d:HTMLDetailsElement)=>d.closest<HTMLElement>("[data-chat-row]")?.dataset.chatRow+"/"+d.dataset.failure;
+  const failures=new Set([...root.querySelectorAll<HTMLDetailsElement>("details.activity-failure[open]")].map(failureKey));
+  root.replaceChildren(...children);
+  for(const d of root.querySelectorAll<HTMLDetailsElement>("details.activity-failure"))d.open=failures.has(failureKey(d));
+  for (const row of root.querySelectorAll<HTMLElement>("[data-message]")) {
+    const toggle = row.querySelector<HTMLButtonElement>(".chat-more");
+    if (!toggle) continue;
+    if (opened.has(row.dataset.message!)) {
+      const content = toggle.parentElement!;
+      content.classList.add("expanded","restored");
+      toggle.textContent = "less…";
+      toggle.setAttribute("aria-expanded","true");
+      row.querySelector(".chat-message-window")!.scrollTop = opened.get(row.dataset.message!)!;
+      requestAnimationFrame(()=>content.classList.remove("restored"));
+    }
+    if (row.dataset.message === focused) {
+      toggle.hidden = false;
+      toggle.focus({preventScroll:true});
+    }
+  }
+}
+
+const agentTasks=find("agent-tasks");
+const inspectButton=find<HTMLButtonElement>("agent-inspect");
+inspectButton.onclick=()=>{
+  agentTasks.hidden=!agentTasks.hidden;
+  inspectButton.setAttribute("aria-expanded",String(!agentTasks.hidden));
+};
+const recentWindow = find<HTMLSelectElement>("recent-window");
+function renderAgentTasks(cards: WorkItem[]): void {
+  const cutoff = Date.now() - Number(recentWindow.value) * 86400000;
+  const recent = cards.filter(card => card.status === "done").map(card => {
+    const decision = card.decisions?.at(-1);
+    const time = decision?.outcome === "accept" ? Date.parse(decision.at) :
+      Math.max(0,...(data.workBoard?.telemetry?.attempts ?? []).filter(a=>a.card===card.id).map(a=>a.ended ?? 0));
+    return {card,time};
+  }).filter(entry=>entry.time >= cutoff).sort((a,b)=>b.time-a.time).map(entry=>entry.card);
+  function list(id:string, items:WorkItem[], empty:string) {
+    const links = items.map(card=>{
+      const link=routeLink("", "task/"+card.id, "assignment-link");
+      link.append(element("small",[card.id,workLabels[card.status],selected==="lead" && card.assignee].filter(Boolean).join(" · ")),element("span",card.title));
+      return link;
+    });
+    find(id).replaceChildren(...(links.length ? links : [element("p",empty,"rail-empty")]));
+  }
+  const current=cards.filter(c=>!["backlog","assigned","done","cancelled"].includes(c.status) || (selected==="lead" && c.triage && c.status==="backlog"));
+  list("agent-ongoing",current,"No current tasks");
+  find("ongoing-heading").textContent=selected==="lead"?"Current team work":"Current";
+  const queued=cards.filter(c=>c.status==="assigned");
+  find("queued-heading").hidden=find("agent-queued").hidden=!queued.length;
+  list("agent-queued",queued,"");
+  find("recent-count").textContent=String(recent.length);
+  list("agent-recent", recent, "No completions in this period");
+}
+recentWindow.onchange=()=>{agentRevision="";renderAgent();};
+
+function cardForAttempt(task: MailroomTask): WorkItem | undefined {
+  const board = data.workBoard;
+  const journalCard = board?.telemetry?.attempts.find(attempt => attempt.ref === task.assignmentRef)?.card;
+  const referenceCard = /^(work-[1-9]\d*)\/[1-9]\d*$/.exec(task.assignmentRef ?? "")?.[1];
+  return board?.items.find(card => card.taskId === task.id || card.id === (journalCard ?? referenceCard)
+    || card.decisions?.some(decision => decision.taskId === task.id));
+}
+
+type AssignmentTimelineEntry = Omit<WorkerAssignment,"time"> & { time?: string; task?: MailroomTask };
+
+function workerAssignmentTimeline(name: string): AssignmentTimelineEntry[] {
+  const board = data.workBoard!;
+  const entries = new Map<string,AssignmentTimelineEntry>();
+  for (const entry of board.assignments ?? []) {
+    if (entry.worker === name) entries.set(entry.ref,{...entry});
+  }
+  const legacy = [...(board.leadActivity ?? [])]
+    .filter(change => change.action === "Assigned to " + name)
+    .sort((a,b) => a.time.localeCompare(b.time));
+  const represented = new Set([...entries.values()].map(entry => entry.card + "/" + entry.time));
+  for (const task of data.tasks.filter(task => task.worker === name).sort((a,b) => a.createdAt.localeCompare(b.createdAt))) {
+    const card = cardForAttempt(task);
+    if (!card) continue;
+    const ref = task.assignmentRef ?? task.id;
+    const recorded = entries.get(ref);
+    if (recorded) {
+      recorded.task = task;
+      continue;
+    }
+    // Older Boards have task timestamps and, for Lead actions, recorded assignment timestamps.
+    const change = [...legacy].reverse().find(item => item.card === card.id && item.time <= task.createdAt
+      && !represented.has(item.card + "/" + item.time));
+    if (change) represented.add(change.card + "/" + change.time);
+    entries.set(ref,{ref,card:card.id,title:change?.title ?? card.title,worker:name,time:change?.time ?? task.createdAt,task});
+  }
+  for (const attempt of board.telemetry?.attempts ?? []) {
+    if (attempt.agent !== name || entries.has(attempt.ref)) continue;
+    const card = board.items.find(item => item.id === attempt.card);
+    if (!card) continue;
+    const started = new Date(attempt.started).toISOString();
+    const change = [...legacy].reverse().find(item => item.card === card.id && item.time <= started
+      && !represented.has(item.card + "/" + item.time));
+    if (change) represented.add(change.card + "/" + change.time);
+    entries.set(attempt.ref,{ref:attempt.ref,card:card.id,title:change?.title ?? card.title,worker:name,time:change?.time ?? started});
+  }
+  for (const change of legacy) {
+    const ref = change.card + "/" + change.time;
+    if (represented.has(ref)) continue;
+    const next = board.leadActivity?.find(item => item.card === change.card && item.time > change.time
+      && (item.action.startsWith("Assigned to ") || item.action === "Cancelled ticket"));
+    const beforeStart = next?.action === "Cancelled ticket" ? {time:next.time,status:"cancelled" as const} : undefined;
+    entries.set(ref,{ref,card:change.card,title:change.title,worker:name,time:change.time,beforeStart});
+  }
+  for (const card of board.items) {
+    if (card.assignee !== name || !["assigned","cancelled"].includes(card.status) ||
+        [...entries.values()].some(entry => entry.card === card.id)) continue;
+    entries.set(card.id,{ref:card.id,card:card.id,title:card.title,worker:name,
+      ...(card.status === "cancelled" ? {beforeStart:{time:"",status:"cancelled"}} : {})});
+  }
+  return [...entries.values()].reverse().sort((a,b) => (b.time ?? "").localeCompare(a.time ?? ""));
+}
+
+function workerAssignmentDetails(entry: AssignmentTimelineEntry, card: WorkItem | undefined) {
+  const task = entry.task;
+  const attempt = data.workBoard?.telemetry?.attempts.find(item => item.ref === entry.ref);
+  const decision = task && card?.decisions?.filter(item => item.taskId === task.id).at(-1);
+  const saved = decision || (task && card?.taskId === task.id ? card : undefined);
+  const result = task && data.messages.find(message => message.kind === "result" && message.taskId === task.id);
+  const updates: {time?:string; label:string; report?:string; revision?:string}[] = [];
+  for (const update of entry.updates ?? []) {
+    if (update.kind === "report") updates.push({time:update.time,label:"Posted a report",report:update.text});
+    else updates.push({time:update.time,label:"Submitted revision",revision:update.text.slice(0,8)});
+  }
+  if (!entry.updates?.some(update => update.kind === "report")) {
+    const text = saved?.report?.evidence ?? result?.text ?? task?.result;
+    const time = result?.time ?? (attempt?.ended != null ? new Date(attempt.ended).toISOString() : undefined);
+    if (text) updates.push({time,label:saved?.report ? "Posted a report" : "Worker update",report:text});
+  }
+  if (entry.beforeStart) {
+    updates.push({time:entry.beforeStart.time,label:entry.beforeStart.status === "backlog" ? "Returned to backlog before starting" : entry.beforeStart.status === "cancelled" ? "Cancelled before work started" : "Blocked before work started"});
+  }
+  if (decision) updates.push({time:decision.at,label:decision.outcome === "reopen" ? "Lead requested changes" : "Lead accepted the changes"});
+  const status = entry.beforeStart?.status ? workLabels[entry.beforeStart.status]
+    : decision ? (decision.outcome === "reopen" ? "Returned" : "Accepted")
+    : attempt?.outcome === "review" || saved?.report?.outcome === "review" ? "Submitted"
+    : attempt?.outcome === "blocked" || saved?.report?.outcome === "blocked" ? "Blocked"
+    : task ? taskLabels[task.status] : "Queued";
+  return {status,updates:updates.sort((a,b) => (a.time ?? "").localeCompare(b.time ?? ""))};
+}
+
+function renderWorkerBoardHistory(name: string) {
+  const panel = find("agent-history");
+  const scroll = panel.dataset.route === location.hash ? panel.scrollTop : 0;
+  panel.dataset.route = location.hash;
+  const expanded = new Set([...panel.querySelectorAll<HTMLDetailsElement>(".worker-assignment[open]")].map(row => row.dataset.assignment));
+  const openReports = new Map([...panel.querySelectorAll<HTMLDetailsElement>(".worker-report[open]")]
+    .map(report => [report.dataset.report,report.querySelector(".worker-report-text")!.scrollTop]));
+  const active = document.activeElement;
+  const focused = active?.closest<HTMLDetailsElement>(".worker-report")?.dataset.report
+    ?? active?.closest<HTMLDetailsElement>(".worker-assignment")?.dataset.assignment;
+  let restoreFocus: HTMLElement | undefined;
+  const body = element("div",undefined,"board-activity worker-board-history");
+  for(const change of (data.workBoard?.workerControls?.[name]?.approvalChanges ?? []).slice().reverse()){
+    body.append(element("p",formatTime.format(new Date(change.time))+" · Changed approvals to "+(change.mode==="ask"?"Manual":"Auto"),"chat-note"));
+  }
+  const timeline = workerAssignmentTimeline(name);
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const entry of [...timeline].reverse()) {
+    if (seen.has(entry.card)) repeated.add(entry.ref);
+    seen.add(entry.card);
+  }
+  let date: string | undefined;
+  let rail: HTMLOListElement | undefined;
+  for (const entry of timeline) {
+    const timestamp = entry.time ? new Date(entry.time) : undefined;
+    const day = timestamp ? formatDate.format(timestamp) : "Assignment time unavailable";
+    const dateKey = timestamp?.toDateString() ?? "";
+    if (dateKey !== date || !rail) {
+      rail = element("ol",undefined,"board-activity-rail");
+      body.append(element("h3",day,"board-activity-date"),rail);
+      date = dateKey;
+    }
+    const card = data.workBoard?.items.find(item => item.id === entry.card);
+    const {status,updates} = workerAssignmentDetails(entry,card);
+    const point = element("li");
+    const bubble = element("details",undefined,"worker-assignment");
+    bubble.dataset.assignment = entry.ref;
+    bubble.open = expanded.has(entry.ref);
+    const summary = element("summary");
+    if (focused === entry.ref) restoreFocus = summary;
+    const heading = element("span",undefined,"worker-assignment-heading");
+    const meta = element("span",undefined,"board-activity-meta");
+    if (timestamp) {
+      const time = element("time",formatTime.format(timestamp));
+      time.dateTime = entry.time!;
+      meta.append(time,document.createTextNode(" · "));
+    }
+    meta.append(document.createTextNode(repeated.has(entry.ref) ? "Reassigned" : "Assigned"));
+    heading.append(element("span",entry.title,"board-activity-title worker-assignment-title"),meta);
+    const state = element("span",undefined,"worker-assignment-status");
+    state.dataset.status = status.toLowerCase();
+    if (status === "Accepted") {
+      const check = element("span","✓","worker-assignment-check");
+      check.setAttribute("aria-hidden","true");
+      state.append(check);
+    }
+    state.append(document.createTextNode(status));
+    const chevron = element("span",undefined,"worker-assignment-chevron");
+    chevron.setAttribute("aria-hidden","true");
+    summary.append(heading,state,chevron);
+    bubble.append(summary);
+    const content = element("ol",undefined,"worker-ticket-updates");
+    content.setAttribute("aria-label","Ticket updates");
+    for (const [index, update] of updates.entries()) {
+      const row = element("li");
+      const time = element("time",update.time ? formatTime.format(new Date(update.time)) : "");
+      if (update.time) time.dateTime = update.time;
+      const description = element("div");
+      if (update.report) {
+        const key = entry.ref + "/report/" + index;
+        const report = element("details",undefined,"worker-report");
+        report.dataset.report = key;
+        report.open = openReports.has(key);
+        const label = element("summary",update.label);
+        if (focused === key) restoreFocus = label;
+        const arrow = element("span",undefined,"worker-assignment-chevron");
+        arrow.setAttribute("aria-hidden","true");
+        label.append(arrow);
+        const text = element("p",undefined,"worker-report-text");
+        appendChatLinks(text,update.report);
+        report.append(label,text);
+        description.append(report);
+      } else {
+        description.append(document.createTextNode(update.label));
+        if (update.revision) description.append(document.createTextNode(" · "),element("code",update.revision));
+      }
+      row.append(time,description);
+      content.append(row);
+    }
+    if (updates.length) bubble.append(content);
+    else bubble.append(element("p","No ticket updates yet.","worker-no-updates"));
+    point.append(bubble);
+    rail.append(point);
+  }
+  if (!timeline.length) body.append(element("p","No Board assignments for "+name+".","empty"));
+  panel.replaceChildren(body);
+  for (const report of panel.querySelectorAll<HTMLDetailsElement>(".worker-report[open]")) {
+    report.querySelector(".worker-report-text")!.scrollTop = openReports.get(report.dataset.report) ?? 0;
+  }
+  restoreFocus?.focus({preventScroll:true});
+  panel.scrollTop = scroll;
+}
+
+function renderRunHistory(name: string, lead: boolean, base: string) {
+  const panel=find("agent-history");
+  const previous=panel.dataset.route===location.hash;
+  const open=previous && panel.querySelector<HTMLDetailsElement>(".run-events")?.open;
+  const scroll=previous ? panel.scrollTop : 0;
+  panel.dataset.route=location.hash;
+  const body=element("div",undefined,runId?"run-record":"run-index");
+  if (!runId) {
+    function entry(id:string, title:string, time:string, status:string) {
+      const link=routeLink("",base+"/history/"+encodeURIComponent(id));
+      const label=element("span");
+      label.append(element("strong",title),element("small",formatTurnDate.format(new Date(time))+" · "+id));
+      link.append(label,element("small",status));
+      body.append(link);
+    }
+    if (lead) {
+      for (const t of [...data.sessionTrace.turns].reverse()) {
+        entry(t.id,runTitle(t.request,"Lead turn"),t.time,turnLabels[t.status]);
+      }
+    } else {
+      for(const t of data.tasks.filter(t=>t.worker===name).reverse()) {
+        const card=cardForAttempt(t);
+        entry(t.id,card?.title ?? runTitle(t.text,"Worker attempt"),t.createdAt,taskLabels[t.status]);
+      }
+    }
+    if(!body.childElementCount) body.append(element("p","No recorded runs yet.","empty"));
+  } else {
+    const boardHistory = !lead && !!data.workBoard;
+    body.append(routeLink(lead ? "← Chat" : boardHistory ? "← Board history" : "← Run history",
+      lead ? base : base + (boardHistory ? "/board-history" : "/history")));
+    const turn=lead ? data.sessionTrace.turns.find(t=>t.id===runId) : undefined;
+    const task=!lead ? data.tasks.find(t=>t.id===runId && t.worker===name) : undefined;
+    const events=element("ol",undefined,"trace");
+    if(turn) {
+      body.append(element("h2","Lead turn"),element("small",formatTurnDate.format(new Date(turn.time))+" · "+turnLabels[turn.status],"trace-meta"));
+      if(turn.request)body.append(conversationRow(isBoardTurn(turn)?"Board":"You",turn.request,turn.time,"system"));
+      events.append(...timeline(turn,data.tasks.filter(t=>t.leadTurnId===turn.id)).filter(e=>!(e.kind==="result" && !e.worker)).map(timelineRow));
+    } else if(task) {
+      const card = cardForAttempt(task);
+      body.append(element("h2",card?.title ?? "Worker attempt"));
+      if (card) body.append(routeLink("Open "+card.id,"task/"+card.id));
+      body.append(element("small",formatTurnDate.format(new Date(task.createdAt))+" · "+taskLabels[task.status]+" · "+task.id,"trace-meta"));
+      const mail=data.messages.filter(m=>m.worker===name && m.taskId===task.id);
+      const rows=mail.map(m=>({time:m.time,node:conversationRow(m.from==="lead"?"Lead":name,m.text,m.time,m.from==="lead"?"system":"agent")}));
+      rows.forEach(({node},i) => { node.dataset.message = "attempt-mail-" + mail[i]!.id; });
+      if(!mail.some(m=>m.kind==="assignment")) rows.push({time:task.createdAt,node:conversationRow("Lead",task.text,task.createdAt,"system")});
+      for(const m of data.workBoard?.agentMessages ?? []) {
+        if(m.agent===selected && (m.task===task.id || m.receipt===task.id))
+          rows.push({time:m.time,node:conversationRow("You",m.text,m.time,"user",messageReceipt(m))});
+      }
+      body.append(...rows.sort((x,y)=>x.time.localeCompare(y.time)).map(r=>r.node));
+      events.append(...(task.trace ?? []).map(traceEntry));
+      if(task.result && !mail.some(m=>m.kind==="result"))body.append(element("p",task.result));
+    } else body.append(element("p","This run is unavailable for this agent.","empty"));
+    if(events.childElementCount) {
+      const details=element("details",undefined,"run-events");details.open=!!open;
+      details.append(element("summary","Runtime events · "+events.childElementCount),events);body.append(details);
+    }
+    if(turn?.result)body.append(conversationRow("Lead",turn.result,turn.finishedAt ?? turn.time,"agent"));
+  }
+  replaceChatChildren(panel,body);
+  panel.scrollTop=scroll;
+}
+
+function runTitle(text:string|undefined, fallback:string) {
+  const first=text?.split("\n").find(line=>line.trim())?.trim();
+  return first ? (first.length>115 ? first.slice(0,112)+"…" : first) : fallback;
+}
+
+function isBoardTurn(turn:TraceTurn) { return turn.request?.startsWith("Work board update from the CLI:"); }
+
+function messageReceipt(m:NonNullable<NonNullable<SessionViewSnapshot["workBoard"]>["agentMessages"]>[number]){
+  if(m.delivery==="turn")return "Delivered to the active session";
+  if(m.delivery==="tool")return "Returned in a Board tool reply";
+  if(m.delivery==="assignment")return "Included in "+m.receipt;
+  if(m.delivery==="steering")return "Steering requested · delivery unconfirmed";
+  if(m.agent==="lead")return "Queued for Lead";
+  if(m.task) return data.workBoard?.items.some(c=>c.taskId===m.task && c.status==="running")
+    ? "Queued for the next Board tool call" : "Attempt ended before delivery";
+  return m.assignment ? "Assignment delivery unconfirmed" : "Queued for next assignment";
+}
+
+function renderSessionFacts(context:ReturnType<typeof agentInfo>["context"]) {
+  const box=find("agent-context-body");
+  const used=context?.used, capacity=context?.capacity;
+  const line=used!=null && capacity ? Math.max(0,capacity-used).toLocaleString()+" of "+capacity.toLocaleString()+" tokens remaining"
+    : capacity ? capacity.toLocaleString()+" tokens configured · usage unreported"
+    : used!=null ? used.toLocaleString()+" tokens used · capacity unreported" : "Context window unreported.";
+  box.replaceChildren(element("p",line));
+  if(used!=null && capacity) {
+    const meter=element("meter");meter.max=capacity;meter.value=Math.min(used,capacity);meter.setAttribute("aria-label","Context tokens used");
+    box.append(meter,element("small","Estimated at last model call · configured window"));
+  }
+  const list=find("agent-skill-list");
+  const expanded=new Set([...list.querySelectorAll("details[open]")].map(d=>d.getAttribute("data-skill")));
+  list.replaceChildren(...(context?.skills ?? []).map(skill=>{
+    const item=element("details");item.dataset.skill=skill.name;item.open=expanded.has(skill.name);
+    item.append(element("summary",skill.name),element("p",skill.description || "Description unreported."),
+      element("small",skill.source==="coworker_bundle"?"Coworker bundle":skill.source ?? "Source unreported"));
+    return item;
+  }));
+  if(!list.childElementCount)list.append(element("p",context?.skills ? "No skills attached." : "This runtime has not reported attached skills."));
+}
+
+const toolLabels: Record<string, [active: string, complete: string, failed: string]> = {
+  "work.read_attachment": ["Opening a message attachment","Opened a message attachment","Couldn’t open the attachment"],
+  "work.mute_channel": ["Muting channel updates","Muted channel updates","Couldn’t mute channel updates"],
+  "work.unmute_channel": ["Restoring channel updates","Restored channel updates","Couldn’t restore channel updates"],
+  "work.list": ["Checking the Board", "Checked the Board", "Couldn’t read the Board"],
+  "work.get": ["Reading ticket", "Read ticket", "Couldn’t read ticket"],
+  "work.verify": ["Creating a review ticket", "Created a review ticket", "Couldn’t create the review ticket"],
+  "work.create": ["Creating a ticket", "Created a ticket", "Couldn’t create the ticket"],
+  "work.assign": ["Assigning ticket", "Assigned ticket", "Couldn’t assign ticket"],
+  "work.review": ["Reviewing ticket", "Reviewed ticket", "Couldn’t update the review"],
+  "work.comment": ["Posting a ticket comment", "Posted a ticket comment", "Couldn’t post the comment"],
+  "work.upload_artifact": ["Attaching a file", "Attached a file", "Couldn’t attach the file"],
+  "work.report": ["Reporting on ticket", "Reported on ticket", "Couldn’t report on ticket"],
+  "work.snooze_updates": ["Snoozing Board updates", "Snoozed Board updates", "Couldn’t snooze Board updates"],
+  "work.resume_updates": ["Resuming Board updates", "Resumed Board updates", "Couldn’t resume Board updates"],
+  "work.cancel": ["Cancelling ticket", "Cancelled ticket", "Couldn’t cancel ticket"],
+  "workspace.read_file": ["Reading a file","Read a file","Couldn’t read the file"],
+  "workspace.git_diff": ["Checking the commit diff","Checked the commit diff","Couldn’t read the diff"],
+  "workspace.integrate": ["Integrating the reviewed commit", "Integrated the reviewed commit", "Couldn’t integrate the reviewed commit"],
+  "workspace.prepare": ["Preparing Git workspace", "Prepared Git workspace", "Couldn’t prepare Git workspace"],
+  "workspace.submit": ["Submitting changes", "Submitted changes", "Couldn’t submit changes"],
+  "browser.play": ["Checking the game in the browser", "Checked the game in the browser", "Browser check failed"],
+  "browser.record": ["Recording gameplay", "Recorded gameplay", "Couldn’t record gameplay"],
+  "browser.fetch": ["Opening a page", "Opened a page", "Couldn’t open the page"],
+  "browser.search": ["Searching the web", "Searched the web", "Couldn’t search the web"],
+  "work.read_channel": ["Reading channel updates", "Read channel updates", "Couldn’t read channel updates"],
+  "work.post_channel": ["Posting a channel update", "Posted a channel update", "Couldn’t post the channel update"],
+  "work.open_conversation": ["Opening a conversation", "Opened a conversation", "Couldn’t open the conversation"],
+  "work.list_conversations": ["Finding conversations", "Listed conversations", "Couldn’t list conversations"],
+  "team.spawn": ["Starting a worker", "Started a worker", "Couldn’t start a worker"],
+  "team.personas": ["Checking worker roles", "Checked worker roles", "Couldn’t check worker roles"],
+  "coding.read_file": ["Reading a file", "Read a file", "Couldn’t read the file"],
+  "coding.write_file": ["Writing a file", "Wrote a file", "Couldn’t write the file"],
+  "coding.edit_file": ["Editing a file", "Edited a file", "Couldn’t edit the file"],
+  "coding.apply_patch": ["Applying changes", "Applied changes", "Couldn’t apply changes"],
+  "coding.list_files": ["Listing files", "Listed files", "Couldn’t list files"],
+  "coding.search_files": ["Searching files", "Searched files", "Couldn’t search files"],
+  "coding.git_log": ["Reading Git history", "Read Git history", "Couldn’t read Git history"],
+  "coding.git_status": ["Checking Git status", "Checked Git status", "Couldn’t check Git status"],
+  "coding.git_diff": ["Reading the Git diff", "Read the Git diff", "Couldn’t read the Git diff"],
+  "coding.run_shell": ["Running a command", "Ran a command", "Command reported an error"],
+  "coding.process_status": ["Checking a process", "Checked a process", "Couldn’t confirm process status"],
+  "coding.process_logs": ["Reading process output", "Read process output", "Couldn’t read process output"],
+};
+
+type ToolCall = {
+  id?: string;
+  started?: string;
+  tool: string;
+  time: string;
+  cardId?: string;
+  fileName?: string;
+  workerName?: string;
+  commandName?:string;
+  compoundCommand?:boolean;
+  failureReason?:string;
+  request?: string;
+  decision?: string;
+  outcome?: string;
+};
+
+function turnCalls(events: TraceEvent[], waiting = false): ToolCall[] {
+  const calls: ToolCall[] = [];
+  const byId = new Map<string, ToolCall>();
+  const legacyRequests = new Map<string, string>();
+  for (const event of events) {
+    if (event.kind === "model" || event.commentary || (event.kind === "tool" && !event.detail)) continue;
+    const tool = event.label.replace("__", ".");
+    if (!event.callId && event.kind === "approval" && event.detail === "Waiting for human decision") {
+      legacyRequests.set(tool, event.time);
+      continue;
+    }
+    let call = event.callId && byId.get(event.callId);
+    if (!call) {
+      call = {tool, id:event.callId, time: event.time};
+      if (event.callId) byId.set(event.callId, call);
+      calls.push(call);
+    }
+    call.compoundCommand ??= event.compoundCommand;
+    call.commandName ??= event.commandName;
+    call.failureReason ??= event.failureReason;
+    call.cardId ??= event.cardId;
+    call.fileName ??= event.fileName;
+    call.workerName ??= event.workerName;
+    if (event.kind === "approval") {
+      if (event.detail === "Waiting for human decision") call.request = event.time;
+      else {
+        call.request ??= legacyRequests.get(tool);
+        legacyRequests.delete(tool);
+        call.decision = event.detail;
+      }
+    } else {
+      if (event.detail === "Started") call.started ??= event.time;
+      call.time = event.time;
+      call.outcome = event.detail;
+    }
+  }
+  if (waiting) {
+    for (const [tool, time] of legacyRequests) calls.push({tool, time, request:time});
+  }
+  return calls;
+}
+
+function toolAction(call: ToolCall, live: boolean, pending = false) {
+  const named=call.tool!=="runtime.tool" && /^[a-z][a-z0-9_.]{0,64}$/.test(call.tool);
+  const shellTools:Record<string,string>={"git status":"coding.git_status","git log":"coding.git_log","git diff":"coding.git_diff","git show":"workspace.git_diff",cat:"coding.read_file",head:"coding.read_file",tail:"coding.read_file",ls:"coding.list_files",rg:"coding.search_files",grep:"coding.search_files"};
+  const commandTool=call.commandName && shellTools[call.commandName];
+  const labels: [string,string,string] = call.compoundCommand && call.commandName ? ["Running shell steps starting with "+call.commandName,"Ran shell steps starting with "+call.commandName,"Shell steps failed (started with "+call.commandName+")"] : commandTool ? toolLabels[commandTool]! : call.commandName ? ["Running "+call.commandName,"Ran "+call.commandName,"Couldn’t run "+call.commandName] :
+    toolLabels[call.tool] ?? (named ? ["Calling "+call.tool,"Called "+call.tool,"Call failed · "+call.tool] : ["Calling a runtime tool","Called a runtime tool","Runtime tool failed"]);
+  const label = (index: 0 | 1 | 2) => call.fileName ? labels[index].replace(/(?:a|the) file$/,call.fileName) : labels[index];
+  const denied = call.decision?.startsWith("Denied");
+  if (denied || call.outcome === "Did not run") return {label: label(0), state: denied ? "Denied" : "Skipped"};
+  if (call.outcome === "Finished") return {label: label(1), state: undefined};
+  if (call.outcome === "Failed") return {label: label(2), state: "Error"};
+  if (!call.outcome && !call.decision && call.request && pending) {
+    return {label: call.tool === "workspace.integrate" ? "Approve reviewed commit" : label(0), state: "Waiting for your approval"};
+  }
+  if (call.outcome === "Started" && live) return {label: label(0)+"…", state: "Running"};
+  if (call.decision?.endsWith(" · human")) return {label: label(0), state: live ? "Approved · starting" : "Approved"};
+  if (call.outcome === "Started") return {label: label(0), state: "No result recorded"};
+}
+
+function elapsedText(start: string, finish: string): string {
+  const seconds = Math.max(0, Math.round((Date.parse(finish) - Date.parse(start)) / 1000));
+  return seconds >= 60 ? Math.floor(seconds / 60) + "m " + seconds % 60 + "s" : seconds + "s";
+}
+
+function leadTurnLabel(turn: TraceTurn, calls: ToolCall[], pending: boolean) {
+  if (turn.finishedAt) {
+    const duration = elapsedText(turn.time,turn.finishedAt);
+    return turn.status === "completed" ? "Worked for " + duration : turnLabels[turn.status] + " after " + duration;
+  }
+  if (pending) return "Waiting for your approval";
+  if (turn.status === "waiting") return "Waiting for input";
+  if (turn.status !== "running") return turnLabels[turn.status];
+  const running = [...calls].reverse().find(call => call.outcome === "Started");
+  return running ? toolAction(running,true)!.label : "Working…";
+}
+
+function leadChanges(changes: LeadBoardChange[]) {
+  const list = element("ol",undefined,"board-activity-rail");
+  for (const change of changes) {
+    const item = element("li");
+    const row = element("div",undefined,"lead-change");
+    const clock = element("time",formatTime.format(new Date(change.time)));
+    clock.dateTime = change.time;
+    const meta = element("div",undefined,"board-activity-meta");
+    meta.append(clock);
+    if(change.card)meta.append(document.createTextNode(" · "),routeLink(change.card+" · "+change.title,"task/"+change.card));
+    row.append(element("span",change.action,"board-activity-title"),meta);
+    item.append(row);
+    list.append(item);
+  }
+  return list;
+}
+
+const activityHourMs = 60 * 60 * 1000;
+const activityHour = new Intl.DateTimeFormat(undefined,{hour:"numeric"});
+const activityDate = new Intl.DateTimeFormat(undefined,{month:"short",day:"numeric"});
+let leadUsageRange = 24;
+let selectedUsageHour: number | undefined;
+
+function renderLeadUsage() {
+  const usage = element("section",undefined,"lead-usage");
+  usage.setAttribute("aria-label","Lead tokens");
+  const heading = element("div",undefined,"lead-usage-heading");
+  heading.append(element("h3","Lead tokens"));
+  const range = element("select");
+  range.id = "lead-usage-range";
+  range.setAttribute("aria-label","Token usage time range");
+  for (const size of [6,12,24]) {
+    const option = element("option",`Last ${size} hours`);
+    option.value = String(size);
+    range.append(option);
+  }
+  range.value = String(leadUsageRange);
+  heading.append(range);
+  const control = element("div",undefined,"lead-usage-control");
+  const band = element("div",undefined,"lead-usage-band");
+  band.setAttribute("aria-hidden","true");
+  const picker = element("input");
+  picker.type = "range";
+  picker.id = "lead-usage-hour";
+  picker.min = "0";
+  picker.setAttribute("aria-label","Inspect hourly token usage");
+  control.append(band,picker);
+  const axis = element("div",undefined,"lead-usage-axis");
+  axis.setAttribute("aria-hidden","true");
+  const readout = element("output",undefined,"lead-usage-readout");
+  readout.setAttribute("aria-live","polite");
+  usage.append(heading,control,axis,readout);
+  const latest = Math.floor(Date.now() / activityHourMs) * activityHourMs;
+  const samples = new Map(data.workBoard?.telemetry?.leadUsage?.map(sample => [sample.start,sample.tokens]));
+
+  function renderHour(first: number) {
+    const index = Number(picker.value);
+    const start = first + index * activityHourMs;
+    selectedUsageHour = start;
+    const tokens = samples.get(start);
+    const date = new Date(start);
+    const end = new Date(start + activityHourMs);
+    const text = activityDate.format(date) + ", " + formatTime.format(date) + "–" + formatTime.format(end)
+      + " · " + (tokens === undefined ? "No usage recorded" : tokens.toLocaleString() + " tokens")
+      + (start === latest ? " so far" : "");
+    readout.textContent = text;
+    picker.setAttribute("aria-valuetext",text);
+    for (const [i,cell] of [...band.children].entries()) cell.classList.toggle("selected",i === index);
+  }
+  function paint() {
+    const first = latest - (leadUsageRange - 1) * activityHourMs;
+    const hours = Array.from({length:leadUsageRange},(_,i) => first + i * activityHourMs);
+    band.replaceChildren(...hours.map(hour => {
+      const cell = element("span");
+      const tokens = samples.get(hour);
+      const level = tokens === undefined ? "unrecorded" : tokens === 0 ? 0 : tokens < 20000 ? 1
+        : tokens < 60000 ? 2 : tokens < 140000 ? 3 : 4;
+      cell.dataset.level = String(level);
+      return cell;
+    }));
+    picker.max = String(leadUsageRange - 1);
+    const selection = Math.max(first,Math.min(latest,selectedUsageHour ?? latest));
+    picker.value = String((selection - first) / activityHourMs);
+    const date = new Date(first);
+    axis.replaceChildren(element("span",activityDate.format(date)+", "+formatTime.format(date)),element("span","Now"));
+    picker.oninput = () => renderHour(first);
+    renderHour(first);
+  }
+  range.onchange = () => {
+    leadUsageRange = Number(range.value);
+    paint();
+  };
+  paint();
+  return usage;
+}
+
+type LeadActivityPeriod = { start: number; end: number; changes: LeadBoardChange[] };
+
+function leadActivityPeriods(changes: LeadBoardChange[], size: 1 | 6): LeadActivityPeriod[] {
+  const periods = new Map<number,LeadActivityPeriod>();
+  for (const change of changes) {
+    const date = new Date(change.time);
+    const hour = date.getHours();
+    const localStart = Math.floor(hour / size) * size;
+    const start = size === 1
+      ? date.getTime() - date.getMinutes()*60000 - date.getSeconds()*1000 - date.getMilliseconds()
+      : new Date(date.getFullYear(),date.getMonth(),date.getDate(),localStart).getTime();
+    const end = size === 1 ? start + activityHourMs
+      : new Date(date.getFullYear(),date.getMonth(),date.getDate(),localStart+size).getTime();
+    const period = periods.get(start);
+    if (period) period.changes.push(change);
+    else periods.set(start,{start,end,changes:[change]});
+  }
+  return [...periods.values()];
+}
+
+function renderLeadActivity(changes: LeadBoardChange[]) {
+  const panel = find("agent-history");
+  const previous = panel.querySelector(".lead-activity");
+  const open = new Map([...panel.querySelectorAll<HTMLDetailsElement>(".lead-activity-period")]
+    .map(group => [group.dataset.period,group.open]));
+  const focused = document.activeElement;
+  const scroll = previous ? panel.scrollTop : 0;
+  const body = element("section",undefined,"board-activity lead-activity");
+  const history = element("div",undefined,"lead-activity-days");
+  body.append(renderLeadUsage(),history);
+  const days = new Map<string,LeadBoardChange[]>();
+  for (const change of [...changes].reverse().sort((a,b) => b.time.localeCompare(a.time))) {
+    const day = new Date(change.time).toDateString();
+    const group = days.get(day);
+    if (group) group.push(change);
+    else days.set(day,[change]);
+  }
+  for (const group of days.values()) {
+    const date = new Date(group[0]!.time);
+    const heading = element("div",undefined,"lead-activity-day");
+    heading.append(element("h3",formatDate.format(date),"board-activity-date"),
+      element("span",group.length + (group.length === 1 ? " update" : " updates")));
+    history.append(heading);
+    if (group.length <= 12) {
+      history.append(leadChanges(group));
+      continue;
+    }
+    const periods = leadActivityPeriods(group,6)
+      .flatMap(period => period.changes.length > 6 ? leadActivityPeriods(period.changes,1) : [period]);
+    for (const [i,period] of periods.entries()) {
+      const details = element("details",undefined,"lead-activity-period");
+      const key = period.start + "/" + period.end;
+      details.dataset.period = key;
+      details.open = open.get(key) ?? i === 0;
+      const summary = element("summary");
+      summary.append(element("span",activityHour.format(period.start)+"–"+activityHour.format(period.end)),
+        element("span",period.changes.length + (period.changes.length === 1 ? " update" : " updates"),"lead-period-count"));
+      details.append(summary,leadChanges(period.changes));
+      history.append(details);
+    }
+  }
+  if (!days.size) history.append(element("p","No recorded Board changes by Lead yet.","empty"));
+  panel.replaceChildren(body);
+  if (focused?.id === "lead-usage-range" || focused?.id === "lead-usage-hour") find(focused.id).focus({preventScroll:true});
+  const activePeriod = focused?.closest<HTMLDetailsElement>(".lead-activity-period")?.dataset.period;
+  if (activePeriod && focused?.tagName === "SUMMARY") {
+    [...panel.querySelectorAll<HTMLDetailsElement>(".lead-activity-period")].find(group => group.dataset.period === activePeriod)
+      ?.querySelector("summary")?.focus({preventScroll:true});
+  }
+  panel.scrollTop = scroll;
+}
+
+type TurnScope = "all" | "board" | "changes";
+const leadFilters = new Map<string, TurnScope>();
+
+const activityIcons = {
+  attachment:'<path d="M7 12l6-6a2 2 0 0 1 3 3l-7 7a4 4 0 0 1-6-6l8-8"/>',
+  channel:'<path d="M8 2L5 18M15 2l-3 16M3 7h14M2 13h14"/>',
+  assign: '<path d="M2 4h8v12h8m-4-4 4 4-4 4"/>',
+  ticket: '<path d="M2 4h16v4a2 2 0 0 0 0 4v4H2v-4a2 2 0 0 0 0-4z"/>',
+  create: '<path d="M2 4h16v4a2 2 0 0 0 0 4v4H2v-4a2 2 0 0 0 0-4zM7 10h6m-3-3v6"/>',
+  board: '<rect x="2" y="3" width="16" height="14" rx="2"/><path d="M7 3v14m5-14v14"/>',
+  read: '<path d="M4 2h8l4 4v12H4zM12 2v5h4M7 12h6"/>',
+  team: '<circle cx="8" cy="7" r="3"/><path d="M2 17v-2a6 6 0 0 1 12 0v2m0-13a3 3 0 0 1 0 6m2 2a5 5 0 0 1 2 5"/>',
+  spawn: '<circle cx="7" cy="7" r="3"/><path d="M2 17v-2a5 5 0 0 1 10 0v2m4-12v6m-3-3h6"/>',
+  filter: '<path d="M2 5h16M5 10h10m-7 5h4"/>',
+  edit: '<path d="m3 13 10-10a1.5 1.5 0 0 1 2 0l2 2a1.5 1.5 0 0 1 0 2L7 17l-4 1zM12 4l4 4"/>',
+  shell: '<rect x="2.5" y="4" width="15" height="12" rx="2"/><path d="m6 7 3 3-3 3m5 0h3"/>',
+  browser: '<circle cx="10" cy="10" r="7"/><ellipse cx="10" cy="10" rx="3" ry="7"/><path d="M3 10h14"/>',
+  changes: '<circle cx="6" cy="4" r="2"/><circle cx="6" cy="16" r="2"/><circle cx="14" cy="6" r="2"/><path d="M6 6v8m8-6v1a4 4 0 0 1-4 4H6"/>',
+  tool: '<path d="m8 3 4 0 .5 2 2 .9 1.8-.8 1.8 3.3-1.4 1.4v2l1.4 1.4-1.8 3.3-1.8-.8-2 .9-.5 2H8l-.5-2-2-.9-1.8.8-1.8-3.3 1.4-1.4v-2L1.9 8.4l1.8-3.3 1.8.8 2-.9z"/><circle cx="10" cy="10.5" r="2"/>',
+};
+
+function activityIcon(tool: string) {
+  const kind = tool === "filter" ? "filter" : tool === "work.assign" ? "assign"
+    : tool === "work.list" ? "board" : tool === "work.create" || tool === "work.verify" ? "create"
+    : tool === "team.spawn" ? "spawn" : tool === "team.personas" ? "team"
+    : tool==="work.read_attachment" || tool==="work.upload_artifact" ? "attachment"
+    : tool.endsWith("_channel") ? "channel" : tool === "workspace.read_file" ? "read"
+    : tool.startsWith("work.") ? "ticket"
+    : tool.startsWith("workspace.") || tool.startsWith("coding.git_") ? "changes"
+    : tool.startsWith("browser.") ? "browser"
+    : /(?:write|edit)_file$|apply_patch$/.test(tool) ? "edit"
+    : /(?:read|list|search)_files?$/.test(tool) ? "read"
+    : tool === "coding.run_shell" || tool.startsWith("coding.process_") ? "shell" : "tool";
+  const icon = element("span",undefined,"activity-icon");
+  icon.setAttribute("aria-hidden","true");
+  icon.dataset.icon=kind;
+  icon.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">'+activityIcons[kind]+'</svg>';
+  return icon;
+}
+
+type TurnStep = {time:string; node:HTMLElement; scope:TurnScope; call?:ToolCall; summary?:string};
+function turnSteps(calls: ToolCall[], updates: {time:string; text:string}[], live: boolean, pendingTools: Set<string>) {
+  const steps: TurnStep[] = [];
+  for (const call of calls) {
+    const action = toolAction(call,live,pendingTools.has(call.tool));
+    if (!action) continue;
+    const row = element("li",undefined,"turn-tool");
+    const line = element("span",action.label,"turn-tool-label");
+    if (call.workerName || (call.fileName && !action.label.includes(call.fileName)))
+      line.append(document.createTextNode(" "),element("code",call.workerName ?? call.fileName));
+    if (call.cardId) line.append(document.createTextNode(" "),routeLink(call.cardId,"task/"+call.cardId));
+    const iconTool=call.commandName?.startsWith("git ") ? "coding.git_diff" : ["cat","head","tail","ls","rg","grep"].includes(call.commandName ?? "") ? "coding.read_file" : call.tool;
+    row.append(activityIcon(iconTool),line);
+    const approved = call.decision === "Allowed · human" && call.outcome && call.outcome !== "Did not run";
+    const state = action.state ?? (call.decision==="Allowed · Codex reviewer" ? "Codex reviewer" : undefined) ?? (approved ? "Approved by you" : undefined);
+    if(call.outcome==="Failed"){
+      const failure=element("details",undefined,"activity-failure");
+      failure.dataset.failure=call.tool+"/"+(call.id ?? call.time);
+      const summary=element("summary");
+      summary.append(...row.childNodes);
+      failure.append(summary,element("p",call.failureReason ?? "No further failure details were recorded."));
+      row.append(failure);
+    }else if (state) row.append(element("small",state));
+    const time = approved || !call.outcome ? call.request ?? call.time : call.time;
+    row.title = formatTraceTime.format(new Date(time));
+    steps.push({time:call.started ?? time,node:row,call,scope:call.tool.startsWith("work.") ? "board" : "all",summary:action.label});
+  }
+  for (const update of updates) {
+    const node = element("li",undefined,"turn-commentary");
+    node.append(publicMessageText(update.text));
+    steps.push({time:update.time,node,scope:"all"});
+  }
+  return steps;
+}
+
+function activityList(steps:TurnStep[], empty:string) {
+  if (!steps.length) return element("p",empty,"turn-empty");
+  const list = element("ol",undefined,"turn-steps");
+  list.append(...steps.map(step=>step.node));
+  return list;
+}
+
+function receiptTool(change:LeadBoardChange) {
+  if (change.tool) return change.tool;
+  if (change.action.startsWith("Assigned to ")) return "work.assign";
+  if (change.action.startsWith("Recorded integrated commit")) return "workspace.integrate";
+  const legacy:Record<string,string> = {"Created ticket":"work.create","Created review":"work.verify","Closed ticket":"work.review",
+    "Accepted review":"work.review","Reopened ticket":"work.review","Cancelled ticket":"work.cancel","Commented on ticket":"work.comment",
+    "Assigned merge and close":"work.close_attempt","Merged and closed ticket":"workspace.finish_merge"};
+  return legacy[change.action];
+}
+
+function leadDisclosure(turn: TraceTurn, changes: LeadBoardChange[], pendingTools: Set<string>, updates:{time:string;text:string}[]) {
+  const calls = turnCalls(turn.events,turn.status === "waiting");
+  const steps = turnSteps(calls,updates,turn.status === "running" || turn.status === "waiting",pendingTools);
+  for (const change of changes) {
+    const tool = receiptTool(change);
+    const candidates = steps.filter(s => s.call && s.scope !== "changes" && s.call.tool === tool);
+    // Managed MCP and the vendor trace can use different call IDs. Match across them only
+    // when this receipt lies inside a single compatible invocation from the same turn.
+    const inFlight = candidates.filter(({call})=>call?.started && call.started <= change.time &&
+      (call.outcome === "Started" || call.time >= change.time) &&
+      (!call.cardId || call.cardId === change.card || tool === "work.verify" || tool === "work.close_attempt"));
+    const match = candidates.find(s=>change.callId && s.call?.id === change.callId) ?? (inFlight.length === 1 ? inFlight[0] : undefined);
+    const row = element("li",undefined,"turn-tool");
+    const label = element("span",change.action+" ","turn-tool-label");
+    if(change.card)label.append(routeLink(change.card,"task/"+change.card));
+    row.append(activityIcon(tool ?? "work.assign"),label);
+    if(match?.call?.decision==="Allowed · Codex reviewer") row.append(element("small","Codex reviewer"));
+    const receipt:TurnStep = {time:change.time,node:row,scope:"changes",summary:change.action+" "+change.card};
+    if (match) Object.assign(match,receipt);
+    else steps.push(receipt);
+  }
+  steps.sort((a,b)=>a.time.localeCompare(b.time));
+  const status = leadTurnLabel(turn,calls,pendingTools.size > 0);
+  if (!steps.length && turn.status === "completed") return;
+  if (!steps.length) return element("p",status,"lead-work");
+  const details = element("details",undefined,"lead-work");
+  for (const step of steps) {
+    const clock = element("time",formatTraceTime.format(new Date(step.time)),"turn-event-time");
+    clock.dateTime = step.time;
+    step.node.append(clock);
+  }
+  const changed = steps.filter(step=>step.scope==="changes").at(-1);
+  const last = steps.filter(step=>step.summary).at(-1);
+  const first = steps.find(step=>step.call && step.scope==="all" && step.call.outcome==="Finished");
+  const headline = [first !== (changed ?? last) && first?.summary, (changed ?? last)?.summary].filter(Boolean).join(" · ");
+  const summary = element("summary",turn.status === "completed" ? (headline || "Lead update") : status);
+  if (turn.status === "completed" && turn.finishedAt) summary.append(element("small","· "+elapsedText(turn.time,turn.finishedAt)));
+  details.append(summary);
+  appendActivityFilter(details,turn.id,steps);
+  return details;
+}
+function appendActivityFilter(details:HTMLDetailsElement,key:string,steps:TurnStep[]) {
+  const body = element("div",undefined,"lead-work-body");
+  const controls = element("div",undefined,"turn-filter-row");
+  const filter = element("select");
+  filter.id = key+"-activity-filter";
+  filter.setAttribute("aria-label","Filter this turn’s activity");
+  const labels = {all:"All activity",board:"Board activity",changes:"Board changes"};
+  for (const [value,label] of Object.entries(labels)) filter.add(new Option(label,value));
+  const count = element("small");
+  count.setAttribute("aria-live","polite");
+  const panel = element("div");
+  function paint(scope:TurnScope) {
+    filter.value = scope;
+    const visible = steps.filter(step=>scope==="all" || step.scope===scope || (scope==="board" && step.scope==="changes"));
+    count.textContent = (visible.length === steps.length ? "" : visible.length+" of ")+steps.length+(steps.length===1?" event":" events");
+    panel.replaceChildren(activityList(visible,scope==="changes" ? "No confirmed Board changes in this turn." : "No Board activity in this turn."));
+  }
+  filter.onchange=()=>{const scope=filter.value as TurnScope;leadFilters.set(key,scope);paint(scope)};
+  paint(leadFilters.get(key) ?? "all");
+  details.ontoggle=()=>{if(details.isConnected && !details.open){leadFilters.delete(key);paint("all")}};
+  controls.append(activityIcon("filter"),filter,count);
+  body.append(controls,panel);
+  details.append(body);
+}
+
+function workerTurn(task:MailroomTask, entry:AssignmentTimelineEntry|undefined, approvals:NonNullable<SessionViewSnapshot["approvals"]>,number:number) {
+  const board=data.workBoard,card=cardForAttempt(task);
+  const status=taskLabels[task.status],live=task.status==="running" || task.status==="waiting";
+  const row=conversationRow(task.worker,"",task.createdAt,"agent");
+  row.classList.add("lead-thread-message");
+  const avatar=row.querySelector<HTMLElement>(".chat-avatar")!;
+  avatar.classList.add("agent-portrait");setAgentPortrait(avatar,task.worker,board?.roles[task.worker] ?? "implementer",1+Math.max(0,workerNames().indexOf(task.worker))%4);avatar.textContent="";
+  const body=row.querySelector(".chat-body")!;
+  body.lastElementChild!.remove();
+  body.querySelector("header")!.append(element("small","Attempt "+number+" · "+status,"chat-note"));
+  const events:TraceEvent[]=task.trace ?? [];
+  const updates=events.flatMap(e=>e.commentary && e.commentary!==task.result ? [{time:e.time,text:e.commentary}]:[]);
+  const intro=updates.shift();if(intro)body.append(publicMessageText(intro.text));
+  const pending=new Set(approvals.filter(a=>a.taskId===task.id).map(a=>a.tool.replace("__",".")));
+  const steps=turnSteps(turnCalls(events,task.status==="waiting"),updates,live,pending);
+  for(const event of events){
+    if(event.kind!=="tool" || event.detail || event.commentary || !event.label.startsWith("codex · "))continue;
+    const label=event.label.slice(8).replaceAll("_"," ");
+    const node=element("li",undefined,"turn-tool");node.append(activityIcon("runtime.tool"),element("span","Codex · "+label));
+    steps.push({time:event.time,node,scope:"all"});
+  }
+  for(const update of entry?.updates ?? []){
+    const tool=update.kind==="report"?"work.report":"workspace.submit";
+    const candidates=steps.filter(s=>s.scope!=="changes" && s.call?.tool===tool && s.time<=update.time && (s.call.outcome==="Started" || s.call.time>=update.time));
+    if(candidates.length===1)candidates[0]!.scope="changes";
+    else {
+      const label=update.kind==="report"?"Posted a report":"Submitted "+update.text.slice(0,8);
+      const node=element("li",undefined,"turn-tool");node.append(activityIcon(tool),element("span",label));
+      steps.push({time:update.time,node,scope:"changes",summary:label});
+    }
+  }
+  if(steps.length){
+    steps.sort((a,b)=>a.time.localeCompare(b.time));
+    const disclosure=element("details",undefined,"lead-work worker-work");
+    disclosure.append(element("summary",steps.filter(s=>s.summary).at(-1)?.summary ?? "Worker activity"));
+    appendActivityFilter(disclosure,"worker-"+task.id,steps);body.append(disclosure);
+  }
+  const report=entry?.updates?.filter(u=>u.report).at(-1)?.report ?? (card?.taskId===task.id ? card.report : undefined);
+  if(report && card && board)body.append(ticketReport(report,card.id,board));
+  else if(task.result)body.append(chatMessageContent(publicMessageText(task.result)));
+  else if(!live)body.append(element("p",status+" · No final report recorded.","chat-note"));
+  if(entry?.sandbox)body.append(element("small","Sandbox · "+entry.sandbox.name,"chat-note"));
+  return row;
+}
+
+function appendChatLinks(container:HTMLElement,text:string){
+  const pattern=/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>`]+)/gi;
+  let offset=0;
+  for(const match of text.matchAll(pattern)){
+    const raw=match[2] ?? match[3]!;
+    const href=match[2] ? raw : raw.replace(/[.,!?)]+$/,"");
+    if(!URL.canParse(href))continue;
+    container.append(document.createTextNode(text.slice(offset,match.index)));
+    const link=element("a",match[1] ?? href);
+    link.href=href;link.target="_blank";link.rel="noopener noreferrer";
+    container.append(link,document.createTextNode(raw.slice(href.length)));
+    offset=match.index+match[0].length;
+  }
+  container.append(document.createTextNode(text.slice(offset)));
+}
+
+// Render the common inline markup without interpreting message text as HTML.
+function publicMessageText(text:string) {
+  const message=element("div",undefined,"lead-message-text");
+  for(const block of text.split(/(```[\s\S]*?```)/g)){
+    if(block.startsWith("```") && block.endsWith("```")){
+      message.append(element("pre",block.slice(3,-3).replace(/^[\w+-]*\n/,"")));continue;
+    }
+    for(const part of block.split(/(\*\*[^*]+\*\*|`[^`\n]+`)/g)){
+      if(part.startsWith("**") && part.endsWith("**") && part.length>4)message.append(element("strong",part.slice(2,-2)));
+      else if(part.startsWith("`") && part.endsWith("`") && part.length>2){
+        const code=element("code");appendChatLinks(code,part.slice(1,-1));message.append(code);
+      } else appendChatLinks(message,part);
+    }
+  }
+  return message;
+}
+
+function leadMessage(author:string,text:string,time:string,kind:string,note?:string) {
+  const row=conversationRow(author,"",time,kind);
+  row.classList.add("lead-thread-message");
+  if (kind==="agent") {
+    const avatar=row.querySelector<HTMLElement>(".chat-avatar")!;
+    avatar.classList.add("agent-portrait");
+    setAgentPortrait(avatar,"lead","lead",0);
+    avatar.textContent="";
+  }
+  const body=row.querySelector(".chat-body")!;
+  const head=body.querySelector("header")!;
+  if(note)head.append(element("small",note,"chat-note"));
+  body.replaceChildren(head,chatMessageContent(publicMessageText(text)));
+  return row;
+}
+
+function renderAgent(): void {
+  const lead = selected === "lead";
+  const name = lead ? "Lead" : selected.slice(7);
+  const board = data.workBoard;
+  const cards = board?.items.filter(item => !lead && item.assignee === name) ?? [];
+  const active = cards.find(c=>c.status==="running");
+  const approvals = (data.approvals ?? []).filter(entry => entry.agent === selected);
+  const journal = board?.telemetry;
+  const attempts = journal?.attempts.filter(a=>a.agent===name) ?? [];
+  const base=chatRoute(selected);
+  const chatTab=find<HTMLAnchorElement>("agent-chat-link");
+  const historyTab=find<HTMLAnchorElement>("agent-history-link");
+  chatTab.href="#"+base;
+  historyTab.textContent=lead ? "Board activity" : board ? "Board history" : "Run history";
+  historyTab.href="#"+base+(lead ? "/activity" : board ? "/board-history" : "/history");
+  find("agent-history").setAttribute("aria-label",historyTab.textContent);
+  chatTab.setAttribute("aria-current",historyMode?"false":"page");
+  historyTab.setAttribute("aria-current",historyMode?"page":"false");
+  find("agent-history").hidden=!historyMode;
+  find("agent-feed").hidden=compose.hidden=historyMode;
+  const question=data.question?.agent===selected && !historyMode ? data.question : undefined;
+  const questionForm=find<HTMLFormElement>("board-question");questionForm.hidden=!question;
+  if(question && questionForm.dataset.id!==question.id){
+    questionForm.dataset.id=question.id;find("board-question-label").textContent=question.text;
+    const field=find<HTMLInputElement>("board-answer");field.value="";field.hidden=question.options.length>0;
+    const choices=find("board-answer-options");choices.replaceChildren();
+    for(const option of question.options){const button=element("button",option);button.type="button";button.onclick=()=>{field.value=option;questionForm.requestSubmit();};choices.append(button);}
+    questionForm.querySelector<HTMLButtonElement>("button[type=submit]")!.hidden=question.options.length>0;
+    questionForm.querySelector("small")!.textContent="";
+  }
+  for(const control of questionForm.querySelectorAll<HTMLInputElement|HTMLButtonElement>("input,button"))control.disabled=!writeKey;
+  const chat = (board?.agentMessages ?? []).filter(m=>m.agent===selected);
+  const usageHour = lead && historyMode && !runId ? Math.floor(Date.now() / activityHourMs) : undefined;
+  const key = JSON.stringify([selected,historyMode,runId,chatTaskId,board,approvals,data.approvalSettings,data.modelSettings?.lead,!!writeKey,data.sessionTrace,data.messages,data.tasks,usageHour]);
+  if (key === agentRevision) return;
+  agentRevision = key;
+  const feed = find("agent-feed");
+  const changed = feed.dataset.thread !== selected;
+  const previousTop = feed.scrollTop;
+  const returning = feed.dataset.lastView==="history" && !changed;
+  const following = feed.scrollHeight-previousTop-feed.clientHeight < 24;
+  const top = feed.getBoundingClientRect().top;
+  const anchor = !changed && !returning && !historyMode && !following
+    ? [...feed.querySelectorAll<HTMLElement>(":scope > [data-chat-row]")].find(row=>row.getBoundingClientRect().bottom>top) : undefined;
+  const anchorOffset = anchor ? anchor.getBoundingClientRect().top-top : 0;
+  const focused = document.activeElement;
+  const focusedTab = focused instanceof HTMLSelectElement && focused.closest(".turn-filter-row") ? focused.id : undefined;
+  const focusedSummary = focused?.closest<HTMLDetailsElement>("#agent-feed details")?.dataset.key;
+  const expanded = new Set([...feed.querySelectorAll<HTMLDetailsElement>("details[open]")].map(d=>d.dataset.key));
+  feed.dataset.thread=selected;
+  const changes=board?.leadActivity ?? [];
+  if(historyMode){
+    if(lead && !runId)renderLeadActivity(changes);
+    else if(board && !lead && !runId)renderWorkerBoardHistory(name);
+    else renderRunHistory(name,lead,base);
+  }
+  const rows: {time:string; key:string; node:HTMLElement}[] = [];
+  function add(time:string, key:string, node:HTMLElement) { rows.push({time,key,node}); }
+  if (lead) {
+    const activeTurnId = data.sessionTrace.turns.at(-1)?.id;
+    const turns = new Set(data.sessionTrace.turns.map(turn => turn.id));
+    for (const id of leadFilters.keys()) if (!turns.has(id) && !id.startsWith("worker-")) leadFilters.delete(id);
+    for (const turn of data.sessionTrace.turns) {
+      const automatic=isBoardTurn(turn);
+      if (!automatic && turn.request && !chat.some(m=>turn.submissionId==="chat-"+m.id))
+        add(turn.time,"req-"+turn.id,leadMessage("You",turn.request,turn.time,"user","CLI"));
+      const pendingTools = new Set(approvals.filter(request => (request.turnId ?? activeTurnId) === turn.id)
+        .map(request => request.tool.replace("__",".")));
+      if (!expanded.has("work-"+turn.id)) leadFilters.delete(turn.id);
+      const updates = [...(turn.messages ?? []), ...(!turn.finishedAt && turn.draft ? [turn.draft] : [])]
+        .filter(update=>update.text !== turn.result);
+      const intro = updates.shift();
+      const disclosure = leadDisclosure(turn,changes.filter(change=>change.turn===turn.id),pendingTools,updates);
+      if (intro || disclosure || turn.result) {
+        const reply=leadMessage("Lead",turn.result ?? "",turn.time,"agent",automatic?"Board update":undefined);
+        const body=reply.querySelector(".chat-body")!;
+        const result=body.lastElementChild!;
+        if (intro) body.insertBefore(publicMessageText(intro.text),result);
+        if (disclosure) body.insertBefore(disclosure,result);
+        if (!turn.result) result.remove();
+        add(turn.time,"work-"+turn.id,reply);
+      }
+    }
+  } else {
+    const tasks = data.tasks.filter(task=>task.worker === name);
+    const entries=board ? workerAssignmentTimeline(name) : [];
+    for(const entry of entries){
+      if(entry.task || chatTaskId || !board)continue;
+      const card=board.items.find(item=>item.id===entry.card);
+      const details=workerAssignmentDetails(entry,card);
+      const row=element("div",undefined,"worker-assigned");
+      row.append(activityIcon("work.assign"),document.createTextNode("Assigned to "+name+" · "),routeLink(entry.card+" · "+entry.title,"task/"+entry.card));
+      const update=entry.updates?.filter(u=>u.report).at(-1)?.report;
+      if(update)row.append(ticketReport(update,entry.card,board));
+      else if(details.updates.length)row.append(element("small",details.updates.at(-1)!.label,"chat-note"));
+      else row.append(element("small",details.status,"chat-note"));
+      add(entry.time ?? "","assigned-"+entry.ref,row);
+    }
+    const numbers=new Map<string,number>();
+    for(const task of tasks){
+      const entry=entries.find(e=>e.task?.id===task.id || e.ref===task.assignmentRef);
+      const card=cardForAttempt(task),id=card?.id ?? task.id;
+      const number=(numbers.get(id) ?? 0)+1;numbers.set(id,number);
+      if(chatTaskId && chatTaskId!==task.id)continue;
+      const assigned=element("div",undefined,"worker-assigned");
+      assigned.append(activityIcon("work.assign"),document.createTextNode("Assigned to "+name+" · "),
+        card ? routeLink(card.id+" · "+card.title,"task/"+card.id) : element("span",runTitle(task.text,"Worker assignment")));
+      add(entry?.time || task.createdAt,"assigned-"+task.id,assigned);
+      if(!expanded.has("activity-"+task.id))leadFilters.delete("worker-"+task.id);
+      add(task.createdAt,"activity-"+task.id,workerTurn(task,entry,approvals,number));
+    }
+  }
+  for (const m of chat) {
+    if(!lead && chatTaskId && m.task!==chatTaskId && m.receipt!==chatTaskId)continue;
+    const row=lead ? leadMessage("You",m.text,m.time,"user",(m.source ?? "Browser")+" · "+messageReceipt(m)) : conversationRow("You",m.text,m.time,"user",messageReceipt(m));
+    if(m.attachment){
+      const link=element("a",undefined,"sent-file");link.href="chat-files/"+encodeURIComponent(m.id);
+      if(m.attachment.mediaType.startsWith("image/")){
+        const image=element("img");image.alt="";image.src=link.href;link.append(image);link.target="_blank";link.rel="noopener";
+      }else link.download=m.attachment.filename;
+      link.append(document.createTextNode(m.attachment.filename));row.querySelector(".chat-body")!.append(link);
+    }
+    const origin=m.task ?? (m.delivery==="assignment"?m.receipt:undefined);
+    if(!lead && origin)row.lastElementChild!.append(routeLink("View attempt",base+"/attempt/"+encodeURIComponent(origin)));
+    add(m.time,m.id,row);
+  }
+  const content=document.createDocumentFragment();
+  let day="";
+  for (const {time,key,node} of rows.sort((a,b)=>a.time.localeCompare(b.time))) {
+    const date=new Date(time);
+    const heading=time ? formatDate.format(date) : "Assignment date unavailable";
+    if (heading!==day) {day=heading;content.append(element("div",heading,"chat-day"));}
+    const details=node instanceof HTMLDetailsElement ? node : node.querySelector("details");
+    if (details) {details.dataset.key=key;details.open=expanded.has(key);}
+    if (node.matches(".chat-message")) node.dataset.message = selected + "/" + key;
+    node.dataset.chatRow = key;
+    content.append(node);
+  }
+  if (!rows.length) content.append(element("p","No messages exchanged with "+name+" yet.","empty"));
+  replaceChatChildren(feed,content);
+  if (focusedTab) document.getElementById(focusedTab)?.focus({preventScroll:true});
+  else if(focusedSummary) [...feed.querySelectorAll<HTMLDetailsElement>("details")].find(d=>d.dataset.key===focusedSummary)?.querySelector("summary")?.focus({preventScroll:true});
+  feed.dataset.lastView=historyMode?"history":"chat";
+  const subtitle = find("agent-subtitle");
+  const lastTurn = data.sessionTrace.turns.at(-1);
+  const status = agentInfo(selected).status;
+  const dot = find("thread-icon");
+  dot.dataset.status = status;
+  dot.title = status;
+  dot.setAttribute("aria-label", status);
+  dot.setAttribute("role","img");
+  dot.removeAttribute("aria-hidden");
+  const model = lead ? lastTurn?.model ?? (data.sessionTrace.runtime ? agentInfo(selected).runtime : undefined) : (active?.execution?.model ?? attempts.at(-1)?.model ?? board?.members?.[name]?.model);
+  const context = journal?.contexts.find(c=>c.agent === (lead ? "lead" : name));
+  const fmt = (n:number) => new Intl.NumberFormat(undefined,{notation:"compact",maximumFractionDigits:1}).format(n);
+  const size = context?.capacity ? (context.used == null ? "" : fmt(context.used)+" / ")+fmt(context.capacity)+" context"
+    : context?.used != null ? fmt(context.used)+" used" : "Context unreported";
+  subtitle.replaceChildren(element("span",model ?? "Model unreported"),element("span",size));
+  renderSessionFacts(context);
+  const list=find("agent-approvals");
+  list.hidden=!approvals.length;
+  const approvalKey=JSON.stringify([selected,approvals,!!writeKey]);
+  if(list.dataset.requests!==approvalKey){
+    list.dataset.requests=approvalKey;
+    list.replaceChildren(...(approvals.length ? approvalRows(approvals,true) : []));
+  }
+  renderAgentTasks(lead ? board?.items ?? [] : cards);
+  const muted=attempts.some(a=>!a.ended && a.muted.length);
+  if (muted) subtitle.append(element("span","Channel updates muted","tag"));
+  const input=find<HTMLTextAreaElement>("agent-text");
+  if (changed) {input.value=readDraft(selected);resizeComposer();find("agent-send-status").textContent="";}
+  input.disabled=!writeKey || !board || historyMode || !!chatTaskId && chatTaskId !== active?.taskId;
+  compose.dataset.access=writeKey ? "operator" : "viewer";
+  find("agent-send").setAttribute("aria-label",lead ? (lastTurn?.status==="running"?(data.sessionTrace.runtime?"Queue message":"Steer current turn"):"Send") : active?.execution?.runtime==="openworker"?"Steer current turn":"Queue message");
+  renderComposeFile();updateSend();
+  input.placeholder=lead?"Message Lead…":active?"Guide "+name+" on "+active.id+"…":"Message "+name+" for its next assignment…";
+  find("agent-delivery").textContent=!writeKey?"View-only":input.disabled?"Select Chat to message this agent.":"";
+  const mode=find<HTMLSelectElement>("compose-mode"), settings=data.approvalSettings;
+  const worker=board?.staffing?.managed[name];
+  find("compose-auth").hidden=lead ? !settings : !board;
+  mode.setAttribute("aria-label",(lead ? "Lead" : name)+" approval mode");
+  mode.value=lead ? settings?.mode ?? "ask" : worker?.approvalMode ?? "runtime";
+  const bypass=mode.querySelector<HTMLOptionElement>('[value="bypass-approvals"]')!;
+  bypass.hidden=!lead && mode.value!=="bypass-approvals";
+  bypass.disabled=!lead;
+  mode.disabled=input.disabled || savingApproval || (lead ? !settings?.editable || !!settings.busy : !worker?.editableApprovals);
+  find("compose-auth").tabIndex=mode.disabled ? 0 : -1;
+  renderScopeTooltip();
+  const picker=find<HTMLButtonElement>("compose-model"), leadModel=data.modelSettings?.lead;
+  picker.textContent=(lead ? leadModel?.model || model : model) || "Model unreported";
+  picker.disabled=!(writeKey && lead && leadModel?.editable && !settings?.busy && !input.disabled);
+  if (!picker.disabled && leadModel) {
+    picker.textContent+=" ⌄";
+    picker.onclick=()=>defaultPicker("Lead",leadModel.runtime,leadModel.model);
+  }
+  input.dataset.task=active?.taskId ?? "";
+  if (!historyMode) {
+    layoutMessages(feed);
+    const replacement = anchor && [...feed.querySelectorAll<HTMLElement>(":scope > [data-chat-row]")].find(row=>row.dataset.chatRow===anchor.dataset.chatRow);
+    if (returning) feed.scrollTop=chatScroll;
+    else if (changed || following) feed.scrollTop=feed.scrollHeight;
+    else if (replacement) feed.scrollTop+=replacement.getBoundingClientRect().top-feed.getBoundingClientRect().top-anchorOffset;
+    else feed.scrollTop=previousTop;
+  }
+}
+
+find("agent-history").addEventListener("click",showTask);
+const drafts = new Map<string,string>();
+function draftKey(agent:string){return "openworker.draft."+location.pathname+agent;}
+function readDraft(agent:string){
+  try{return drafts.get(agent) ?? sessionStorage.getItem(draftKey(agent)) ?? "";}catch{return drafts.get(agent) ?? "";}
+}
+function saveDraft(agent:string,text:string){
+  drafts.set(agent,text);
+  try{if(text) sessionStorage.setItem(draftKey(agent),text);else sessionStorage.removeItem(draftKey(agent));}catch{}
+}
+function resizeComposer(){chatInput.style.height="auto";chatInput.style.height=Math.min(140,chatInput.scrollHeight)+"px";}
+function updateSend(){find<HTMLButtonElement>("agent-send").disabled=chatInput.disabled || chatPosting || (!chatInput.value.trim() && !composeFiles.has(selected));}
+
+let chatPosting=false;
+const retries=new Map<string,{task:string;text:string;file:File|undefined;id:string}>();
+const composeFiles=new Map<string,{file:File;url:string}>();
+const filePicker=find<HTMLInputElement>("agent-file"), fileBox=find("compose-attachment");
+const addFile=find<HTMLButtonElement>("agent-attach");
+function allowsImage(){
+  const board=data.workBoard,runtime=selected==="lead"?data.sessionTrace.runtime:board?.staffing?.managed[selected.slice(7)]?.runtime;
+  return !board?.sandboxTeam && (runtime==="codex" || runtime==="claude" || (selected==="lead" && !runtime));
+}
+function clearComposeFile(agent:string){
+  const item=composeFiles.get(agent);if(item?.url)URL.revokeObjectURL(item.url);composeFiles.delete(agent);
+}
+function renderComposeFile(){
+  addFile.disabled=chatInput.disabled || chatPosting;
+  addFile.title=allowsImage()?"Attach UTF-8 text, PNG, JPEG or WebP":"Attach UTF-8 text. This runtime accepts text attachments.";
+  const item=composeFiles.get(selected);fileBox.hidden=!item;fileBox.replaceChildren();
+  if(!item)return;
+  if(item.url){const img=element("img");img.alt="Attachment preview";img.src=item.url;fileBox.append(img);}
+  const remove=element("button","×","remove-file");remove.type="button";remove.setAttribute("aria-label","Remove attachment");
+  remove.disabled=chatPosting;remove.onclick=()=>{clearComposeFile(selected);renderComposeFile();updateSend();};
+  fileBox.append(document.createTextNode(item.file.name),remove);
+}
+addFile.onclick=()=>{filePicker.accept=allowsImage()?".txt,.md,.json,.csv,.log,.js,.ts,.html,.css,.py,.yaml,.yml,text/*,image/png,image/jpeg,image/webp":".txt,.md,.json,.csv,.log,.js,.ts,.html,.css,.py,.yaml,.yml,text/*";filePicker.click();};
+filePicker.onchange=()=>{
+  const file=filePicker.files?.[0];filePicker.value="";if(!file)return;
+  const img=["image/png","image/jpeg","image/webp"].includes(file.type);
+  const status=find("agent-send-status");
+  if(file.type.startsWith("image/") && (!img || !allowsImage())){status.textContent="This agent or image format does not support image delivery.";return;}
+  if(!file.size || file.size>(img?1048576:65536)){status.textContent="Choose text up to 64 KiB or an image up to 1 MiB.";return;}
+  clearComposeFile(selected);composeFiles.set(selected,{file,url:img?URL.createObjectURL(file):""});status.textContent="";renderComposeFile();updateSend();
+};
+async function messagePost(agent:string,id:string,task:string,text:string,file?:File){
+  let attachment:{filename:string;data:string}|undefined;
+  if(file){
+    const bytes=new Uint8Array(await file.arrayBuffer());let data="";
+    for(let i=0;i<bytes.length;i+=16384)data+=String.fromCharCode(...bytes.subarray(i,i+16384));
+    attachment={filename:file.name,data:btoa(data)};
+  }
+  return new Promise<void>((resolve,reject)=>{
+    const xhr=new XMLHttpRequest();xhr.open("POST","api/agents/"+agent+"/messages");xhr.setRequestHeader("Content-Type","application/json");xhr.setRequestHeader("X-OpenWorker-Write",writeKey!);
+    xhr.responseType="json";xhr.timeout=60000;
+    xhr.upload.onprogress=e=>{if(selected===agent && file && e.lengthComputable)find("agent-send-status").textContent="Uploading "+Math.round(100*e.loaded/e.total)+"%";};
+    xhr.onload=()=>xhr.status>=200 && xhr.status<300?resolve():reject(Error(xhr.response?.error ?? "Could not send. Try again."));
+    xhr.onerror=xhr.ontimeout=()=>reject(Error("Delivery unconfirmed. Send again to retry."));
+    xhr.send(JSON.stringify({requestId:id,task:task||null,text,attachment}));
+  });
+}
+find<HTMLFormElement>("board-question").onsubmit=async event=>{
+  event.preventDefault();const form=find<HTMLFormElement>("board-question");if(!writeKey)return;
+  try{
+    const response=await fetch("api/question-answer",{method:"POST",headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey},body:JSON.stringify({id:form.dataset.id,text:find<HTMLInputElement>("board-answer").value})});
+    if(!response.ok)throw Error();await refresh(false);
+  }catch{form.querySelector("small")!.textContent="Check the current question and try again.";}
+};
+const compose=find<HTMLFormElement>("agent-compose");
+const chatInput=find<HTMLTextAreaElement>("agent-text");
+chatInput.oninput=()=>{saveDraft(selected,chatInput.value);resizeComposer();updateSend();};
+chatInput.onkeydown=e=>{if(e.key==="Enter" && !e.shiftKey && !e.isComposing){e.preventDefault();compose.requestSubmit();}};
+compose.onsubmit=async e=>{
+  e.preventDefault();
+  const agent=selected, text=chatInput.value.trim(), task=chatInput.dataset.task ?? "";
+  const file=composeFiles.get(agent)?.file;
+  if((!text && !file) || chatInput.disabled || chatPosting || !writeKey)return;
+  let retry=retries.get(agent);
+  if(!retry || retry.task!==task || retry.text!==text || retry.file!==file){
+    retry={id:crypto.randomUUID(),task,text,file};retries.set(agent,retry);
+  }
+  chatPosting=true;updateSend();renderComposeFile();
+  try {
+    await messagePost(agent,retry.id,task,text,file);
+    if(readDraft(agent).trim()===text){saveDraft(agent,"");if(selected===agent){chatInput.value="";resizeComposer();}}
+    if(composeFiles.get(agent)?.file===file)clearComposeFile(agent);
+    retries.delete(agent);
+    if(selected===agent)find("agent-send-status").textContent= "";
+  } catch(error){if(selected===agent)find("agent-send-status").textContent=error instanceof Error?error.message:"Delivery unconfirmed. Retry to recover the receipt.";}
+  finally {chatPosting=false;agentRevision="";if(selected==="lead" || selected.startsWith("worker:"))renderAgent();}
+};
+
+type InspectorTab = "Approvals" | "Usage" | "Tasks";
+let inspected: string | undefined;
+let chosenTab: InspectorTab | undefined;
+type TeamLayout = "tiles" | "list" | "canvas" | "readiness";
+let teamLayout: TeamLayout = "canvas";
+try {
+  const saved=localStorage.getItem("openworker.team.layout");
+  if (saved==="tiles" || saved==="list" || saved==="readiness") teamLayout=saved;
+} catch { /* Local storage may be disabled. */ }
+const collapsedLanes=new Set<string>();
+const expandedLanes=new Set<string>();
+let backlogOpen = false;
+let draggedCard: Pick<WorkItem,"id"|"revision"> | undefined;
+let backlogRevision = "";
+const backlogToggle = find<HTMLButtonElement>("backlog-toggle");
+const backlogStatus = find("backlog-status");
+backlogToggle.onclick = () => go(backlogOpen ? "team" : "team/backlog");
+function backlogFeedback(message:string) {
+  backlogStatus.textContent = message;
+  backlogStatus.hidden = !message;
+}
+
+function openBacklogEditor(card?:WorkItem) {
+  backlogFeedback("");
+  find("backlog-editor").append(editor);
+  openEditor(card);
+}
+
+find("backlog-create").onclick = () => openBacklogEditor();
+function renderBacklog() {
+  const cards = data.workBoard?.items.filter(c=>c.status === "backlog") ?? [];
+  find("backlog-count").textContent = String(cards.length);
+  backlogToggle.setAttribute("aria-expanded",String(backlogOpen));
+  find("team-backlog").hidden = !backlogOpen;
+  if (!backlogOpen) return;
+  find("backlog-create").hidden=false;
+  find<HTMLButtonElement>("backlog-create").disabled=!writeKey;
+  find("backlog-hint").textContent = !writeKey ? "Read-only. Open /ui in the CLI to create or assign tasks."
+    : cards.length ? "Drop a task on Lead for triage or on a worker to assign it. You can also choose Assign." : "New tasks stay here until assigned.";
+  const key = JSON.stringify(cards.map(c=>[c.id,c.revision]));
+  if (key === backlogRevision) return;
+  backlogRevision = key;
+  const list = find("backlog-items");
+  const focused = list.contains(document.activeElement) ? (document.activeElement as HTMLElement).id : "";
+  list.replaceChildren(...cards.map(card=>{
+    const row = element("div",undefined,"backlog-row");
+    const link = routeLink("","task/"+card.id);
+    link.id = "backlog-open-"+card.id;
+    link.draggable = false;
+    link.append(element("small",card.id+(card.triage ? " · Awaiting Lead" : "")),element("span",card.title));
+    row.append(link);
+    if (writeKey && !card.triage) {
+      row.draggable = true;
+      row.ondragstart = event=>{
+        if (!event.dataTransfer) return;
+        draggedCard = {id:card.id,revision:card.revision};
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain",card.id);
+      };
+      row.ondragend = clearBacklogDrag;
+      const assign = element("button","Assign","toggle");
+      assign.type="button"; assign.id="backlog-assign-"+card.id;
+      assign.setAttribute("aria-label","Assign "+card.title);
+      assign.onclick = ()=>openBacklogEditor(card);
+      row.append(assign);
+    }
+    return row;
+  }));
+  if (!cards.length) list.append(element("p","No backlog tasks.","team-empty"));
+  if (focused) document.getElementById(focused)?.focus({preventScroll:true});
+}
+function clearBacklogDrag() {
+  const wasDragging = !!draggedCard;
+  draggedCard=undefined;
+  if (wasDragging) queueMicrotask(() => { if (selected === "team" && backlogOpen) renderTeam(); });
+  for(const node of document.querySelectorAll(".drop-target"))node.classList.remove("drop-target");
+}
+function backlogDrop(agent:string) {
+  const drag=draggedCard;
+  clearBacklogDrag();
+  if (!drag || !writeKey || !backlogOpen || !editor.hidden || sending) return;
+  const card=data.workBoard?.items.find(c=>c.id===drag.id);
+  if (!card || card.status!=="backlog" || card.revision!==drag.revision || card.triage) {
+    backlogFeedback("This task changed. Choose it again from the backlog.");
+    return;
+  }
+  openBacklogEditor(card);
+  routeInputs.find(input=>input.value===(agent==="lead"?"lead":"person"))!.checked=true;
+  find<HTMLTextAreaElement>("work-note").value=card.handoff ?? "";
+  refreshRouting();
+  if(agent!=="lead")targetSelect.value=agent.slice(7);
+  refreshRouting();
+  editor.requestSubmit();
+}
+
+
+function chatRoute(agent: string): string {
+  return agent === "lead" ? "lead" : "worker/" + encodeURIComponent(agent.slice(7));
+}
+
+function agentInfo(agent: string) {
+  const lead = agent === "lead";
+  const name = lead ? "Lead" : agent.slice(7);
+  const board = data.workBoard;
+  const journal = board?.telemetry;
+  const member = lead ? undefined : board?.members?.[name];
+  const approvals = (data.approvals ?? []).filter(a=>a.agent === agent);
+  const tasks = (board?.items ?? []).filter(card=>lead || card.assignee === name);
+  const owned=tasks.filter(card=>card.assignee===name);
+  const queuedTasks=new Set(data.tasks.filter(task=>task.status==="queued").map(task=>task.id));
+  const waiting=owned.filter(card=>card.status==="assigned" || (card.status==="running" && !!card.taskId && queuedTasks.has(card.taskId)));
+  const current=owned.filter(card=>card.status==="running" && !waiting.includes(card));
+  const managed=board?.staffing?.managed[name];
+  const attempts = (journal?.attempts ?? []).filter(a=>!lead && a.agent === name);
+  const context = journal?.contexts.find(c=>c.agent === (lead ? "lead" : name));
+  const latest = attempts.at(-1);
+  const running = lead ? data.sessionTrace.turns.at(-1)?.status === "running" : current.length>0;
+  const controls=board?.workerControls?.[name];
+  const status = controls?.availability==="paused" ? "Paused" : controls?.availability==="draining" ? "Draining" : approvals.length ? "Awaiting approval" : member && !member.online ? member.membership ?? "Offline" : running ? "Working" : "Idle";
+  const measured = lead ? Boolean(journal?.totals.coordinationObservations) : attempts.some(a=>a.observations>0);
+  const tokens = lead ? journal?.totals.coordination ?? 0 : attempts.reduce((sum,a)=>sum+a.input+a.output,0);
+  const runtime = lead ? data.sessionTrace.runtime ?? "OpenWorker" : (member && member.runtime) || managed?.runtime || latest?.runtime || tasks.at(-1)?.execution?.runtime;
+  const model = lead ? data.sessionTrace.turns.at(-1)?.model
+    : controls?.model ?? member?.model ?? managed?.model ?? latest?.model ?? tasks.at(-1)?.execution?.model;
+  return {agent,name,lead,controls,managed,approvals,tasks,current,waiting,context,status,measured,tokens,model,
+    partial: attempts.some(a=>!a.observations || a.gaps || a.outcome==="needs_check"),
+    hasUsage: measured || context?.used != null, muted: attempts.some(a=>!a.ended && a.muted.length),
+    role: lead ? "Team lead" : board?.roles[name] ?? "Worker",
+    runtime: runtime === "openworker" ? "OpenWorker" : runtime === "claude" ? "Claude Code" : runtime === "codex" ? "Codex" : runtime ?? "Unreported",
+    membership: member ? "Joined" : "Managed"};
+}
+
+function teamState(status: string): HTMLElement {
+  const state = element("span",undefined,"team-state");
+  state.dataset.state=status;
+  state.title=status;
+  state.setAttribute("role","img");
+  state.setAttribute("aria-label",status);
+  return state;
+}
+
+function teamIdentity(info: ReturnType<typeof agentInfo>, workerIndex: number): HTMLElement {
+  const head = element("div",undefined,"team-identity");
+  const avatar = element("span",info.name.slice(0,1).toUpperCase(),"avatar agent-portrait "+(info.lead?"lead":"worker"));
+  if (info.lead || workerIndex >= 0) setAgentPortrait(avatar,info.lead?"lead":info.name,info.lead?"lead":info.role,info.lead?0:1+workerIndex%4);
+  avatar.setAttribute("aria-hidden","true");
+  const label = element("span");
+  label.append(element("strong",info.name),element("small",data.workBoard?.staffing?.types[info.role]?.label ?? info.role));
+  head.append(avatar,label);
+  return head;
+}
+
+function showTeamPeek(card:HTMLElement, info:ReturnType<typeof agentInfo>) {
+  const peek=find("team-peek");
+  peek.dataset.agent=info.agent;
+  card.setAttribute("aria-describedby","team-peek");
+  const role=data.workBoard?.staffing?.types[info.role];
+  peek.replaceChildren(element("strong",info.name),element("span",[role?.label ?? info.role,info.runtime,info.model].filter(Boolean).join(" · ")));
+  if(role) peek.append(element("span",role.summary));
+  for(const item of info.current) peek.append(element("span","Current · "+item.id+" · "+item.title));
+  peek.append(element("span",String(info.waiting.length)+" queued"));
+  for(const item of info.waiting.slice(0,3)) peek.append(element("span",item.id+" · "+item.title));
+  peek.hidden=false;
+  const rect=card.getBoundingClientRect();
+  peek.style.left=Math.max(6,Math.min(rect.left,innerWidth-peek.offsetWidth-6))+"px";
+  peek.style.top=(rect.bottom+peek.offsetHeight+10<innerHeight?rect.bottom+6:Math.max(6,rect.top-peek.offsetHeight-6))+"px";
+}
+function hideTeamPeek() {
+  find("team-peek").hidden=true;
+  document.querySelector('[aria-describedby="team-peek"]')?.removeAttribute("aria-describedby");
+}
+window.addEventListener("scroll",hideTeamPeek,true);
+window.addEventListener("resize",hideTeamPeek);
+document.addEventListener("keydown",event=>{if(event.key==="Escape")hideTeamPeek();});
+function teamCard(agent: string, workerIndex = -1): HTMLAnchorElement {
+  const info = agentInfo(agent);
+  const card = routeLink("","team/"+agent,"team-card");
+  card.setAttribute("aria-current",String(agent === inspected));
+  if (backlogOpen && writeKey && (!info.controls || info.controls.availability==="active")) {
+    card.ondragover = event=>{
+      if (!draggedCard || !event.dataTransfer) return;
+      event.preventDefault();event.dataTransfer.dropEffect="move";card.classList.add("drop-target");
+    };
+    card.ondragleave = event=>{if (!(event.relatedTarget instanceof Node) || !card.contains(event.relatedTarget)) card.classList.remove("drop-target");};
+    card.ondrop = event=>{if(draggedCard){event.preventDefault();backlogDrop(agent);}};
+  }
+  const status = element("span",undefined,"team-presence");
+  status.append(teamState(info.status),document.createTextNode(info.status));
+  if (info.muted) status.append(element("small","Channels muted"));
+  const foot = element("span",undefined,"team-card-foot");
+  foot.append(element("span",info.runtime),element("span",info.waiting.length+" queued","team-queue"));
+  const current=element("span",info.current.map(c=>c.id+" · "+c.title).join(", ") || "—","team-list-current");
+  card.append(teamIdentity(info,workerIndex),status,current,foot);
+  card.onpointerenter=e=>{if(e.pointerType!=="touch")showTeamPeek(card,info);};
+  card.onfocus=()=>showTeamPeek(card,info);
+  card.onpointerleave=card.onblur=hideTeamPeek;
+  card.onclick=hideTeamPeek;
+  return card;
+}
+
+function fieldLabel(name: string): string {
+  const label = name.replace(/([a-z])([A-Z])/g,"$1 $2").replace(/[._-]+/g," ");
+  return label.charAt(0).toUpperCase()+label.slice(1);
+}
+
+function approvalValue(value: Json): Node {
+  if (Array.isArray(value)) {
+    if (!value.length) return document.createTextNode("None");
+    const list = element("ul");
+    for (const item of value) {
+      const line = element("li");
+      line.append(approvalValue(item));
+      list.append(line);
+    }
+    return list;
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.keys(value).length ? approvalFields(value) : document.createTextNode("None");
+  }
+  return document.createTextNode(value === null ? "None" : String(value));
+}
+
+function approvalFields(args: Record<string, Json>): HTMLElement {
+  const fields = element("dl",undefined,"approval-fields");
+  for (const [name,value] of Object.entries(args)) {
+    const term = element("dt",fieldLabel(name));
+    const definition = element("dd");
+    if (name === "id" && typeof value === "string" && /^work-[1-9]\d*$/.test(value)) {
+      term.textContent = "Ticket";
+      const ticket = data.workBoard?.items.find(item => item.id === value);
+      definition.append(routeLink(value,"task/"+value));
+      if (ticket) definition.append(document.createTextNode(" · " + ticket.title));
+    } else if (name === "commit" && typeof value === "string") {
+      definition.append(element("code",value));
+    } else definition.append(approvalValue(value));
+    fields.append(term,definition);
+  }
+  return fields;
+}
+
+function grantScope(grant:NonNullable<SessionViewSnapshot["approvalGrants"]>[number]):string {
+  return grant.range==="board"?"Whole Board":grant.ticket!;
+}
+function grantExpiry(grant:NonNullable<SessionViewSnapshot["approvalGrants"]>[number]):string {
+  const remaining=Math.max(0,Math.ceil((grant.expiresAt-Date.now())/60000));
+  const duration=remaining>=60 && remaining%60===0 ? (remaining/60)+"h" : remaining+"m";
+  return "Expires "+new Date(grant.expiresAt).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+" · "+duration+" left";
+}
+function renderScopeTooltip(){
+  if(selected.startsWith("worker:")){
+    find("auth-tooltip").textContent=data.workBoard?.staffing?.managed[selected.slice(7)]?.editableApprovals
+      ? "Applies to future calls by this worker on this Board." : "This runtime manages its own approval mode.";
+    return;
+  }
+  const grants=(data.approvalGrants ?? []).filter(g=>g.expiresAt>Date.now());
+  const lines=grants.map(g=>grantScope(g)+" · "+g.action+"\n"+grantExpiry(g));
+  find("auth-tooltip").textContent=lines.length ? lines.join("\n\n") : "No timed permissions active.";
+}
+const scopeControl=find("compose-auth");
+scopeControl.onmouseenter=renderScopeTooltip;
+scopeControl.addEventListener("focusin",renderScopeTooltip);
+function renderGrants(){
+  const section=find("active-grants"),list=find("grant-list"),grants=data.approvalGrants ?? [];
+  section.hidden=!grants.length;
+  const key=JSON.stringify([grants,!!writeKey,Math.floor(Date.now()/60000)]);
+  if(list.dataset.revision===key)return;
+  list.dataset.revision=key;
+  list.replaceChildren(...grants.map(grant=>{
+    const row=element("article",undefined,"grant-row"),meta=element("div");
+    meta.append(element("strong",grant.action),element("small","Lead · "+grantScope(grant)+" · "+grantExpiry(grant)));
+    row.append(meta);
+    if(writeKey){
+      const remove=element("button","Revoke","toggle"); remove.onclick=async()=>{
+        remove.disabled=true;
+        try{
+          const res=await fetch("api/approval-grants/revoke",{method:"POST",headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},body:JSON.stringify({id:grant.id})});
+          if(!res.ok && res.status!==409)throw Error();
+          await refresh(false);
+        }catch{remove.disabled=false;meta.append(element("small","Could not revoke. Please retry."));}
+      };row.append(remove);
+    }
+    return row;
+  }));
+}
+function renderApprovalInbox():void {
+  renderGrants();
+  const list = find("approval-inbox");
+  const requests = data.approvals ?? [];
+  const key = JSON.stringify([requests,!!writeKey,data.workBoard?.items.map(card=>[card.id,card.title])]);
+  if (key === list.dataset.requests) return;
+  list.dataset.requests = key;
+  list.replaceChildren(...approvalRows(requests));
+}
+
+function approvalRows(requests: NonNullable<SessionViewSnapshot["approvals"]>, inChat=false): HTMLElement[] {
+  if (!requests.length) return [element("p","No pending approvals.","team-empty")];
+  return requests.map(request=>{
+    const name = request.agent === "lead" ? "Lead" : request.agent.slice(7);
+    const task = data.tasks.find(t=>t.id === request.taskId);
+    const row = element("article",undefined,"approval-request");
+    const key=request.requestKey;
+    const tool = request.tool.replace("__",".");
+    const value = request.arguments;
+    const args = value == null ? {} : typeof value === "object" && !Array.isArray(value) ? value : {value};
+    const ticketAction = tool === "workspace.integrate" || tool === "work.cancel";
+    let heading = request.summary;
+    if (!heading || heading === request.tool || heading.includes(" {") || heading.includes(" ["))
+      heading = fieldLabel(tool);
+    if (ticketAction) heading = tool === "workspace.integrate" ? "Merge the reviewed change?" : "Cancel this ticket?";
+    row.append(element("small",(inChat?"Approval needed · ":"")+name+(task?" · "+task.id:"")),element("strong",heading));
+    if (Object.keys(args).length) {
+      const fields = approvalFields(args);
+      if (ticketAction) row.append(fields);
+      else {
+        const details = element("details");
+        details.append(element("summary","Request details"),fields);
+        row.append(details);
+      }
+    }
+    if (!inChat) {
+      const target = request.agent === "lead" && request.turnId
+        ? "lead/chat/"+encodeURIComponent(request.turnId) : chatRoute(request.agent);
+      row.append(routeLink("View conversation",target));
+    }
+    if(key && writeKey){
+      const actions=element("div",undefined,"approval-actions");
+      const deny=element("button","Don’t allow","toggle"), once=element("button","Allow once","toggle");
+      const more=element("button","Allow for…","toggle");
+      const panel=element("div",undefined,"timed-options");panel.hidden=true;
+      const duration=element("select"), scope=element("select");
+      const ticket=request.timedTicket ?? (typeof args.source==="string"?args.source:args.id);
+      for(const [minutes,label] of [["30","30 minutes"],["60","1 hour"],["120","2 hours"],["240","4 hours"]])duration.add(new Option(label,minutes));
+      scope.add(new Option("This ticket · "+ticket,"ticket"));scope.add(new Option("All tickets on this Board","board"));
+      const confirm=element("button","Allow for 30 minutes","toggle");
+      for(const b of [once,deny,more,confirm])b.type="button";
+      duration.onchange=()=>{confirm.textContent="Allow for "+duration.selectedOptions[0]!.text;};
+      for(const [label,select] of [["Duration",duration],["Scope",scope]] as const){
+        const field=element("label",label);select.setAttribute("aria-label",label);field.append(select);panel.append(field);
+      }
+      panel.append(confirm);
+      more.setAttribute("aria-expanded","false");
+      more.onclick=()=>{panel.hidden=!panel.hidden;more.setAttribute("aria-expanded",String(!panel.hidden));if(!panel.hidden)duration.focus();};
+      async function decide(decision:"deny"|"once",timed=false){
+        const controls=row.querySelectorAll<HTMLButtonElement|HTMLSelectElement>("button,select");
+        controls.forEach(c=>c.disabled=true);
+        try{
+          const res=await fetch("api/approval-decisions",{method:"POST",headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},body:JSON.stringify({key,decision,...(timed?{minutes:Number(duration.value),scope:scope.value}:{})})});
+          if(!res.ok && res.status!==409)throw Error();
+          panel.hidden=true;actions.textContent=res.ok?"Decision submitted.":"Request is no longer available.";
+          await refresh(false);
+        }catch{actions.append(element("small","Delivery unconfirmed. Check the current request."));controls.forEach(c=>c.disabled=false);}
+      }
+      deny.onclick=()=>void decide("deny");once.onclick=()=>void decide("once");confirm.onclick=()=>void decide("once",true);
+      actions.append(deny,once);if(request.timedScope)actions.append(more);
+      row.append(actions,panel);
+    }
+    if(!writeKey && key)row.append(element("small","Read-only view. Open the operator link from /board in this browser to allow or deny."));
+    return row;
+  });
+}
+
+function workerSettings(info:ReturnType<typeof agentInfo>) {
+  const box=element("section",undefined,"team-controls-worker");
+  if(info.controls?.message)box.append(element("p",info.controls.message));
+  if(!writeKey || info.lead || !data.workBoard?.roles[info.name])return box;
+  const rev=String(info.controls?.revision ?? 0);
+  const lifecycle=info.controls?.availability ?? "active";
+  const busy=info.current.length>0 || data.tasks.some(t=>t.worker===info.name && ["running","queued","waiting"].includes(t.status));
+  const action=lifecycle!=="active"?"resume":busy?"drain":"pause";
+  const button=element("button",fieldLabel(action),"toggle");
+  button.title=action==="drain"?"Finish the current assignment and return waiting tickets to backlog":action==="pause"?"Stop assigning work and release queued tickets":"Accept new assignments";
+  button.onclick=async()=>{
+    button.disabled=true;
+    try{await accessRequest(action,{name:info.name,revision:rev});await refresh(false);}
+    catch(error){button.disabled=false;box.append(element("p",error instanceof Error ? error.message : "Could not change worker."));}
+  };
+  box.append(button);
+  if(info.managed){
+    const modelButton=element("button","Change model","toggle");
+    modelButton.onclick=()=>defaultPicker(info.name,info.managed!.runtime,info.controls?.model ?? "",rev);
+
+    box.append(modelButton);
+  }
+  return box;
+}
+
+function renderTeamInspector() {
+  const panel = find("team-inspector");
+  panel.hidden = !inspected;
+  if (!inspected) { panel.replaceChildren(); return; }
+  const info = agentInfo(inspected);
+  const tab = chosenTab ?? (info.approvals.length ? "Approvals" : info.hasUsage ? "Usage" : "Tasks");
+  const header = element("header",undefined,"inspector-title");
+  const close = routeLink("×","team","team-icon-button");
+  close.setAttribute("aria-label","Close agent details");
+  header.append(element("h2","Agent details"),close);
+  const identity = teamIdentity(info,workerNames().indexOf(info.name));
+  const actions = element("span",undefined,"profile-actions");
+  const chat = routeLink("",chatRoute(info.agent),"team-icon-button");
+  chat.title = "Chat with "+info.name;
+  chat.setAttribute("aria-label",chat.title);
+  chat.innerHTML='<svg viewBox="0 0 20 20" class="rail-icon" aria-hidden="true"><path d="M3 3.5h14v10H8l-5 3z"/></svg>';
+  actions.append(teamState(info.status),chat);
+  identity.append(actions);
+  const facts = element("dl",undefined,"team-facts");
+  for (const [label,value] of [["Status",info.status],["Runtime",info.runtime],[info.managed?"Assignment model":"Model",info.model],["Running model",info.current.find(c=>c.execution?.model && c.execution.model!==info.model)?.execution?.model],["Membership",info.membership],["Reports to",info.lead?"Workspace owner":"Lead"]]) {
+    if (!value) continue;
+    facts.append(element("dt",label),element("dd",value));
+  }
+  const tabs = element("div",undefined,"inspector-tabs");
+  tabs.setAttribute("role","tablist");tabs.setAttribute("aria-label","Agent details");
+  const names: InspectorTab[] = ["Approvals","Usage","Tasks"];
+  for (const name of names) {
+    const button = element("button",name+(name==="Approvals" && info.approvals.length ? " "+info.approvals.length : ""));
+    button.type="button";button.id="inspector-tab-"+name;
+    button.setAttribute("role","tab");button.setAttribute("aria-selected",String(tab===name));
+    button.setAttribute("aria-controls","inspector-panel");button.tabIndex=tab===name ? 0 : -1;
+    button.onclick=()=>{chosenTab=name; renderTeamInspector();find(button.id).focus();};
+    button.onkeydown=e=>{
+      const index=names.indexOf(name);
+      const next=e.key==="Home"?0:e.key==="End"?2:e.key==="ArrowLeft"?(index+2)%3:e.key==="ArrowRight"?(index+1)%3:undefined;
+      if(next!==undefined){e.preventDefault();find<HTMLButtonElement>("inspector-tab-"+names[next]).click();}
+    };
+    tabs.append(button);
+  }
+  const content=element("section",undefined,"inspector-panel");
+  content.id="inspector-panel";content.setAttribute("role","tabpanel");content.setAttribute("aria-labelledby","inspector-tab-"+tab);
+  if(tab==="Approvals") content.append(...approvalRows(info.approvals));
+  if(tab==="Usage"){
+    const {context}=info;
+    content.append(element("small","Current context"),element("strong",context?.used == null ? "Unreported"
+      : context.used.toLocaleString()+(context.capacity ? " / "+context.capacity.toLocaleString() : "")+" estimated"));
+    if(context?.used != null && context.capacity){
+      const meter=element("meter");meter.max=context.capacity;meter.value=context.used;meter.setAttribute("aria-label","Current context usage");content.append(meter);
+    }
+    content.append(element("small",info.lead?"Coordination tokens":"Worker tokens"),element("strong",info.measured
+      ? info.tokens.toLocaleString()+(info.partial?" · partial":"") : "Unreported"));
+  }
+  if(tab==="Tasks"){
+    if (!info.tasks.length) content.append(element("p","No tasks yet.","team-empty"));
+    for (const card of info.tasks.filter(card=>!info.current.includes(card) && !info.waiting.includes(card))){
+      const link=routeLink("","task/"+card.id,"assignment-link");
+      link.append(element("small",[card.id,workLabels[card.status],selected==="lead" && card.assignee].filter(Boolean).join(" · ")),element("span",card.title));content.append(link);
+    }
+  }
+  const focused=panel.contains(document.activeElement) ? document.activeElement?.id : undefined;
+  const queue=element("div",undefined,"team-inspector-queue");
+  for(const [label,items] of [["Current",info.current],["Queued",info.waiting]] as const) {
+    if(!items.length)continue;
+    queue.append(element("small",label+" · "+items.length));
+    for(const item of items)queue.append(routeLink(item.id+" · "+item.title,"task/"+item.id,"assignment-link"));
+  }
+  panel.replaceChildren(header,identity,facts,...(info.lead?[]:[workerSettings(info)]),queue,tabs,content);
+  if (writeKey && info.membership === "Joined" && info.status !== "Revoked") {
+    const revoke=element("button","Revoke access","toggle");
+    revoke.type="button";
+    revoke.onclick=async()=>{
+      revoke.disabled=true;
+      try { await accessRequest("revoke",{name:info.name}); await refresh(); }
+      catch(error){ revoke.disabled=false;panel.append(element("p",error instanceof Error?error.message:"Request failed.")); }
+    };
+    panel.append(revoke);
+  }
+  if(focused) document.getElementById(focused)?.focus({preventScroll:true});
+}
+
+const inviteDialog = find("invite-dialog");
+const inviteInput = (id:string) => find<HTMLInputElement>(id);
+let inspectedCode = "";
+let listeningUntil = 0;
+let pairingAddress = "";
+let inviteExpiry: ReturnType<typeof setTimeout> | undefined;
+async function accessRequest(action:string, args:Record<string,unknown>={}) {
+  const response = await fetch("api/worker-access",{method:"POST",
+    headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey ?? ""},
+    body:JSON.stringify({action,...args})});
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error ?? "Worker access unavailable.");
+  return result;
+}
+function invitationAction(id:string, action:()=>Promise<void>) {
+  const button = find<HTMLButtonElement>(id);
+  button.onclick=async()=>{
+    button.disabled = true;
+    find("invite-feedback").textContent="";
+    try { await action(); }
+    catch(error){ find("invite-feedback").textContent=error instanceof Error?error.message:"Request failed."; }
+    finally{ button.disabled=false; }
+  };
+}
+function showWorkerTunnel() {
+  const pairing = find<HTMLSelectElement>("invite-method").value === "pair";
+  const address = pairing ? pairingAddress : inviteInput("invite-mcp").value;
+  find("invite-remote").hidden = !address;
+  if (!address) return;
+  const port = new URL(address).port;
+  inviteInput("invite-tunnel").value = "ssh -NT -o ExitOnForwardFailure=yes -R 127.0.0.1:"+port+":127.0.0.1:"+port+" WORKER_HOST";
+}
+function setWindow(result:{expiresAt?:number;url?:string}) {
+  clearTimeout(inviteExpiry);
+  listeningUntil = result.expiresAt ?? 0;
+  const open = listeningUntil>Date.now();
+  find("invite-listen").textContent = open?"Stop listening":"Start listening";
+  find("invite-address-row").hidden=!open;
+  pairingAddress = open ? result.url ?? "" : "";
+  inviteInput("invite-address").value=open?"bots worker pair "+result.url+" NAME":"";
+  showWorkerTunnel();
+  if (!open) { inspectedCode="";find("invite-candidate").hidden=true; }
+  if (open) inviteExpiry=setTimeout(()=>setWindow({}),listeningUntil-Date.now());
+}
+invitationAction("invite-open",async()=>{
+  if(!addAgentDialog.open)addAgentDialog.showModal();
+  addAgentForm.hidden=true;inviteDialog.hidden=false;find("invite-back").focus();
+  setWindow(await accessRequest("status"));
+});
+find<HTMLSelectElement>("invite-method").onchange=e=>{
+  const pair=(e.currentTarget as HTMLSelectElement).value==="pair";
+  find("invite-token-panel").hidden=pair;find("invite-pair").hidden=!pair;
+  showWorkerTunnel();
+  find("invite-feedback").textContent="";
+};
+invitationAction("invite-listen",async()=>setWindow(await accessRequest(listeningUntil>Date.now()?"stop":"start")));
+inviteInput("invite-code").oninput=()=>{inspectedCode="";find("invite-candidate").hidden=true;};
+invitationAction("invite-inspect",async()=>{
+  const code=inviteInput("invite-code").value.trim();
+  const result=await accessRequest("inspect",{code});
+  if (inviteInput("invite-code").value.trim()!==code) return;
+  inspectedCode=code;find("invite-identity").textContent=result.name+" · "+result.runtime;
+  find("invite-candidate").hidden=false;
+});
+for(const action of ["accept","decline"]) invitationAction("invite-"+action,async()=>{
+  if(!inspectedCode) return;
+  await accessRequest(action,{code:inspectedCode,role:inviteInput("pair-role").value.trim()});
+  inspectedCode="";inviteInput("invite-code").value="";find("invite-candidate").hidden=true;
+  find("invite-feedback").textContent=action==="accept"?"Worker approved. Waiting for its connector.":"Request declined.";
+});
+invitationAction("invite-issue",async()=>{
+  const issued=await accessRequest("invite",{name:inviteInput("invite-name").value.trim(),role:inviteInput("invite-role").value.trim()});
+  const [url,bearer]=issued.token.split("#");
+  inviteInput("invite-mcp").value=url+"/mcp";inviteInput("invite-bearer").value=bearer;
+  find("invite-credential").hidden=false;
+  showWorkerTunnel();
+});
+invitationAction("invite-copy",async()=>{
+  await navigator.clipboard.writeText(inviteInput("invite-bearer").value);
+  find("invite-feedback").textContent="Bearer copied.";
+});
+function clearInvite(){
+  clearTimeout(inviteExpiry);inspectedCode="";find("invite-candidate").hidden=true;
+  find("invite-credential").hidden=true;inviteInput("invite-bearer").value="";
+  inviteInput("invite-code").value="";find("invite-feedback").textContent="";
+};
+const addAgentDialog=find<HTMLDialogElement>("add-agent-dialog");
+const addAgentForm=find<HTMLFormElement>("add-agent-form");
+const agentRole=addAgentForm.elements.namedItem("role") as HTMLInputElement;
+const agentRuntime=addAgentForm.elements.namedItem("runtime") as HTMLSelectElement;
+function toggleCustomRole() {
+  const fields=find<HTMLFieldSetElement>("custom-role-fields");
+  fields.hidden=fields.disabled=agentRole.value!=="__custom";
+}
+function applyRoleSettings(){
+  toggleCustomRole();
+  const route=data.workBoard?.staffing?.routes?.[agentRole.value];
+  const model=addAgentForm.elements.namedItem("model") as HTMLInputElement;
+  agentRuntime.disabled=!!route;
+  model.readOnly=!!route;
+  agentRuntime.value=route?.runtime ?? "openworker";
+  model.value=route?.model ?? "";
+  model.placeholder="Custom model";
+  mountModelPicker(model,agentRuntime.value,"Use role default");
+}
+
+agentRuntime.onchange=()=>{
+  const model=addAgentForm.elements.namedItem("model") as HTMLInputElement;
+  model.value="";mountModelPicker(model,agentRuntime.value,"Use role default");
+};
+type PickerRole={id:string;label:string;summary:string;category:string;tags:string[]};
+let pickerRoles:PickerRole[]=[];
+let category="All", selection=0;
+const roleSearch=find<HTMLInputElement>("role-search");
+function renderRoles(){
+  const words=roleSearch.value.trim().toLowerCase().split(/\s+/);
+  const matches=pickerRoles.filter(r=>(category==="All" || category===r.category) &&
+    words.every(word=>[r.label,r.summary,...r.tags].join(" ").toLowerCase().includes(word)));
+  const results=find("role-results");
+  results.replaceChildren(...matches.map(role=>{
+    const button=element("button");button.type="button";
+    const avatar=element("span",undefined,"avatar agent-portrait");setAgentPortrait(avatar,role.id,role.id,1+Math.max(0,["Engineering","Design","Quality","Research"].indexOf(role.category))%4,role.category);
+    button.append(avatar,element("strong",role.label),element("small",role.summary));
+    button.onclick=()=>void selectRole(role);
+    return button;
+  }));
+  if(!matches.length)results.append(element("p","No matching roles."));
+  for(const btn of find("role-categories").querySelectorAll("button"))btn.setAttribute("aria-pressed",String(btn.textContent===category));
+}
+function showRoleLibrary(){
+  selection++;
+  find("agent-configure").hidden=true;find("role-library").hidden=false;
+  find("add-agent-error").textContent="";renderRoles();roleSearch.focus();
+}
+async function selectRole(role:PickerRole,blank=false){
+  const seq=++selection;
+  find("role-library").hidden=true;find("agent-configure").hidden=false;
+  find("add-agent-error").textContent="";
+  const name=addAgentForm.elements.namedItem("name") as HTMLInputElement;
+  const typeName=addAgentForm.elements.namedItem("typeName") as HTMLInputElement;
+  const prompt=addAgentForm.elements.namedItem("system_prompt") as HTMLTextAreaElement;
+  const summary=addAgentForm.elements.namedItem("summary") as HTMLTextAreaElement;
+  agentRole.value=blank?"__custom":role.id;applyRoleSettings();
+  find("selected-role-name").textContent=blank?"Create custom role":role.label;
+  find("selected-role-purpose").textContent=blank?"":role.summary;
+  const customize=find<HTMLButtonElement>("customize-role");customize.hidden=blank;customize.disabled=true;
+  const submit=addAgentForm.querySelector<HTMLButtonElement>("button[type=submit]")!;
+  submit.disabled=blank;
+  let n=1;while(workerNames().includes(role.id+"-"+n))n++;
+  name.value=blank?"":role.id+"-"+n;name.focus();
+  typeName.value="";summary.value=blank?"":role.summary;prompt.value="";
+  for(const box of find("role-tags").querySelectorAll("input"))box.checked=!blank && role.tags.includes(box.value);
+  const options=find("role-skill-options");options.replaceChildren();
+  try{
+    const template=await accessRequest("role-template",{role:blank?"implementer":role.id});
+    if(seq!==selection)return;
+    prompt.value=blank?"":template.prompt;
+    const skills=template.availableSkills as {name:string;source:string}[];
+    const previous=blank?[]:template.skills as string[];
+    for(const id of previous)if(!skills.some(s=>s.name===id))skills.push({name:id,source:"Previously configured"});
+    for(const skill of skills){
+      const label=element("label"),box=element("input");box.type="checkbox";box.name="skills";box.value=skill.name;
+      box.checked=previous.includes(skill.name);
+      label.append(box,document.createTextNode(skill.name),element("small",skill.source));options.append(label);
+    }
+    customize.disabled=false;submit.disabled=false;
+    customize.onclick=()=>{
+      agentRole.value="__custom";toggleCustomRole();customize.hidden=true;
+      agentRuntime.disabled=false;(addAgentForm.elements.namedItem("model") as HTMLInputElement).readOnly=false;
+      mountModelPicker(addAgentForm.elements.namedItem("model") as HTMLInputElement,agentRuntime.value,"Use role default");typeName.focus();
+    };
+  }catch(error){if(seq===selection)find("add-agent-error").textContent=error instanceof Error?error.message:"Could not load role.";}
+}
+roleSearch.oninput=renderRoles;
+roleSearch.onkeydown=event=>{if(event.key==="Enter"){event.preventDefault();find("role-results").querySelector("button")?.focus();}};
+find("back-to-roles").onclick=showRoleLibrary;
+find("cancel-agent").onclick=()=>addAgentDialog.close();
+find("blank-role").onclick=()=>void selectRole({id:"custom",label:"",summary:"",category:"Custom",tags:[]},true);
+find("add-agent-open").onclick=()=>{
+  const staffing=data.workBoard?.staffing;
+  if(!staffing?.canAdd || !writeKey)return;
+  addAgentForm.reset();category="All";
+  pickerRoles=staffing.presets.filter(id=>!Object.hasOwn(staffing.types,id)).map(id=>({id,...(staffing.catalog?.[id] ?? {label:fieldLabel(id),summary:"",category:"Engineering",tags:[]})}));
+  for(const [id,type] of Object.entries(staffing.types))pickerRoles.push({id,label:type.label,summary:type.summary,tags:type.tags,category:"Custom"});
+  const filters=find("role-categories");filters.replaceChildren();
+  for(const c of ["All",...new Set(pickerRoles.map(r=>r.category))]){
+    const btn=element("button",c);btn.type="button";btn.onclick=()=>{category=c;renderRoles();};filters.append(btn);
+  }
+  const runtimeNames:Record<string,string>={openworker:"OpenWorker",claude:"Claude Code",codex:"Codex",antigravity:"Antigravity",opencode:"OpenCode"};
+  agentRuntime.replaceChildren(...staffing.runtimes.map(id=>new Option(runtimeNames[id] ?? fieldLabel(id),id)));
+  const tags=find("role-tags"); tags.replaceChildren();
+  for(const tag of staffing.tags){
+    const label=element("label"), input=element("input");input.type="checkbox";input.name="tags";input.value=tag;
+    label.append(input,document.createTextNode(tag));tags.append(label);
+  }
+  find("add-agent-error").textContent=""; addAgentDialog.showModal();showRoleLibrary();
+};
+find("add-agent-close").onclick=()=>addAgentDialog.close();
+find("add-external").onclick=()=>find("invite-open").click();
+find("invite-back").onclick=()=>{inviteDialog.hidden=true;addAgentForm.hidden=false;showRoleLibrary();};
+find("invite-close").onclick=()=>addAgentDialog.close();
+addAgentDialog.onclose=()=>{clearInvite();inviteDialog.hidden=true;addAgentForm.hidden=false;};
+addAgentForm.onsubmit=async event=>{
+  event.preventDefault();
+  const submit=addAgentForm.querySelector<HTMLButtonElement>('button[type=submit]')!;
+  if(submit.disabled || !find("role-library").hidden)return;
+  const fields=new FormData(addAgentForm);
+  const args=Object.fromEntries([...fields].map(([key,value])=>[key,String(value).trim()]));
+  if(agentRole.value==="__custom"){
+    args.role=(args.typeName ?? "").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"");
+    args.tags=fields.getAll("tags").join(",");
+    args.skills=fields.getAll("skills").join(",");
+  }
+  submit.disabled=true;
+  try {
+    await accessRequest("add",args);
+    await refresh(false);
+    addAgentDialog.close();go("team/worker:"+args.name);
+  } catch(error){find("add-agent-error").textContent=error instanceof Error?error.message:"Could not add agent.";}
+  finally{submit.disabled=false;}
+};
+function memberLane(worker:string) {
+  const role=data.workBoard?.roles[worker]?.toLowerCase() ?? "";
+  const tags=data.workBoard?.staffing?.types[role]?.tags ?? data.workBoard?.staffing?.catalog?.[role]?.tags ?? [];
+  if(role==="verifier" || tags.includes("QA"))return "Reviewers";
+  if(role==="implementer" || tags.includes("Coding"))return "Implementers";
+  return "Specialists";
+}
+function teamLane(label:string,names:string[],workers:string[]) {
+  const branch=element("div",undefined,"team-branch team-lane");
+  const lane=element("section",undefined,"lane-members");
+  lane.dataset.lane=label;
+  branch.append(lane);
+  const collapsed=collapsedLanes.has(label);
+  const toggle=element("button",label+" · "+names.length+(collapsed?" ▸":" ▾"),"team-lane-toggle");
+  toggle.type="button";toggle.setAttribute("aria-expanded",String(!collapsed));
+  toggle.onclick=()=>{if(collapsed)collapsedLanes.delete(label);else collapsedLanes.add(label);renderTeam();};
+  lane.append(toggle);
+  if(collapsed)return branch;
+  const expanded=expandedLanes.has(label);
+  for(const name of expanded?names:names.slice(0,4))lane.append(teamCard("worker:"+name,workers.indexOf(name)));
+  if(names.length>4){
+    const more=element("button",expanded?"Show fewer":"Show "+(names.length-4)+" more","team-lane-more");
+    more.onclick=()=>{if(expanded)expandedLanes.delete(label);else expandedLanes.add(label);renderTeam();};
+    lane.append(more);
+  }
+  return branch;
+}
+function teamReadiness(workers:string[]) {
+  const table=element("table",undefined,"team-readiness-table");
+  table.createCaption().textContent="Team readiness";
+  const header=table.createTHead().insertRow();
+  for(const label of ["Agent","Runtime","Configured model","Connection evidence","Assignments"])
+    header.append(element("th",label));
+  const body=table.createTBody();
+  for(const agent of ["lead",...workers.map(name=>"worker:"+name)]){
+    const info=agentInfo(agent), board=data.workBoard;
+    const member=board?.members?.[info.name];
+    const leadSettings=data.modelSettings?.lead;
+    const model=info.lead?leadSettings?.model:member?.model ?? info.managed?.model;
+    const runtime=info.lead?leadSettings?.runtime ?? info.runtime:info.runtime;
+    let evidence="Awaiting first run";
+    if(member)evidence=member.online?"Online":member.membership==="Invited"?"Waiting to join":member.membership ?? "Offline";
+    else if(info.lead){
+      const last=data.sessionTrace.turns.at(-1);
+      if(last)evidence=last.status==="completed"?"Turn completed":last.status==="failed"?"Last turn failed":fieldLabel(last.status);
+    }else{
+      const latest=board?.telemetry?.attempts.filter(a=>a.agent===info.name && (!model || model===a.model) && (!info.managed || a.runtime===info.managed.runtime)).at(-1);
+      if(latest)evidence=latest.outcome==="review"?"Report received":latest.ended?fieldLabel(latest.outcome ?? "ended"):latest.observations?"Activity observed":"Starting";
+    }
+    const row=body.insertRow(),link=element("a",info.name);
+    link.href="#team/"+agent;
+    row.insertCell().append(link);
+    for(const label of [runtime,model || (member?"Unreported":"Runtime default"),evidence,fieldLabel(info.controls?.availability ?? "active")])
+      row.insertCell().textContent=label;
+  }
+  return table;
+}
+function renderTeam() {
+  find("add-agent-open").hidden=!writeKey || !data.workBoard?.staffing?.canAdd;
+  find("invite-open").hidden=!writeKey || !find("add-agent-open").hidden;
+  if(draggedCard && backlogOpen) return;
+  renderBacklog();
+  if(backlogOpen){restorePendingCommand();refreshRouting();}
+  const workers=workerNames();
+  find("team-count").textContent=agentCountLabel(workers.length+1);
+  const roster=find("team-roster");
+  roster.dataset.mode=teamLayout;
+  roster.classList.toggle("directory",teamLayout!=="canvas");
+  for(const [id,layout] of [["team-directory","tiles"],["team-list","list"],["team-hierarchy","canvas"],["team-readiness","readiness"]])
+    find(id!).setAttribute("aria-pressed",String(teamLayout===layout));
+  if(teamLayout==="readiness"){
+    const focused=roster.contains(document.activeElement)?document.activeElement?.getAttribute("href"):undefined;
+    hideTeamPeek();roster.replaceChildren(teamReadiness(workers));
+    if(focused)[...roster.querySelectorAll("a")].find(a=>a.getAttribute("href")===focused)?.focus({preventScroll:true});
+    renderTeamInspector();return;
+  }
+  const focused=roster.contains(document.activeElement) ? document.activeElement?.getAttribute("href") : undefined;
+  const children:HTMLElement[]=[];
+  if(teamLayout==="list"){
+    const header=element("div",undefined,"team-list-head");
+    for(const title of ["Agent / role","Status","Current ticket","Queue"])header.append(element("span",title));
+    children.push(header);
+  }
+  children.push(teamCard("lead"));
+  const reports=element("div",undefined,"team-reports");
+  if(teamLayout==="canvas" && workers.length>8){
+    for(const label of ["Implementers","Specialists","Reviewers"]){
+      const names=workers.filter(worker=>memberLane(worker)===label);
+      if(names.length)reports.append(teamLane(label,names,workers));
+    }
+  } else {
+    for(const [index,worker] of workers.entries()){
+      const branch=element("div",undefined,"team-branch");
+      branch.append(teamCard("worker:"+worker,index));reports.append(branch);
+    }
+  }
+  if(workers.length)children.push(reports);
+  const peek=find("team-peek");
+  const previewAgent=!peek.hidden ? peek.dataset.agent : undefined;
+  hideTeamPeek();roster.replaceChildren(...children);
+  if(previewAgent){
+    const hovered=roster.querySelector<HTMLAnchorElement>(".team-card:hover");
+    if(hovered?.hash==="#team/"+previewAgent)showTeamPeek(hovered,agentInfo(previewAgent));
+  }
+  if(focused)[...roster.querySelectorAll("a")].find(a=>a.getAttribute("href")===focused)?.focus({preventScroll:true});
+  renderTeamInspector();
+}
+function changeTeamLayout(layout:TeamLayout) {
+  teamLayout=layout;
+  try{localStorage.setItem("openworker.team.layout",layout);}catch{}
+  renderTeam();
+}
+find("team-hierarchy").onclick=()=>changeTeamLayout("canvas");
+find("team-directory").onclick=()=>changeTeamLayout("tiles");
+find("team-list").onclick=()=>changeTeamLayout("list");
+find("team-readiness").onclick=()=>changeTeamLayout("readiness");
+
+let roomNavKey="";
+function renderRoomNav() {
+  const rooms=data.workBoard?.rooms;
+  const panel=find("room-navigation");panel.hidden=!rooms;
+  const key=JSON.stringify(rooms);
+  if(key===roomNavKey)return;
+  roomNavKey=key;
+  const scrollPositions = [...panel.querySelectorAll(".nav-scroll")].map(list=>list.scrollTop);
+  const groups=(["channel","group","dm"] as const).map((kind,index)=>{
+    const group=element("div",undefined,"nav-group");
+    group.append(element("h2",["Channels","Group chats","Agent DMs"][index]));
+    const list=element("div",undefined,"nav-scroll");
+    for(const room of rooms?.filter(r=>r.kind===kind) ?? []) {
+      const link=element("button",undefined,"nav-item");
+      link.type="button";link.dataset.view="room/"+room.id;
+      link.setAttribute("aria-pressed",String(selected===link.dataset.view));
+      link.append(element("span",["#","◫","↔"][index],"hash"),document.createTextNode(kind==="channel"?room.id:room.title));
+      list.append(link);
+    }
+    if(!list.childElementCount)list.append(element("p","None yet","room-nav-empty"));
+    group.append(list);
+    return group;
+  });
+  panel.replaceChildren(...groups);
+  panel.querySelectorAll(".nav-scroll").forEach((list,index)=>{list.scrollTop=scrollPositions[index] ?? 0;});
+}
+let currentRoom="",roomVersion="",roomRows:ChannelPost[]=[],loadedOldest=false,roomRequest=0;
+let fetchingOlder=false;
+
+function renderRoomMessages(room: ConversationRoom, posts: ChannelPost[]): HTMLElement[] {
+  const rows: HTMLElement[] = [];
+  let day: string | undefined;
+  let previous: { sender: string; day: string; time: number } | undefined;
+  for (const post of posts) {
+    const date = post.time ? new Date(post.time) : undefined;
+    const time = date?.getTime();
+    const validDate = date && Number.isFinite(time) ? date : undefined;
+    const postDay = validDate?.toDateString();
+    if (validDate && postDay !== day) {
+      rows.push(element("h2",formatDate.format(validDate),"room-day"));
+      day = postDay;
+    }
+    const row = conversationRow(post.sender==="lead"?"Lead":post.sender,post.text,validDate?.toISOString(),"agent");
+    row.dataset.message = room.id+"/"+post.id;
+    if (validDate && postDay) {
+      const timestamp = validDate.getTime();
+      const grouped = previous?.sender === post.sender && previous.day === postDay &&
+        timestamp >= previous.time && timestamp - previous.time <= 5 * 60_000;
+      const clock = row.querySelector("time")!;
+      clock.title = formatTurnDate.format(validDate);
+      if (grouped) {
+        row.classList.add("room-follow-up");
+        clock.setAttribute("aria-label", clock.textContent!);
+        clock.textContent = formatTime.formatToParts(validDate).filter(part => part.type !== "dayPeriod").map(part => part.value).join("").trim();
+      }
+      previous = {sender:post.sender,day:postDay,time:timestamp};
+    } else {
+      previous = undefined;
+    }
+    const body = row.lastElementChild!;
+    for (const image of post.screenshots ?? []) body.append(screenshotFigure(image));
+    for (const clip of post.videos ?? []) body.append(videoFigure(clip));
+    if (post.reactions?.length) body.append(element("span",post.reactions.map(r=>r.emoji+" "+r.count).join("   "),"room-reactions"));
+    rows.push(row);
+  }
+  return rows;
+}
+
+async function showRoom(room:ConversationRoom,older=false) {
+  const changed=currentRoom!==room.id;
+  if(changed){
+    currentRoom=room.id;roomRows=[];roomVersion="";loadedOldest=false;fetchingOlder=false;
+    find("room-older").hidden=true;find("room-messages").replaceChildren();
+  }
+  find("room-kind").textContent=room.kind==="channel" ? "Team channel" : room.kind==="dm" ? "Agent-to-agent DM" : "Group chat";
+  find("room-members").textContent=room.kind==="channel" ? agentCountLabel(workerNames().length+1) : room.members.join(" · ");
+  if(fetchingOlder)return;
+  if(older)fetchingOlder=true;
+  const token=++roomRequest;
+  const url="api/conversations/"+room.id+"/posts";
+  let posts:ChannelPost[];
+  try {
+    const res=await fetch(url+(older && roomRows.length ? "?before="+roomRows[0]!.id : ""),{cache:"no-store"});
+    if(!res.ok)throw Error("Room unavailable");
+    posts=await res.json();
+  } catch {
+    if(token===roomRequest && selected==="room/"+room.id && !roomRows.length)
+      find("room-messages").replaceChildren(element("p","Could not load the conversation. Reconnecting…","room-empty"));
+    return;
+  } finally {
+    if(older && token===roomRequest)fetchingOlder=false;
+  }
+  if(token!==roomRequest || selected!=="room/"+room.id)return;
+  // A long disconnect can put the whole latest page beyond the cached range.
+  if(!older && posts.length===50 && roomRows.length && posts[0]!.id>roomRows.at(-1)!.id) {
+    roomRows=[];loadedOldest=false;
+  }
+  const merged=new Map(roomRows.map(p=>[p.id,p]));
+  for(const p of posts)merged.set(p.id,p);
+  roomRows=[...merged.values()].sort((a,b)=>a.id-b.id);
+  if(posts.length<50)loadedOldest=true;
+  find("room-older").hidden=loadedOldest || !roomRows.length;
+  const key=JSON.stringify(roomRows);
+  if(key===roomVersion || (!changed && [...find("room-messages").querySelectorAll("video")].some(v=>!v.paused)))return;
+  roomVersion=key;
+  const scroll=find("room-scroll"),height=scroll.scrollHeight;
+  const following=changed || scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<48;
+  const list = renderRoomMessages(room,roomRows);
+  replaceChatChildren(find("room-messages"),...(list.length?list:[element("p","No messages yet.","room-empty")]));
+  if(older)scroll.scrollTop+=scroll.scrollHeight-height;
+  else if(following)scroll.scrollTop=scroll.scrollHeight;
+}
+find("room-older").onclick=()=>{
+  const room=data.workBoard?.rooms?.find(r=>selected==="room/"+r.id);
+  if(room)void showRoom(room,true);
+};
+function selectView(view: string): void {
+  if (selected!==view) {
+    agentTasks.hidden=true;inspectButton.setAttribute("aria-expanded","false");
+    for(const id of ["agent-completions","agent-context","agent-skills"])find<HTMLDetailsElement>(id).open=false;
+  }
+  selected = view;
+  for (const button of nav.querySelectorAll<HTMLButtonElement>("[data-view]"))
+    button.setAttribute("aria-pressed", String(button.dataset.view === view));
+  const room=data.workBoard?.rooms?.find(r=>view==="room/"+r.id);
+  find("room-page").hidden=!room;
+  const tracing = view === "trace";
+  const working = view === "work";
+  const settings = view === "settings";
+  const agent = view === "lead" || view.startsWith("worker:");
+  find("team-page").hidden = view !== "team";
+  find("approvals-page").hidden = view !== "approvals";
+  find("settings-page").hidden = !settings;
+  if (settings) renderBoardUpdateSettings();
+  find("settings-link").setAttribute("aria-current", settings ? "page" : "false");
+  find("agent-view").hidden = !agent;
+  find("back-board").hidden = !(working && fullTask);
+  find("agent-subtitle").hidden = !agent;
+  find("new-work").hidden = !working || fullTask;
+  find<HTMLButtonElement>("new-work").disabled=!writeKey;
+  find("new-work").title=writeKey?"":"Viewer access";
+  title.textContent = room ? room.title : view==="team"?"Team":view==="approvals"?"Approvals":settings?"Settings":working ? (fullTask?selectedWork!:"Work board") : tracing ? "Session trace" : view === "all" ? "Mailroom" : (view === "lead" ? "Lead" : view.slice(7));
+  titleIcon.hidden = !agent;
+  titleIcon.textContent = agent ? "" : working ? "▥" : tracing ? "↳" : view === "all" ? "#" : view === "lead" ? "L" : "W";
+  titleIcon.className = agent ? "agent-dot" : "header-hash";
+  thread.hidden = view !== "all";
+  traceView.hidden = !tracing;
+  workView.hidden = !working;
+  if (room) void showRoom(room);
+  else if (view==="team") renderTeam();
+  else if(view==="approvals") renderApprovalInbox();
+  else if (working) renderWork();
+  else if (tracing) renderSessionTrace();
+  else if (selected === "all") renderThread();
+  else if (agent) renderAgent();
+}
+
+nav.addEventListener("click", (event) => {
+  if (!(event.target instanceof Element)) return;
+  const view = event.target.closest<HTMLButtonElement>("[data-view]")?.dataset.view;
+  if (view) go(view.startsWith("worker:")?"worker/"+encodeURIComponent(view.slice(7)):view);
+});
+
+const workStages: { title: string; name: string; statuses: WorkStatus[] }[] = [
+  { title: "Backlog", name: "backlog", statuses: ["backlog"] },
+  { title: "Active", name: "active", statuses: ["assigned", "running"] },
+  { title: "Blocked", name: "blocked", statuses: ["blocked", "needs_check"] },
+  { title: "In review", name: "review", statuses: ["review"] },
+  { title: "Closed", name: "done", statuses: ["done", "cancelled"] },
+];
+
+const workLabels: Record<WorkStatus, string> = {
+  backlog: "Backlog", assigned: "Queued", running: "Running", blocked: "Blocked",
+  needs_check: "Needs check", review: "In review", done: "Done", cancelled: "Cancelled",
+};
+
+const keySlot = "openworker.write."+location.pathname;
+let writeKey: string | null = null;
+
+function validWriteKey(value: string | null): value is string {
+  return value !== null && /^[A-Za-z0-9_-]{32}$/.test(value);
+}
+
+let browserKey:string|null=null;
+let accessCheck=0;
+function storedBrowserKey():string|null{
+  try{return localStorage.getItem(keySlot);}catch{return null;}
+}
+function renderBoardMode(){
+  const writing=!!writeKey;
+  find("board-mode").toggleAttribute("data-operator",writing);
+  find("mode-label").textContent=writing?"Operator mode":"View mode";
+  find("mode-viewer").setAttribute("aria-pressed",String(!writing));
+  find("mode-write").setAttribute("aria-pressed",String(writing));
+  find<HTMLButtonElement>("mode-write").disabled=!browserKey;
+  find("mode-help").textContent=browserKey ? "Create tasks and manage agents." : "Run /board in the CLI to get the operator URL.";
+}
+async function checkBrowserAccess(){
+  const check=++accessCheck;
+  const link=location.hash.startsWith("#write=") ? new URLSearchParams(location.hash.slice(1)) : undefined;
+  const candidate=link?.get("write") ?? storedBrowserKey();
+  const route=link?.get("view") ?? "";
+  if(link){
+    const destination=["lead","work","approvals","settings","team"].includes(route) || /^task\/work-[1-9]\d*$/.test(route) ? route : "work";
+    history.replaceState(null,"",location.pathname+"?operator#"+destination);
+  }
+  let valid=false;
+  if(validWriteKey(candidate)){
+    try{valid=(await fetch("api/write-access",{headers:{"X-OpenWorker-Write":candidate},cache:"no-store"})).ok;}
+    catch{/* Stay read-only when the Board cannot confirm access. */}
+  }
+  if(check!==accessCheck)return;
+  browserKey=valid?candidate:null;
+  if(valid && link){try{localStorage.setItem(keySlot,candidate!);}catch{/* This tab can still write. */}}
+  writeKey=location.search==="?operator"?browserKey:null;
+  renderBoardMode();
+  invalidateWriteViews();
+  applyRoute();
+}
+function setBoardMode(write:boolean){
+  if(write && !browserKey)return;
+  find<HTMLDetailsElement>("board-mode").open=false;
+  if(write===!!writeKey)return;
+  if(!write && !editor.hidden)closeEditor();
+  history.replaceState(null,"",location.pathname+(write?"?operator":"")+(location.hash || "#work"));
+  writeKey=write?browserKey:null;
+  renderBoardMode();
+  invalidateWriteViews();
+  applyRoute();
+}
+find("mode-viewer").onclick=()=>setBoardMode(false);
+find("mode-write").onclick=()=>setBoardMode(true);
+find("board-mode").onkeydown=event=>{if(event.key==="Escape"){find<HTMLDetailsElement>("board-mode").open=false;find("board-mode").querySelector("summary")!.focus();}};
+window.addEventListener("storage",event=>{if(event.storageArea===localStorage && (!event.key || event.key===keySlot))void checkBrowserAccess();});
+window.addEventListener("hashchange",()=>{
+  if(location.hash.startsWith("#write="))void checkBrowserAccess();
+  else applyRoute();
+});
+function invalidateWriteViews(): void {
+  agentRevision = "";
+  workRevision = "";
+  backlogRevision = "";
+}
+
+let editorMode: number | undefined;
+let editorKey="";
+let questionKey="";
+let choiceMode=0;
+function procedureDiagram(profile:Procedure) {
+  const diagram=element("div",undefined,"procedure-diagram");
+  const owners=stageOwners(profile);
+  for(const owner of new Set(owners)){
+    const indices=owners.flatMap((who,i)=>who===owner?[i]:[]);
+    const lane=element("div",undefined,"procedure-lane"+(indices.length>1?" shared":""));
+    const actor=element("strong",owner);
+    if(indices.length>1)actor.append(element("small","same agent"));
+    lane.append(actor);
+    for(const i of indices){
+      const stage=element("span",(i+1)+". "+stages[i]);
+      stage.append(element("small",stepDescriptions[profile.mode]![i]));lane.append(stage);
+    }
+    diagram.append(lane);
+  }
+  return diagram;
+}
+function publishedProcedureDetails(profile:Procedure){
+  const details=element("details");
+  details.append(element("summary","Published procedure · Mode "+(profile.mode+1)+" · "+modes[profile.mode]));
+  details.append(procedureDiagram(profile),element("p","Task sizing · "+(profile.size==="Lead decides"?profile.size:profile.guidance)));
+  if(profile.extra)details.append(element("p",profile.extra));
+  return details;
+}
+async function saveProcedureChange(path:string,payload:unknown){
+  const response=await fetch("api/procedures"+path,{method:"POST",headers:{"content-type":"application/json","x-openworker-write":writeKey??""},body:JSON.stringify(payload)});
+  if(!response.ok)throw Error((await response.json()).error??"Could not save procedure.");
+  await refresh();
+}
+function procedureModes(current:number,select:(i:number)=>void){
+  const list=element("div",undefined,"procedure-modes");
+  modes.forEach((name,i)=>{
+    const button=element("button");button.type="button";button.setAttribute("aria-pressed",String(current===i));
+    button.append(element("small","Mode "+(i+1)),name);button.onclick=()=>select(i);list.append(button);
+  });
+  return list;
+}
+function renderProcedures(){
+  const store=data.workBoard?.templates,host=find("procedure-editor");
+  if(!store){host.hidden=true;return}host.hidden=false;
+  editorMode??=store.defaultMode;
+  const key=JSON.stringify([store.revision,editorMode,!!writeKey,data.workBoard?.published]);
+  if(key===editorKey)return;
+  editorKey=key;
+  const profile={...store.profiles[editorMode]!};
+  const published=data.workBoard?.published;
+  const hint=element("small","Workspace default · "+modes[store.defaultMode]+(published?"  ·  Published · "+modes[published.mode]:""));
+  const form=element("form"),fields=element("fieldset");fields.disabled=!writeKey;
+  const diagram=element("div");diagram.append(procedureDiagram(profile));
+  const grid=element("div",undefined,"procedure-owners");
+  const guidance=element("label","Task sizing guidance","procedure-note");
+  for(const [field,label] of [["builder","Implement"],["reviewer","Review"],["closer","Merge and close"],["size","Task sizing"]] as const){
+    const wrap=element("label",label),select=element("select");
+    select.setAttribute("aria-label",label);
+    choices[field].forEach(v=>select.add(new Option(v,v)));select.value=profile[field];
+    select.onchange=()=>{profile[field]=select.value;diagram.replaceChildren(procedureDiagram(profile));guidance.hidden=profile.size==="Lead decides"};
+    wrap.append(select);grid.append(wrap);
+  }
+  const input=element("textarea");input.value=profile.guidance;input.maxLength=2000;guidance.append(input);guidance.hidden=profile.size==="Lead decides";
+  const extra=element("label","Additional instructions","procedure-note"),notes=element("textarea");notes.value=profile.extra;notes.maxLength=2000;extra.append(notes);
+  const actions=element("div",undefined,"procedure-actions"),setDefault=element("input");setDefault.type="checkbox";setDefault.checked=profile.mode===store.defaultMode;setDefault.disabled=setDefault.checked;
+  const label=element("label");label.append(setDefault," Workspace default");
+  const save=element("button","Save procedure");save.type="submit";actions.append(save,label);
+  const status=element("small");status.setAttribute("role","status");
+  fields.append(grid,diagram,guidance,extra,actions,status);form.append(fields);
+  form.onsubmit=async event=>{event.preventDefault();fields.disabled=true;profile.guidance=input.value;profile.extra=notes.value;
+    try{await saveProcedureChange("",{profile,makeDefault:setDefault.checked,revision:store.revision});find("procedure-editor").querySelector('[role=status]')!.textContent="Saved."}
+    catch(error){status.textContent=String(error);fields.disabled=!writeKey}};
+  host.replaceChildren(element("h2","Operating procedures"),hint,...(published?[publishedProcedureDetails(published)]:[]),procedureModes(profile.mode,i=>{editorMode=i;renderProcedures()}),form);
+}
+function renderProcedureQuestion(){
+  const box=find("procedure-question"),board=data.workBoard;
+  box.hidden=!(selected==="lead" && board?.procedureRequested && board.templates);
+  if(box.hidden){questionKey="";return}
+  const store=board!.templates!,key=JSON.stringify([store.revision,choiceMode,!!writeKey,board?.procedureRequested]);
+  if(key===questionKey)return;questionKey=key;
+  const publish=element("button","Publish for new tickets");publish.disabled=!writeKey;
+  const message=element("small");publish.onclick=async()=>{publish.disabled=true;try{await saveProcedureChange("/publish",{mode:choiceMode,revision:store.revision,request:board?.procedureRequested})}catch(error){message.textContent=String(error);publish.disabled=!writeKey}};
+  const cancel=element("button","Keep current procedure");cancel.disabled=!writeKey;cancel.onclick=async()=>{
+    try{await saveProcedureChange("/dismiss",{request:board?.procedureRequested})}catch(error){message.textContent=String(error)}
+  };
+  const profile=store.profiles[choiceMode]!;
+  const instructions=element("p","Task sizing · "+(profile.size==="Lead decides"?profile.size:profile.guidance)+(profile.extra?" · "+profile.extra:""));
+  box.replaceChildren(element("h2","Which operating procedure should we use?"),procedureModes(choiceMode,i=>{choiceMode=i;renderProcedureQuestion()}),procedureDiagram(profile),instructions,publish,cancel,message);
+}
+const updateSettings = find<HTMLFormElement>("board-update-settings");
+const updateWindow = find<HTMLInputElement>("board-update-window");
+const updateStatus = find<HTMLParagraphElement>("board-update-status");
+let savingUpdateSettings = false;
+
+const approvalForm=find<HTMLFormElement>("lead-approval-settings");
+const approvalSelect=find<HTMLSelectElement>("lead-approval-mode");
+let savingApproval=false;
+function renderApprovalSettings(){
+  const setting=data.approvalSettings;
+  approvalForm.hidden=!setting;
+  if(!setting)return;
+  if(approvalSelect.dataset.saved!==setting.mode) approvalSelect.value=setting.mode;
+  approvalSelect.dataset.saved=setting.mode;
+  approvalSelect.disabled=!setting.editable || !!setting.busy || !writeKey || savingApproval;
+  const save=approvalForm.querySelector("button")!;
+  save.disabled=approvalSelect.disabled || approvalSelect.value===setting.mode;
+  save.textContent=savingApproval ? "Saving…" : "Save";
+  const help: Record<string,string> = {
+    ask:"Ask you when a tool needs approval.",
+    "auto-approve":"The reviewer checks Lead actions. If it is unsure, the Lead asks you.",
+    "bypass-approvals":"Run Lead tools without routine prompts. Owner merge approvals still apply.",
+  };
+  let description = help[approvalSelect.value] ?? "";
+  if (!writeKey) description = "Open the operator link to change Lead approvals.";
+  else if (!setting.editable) description = "This runtime’s approval mode is fixed for this session.";
+  else if (setting.busy) description += " You can change the mode when the Lead finishes this turn.";
+  find("lead-approval-help").textContent = description;
+}
+approvalSelect.onchange=()=>{find("lead-approval-status").textContent="";renderApprovalSettings();};
+find<HTMLSelectElement>("compose-mode").onchange=async event=>{
+  const mode=(event.currentTarget as HTMLSelectElement).value;
+  if(selected==="lead"){await saveApprovalMode(mode);return;}
+  if(!writeKey || !selected.startsWith("worker:"))return;
+  const name=selected.slice(7),agent=selected;
+  const previous=data.workBoard?.staffing?.managed[name]?.approvalMode;
+  savingApproval=true;find<HTMLSelectElement>("compose-mode").disabled=true;
+  try{await accessRequest("approval-mode",{name,mode,previous});await refresh(false);}
+  catch(error){if(selected===agent)find("agent-send-status").textContent=error instanceof Error?error.message:"Could not change approvals.";}
+  finally{savingApproval=false;agentRevision="";renderAgent();}
+};
+approvalForm.onsubmit=event=>{
+  event.preventDefault();if(!approvalSelect.disabled)void saveApprovalMode(approvalSelect.value);
+};
+async function saveApprovalMode(mode:string){
+  if(savingApproval)return;
+  savingApproval=true;renderApprovalSettings();find<HTMLSelectElement>("compose-mode").disabled=true;
+  const status=find(selected==="lead"?"agent-send-status":"lead-approval-status");
+  try{
+    const response=await fetch("api/board-settings",{method:"POST",headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},body:JSON.stringify({approvalMode:mode})});
+    const result=await response.json();
+    if(!response.ok)throw Error(result.error || "Could not save approval mode.");
+    data.approvalSettings=result;
+    status.textContent="Saved for the next turn.";
+  }catch(error){status.textContent=error instanceof Error?error.message:"Could not save approval mode.";}
+  finally{savingApproval=false;renderApprovalSettings();if(selected==="lead"){agentRevision="";renderAgent();}}
+}
+function mountModelPicker(input:HTMLInputElement,runtime:string,inherited:string){
+  if(input.previousElementSibling?.classList.contains("model-list"))input.previousElementSibling.remove();
+  const box=element("span",undefined,"model-list"), filter=element("input"),list=element("select");
+  const settings=data.modelSettings;
+  const candidates=runtime==="openworker" ? settings?.providers.filter(p=>p.configured).flatMap(p=>p.models.map(m=>p.id+"/"+m)) : settings?.vendors[runtime];
+  const known=[...new Set([...(candidates ?? []),...(input.value?[input.value]:[])])].sort();
+  filter.type="search";filter.placeholder="Search compatible models";filter.setAttribute("aria-label",filter.placeholder);filter.hidden=known.length<=10;
+  list.setAttribute("aria-label","Choose model");list.disabled=input.readOnly || input.disabled;filter.disabled=list.disabled;
+  function draw(){list.replaceChildren(new Option(inherited,""));for(const model of known.filter(m=>m.toLowerCase().includes(filter.value.toLowerCase())))list.add(new Option(model,model));
+    list.add(new Option("Enter custom model…","__manual"));list.value=[...list.options].some(o=>o.value===input.value)?input.value:"__manual";}
+  filter.oninput=draw;list.onchange=()=>{input.hidden=list.value!=="__manual";input.value=input.hidden?list.value:"";if(!input.hidden)input.focus();};
+  draw();input.hidden=true;box.append(filter,list);input.before(box);
+}
+async function updateModels(args:Record<string,unknown>){
+  const res=await fetch("api/model-settings",{method:"POST",headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},body:JSON.stringify(args)});
+  const body=await res.json();if(!res.ok)throw Error(body.error ?? "Model settings unavailable.");data.modelSettings=body;
+}
+type PublicModels=NonNullable<SessionViewSnapshot["modelSettings"]>;
+type ProviderRow=PublicModels["providers"][number];
+const providerDialog=find<HTMLDialogElement>("provider-dialog");
+const providerBody=find("provider-body"),providerActions=find("provider-actions"),providerMessage=find("provider-message");
+function modelButton(label:string,onClick:()=>void,cls?:string){
+  const button=element("button",label,cls);button.type="button";button.onclick=onClick;return button;
+}
+function providerMark(id:string){
+  const logos:Record<string,string>={codex:"openai",chatgpt:"openai",claude:"anthropic","openrouter-account":"openrouter"};
+  const logo=logos[id] ?? id,mark=element("span",undefined,"provider-mark");
+  if(["anthropic","openai","gemini","openrouter","fireworks","together","ollama","llamacpp","vllm"].includes(logo)){
+    const img=element("img");img.src="providers/"+logo+".svg";img.alt="";mark.append(img);
+  }else mark.append(activityIcon("runtime.tool"));
+  return mark;
+}
+function dialogStep(title:string,context:string){
+  find("provider-breadcrumb").textContent=context;find("provider-dialog-title").textContent=title;
+  providerBody.replaceChildren();providerActions.replaceChildren();providerMessage.textContent="";
+  if(!providerDialog.open)providerDialog.showModal();providerBody.scrollTop=0;
+}
+find("provider-close").onclick=()=>providerDialog.close();
+function providerField(label:string,input:HTMLInputElement|HTMLSelectElement){
+  const field=element("label",label);field.append(input);providerBody.append(field);
+}
+function commitButton(label:string,work:()=>Promise<void>){
+  const button=modelButton(label,async()=>{
+    button.disabled=true;providerMessage.textContent="Working…";
+    try{await work();}catch(e){providerMessage.textContent=e instanceof Error?e.message:"Could not save changes.";}
+    finally{button.disabled=false;}
+  },"work-primary");providerActions.append(button);return button;
+}
+function localProviderSetup(id:"vllm"|"ollama"){
+  dialogStep(id==="ollama"?"Ollama":"vLLM","Local models");
+  const endpoint=element("input");
+  endpoint.placeholder=id==="ollama"?"http://127.0.0.1:11434/v1":"http://127.0.0.1:8000/v1";
+  providerField("Server base URL",endpoint);
+  commitButton("Connect",async()=>{
+    await updateModels({action:"local",provider:id,endpoint:endpoint.value.trim() || endpoint.placeholder});
+    providerDialog.close();
+    renderModelSettings();
+  });
+}
+function providerSetup(p?:ProviderRow){
+  dialogStep(p?.label ?? "Add provider","API keys");
+  const name=element("input"),address=element("input"),key=element("input"),protocol=element("select");
+  if(!p){providerField("Provider ID",name);name.placeholder="my-provider";providerField("API base URL",address);address.placeholder="https://provider.example/v1";}
+  else providerBody.append(element("p",p.endpoint));
+  for(const [id,title] of [["chat-completions","Chat Completions"],["responses","Responses API"],["anthropic","Anthropic Messages"],["gemini","Gemini · generateContent API"]])protocol.add(new Option(title,id));
+  protocol.value=p?.fixedProtocol ?? p?.protocol ?? "chat-completions";
+  if(!p?.fixedProtocol)providerField("API protocol",protocol);
+  key.type="password";key.autocomplete="new-password";providerField("API key",key);
+  providerBody.append(element("small","Credential storage · "+data.modelSettings!.storage));
+  if(p?.configured)providerActions.append(modelButton("Test connection",async()=>{
+    try{await updateModels({action:"test",provider:p.id});providerMessage.textContent="Connection verified.";}catch(e){providerMessage.textContent=e instanceof Error?e.message:"Connection failed.";}
+  }));
+  commitButton("Test & save",async()=>{
+    if(!key.value.trim())throw Error("Enter an API key.");
+    const endpoint=address.value.trim() || (!p?.fixedProtocol && protocol.value==="gemini" && p?.protocol!=="gemini"?"https://generativelanguage.googleapis.com/v1beta":"");
+    const credential=key.value;key.value="";
+    await updateModels({action:"configure",provider:p?.id ?? name.value.trim(),protocol:protocol.value,endpoint,key:credential});
+    providerDialog.close();renderModelSettings();
+  });
+}
+function accountSetup(id:string,title:string){
+  dialogStep(title,"Accounts & subscriptions");
+  if(id==="openrouter-account"){
+    providerBody.append(element("p","Authorize OpenWorker with your OpenRouter account. Usage is billed to your OpenRouter credits."));
+    commitButton("Sign in with OpenRouter",async()=>{
+      const response=await fetch("api/model-settings",{method:"POST",headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},body:JSON.stringify({action:"account-start"})});
+      if(!response.ok)throw Error("Could not start OpenRouter sign-in.");
+      const {url}=await response.json();const link=element("a","Continue to OpenRouter ↗");link.href=url;link.target="_blank";link.rel="noopener noreferrer";
+      providerMessage.replaceChildren(link);link.focus();
+    });return;
+  }
+  providerBody.append(element("p",id==="claude"?"Sign in through the installed Claude Code CLI with your own eligible Claude plan.":"Sign in through the installed Codex CLI with your ChatGPT account."),element("code",id==="claude"?"claude auth login":"codex login"));
+  commitButton("Check login",async()=>{await updateModels({action:"login-status",vendor:id});providerMessage.textContent=data.modelSettings!.vendorLogins[id]!;renderModelSettings();});
+}
+function defaultPicker(role:string,runtime:string,previous:string,workerRevision?:string){
+  const settings=data.modelSettings!,board=data.workBoard!,lead=role==="Lead",key=runtime+"/"+role;
+  const oldLimits=workerRevision!==undefined?board.workerControls?.[role]?.limits:lead?settings.lead.limits:board.roleLimits?.[key];
+  const options=runtime==="openworker"?settings.providers.filter(p=>p.configured).map(p=>({id:p.id,name:p.label,models:p.models})):
+    [{id:runtime,name:runtime==="codex"?"ChatGPT · Codex":runtime==="claude"?"Claude Code":fieldLabel(runtime),models:settings.vendors[runtime] ?? []}];
+  let chosen=options.find(p=>previous.startsWith(p.id+"/")) ?? options[0];
+  let model=previous,windowValue=oldLimits?.contextWindow.toString() ?? "",percent=oldLimits?.compactAtPercent.toString() ?? "";
+  const supports=settings.customLimits.includes(runtime),caption=role==="*"?"Workspace":role;
+  function pickProvider(){
+    dialogStep("Choose a provider",caption+" · 1 of 3");
+    if(!options.length)providerBody.append(element("p","Connect a provider in Connections to pick a model."));
+    for(const p of options){
+      const b=modelButton(p.name,()=>{if(chosen?.id!==p.id){model="";windowValue="";percent="";}chosen=p;pickModel();},"picker-choice");b.prepend(providerMark(p.id));providerBody.append(b);
+    }
+    providerActions.append(modelButton(workerRevision!==undefined?"Use role default":role!=="*" && !lead?"Inherit workspace default":"Use runtime default",()=>{model="";windowValue="";percent="";review();}));
+  }
+  function pickModel(){
+    if(!chosen)return;
+    dialogStep("Choose a model",caption+" · "+chosen.name+" · 2 of 3");
+    const search=element("input");search.type="search";providerField("Search or enter a model ID",search);const list=element("div");providerBody.append(list);
+    const prefix=runtime==="openworker"?chosen.id+"/":"";
+    const next=modelButton("Continue",()=>{if(search.value.trim())model=prefix+search.value.trim();if(!model)return;review();},"work-primary");
+    const paint=()=>{list.replaceChildren();const available=new Set([...chosen!.models,...(model && model.startsWith(prefix)?[model.slice(prefix.length)]:[])]);
+      for(const m of available)if(m.toLowerCase().includes(search.value.toLowerCase())){
+        const b=modelButton(m,()=>{model=prefix+m;search.value="";paint();},"picker-choice");b.setAttribute("aria-pressed",String(model===prefix+m));list.append(b);}
+      next.disabled=!model && !search.value.trim();};
+    search.oninput=paint;paint();providerActions.append(modelButton("Back",pickProvider),next);
+  }
+  function review(){
+    dialogStep("Context & compaction",caption+" · 3 of 3");providerBody.append(element("strong",model || "Runtime default"));
+    const window=element("input"),threshold=element("input"),trigger=element("small");
+    const editable=supports && !!model;
+    if(editable){
+      for(const [input,min,max,value,caption] of [[window,runtime==="claude"?100000:1024,2000000,windowValue,runtime==="claude"?"Auto-compact window (tokens)":"Context window (tokens)"],[threshold,10,90,percent,"Auto-compact at (% of window)"]] as const){
+        input.type="number";input.min=String(min);input.max=String(max);input.value=value;input.placeholder="Runtime default";providerField(caption,input);}
+      const display=()=>{windowValue=window.value;percent=threshold.value;trigger.textContent=window.valueAsNumber && threshold.valueAsNumber?"Auto-compaction starts at "+Math.floor(window.valueAsNumber*threshold.valueAsNumber/100).toLocaleString()+" tokens"+(runtime==="openworker"?" (subject to the runtime cap).":runtime==="claude"?" (subject to Claude Code’s model limit).":"."):"Leave both fields empty to inherit runtime settings.";};
+      window.oninput=threshold.oninput=display;display();providerBody.append(trigger);
+    }else providerBody.append(element("p","The selected runtime manages its context window and auto-compaction."));
+    providerActions.append(modelButton("Back",()=>{if(model)pickModel();else pickProvider();}));
+    commitButton("Save default",async()=>{
+      let limits=null;
+      if(editable && (window.value || threshold.value)){
+        if(!window.value || !threshold.value || !window.checkValidity() || !threshold.checkValidity())throw Error("Enter a valid token window and compaction percentage.");
+        limits={contextWindow:window.valueAsNumber,compactAtPercent:threshold.valueAsNumber};
+      }
+      if(workerRevision!==undefined)await accessRequest("model",{name:role,revision:workerRevision,model,limits});
+      else if(lead)await updateModels({action:"lead",model,limits});
+      else await accessRequest("role-model",{role,runtime,previous,previousLimits:oldLimits??null,model,limits});
+      providerDialog.close();await refresh(false);find("default-feedback").textContent="Saved for future work.";
+    });
+  }
+  pickProvider();
+}
+async function editRoleSkills(role: string) {
+  const { skills, assigned } = await accessRequest("role-skills", { role }) as {
+    skills: { id: string; available: boolean; description: string }[]; assigned: string[];
+  };
+  dialogStep("Skills for " + fieldLabel(role), "Agent defaults");
+  const selected = new Set(assigned);
+  for (const skill of skills) {
+    const row = element("label"), check = element("input");
+    check.type = "checkbox";
+    check.checked = selected.has(skill.id);
+    check.onchange = () => { if (check.checked) selected.add(skill.id); else selected.delete(skill.id); };
+    row.append(check, element("span", skill.id), element("small", skill.available ? skill.description : "Missing"));
+    providerBody.append(row);
+  }
+  commitButton("Save role skills", async () => {
+    await accessRequest("set-role-skills", { role, previous: assigned, skills: [...selected] });
+    providerDialog.close();
+    find("default-feedback").textContent = "Skills saved for the role’s next turn.";
+  });
+}
+let providerRevision="";
+function renderModelSettings(){
+  const settings=data.modelSettings,section=find("provider-settings");section.hidden=!settings || !data.workBoard;if(section.hidden || !settings)return;
+  const board=data.workBoard!,staff=board.staffing,signature=JSON.stringify([settings,board.roleModels,board.roleLimits,staff?.routes,staff?.types,!!writeKey]);
+  if(signature===providerRevision)return;providerRevision=signature;
+  function tab(defaults:boolean){find("connections-pane").hidden=defaults;find("defaults-pane").hidden=!defaults;find("connections-tab").setAttribute("aria-pressed",String(!defaults));find("defaults-tab").setAttribute("aria-pressed",String(defaults));}
+  find("connections-tab").onclick=()=>tab(false);find("defaults-tab").onclick=()=>tab(true);
+  const search=find<HTMLInputElement>("provider-search"),box=find("provider-connections"),add=find<HTMLButtonElement>("provider-add");
+  add.disabled=!writeKey || !!board.sandboxTeam;add.onclick=()=>providerSetup();
+  function draw(){
+    box.replaceChildren();
+    function group(title:string,rows:{id:string;name:string;state:string;click?:()=>void}[]){
+      rows=rows.filter(r=>r.name.toLowerCase().includes(search.value.trim().toLowerCase()));if(!rows.length)return;
+      const grid=element("div",undefined,"provider-cards");box.append(element("h3",title),grid);
+      for(const r of rows){const btn=modelButton("",()=>r.click?.(),"provider-card"),copy=element("span");
+        copy.append(element("strong",r.name),element("small",r.state));btn.append(providerMark(r.id),copy);btn.disabled=!r.click||!writeKey||!!board.sandboxTeam;grid.append(btn);}
+    }
+    group("API keys",settings!.providers.filter(p=>!["openrouter-account","chatgpt","ollama","vllm"].includes(p.id)).map(p=>({id:p.id,name:p.label,state:p.configured?"Configured · "+p.models.length+" listed":"Add key",click:p.canSave?()=>providerSetup(p):undefined})));
+    group("Accounts & subscriptions",[...(settings!.providers.some(p=>p.id==="chatgpt") ? [{id:"chatgpt",name:"ChatGPT plan · native agents"}] : []),{id:"codex",name:"ChatGPT · Codex"},{id:"claude",name:"Claude Code"},{id:"openrouter-account",name:"OpenRouter account"}].map(a=>({...a,state:a.id==="chatgpt"?"Connected":a.id==="openrouter-account"?(settings!.providers.find(p=>p.id===a.id)?.configured?"Connected":"Sign in with credits"):settings!.vendorLogins[a.id]!,click:a.id==="chatgpt"?undefined:()=>accountSetup(a.id,a.name)})));
+    group("Local hardware",[{id:"ollama",name:"Ollama"},{id:"llamacpp",name:"llama.cpp"},{id:"vllm",name:"vLLM"}].map(p=>({...p,state:p.id==="llamacpp"?"Planned":settings!.providers.some(s=>s.id===p.id && s.configured)?"Connected":"Connect",click:p.id==="ollama" || p.id==="vllm"?()=>localProviderSetup(p.id as "ollama"|"vllm"):undefined})));
+    if(!box.childElementCount)box.append(element("p","No matching providers."));
+  }
+  search.oninput=draw;draw();
+  const role=find<HTMLSelectElement>("default-role"),runtime=find<HTMLSelectElement>("default-runtime"),button=find<HTMLButtonElement>("choose-role-model");
+  const selected=role.value,priorRuntime=runtime.value;role.replaceChildren(...["Lead","*",...new Set([...Object.keys(staff?.catalog??{}),...Object.keys(staff?.types??{}),...Object.values(board.roles)])].map(r=>new Option(r==="*"?"Workspace":fieldLabel(r),r)));
+  if([...role.options].some(o=>o.value===selected))role.value=selected;
+  function selectModel(){const lead=role.value==="Lead",previous=lead?settings!.lead.model:board.roleModels?.[runtime.value+"/"+role.value] ?? "";
+    find("role-model-current").textContent=previous || (!lead && role.value!=="*" && board.roleModels?.[runtime.value+"/*"]?"Workspace · "+board.roleModels[runtime.value+"/*"]:"Runtime default");button.disabled=!writeKey || (lead&&!settings!.lead.editable);
+    const skills = find<HTMLButtonElement>("choose-role-skills");
+    skills.disabled = !writeKey || role.value === "*" || runtime.value !== "openworker";
+    skills.onclick = () => { void editRoleSkills(lead ? "lead" : role.value).catch(e => { find("default-feedback").textContent = e.message; }); };
+    button.onclick=()=>defaultPicker(role.value,runtime.value,previous);}
+  function selectRuntime(){const route=staff?.routes[role.value],choices=role.value==="Lead"?[settings!.lead.runtime]:route?[route.runtime]:staff?.runtimes ?? ["openworker"];runtime.replaceChildren(...choices.map(r=>new Option(r,r)));if(choices.includes(priorRuntime))runtime.value=priorRuntime;runtime.disabled=choices.length===1;selectModel();}
+  role.onchange=selectRuntime;runtime.onchange=selectModel;selectRuntime();
+}
+function renderBoardUpdateSettings(): void {
+  renderModelSettings();
+  renderApprovalSettings();
+  renderProcedures();
+  const current = data.workBoard?.updateBatchSeconds;
+  updateSettings.hidden = current === undefined;
+  if (current === undefined) return;
+  const previous = updateWindow.dataset.saved;
+  if (previous === undefined || updateWindow.value === previous) updateWindow.value = String(current);
+  updateWindow.dataset.saved = String(current);
+  updateWindow.disabled = !writeKey || savingUpdateSettings;
+  updateSettings.querySelector("button")!.disabled = updateWindow.disabled;
+}
+
+updateSettings.addEventListener("submit", async event=>{
+  event.preventDefault();
+  if (!writeKey || savingUpdateSettings || !updateWindow.validity.valid) return;
+  const seconds = updateWindow.valueAsNumber;
+  savingUpdateSettings = true;
+  renderBoardUpdateSettings();
+  updateStatus.hidden = false;
+  updateStatus.textContent = "Saving…";
+  try {
+    const response = await fetch("api/board-settings", {
+      method:"POST",headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey},
+      body:JSON.stringify({updateBatchSeconds:seconds}),
+    });
+    if (!response.ok) throw Error("Board settings were not saved.");
+    if (data.workBoard) data.workBoard.updateBatchSeconds = seconds;
+    updateStatus.textContent = "Saved.";
+  } catch {
+    updateStatus.textContent = "Could not save the Board update window. Try again.";
+  } finally {
+    savingUpdateSettings = false;
+    renderBoardUpdateSettings();
+  }
+});
+
+const newWork = find<HTMLButtonElement>("new-work");
+const editor = find<HTMLFormElement>("work-editor");
+const editorHome = editor.parentElement!;
+const targetSelect = find<HTMLSelectElement>("work-target");
+const routeInputs = [...editor.querySelectorAll<HTMLInputElement>("[name=route]")];
+const saveWork = find<HTMLButtonElement>("save-work");
+const workTitle = find<HTMLInputElement>("work-title");
+const editorError = find<HTMLElement>("editor-error");
+let editing: { id: string; revision: number } | undefined;
+type PendingBoardCommand = { url: string; body: string };
+const pendingKey = "openworker.pending." + location.pathname;
+let pendingCommand: PendingBoardCommand | undefined;
+function rememberCommand(command?: PendingBoardCommand): void {
+  pendingCommand = command;
+  try {
+    if (command) sessionStorage.setItem(pendingKey, JSON.stringify(command));
+    else sessionStorage.removeItem(pendingKey);
+  } catch { /* Retain the request in memory if tab storage is unavailable. */ }
+}
+let checkedPending = false;
+let sending = false;
+
+const layouts = [...workView.querySelectorAll<HTMLInputElement>("[name=layout]")];
+function setLayout(value: string, remember = false): void {
+  workView.dataset.layout = value;
+  workColumns.tabIndex = value === "board" ? 0 : -1;
+  workColumns.setAttribute("role","region");
+  workColumns.setAttribute("aria-label",value === "board" ? "Task columns" : "Task list");
+  layouts.forEach(input => { input.checked = input.value === value; });
+  if (remember) {
+    try { document.cookie = "openworker_board_view=" + value + "; Max-Age=31536000; Path=/; SameSite=Strict"; } catch {}
+  }
+}
+// A loopback cookie also survives a facilitator restart on a different ephemeral port.
+let initialLayout = "board";
+try { if (document.cookie.split("; ").some(c=>c==="openworker_board_view=cozy" || c==="openworker_board_view=list")) initialLayout = "list"; } catch {}
+setLayout(initialLayout);
+layouts.forEach(input => input.addEventListener("change", () => {
+  setLayout(input.value,true);
+  renderWork();
+}));
+
+const display = find<HTMLDetailsElement>("display-options");
+const fieldInputs = [...display.querySelectorAll<HTMLInputElement>("input")];
+try {
+  const saved = document.cookie.split("; ").find(c=>c.startsWith("openworker_board_fields="));
+  if(saved) {
+    const names = saved.slice(saved.indexOf("=")+1).split(",");
+    fieldInputs.forEach(input=>{input.checked=names.includes(input.value);});
+  }
+} catch { /* Browser preferences are optional. */ }
+function showField(name:string):boolean { return !!fieldInputs.find(input=>input.value===name)?.checked; }
+display.onchange=()=>{
+  try {document.cookie="openworker_board_fields="+fieldInputs.filter(i=>i.checked).map(i=>i.value).join(",")+"; Max-Age=31536000; Path=/; SameSite=Strict";} catch {}
+  workRevision=""; renderWork();
+};
+document.addEventListener("click",e=>{if(display.open && !display.contains(e.target as Node))display.open=false;});
+display.onkeydown=e=>{if(e.key==="Escape"){display.open=false;display.querySelector("summary")?.focus();e.stopPropagation();}};
+
+function workerAvailability(name: string): string {
+  if (data.workBoard?.members?.[name]?.online === false) return "Offline";
+  return data.tasks.some(t => t.worker === name && ["running","queued","waiting","needs_check"].includes(t.status)) ? "Busy" : "Available";
+}
+
+function refreshRouting(): void {
+  if (editor.hidden) return;
+  const board = data.workBoard!;
+  const route = routeInputs.find(input => input.checked)!.value;
+  const named = route === "person";
+  const needsTarget = named || route === "role";
+  const names = named ? Object.keys(board.roles).filter(name=>!board.workerControls?.[name] || board.workerControls[name]!.availability==="active") : board.routingRoles ?? [];
+  const options = needsTarget ? names.map(name => [name, named ? name + " · " + workerAvailability(name) : name]) : [];
+  const key = JSON.stringify([route, options]);
+  if (targetSelect.dataset.options !== key) {
+    const previous = targetSelect.value;
+    targetSelect.replaceChildren(...options.map(([value,label]) => new Option(label, value)));
+    if (options.some(([name]) => name === previous)) targetSelect.value = previous;
+    targetSelect.dataset.options = key;
+  }
+  find("target-field").hidden = !needsTarget;
+  find("note-field").hidden = route === "none";
+  const busy = data.sessionTrace.turns.some(turn => turn.status === "running" || turn.status === "waiting");
+  let message = "Save in Backlog. Nobody is notified.";
+  if (route === "lead") message = busy ? "The Lead is working. Send this card and note at the next steering point, or queue them for its next turn."
+    : "Wake the Lead with this card and your note so it can choose a worker.";
+  if (route === "role") message = names.length ? "The CLI dispatches to an eligible worker as capacity becomes available." : "This Board has no configured worker roles.";
+  if (named) message = !names.length ? "This Board has no registered workers." : workerAvailability(targetSelect.value) === "Available"
+    ? "Reserve this card for " + targetSelect.value + " and dispatch when capacity is available."
+    : "Wait for " + targetSelect.value + ". The reservation stays with this worker.";
+  find("routing-preview").textContent = message;
+  saveWork.disabled = sending || (!pendingCommand && needsTarget && !targetSelect.value);
+}
+
+function openEditor(card?: WorkItem): void {
+  if (!writeKey) return;
+  if (!editor.hidden) { (editor.querySelector("input:enabled") as HTMLInputElement | null)?.focus(); return; }
+  editor.reset();
+  find<HTMLInputElement>("mute-channels").checked=card?.muteChannels ?? false;
+  for (const control of editor.querySelectorAll<HTMLInputElement>("input,textarea,select,button")) control.disabled = false;
+  pendingCommand = undefined;
+  editing = card && { id: card.id, revision: card.revision };
+  editorError.hidden = true;
+  clearWorkReceipt();
+  editor.hidden = false;
+  workDetail.hidden = true;
+  find("create-fields").hidden = !!card;
+  workTitle.required = !card;
+  find("editor-title").textContent = card ? "Route " + card.id : "New task";
+  saveWork.textContent = card ? "Save routing" : "Create task";
+  const route = card?.triage ? "lead" : card?.role && data.workBoard?.routingRoles?.includes(card.role) ? "role" : "none";
+  routeInputs.find(input => input.value === route)!.checked = true;
+  find<HTMLTextAreaElement>("work-note").value = card?.handoff ?? "";
+  refreshRouting();
+  if (route === "role") targetSelect.value = card!.role!;
+  (card ? routeInputs.find(input => input.checked)! : workTitle).focus();
+}
+
+function closeEditor(): void {
+  editor.hidden = true;
+  editorHome.append(editor);
+  rememberCommand();
+  workRevision = "";
+  renderWork();
+}
+newWork.onclick = () => openEditor();
+find("cancel-edit").onclick = () => { if (!sending) { closeEditor(); (selected==="team"?find("backlog-create"):newWork).focus(); } };
+routeInputs.forEach(input => input.addEventListener("change",refreshRouting));
+targetSelect.addEventListener("change",refreshRouting);
+editor.addEventListener("submit", async event => {
+  event.preventDefault();
+  if (sending || !writeKey) return;
+  if (!pendingCommand) {
+    const route = routeInputs.find(input => input.checked)!.value;
+    const args = {
+      requestId: crypto.randomUUID(), muteChannels:find<HTMLInputElement>("mute-channels").checked, revision: editing?.revision, route,
+      target: route === "role" || route === "person" ? targetSelect.value : undefined,
+      title: editing ? undefined : workTitle.value.trim(),
+      criteria: editing ? undefined : find<HTMLTextAreaElement>("work-criteria").value.trim(),
+      description: editing ? undefined : find<HTMLTextAreaElement>("work-description").value.trim(),
+      note: route === "none" ? undefined : find<HTMLTextAreaElement>("work-note").value.trim(),
+    };
+    rememberCommand({ url: editing ? "api/cards/" + editing.id + "/assign" : "api/cards", body: JSON.stringify(args) });
+  }
+  const command = pendingCommand!;
+  const submittedRoute = location.hash;
+  sending = true;
+  for (const control of editor.querySelectorAll<HTMLInputElement>("input,textarea,select,button")) control.disabled = true;
+  try {
+    const res = await fetch(command.url, { method:"POST", headers: { "Content-Type":"application/json", "X-OpenWorker-Write":writeKey }, body:command.body });
+    const receipt = await res.json();
+    if (!res.ok) {
+      rememberCommand();
+      if (res.status === 409 && editing && receipt.item?.status === "backlog") {
+        editing.revision = receipt.item.revision;
+        throw new Error("The card changed. Its current routing is " + assignmentLabel(receipt.item) + ". Review your choice and save again.");
+      }
+      throw new Error(receipt.error ?? "Could not save the task.");
+    }
+    if (submittedRoute !== location.hash) {
+      rememberCommand();
+      return;
+    }
+    if (selected === "team" && backlogOpen) {
+      const submitted = JSON.parse(command.body);
+      closeEditor();
+      backlogFeedback(submitted.route==="lead" ? receipt.id+" sent to Lead for triage." :
+        submitted.route==="person" ? receipt.id+" assigned to "+submitted.target+"." :
+        submitted.route==="role" ? receipt.id+" routed to "+submitted.target+"." : receipt.id+" saved in backlog.");
+      find("backlog-create").focus();
+      return;
+    }
+    selectedWork = receipt.id;
+    clearWorkReceipt();
+    receiptNotice = {id:receipt.id,revision:receipt.revision,timer:window.setTimeout(clearWorkReceipt,4500)};
+    const status = find("work-receipt");
+    status.textContent = (editing ? "Routing saved" : "Task created") + " · " + receipt.id;
+    status.hidden = false;
+    closeEditor();
+    if(receipt.id)go("task/"+receipt.id);
+    newWork.focus();
+  } catch (error) {
+    editorError.hidden = false;
+    editorError.textContent = pendingCommand ? "Delivery is unconfirmed. Retry the same request to recover its receipt." : (error as Error).message;
+  } finally {
+    sending = false;
+    for (const control of editor.querySelectorAll<HTMLInputElement>("input,textarea,select,button")) control.disabled = !!pendingCommand;
+    saveWork.disabled = false;
+    find<HTMLButtonElement>("cancel-edit").disabled = false;
+    if (pendingCommand) saveWork.textContent = "Retry request";
+    else saveWork.textContent = editing ? "Save routing" : "Create task";
+    refreshRouting();
+  }
+});
+
+function restorePendingCommand(): void {
+  if (checkedPending || !writeKey) return;
+  checkedPending = true;
+  try {
+    const saved = sessionStorage.getItem(pendingKey);
+    if (!saved) return;
+    const command: PendingBoardCommand = JSON.parse(saved);
+    const endpoint = /^api\/cards(?:\/(work-[1-9]\d*)\/assign)?$/.exec(command.url);
+    if (!endpoint || typeof command.body !== "string") return;
+    const args = JSON.parse(command.body);
+    if (typeof args.requestId !== "string") return;
+    const id = endpoint[1];
+    if (selected === "team" && backlogOpen) find("backlog-editor").append(editor);
+    openEditor();
+    editing = id ? { id, revision: args.revision } : undefined;
+    find("editor-title").textContent = id ? "Recover routing for " + id : "Recover task creation";
+    find<HTMLInputElement>("mute-channels").checked=args.muteChannels===true;
+    workTitle.value = args.title ?? "";
+    workTitle.required = !id;
+    find("create-fields").hidden = !!id;
+    find<HTMLTextAreaElement>("work-description").value = args.description ?? "";
+    find<HTMLTextAreaElement>("work-criteria").value = args.criteria ?? "";
+    find<HTMLTextAreaElement>("work-note").value = args.note ?? "";
+    const route = routeInputs.find(input => input.value === args.route);
+    if (route) route.checked = true;
+    refreshRouting();
+    if (args.target) targetSelect.value = args.target;
+    pendingCommand = command;
+    for (const control of editor.querySelectorAll<HTMLInputElement>("input,textarea,select")) control.disabled = true;
+    editorError.hidden = false;
+    editorError.textContent = "Recovering the receipt for your previous submission…";
+    saveWork.textContent = "Retry request";
+    queueMicrotask(() => editor.requestSubmit());
+  } catch { /* Ignore an unreadable tab-local draft. */ }
+}
+
+function assignmentLabel(item: WorkItem): string {
+  if (item.triage) return "Awaiting Lead assignment";
+  if (item.assignee && item.status === "assigned") return "Waiting for " + item.assignee;
+  return item.assignee ?? item.role ?? "Unassigned";
+}
+
+function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
+  const button = element("button", undefined, "work-card");
+  button.type = "button";
+  button.dataset.work = item.id;
+  button.setAttribute("aria-pressed", String(item.id === selectedWork));
+  if (showField("id")) button.append(element("span",item.id,"task-id"));
+  if (list) {
+    const status = element("span",undefined,"work-dot");
+    status.title = workLabels[item.status];
+    status.setAttribute("role","img");
+    status.setAttribute("aria-label",workLabels[item.status]);
+    button.append(status);
+  }
+  const title=element("strong",item.title);
+  if(data.workBoard?.videos?.some(video=>video.card===item.id)){
+    const badge=element("span"," ▷","video-indicator");
+    badge.title="Includes video";badge.setAttribute("aria-label","Includes video");title.append(badge);
+  }
+  button.append(title);
+  const meta = element("span", undefined, "card-meta");
+  const agentRole = !list && item.assignee ? data.workBoard?.roles[item.assignee] : undefined;
+  const role = showField("role") ? item.role ?? agentRole : undefined;
+  if (list) {
+    if (showField("owner")) {
+      const owner = element("span",assignmentLabel(item),"owner-pill");
+      owner.dataset.initial = (item.assignee ?? "–").charAt(0).toUpperCase();
+      owner.title = assignmentLabel(item);
+      meta.append(owner);
+    }
+    if (role) meta.append(element("span",role,"role-pill"));
+  } else {
+    const owner = showField("owner") ? item.assignee ?? (item.triage ? "Awaiting Lead assignment" : "Unassigned") : undefined;
+    if (role || owner) {
+      const pill = element("span", undefined, "agent-pill");
+      if (item.assignee || role) {
+        const icon = element("span", undefined, "robot-icon");
+        icon.setAttribute("aria-hidden","true");
+        icon.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><path d="M8 2v2M2 8H1m14 0h-1"/><rect x="2.5" y="4.5" width="11" height="8.5" rx="2.4"/><path d="M5.7 8v1m4.6-1v1"/></svg>';
+        pill.append(icon);
+      }
+      if (role) pill.append(element("span",role,"agent-role"));
+      if (role && owner) pill.append(document.createTextNode(" "));
+      if (owner) pill.append(element("span",owner,"agent-name"));
+      pill.title = [role,owner].filter(Boolean).join(" · ");
+      meta.append(pill);
+    }
+  }
+  if (meta.childElementCount) button.append(meta);
+  const usage=data.workBoard?.telemetry?.byCard[item.id];
+  const exact=usage?.measured ? (usage.implementation+usage.review).toLocaleString()+" tokens"+(usage.partial?" · partial":"") : "";
+  if (showField("usage") && exact && usage) {
+    const compact=new Intl.NumberFormat(undefined,{notation:"compact",maximumFractionDigits:1}).format(usage.implementation+usage.review);
+    button.dataset.usage=exact;
+    const value=element("small",undefined,"usage-cell");
+    value.append(element("span",compact+" tok"+(usage.partial?"*":""),"short-usage"),element("span",exact,"exact-usage"));
+    value.title=exact;
+    value.setAttribute("aria-label",exact);
+    button.append(value);
+  }
+  button.title=[item.title,workLabels[item.status],showField("owner") && assignmentLabel(item),showField("role") && item.role,button.dataset.usage].filter(Boolean).join(" · ");
+  return button;
+}
+
+
+
+function issueText(label: string, text: string): HTMLElement[] {
+  return [element("h3", label), ticketMarkdown(text)];
+}
+
+const expandedDescriptions = new Set<string>();
+let descriptionObserver: ResizeObserver | undefined;
+
+function ticketDescription(card: WorkItem, board: TicketBoard): HTMLElement {
+  const section = element("section", undefined, "ticket-description");
+  const body = ticketMarkdown(card.description, {card:card.id, board});
+  body.id = "description-" + card.id;
+  const button = element("button", undefined, "ticket-description-toggle");
+  button.id = "description-toggle-" + card.id;
+  button.type = "button";
+  button.setAttribute("aria-controls", body.id);
+  const update = () => {
+    const expanded = expandedDescriptions.has(card.id);
+    body.classList.toggle("description-preview", !expanded);
+    button.setAttribute("aria-expanded", String(expanded));
+    button.textContent = expanded ? "Less" : "More…";
+    const tenLines = 10 * parseFloat(getComputedStyle(body).lineHeight);
+    button.hidden = body.scrollHeight <= tenLines + 1;
+    const bottom = body.getBoundingClientRect().bottom;
+    for (const link of body.querySelectorAll("a")) {
+      link.tabIndex = !expanded && link.getBoundingClientRect().bottom > bottom + 1 ? -1 : 0;
+    }
+  };
+  button.onclick = () => {
+    if (expandedDescriptions.has(card.id)) expandedDescriptions.delete(card.id);
+    else expandedDescriptions.add(card.id);
+    update();
+  };
+  body.classList.toggle("description-preview", !expandedDescriptions.has(card.id));
+  button.hidden = true;
+  section.append(element("h3", "Description"), body, button);
+  descriptionObserver = new ResizeObserver(update);
+  descriptionObserver.observe(body);
+  // Height of the text can change without changing the clipped container.
+  for (const child of body.children) descriptionObserver.observe(child);
+  return section;
+}
+
+const collapsedGroups = new Set<string>();
+
+function renderWorkGroups(items: WorkItem[], list: boolean): HTMLElement[] {
+  const groups: HTMLElement[] = [];
+  for (const stage of workStages) {
+    const statuses = list ? stage.statuses.map(status => [status]) : [stage.statuses];
+    for (const group of statuses) {
+      const cards = items.filter(item => group.includes(item.status));
+      if (list && !cards.length) continue;
+      const column = element(list ? "details" : "section",undefined,"work-column");
+      column.dataset.stage = stage.name;
+      const key = group[0]!;
+      column.dataset.status = key;
+      const heading = element(list ? "summary" : "h2");
+      if (column instanceof HTMLDetailsElement) {
+        column.open = !collapsedGroups.has(key);
+        column.ontoggle = () => {
+          if (!column.isConnected) return;
+          if (column.open) collapsedGroups.delete(key);
+          else collapsedGroups.add(key);
+        };
+      }
+      const dot = element("span",undefined,"work-dot");
+      dot.setAttribute("aria-hidden","true");
+      heading.append(dot,document.createTextNode(list ? workLabels[key] : stage.title),element("span",String(cards.length),"count"));
+      column.append(heading,...cards.map(card=>workCard(card,list)));
+      groups.push(column);
+    }
+  }
+  if (!groups.length) groups.push(element("p","No tasks yet.","empty"));
+  return groups;
+}
+
+function videoFigure(clip:VideoAttachment & {agent?:string;revision?:string}){
+  const figure=element("figure",undefined,"evidence-figure");
+  const player=element("video");
+  player.controls=true;player.playsInline=true;player.preload="none";
+  player.src="videos/"+clip.id+".mp4";player.poster="videos/"+clip.id+".png";
+  player.setAttribute("aria-label",clip.caption);
+  figure.append(player,element("figcaption",[clip.caption,Math.round(clip.seconds)+"s",clip.agent,clip.revision?.slice(0,8)].filter(Boolean).join(" · ")));
+  return figure;
+}
+function screenshotFigure(image:{id:string;caption:string;agent?:string;revision?:string}, scope?: TicketTextScope){
+  const figure = element("figure", undefined, "evidence-figure");
+  const path = "images/" + image.id + ".png";
+  const link = scope ? ticketImageLink({path,caption:image.caption},scope.card,scope.board) : openImageLink(path,image.caption);
+  figure.append(link, element("figcaption", [image.caption,image.agent,image.revision?.slice(0,8)].filter(Boolean).join(" · ")));
+  return figure;
+}
+
+function openImageLink(path: string, caption: string): HTMLAnchorElement {
+  const link = element("a");
+  link.href = path;
+  link.target = "_blank";
+  link.rel = "noopener";
+  link.setAttribute("aria-label", "Open full-size image of " + caption);
+  const image = element("img");
+  image.src = link.href;
+  image.alt = caption;
+  image.loading = "lazy";
+  link.append(image);
+  return link;
+}
+
+type TicketBoard = NonNullable<SessionViewSnapshot["workBoard"]>;
+type TicketImage = {path:string; caption:string};
+
+function ticketImages(card: string, board: TicketBoard): TicketImage[] {
+  const screenshots = (board.screenshots ?? []).filter(image => image.card === card)
+    .map(image => ({path:"images/" + image.id + ".png", caption:image.caption}));
+  const uploads = (board.artifacts ?? []).filter(file => file.card === card && file.mediaType.startsWith("image/"))
+    .map(file => ({path:"artifacts/" + file.id, caption:file.caption}));
+  return [...screenshots, ...uploads];
+}
+
+const ticketGallery = find<HTMLDialogElement>("ticket-gallery");
+const galleryImage = find<HTMLImageElement>("ticket-gallery-image");
+const galleryOriginal = find<HTMLAnchorElement>("ticket-gallery-open");
+const galleryCount = find("ticket-gallery-count");
+const galleryCaption = find("ticket-gallery-caption");
+const galleryPrevious = find<HTMLButtonElement>("ticket-gallery-prev");
+const galleryNext = find<HTMLButtonElement>("ticket-gallery-next");
+let galleryItems: TicketImage[] = [];
+let galleryIndex = 0;
+let galleryTrigger: HTMLAnchorElement | undefined;
+
+function showGalleryImage(index: number): void {
+  const item = galleryItems[index];
+  if (!item) return;
+  galleryIndex = index;
+  galleryImage.src = item.path;
+  galleryImage.alt = item.caption;
+  galleryOriginal.href = item.path;
+  galleryCaption.textContent = item.caption;
+  galleryCount.textContent = galleryItems.length > 1 ? (index + 1) + " / " + galleryItems.length : "";
+  galleryPrevious.hidden = galleryNext.hidden = galleryItems.length < 2;
+  galleryPrevious.disabled = index === 0;
+  galleryNext.disabled = index === galleryItems.length - 1;
+}
+
+const galleryClose = find<HTMLButtonElement>("ticket-gallery-close");
+galleryClose.onclick = () => ticketGallery.close();
+galleryPrevious.onclick = () => showGalleryImage(galleryIndex - 1);
+galleryNext.onclick = () => showGalleryImage(galleryIndex + 1);
+ticketGallery.onkeydown = event => {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  event.preventDefault();
+  showGalleryImage(galleryIndex + (event.key === "ArrowRight" ? 1 : -1));
+};
+ticketGallery.addEventListener("close", () => {
+  galleryImage.removeAttribute("src");
+  const trigger = galleryTrigger?.isConnected ? galleryTrigger
+    : [...workDetail.querySelectorAll<HTMLAnchorElement>("a[data-ticket-image]")]
+      .find(link => link.href === galleryTrigger?.href && link.getClientRects().length);
+  trigger?.focus({preventScroll:true});
+  galleryTrigger = undefined;
+});
+
+function ticketImageLink(image: TicketImage, card: string, board: TicketBoard): HTMLAnchorElement {
+  const link = openImageLink(image.path, image.caption);
+  link.dataset.ticketImage = image.path;
+  link.setAttribute("aria-label", "View " + image.caption + " in gallery");
+  link.onclick = event => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    galleryItems = ticketImages(card, board);
+    const index = galleryItems.findIndex(item => item.path === image.path);
+    if (index < 0) return;
+    galleryTrigger = link;
+    showGalleryImage(index);
+    ticketGallery.showModal();
+    galleryClose.focus();
+  };
+  return link;
+}
+
+function activityThumbnail(image: TicketImage, card: string, board: TicketBoard): HTMLAnchorElement {
+  const link = ticketImageLink(image, card, board);
+  link.classList.add("ticket-activity-thumbnail");
+  return link;
+}
+
+function artifactLink(artifact: TicketArtifact, title = artifact.caption): HTMLAnchorElement {
+  const link = element("a", title);
+  link.href = "artifacts/" + artifact.id;
+  link.download = artifact.filename;
+  return link;
+}
+
+function artifactResource(artifact: TicketArtifact, board: TicketBoard): HTMLElement {
+  if (!artifact.mediaType.startsWith("image/")) return artifactLink(artifact);
+  const figure = element("figure", undefined, "evidence-figure");
+  const link = ticketImageLink({path:"artifacts/" + artifact.id,caption:artifact.caption},artifact.card,board);
+  figure.append(link, element("figcaption", artifact.caption));
+  return figure;
+}
+
+type TicketTextScope = {card:string; board:TicketBoard};
+
+function appendTicketInline(target: HTMLElement, text: string, scope?: TicketTextScope): void {
+  const markup = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|!?\[[^\]\n]+\]\\?\(artifact:[^\s)\\]+\\?\))/g;
+  for (const token of text.split(markup)) {
+    if (token.startsWith("`") && token.endsWith("`") && token.length > 2) {
+      target.append(element("code", token.slice(1,-1)));
+    } else if (token.startsWith("**") && token.endsWith("**") && token.length > 4) {
+      const strong = element("strong");
+      appendTicketInline(strong, token.slice(2,-2), scope);
+      target.append(strong);
+    } else if (token.startsWith("*") && token.endsWith("*") && token.length > 2) {
+      const emphasis = element("em");
+      appendTicketInline(emphasis, token.slice(1,-1), scope);
+      target.append(emphasis);
+    } else {
+      const ref = /^(!?)\[([^\]\n]+)\]\\?\(artifact:([^\s)\\]+)\\?\)$/.exec(token);
+      if (ref && scope) {
+        const [,inline,label,id] = ref;
+        const {card,board} = scope;
+        const paths = ["artifacts/" + id, "images/" + id!.replace(/^art_/,"") + ".png"];
+        const image = ticketImages(card, board).find(item => paths.includes(item.path));
+        const file = board.artifacts?.find(item => item.card === card && item.id === id);
+        const clip = board.videos?.find(item => item.card === card && item.id === id!.replace(/^art_/,""));
+        if (image && inline) {
+          const figure = element("span", undefined, "ticket-inline-image");
+          figure.append(ticketImageLink({...image,caption:label!}, card, board), element("span",label));
+          target.append(figure);
+        } else if (file || image || clip) {
+          const link = file ? artifactLink(file,label) : element("a",label);
+          if (!file) link.href = image?.path ?? "videos/" + clip!.id + ".mp4";
+          target.append(link);
+        } else {
+          target.append(element("span", label + " (attachment unavailable)", "ticket-missing-artifact"));
+        }
+      } else appendChatLinks(target, token);
+    }
+  }
+}
+
+function ticketMarkdown(text: string, scope?: TicketTextScope): HTMLElement {
+  const body = element("div", undefined, "ticket-markdown");
+  let list: HTMLUListElement | HTMLOListElement | undefined;
+  let paragraph: HTMLParagraphElement | undefined;
+  let code: HTMLElement | undefined;
+  for (const line of text.split(/\r?\n/)) {
+    if (code) {
+      if (/^\s*```\s*$/.test(line)) code = undefined;
+      else code.append(document.createTextNode((code.textContent ? "\n" : "") + line));
+      continue;
+    }
+    if (!line.trim() || /^\s*```[\w+-]*\s*$/.test(line)) {
+      paragraph = list = undefined;
+      if (line.trim()) {
+        const pre = element("pre");
+        code = element("code");
+        pre.append(code);
+        body.append(pre);
+      }
+      continue;
+    }
+    const heading = /^\s*#{1,6}\s+(.+)$/.exec(line);
+    const bullet = /^\s*([-*+]|\d+\.)\s+/.exec(line);
+    if (heading) {
+      paragraph = list = undefined;
+      const title = element("h4");
+      appendTicketInline(title, heading[1]!, scope);
+      body.append(title);
+    } else if (bullet) {
+      paragraph = undefined;
+      const tag = /^\d/.test(bullet[1]!) ? "ol" : "ul";
+      if (!list || list.localName !== tag) {
+        list = element(tag);
+        if (list instanceof HTMLOListElement) list.start = parseInt(bullet[1]!,10);
+        body.append(list);
+      }
+      const item = element("li");
+      appendTicketInline(item, line.slice(bullet[0].length), scope);
+      list.append(item);
+    } else {
+      list = undefined;
+      if (!paragraph) {
+        paragraph = element("p");
+        body.append(paragraph);
+      } else paragraph.append(document.createTextNode("\n"));
+      appendTicketInline(paragraph, line, scope);
+    }
+  }
+  return body;
+}
+
+function ticketArtifactText(text: string, card: string, board: TicketBoard): HTMLElement {
+  return ticketMarkdown(text, {card,board});
+}
+
+const reportLabels = {
+  ready_for_review: "Ready for review", verification_passed: "Verification passed",
+  implementation_changes_required: "Implementation changes required", blocked: "Blocked",
+};
+
+function ticketReport(report: NonNullable<WorkItem["report"]>, card: string, board: NonNullable<SessionViewSnapshot["workBoard"]>, showSummary = true): HTMLElement {
+  const body = element("div", undefined, "ticket-report");
+  const verdict = report.verdict ? reportLabels[report.verdict] : undefined;
+  body.append(element("strong", [verdict, showSummary ? report.summary : undefined].filter(Boolean).join(" · ") || "Worker report"));
+  const text = report.summary ? report.details : report.evidence;
+  if (text) body.append(ticketArtifactText(text, card, board));
+  if (report.git || report.commit) {
+    const technical = element("details");
+    const summary = element("summary", undefined, "ticket-disclosure");
+    summary.append(element("span", "Git details"));
+    technical.append(summary);
+    if (report.git) technical.append(element("p", report.git.repository + " · " + report.git.branch));
+    if (report.commit) technical.append(element("p", report.commit));
+    body.append(technical);
+  }
+  return body;
+}
+function denialSection(card:WorkItem, board:NonNullable<SessionViewSnapshot["workBoard"]>) {
+  const watch=board.denialWatches?.[card.id];
+  const section=element("section",undefined,"denial-watch");
+  section.setAttribute("aria-label","OpenShell denials");
+  const header=element("div",undefined,"denial-heading");
+  header.append(element("h3","OpenShell denials"));
+  section.append(header);
+  const feedback=element("p",undefined,"denial-meta");
+  const state=watch?.status;
+  const time=(ts:number)=>new Date(ts).toLocaleTimeString();
+  if (writeKey && !["done","cancelled"].includes(card.status)) {
+    const button=element("button",watch?.enabled ? "Stop watching" : "Watch OpenShell denials","task-action");
+    header.append(button);
+    button.onclick=async()=>{
+      button.disabled=true;
+      try {
+        const response=await fetch("api/cards/"+card.id+"/denial-watch",{method:"POST",
+          headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},body:JSON.stringify({enabled:!watch?.enabled})});
+        if(!response.ok)throw Error((await response.json()).error || "Could not change the watch.");
+        await refresh();
+      } catch(error){feedback.textContent=String(error);button.disabled=false;}
+    };
+  }
+  feedback.textContent=state==="waiting" ? "Waiting for a sandbox assignment." :
+    state==="listening" ? "Listening to sandbox denials · Watch started "+time(watch!.started) :
+    state==="connecting" ? "Connecting to the sandbox…" :
+    state==="interrupted" ? "Stream interrupted · Reconnecting…" :
+    state==="stopped" ? "Watch stopped." : "Watch this ticket’s sandbox from the time you start.";
+  section.append(feedback);
+  if(watch?.saveFailed)section.append(element("p","Recent events could not be saved to disk.","denial-meta"));
+  if(watch?.gap)section.append(element("p","Coverage gap at "+time(watch.gap)+". Events may be missing.","denial-meta"));
+  if(watch?.events.length){
+    const list=element("ul",undefined,"denial-events");
+    for(const event of [...watch.events].reverse()){
+      const row=element("li"), title=event.reason==="policy_dns_ineligible" ? "DNS lookup denied" : event.action.startsWith("NET:") ? "Network access denied" :
+        event.action.startsWith("HTTP:") ? "HTTP request denied" : "Access denied";
+      row.append(element("strong",title),element("time",time(event.at)));
+      if(event.subject)row.append(element("code",event.subject));
+      if(event.reason){
+        const known:Record<string,string>={transparent_tcp_policy_denied:"Sandbox policy blocked the TCP connection.",policy_dns_ineligible:"Sandbox policy did not allow this hostname."};
+        row.append(element("span",known[event.reason] ?? event.reason.replaceAll("_"," "),"denial-meta"));
+      }
+      row.append(element("small","Observed in "+event.sandbox+" · Attempt "+event.attempt+(event.count>1 ? " · "+event.count+" occurrences" : ""),"denial-meta"));
+      list.append(row);
+    }
+    section.append(list);
+  }else if(state==="listening")section.append(element("p","No denials observed yet.","denial-meta"));
+  return section;
+}
+
+const ticketTabs = ["Acceptance", "Activity", "Resources"] as const;
+type TicketTab = typeof ticketTabs[number];
+const ticketTabChoices = new Map<string, TicketTab>();
+
+function ticketDetailTabs(
+  cardId: string,
+  content: Record<TicketTab, HTMLElement[]>,
+  resourceCount: number,
+): HTMLElement {
+  const section = element("div", undefined, "ticket-tabs");
+  const list = element("div", undefined, "ticket-tab-list");
+  list.setAttribute("role", "tablist");
+  list.setAttribute("aria-label", "Ticket details");
+  section.append(list);
+  const key = "openworker.ticket-tab." + location.pathname + "/" + cardId;
+  let selected = ticketTabChoices.get(cardId);
+  if (!selected) {
+    try { selected = ticketTabs.find(tab => tab === localStorage.getItem(key)); }
+    catch { /* Keep the in-memory selection when storage is unavailable. */ }
+  }
+  const tabs = ticketTabs.map(label => {
+    const suffix = cardId + "-" + label.toLowerCase();
+    const button = element("button", label, "ticket-tab");
+    button.type = "button";
+    button.id = "ticket-tab-" + suffix;
+    button.setAttribute("role", "tab");
+    if (label === "Resources" && resourceCount) {
+      button.append(element("span", String(resourceCount), "ticket-tab-count"));
+      button.setAttribute("aria-label", "Resources (" + resourceCount + ")");
+    }
+    const panel = element("section", undefined, "ticket-tab-panel");
+    panel.id = "ticket-panel-" + suffix;
+    panel.tabIndex = 0;
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", button.id);
+    button.setAttribute("aria-controls", panel.id);
+    panel.append(...content[label]);
+    list.append(button);
+    section.append(panel);
+    return { label, button, panel };
+  });
+  const activate = (label: TicketTab) => {
+    for (const tab of tabs) {
+      const active = tab.label === label;
+      tab.button.setAttribute("aria-selected", String(active));
+      tab.button.tabIndex = active ? 0 : -1;
+      tab.panel.hidden = !active;
+      if (!active) for (const video of tab.panel.querySelectorAll("video")) video.pause();
+    }
+  };
+  const choose = (label: TicketTab) => {
+    ticketTabChoices.set(cardId, label);
+    try { localStorage.setItem(key, label); }
+    catch { /* Tab switching still works without storage. */ }
+    activate(label);
+  };
+  for (const [index, tab] of tabs.entries()) {
+    tab.button.onclick = () => choose(tab.label);
+    tab.button.onkeydown = event => {
+      let next: number;
+      switch (event.key) {
+        case "ArrowLeft": next = (index + tabs.length - 1) % tabs.length; break;
+        case "ArrowRight": next = (index + 1) % tabs.length; break;
+        case "Home": next = 0; break;
+        case "End": next = tabs.length - 1; break;
+        default: return;
+      }
+      event.preventDefault();
+      const target = tabs[next]!;
+      choose(target.label);
+      target.button.focus();
+    };
+  }
+  activate(selected ?? "Acceptance");
+  return section;
+}
+
+function ticketActivity(card: WorkItem, board: NonNullable<SessionViewSnapshot["workBoard"]>): HTMLElement | undefined {
+  const changes = (board.leadActivity ?? []).filter(change => change.card === card.id);
+  const assignments = (board.assignments ?? []).filter(assignment => assignment.card === card.id);
+  const attempts = new Map((board.telemetry?.attempts ?? [])
+    .filter(attempt => attempt.card === card.id || attempt.sourceCard === card.id)
+    .map(attempt => [attempt.ref, attempt]));
+  const expanded = new Set([...workDetail.querySelectorAll<HTMLDetailsElement>("details[open][data-attempt]")]
+    .map(row => row.dataset.attempt));
+  const openDecisions = new Set([...workDetail.querySelectorAll<HTMLDetailsElement>("details[open][data-decision]")]
+    .map(row => row.dataset.decision));
+  const rows: { label: string; time: string; worker?: string; ref?: string; attempt?: Attempt; related?: string; content?: HTMLElement; attachment?: HTMLAnchorElement; decision?: {key:string;note:string} }[] = [];
+  const matchedChanges = new Set<LeadBoardChange>();
+  const decisions = card.decisions ?? [];
+  for (const decision of decisions) {
+    const action = decision.outcome === "reopen" ? "Reopened ticket" : card.verifies ? "Accepted review" : "Closed ticket";
+    const mirror = changes.find(change => change.decisionRevision === decision.revision) ??
+      changes.find(change => !matchedChanges.has(change) && change.decisionRevision === undefined && change.action === action &&
+        Math.abs(Date.parse(change.time) - Date.parse(decision.at)) <= 1000);
+    if (mirror) matchedChanges.add(mirror);
+    rows.push({label: decision.outcome === "accept" ? "Accepted by Lead" : "Reopened by Lead", time:decision.at,
+      decision:{key:card.id + "/" + decision.revision, note:decision.note}});
+  }
+  // Some older tickets kept only the latest note and its separate activity event.
+  if (!decisions.length && card.reviewNote) {
+    const change = changes.filter(change => ["Accepted review","Closed ticket","Reopened ticket"].includes(change.action)).at(-1);
+    if (change) {
+      matchedChanges.add(change);
+      rows.push({label:change.action === "Reopened ticket" ? "Reopened by Lead" : "Accepted by Lead",time:change.time,
+        decision:{key:card.id + "/" + change.time, note:card.reviewNote}});
+    }
+  }
+
+  for (const change of changes) {
+    if (matchedChanges.has(change)) continue;
+    const worker = change.assignmentRef ? assignments.find(a=>a.ref===change.assignmentRef)?.worker
+      : change.action.startsWith("Assigned to ") ? change.action.slice("Assigned to ".length) : undefined;
+    const matches = worker ? assignments.filter(assignment => change.assignmentRef
+      ? assignment.ref === change.assignmentRef
+      : assignment.time === change.time && assignment.worker === worker) : [];
+    const matchingChanges = worker && !change.assignmentRef ? changes.filter(candidate =>
+      candidate.time === change.time && candidate.action === change.action) : [];
+    const ref = matches.length === 1 && matchingChanges.length <= 1 ? matches[0]!.ref : undefined;
+    const attempt = ref ? attempts.get(ref) : undefined;
+    if (ref) attempts.delete(ref);
+    rows.push({label: change.action, time: change.time, worker, ref, attempt});
+  }
+  for (const assignment of assignments) {
+    if (rows.some(row => row.ref === assignment.ref)) continue;
+    if (rows.some(row => row.worker === assignment.worker && row.time === assignment.time)) continue;
+    const attempt = attempts.get(assignment.ref);
+    attempts.delete(assignment.ref);
+    rows.push({label: "Assigned to " + assignment.worker, time: assignment.time, worker: assignment.worker,
+      ref: assignment.ref, attempt});
+  }
+  for (const attempt of attempts.values()) {
+    const related = attempt.card === card.id ? undefined : attempt.card;
+    rows.push({label: related ? "Verification on " + related : "Attempt by " + attempt.agent,
+      time: new Date(attempt.started).toISOString(), worker: attempt.agent, ref: attempt.ref, attempt, related});
+  }
+  for (const comment of card.discussion ?? [])
+    rows.push({label: comment.actor + " commented", time: comment.at, content:ticketArtifactText(comment.text, card.id, board)});
+  for (const artifact of board.artifacts ?? []) {
+    if (artifact.card === card.id) {
+      const label = artifact.agent + " attached " + artifact.caption;
+      if (artifact.mediaType.startsWith("image/")) {
+        rows.push({label, time: artifact.time, content:activityThumbnail({path:"artifacts/" + artifact.id,caption:artifact.caption}, card.id, board)});
+      } else {
+        rows.push({label, time: artifact.time, attachment:artifactLink(artifact,label)});
+      }
+    }
+  }
+  for (const capture of board.screenshotActivity ?? []) {
+    const image = board.screenshots?.find(image => image.card === card.id && image.id === capture.id);
+    if (capture.card === card.id && image) {
+      const label = image.agent + " attached " + image.caption;
+      rows.push({label, time: capture.time, content:activityThumbnail({path:"images/" + image.id + ".png",caption:image.caption}, card.id, board)});
+    }
+  }
+  if (!rows.length) return;
+  const timeline = element("ol", undefined, "ticket-timeline");
+  timeline.setAttribute("aria-label", "Ticket activity");
+  for (const row of rows.sort((a, b) => a.time.localeCompare(b.time))) {
+    const item = element("li");
+    const line = element("div", undefined, "ticket-event-line");
+    const time = element("time", formatTurnDate.format(new Date(row.time)));
+    time.dateTime = row.time;
+    const assignment = row.ref && !row.content ? board.assignments?.find(entry => entry.ref === row.ref) : undefined;
+    const report = assignment?.updates?.filter(update => update.kind === "report").at(-1);
+    const okReport = report && (report.report ?? {outcome:"review" as const,evidence:report.text});
+    if (row.decision) {
+      const details = element("details", undefined, "ticket-decision");
+      details.dataset.decision = row.decision.key;
+      details.open = openDecisions.has(row.decision.key);
+      const summary = element("summary", undefined, "ticket-disclosure");
+      summary.append(element("span", row.label));
+      details.append(summary, ticketArtifactText(row.decision.note, card.id, board));
+      line.append(details);
+    } else if (row.attempt || okReport) {
+      const details = element("details", undefined, "ticket-attempt");
+      details.dataset.attempt = row.ref;
+      details.open = expanded.has(row.ref);
+      const summary = element("summary", undefined, "ticket-disclosure");
+      summary.append(element("span", row.label));
+      if (okReport?.summary) summary.append(element("small", okReport.summary, "ticket-attempt-summary"));
+      details.append(summary);
+      if (okReport) details.append(ticketReport(okReport, row.related ?? card.id, board, false));
+      const a = row.attempt;
+      if (a) {
+        const duration = a.ended == null ? "In progress" : Math.max(0, Math.round((a.ended - a.started) / 1000)) + "s";
+        const outcome = a.outcome ? workLabels[a.outcome as WorkStatus] ?? a.outcome : undefined;
+        details.append(element("p", [a.runtime, duration, outcome].filter(Boolean).join(" · ")));
+        if (a.observations) {
+          const tokens = `${a.input.toLocaleString()} input · ${a.output.toLocaleString()} output`;
+          details.append(element("p", tokens + (a.cached == null ? "" : ` · ${a.cached.toLocaleString()} cached input`)));
+        }
+      }
+      if (row.related) details.append(routeLink("Open " + row.related, "task/" + row.related));
+      line.append(details);
+    } else {
+      const body = element("div", undefined, "ticket-event-content");
+      body.append(row.attachment ?? element("span", row.label));
+      if (row.content) body.append(row.content);
+      line.append(body);
+    }
+    if (row.worker === "Lead") line.append(routeLink("Open agent session", "lead"));
+    else if (row.worker && workerNames().includes(row.worker)) {
+      const task = row.ref && data.tasks.find(task => task.assignmentRef === row.ref && task.worker === row.worker);
+      const base = chatRoute("worker:" + row.worker);
+      line.append(routeLink("Open agent session", task ? base + "/chat/" + task.id : base));
+    }
+    line.append(time);
+    item.append(line);
+    timeline.append(item);
+  }
+  return timeline;
+}
+
+function renderWork(): void {
+  const board = data.workBoard;
+  if (!board) return;
+  const notice = receiptNotice;
+  if (notice && board.items.some(card=>card.id === notice.id && card.revision > notice.revision)) clearWorkReceipt();
+  restorePendingCommand();
+  refreshRouting();
+  find("work-count").textContent = board.items.length + (board.items.length === 1 ? " task" : " tasks");
+  const card = board.items.find((item) => item.id === selectedWork);
+  const taskId = card?.taskId && data.tasks.find((task) => task.id === card.taskId)?.id;
+  workView.classList.toggle("full-task",fullTask);
+  const enteringBoard = !workColumns.querySelector("section.work-column");
+  const list = workView.dataset.layout === "list";
+  const key = JSON.stringify([board, selectedWork, taskId,fullTask,list]);
+  if (workRevision === key || (fullTask && workDetail.dataset.card===card?.id && [...workDetail.querySelectorAll("video")].some(v=>!v.paused))) return;
+  workDetail.dataset.card=card?.id ?? "";
+  workRevision = key;
+  descriptionObserver?.disconnect();
+  descriptionObserver = undefined;
+  workNotice.hidden = !board.error;
+  workNotice.textContent = board.error ?? "";
+  const focused = document.activeElement instanceof HTMLButtonElement ? document.activeElement.dataset.work : undefined;
+  const focusedGroup = document.activeElement?.closest("summary")?.parentElement?.dataset.status;
+  workColumns.replaceChildren(...renderWorkGroups(board.items,list));
+  if (focusedGroup) workColumns.querySelector<HTMLElement>(`[data-status="${focusedGroup}"] summary`)?.focus({preventScroll:true});
+  if (enteringBoard && !fullTask && !list) {
+    const first = workColumns.querySelector<HTMLElement>(".work-column:has(.work-card)");
+    if (first && first.getBoundingClientRect().right > workColumns.getBoundingClientRect().right)
+      workColumns.scrollLeft += first.getBoundingClientRect().right - workColumns.getBoundingClientRect().right;
+  }
+  if (focused) [...workColumns.querySelectorAll<HTMLButtonElement>("button[data-work]")].find((button) => button.dataset.work === focused)?.focus();
+  workDetail.hidden = (!card && !fullTask) || !editor.hidden;
+  if (!card) {
+    if(fullTask) workDetail.replaceChildren(element("p","This task is unavailable.","empty"),routeLink("Back to board","work"));
+    return;
+  }
+  const content: HTMLElement[] = [
+    element("h2", card.title),
+  ];
+  if (card.description) content.push(ticketDescription(card, board));
+  const acceptance = card.criteria ? [element("h3", "Acceptance criteria"), ticketMarkdown(card.criteria, {card:card.id, board})]
+    : [element("p", "No acceptance criteria yet.", "ticket-empty")];
+  const activity: HTMLElement[] = [];
+  const resources: HTMLElement[] = [];
+  const properties=element("aside",undefined,"task-properties");
+  const propertyList = element("dl");
+  properties.append(element("h3","Properties"), propertyList);
+  const property = (label: string, value?: string) => {
+    if (!value) return;
+    const entry = element("div");
+    entry.append(element("dt", label), element("dd", value));
+    propertyList.append(entry);
+  };
+  if(card.procedure)property("Operating procedure", "Mode "+(card.procedure.mode+1)+" · "+modes[card.procedure.mode]);
+  property("Status",workLabels[card.status]);
+  property("Assignee",assignmentLabel(card));
+  if(card.owners){
+    property("Implements",card.owners.builder);
+    property("Reviews",card.owners.reviewer);
+    property("Merges and closes",card.owners.closer);
+  }
+  property("Role",card.role);
+  property("Runtime",card.execution?.runtime);
+  property("Model",card.execution?.model);
+  const linkedReviews = board.items.filter(ticket => ticket.verifies === card.id && !ticket.closes);
+  const relatedTickets = card.verifies ? [card.verifies] : linkedReviews.map(ticket => ticket.id);
+  if (relatedTickets.length) {
+    const entry = element("div");
+    entry.append(element("dt", card.verifies ? "Verifies" : "Verification tickets"));
+    for (const id of relatedTickets) {
+      const ticket = board.items.find(item => item.id === id);
+      const link = routeLink(id, "task/" + id);
+      if (ticket) link.title = ticket.title;
+      const value = element("dd");
+      value.append(link);
+      if (ticket) value.append(document.createTextNode(" · " + workLabels[ticket.status]));
+      entry.append(value);
+    }
+    propertyList.append(entry);
+  }
+  const field = (label: string, text?: string): void => {
+    if (text) activity.push(...issueText(label, text));
+  };
+  const timeline = ticketActivity(card, board);
+  if (timeline) activity.push(timeline);
+  if (card.triage) field("Awaiting Lead assignment", card.triage === "pending" ? "Queued for the Lead." : "Delivered to the Lead.");
+  field("Handoff note", card.handoff);
+  if(board.denialWatches?.[card.id] || board.sandboxTeam || (card.procedure && card.procedure.mode>0) ||
+    board.assignments?.some(a=>a.card===card.id && a.sandbox))activity.push(denialSection(card,board));
+  for (const assignment of board.assignments ?? []) {
+    if (assignment.card !== card.id || !assignment.sandbox) continue;
+    const {name, id, gateway, gatewayWorkspace} = assignment.sandbox;
+    field("OpenShell sandbox · " + assignment.worker + " · " + assignment.ref,
+      name + " (" + id + ")\nGateway " + gateway + " · Workspace " + gatewayWorkspace);
+  }
+  const handoffs=[...(card.comments??[]),...board.items.filter(i=>i.verifies===card.id).flatMap(i=>(i.comments??[]).filter(c=>c.kind!=="pushed"))].sort((a,b)=>a.at.localeCompare(b.at));
+  for(const c of handoffs)field(c.actor+" · "+c.kind,c.repository+" · "+c.branch+" @ "+c.commit+"\n"+c.text);
+  const clips=board.videos?.filter(clip=>clip.card===card.id) ?? [];
+  const images=board.screenshots?.filter(image=>image.card===card.id) ?? [];
+  if (images.length) {
+    const gallery = element("div", undefined, "ticket-resource-gallery");
+    gallery.append(...images.map(image => screenshotFigure(image,{card:card.id,board})));
+    resources.push(element("h3", "Screenshots"), gallery);
+  }
+  if (clips.length) resources.push(element("h3", "Videos"), ...clips.map(videoFigure));
+  const artifacts = board.artifacts?.filter(file => file.card === card.id) ?? [];
+  if (artifacts.length) {
+    const files = element("div", undefined, "ticket-resource-gallery");
+    files.append(...artifacts.map(artifact => artifactResource(artifact,board)));
+    resources.push(element("h3", "Attachments"), files);
+  }
+  if (!resources.length) resources.push(element("p", "No resources attached to this ticket yet.", "ticket-empty"));
+  if (card.muteChannels) field("Channel updates","Worker asked to mute during this attempt.");
+  const usage = board.telemetry?.byCard[card.id];
+  if (usage?.measured) {
+    field("Token usage", `${usage.implementation.toLocaleString()} implementation + ${usage.review.toLocaleString()} review = ${(usage.implementation + usage.review).toLocaleString()} tokens${usage.partial ? " · partial" : ""}`);
+  }
+  field("Depends on", card.dependencies.join(", "));
+  field("Submitted commit", card.submission?.commit);
+  field("Review target commit", card.verification?.commit);
+  const checkoutObservation = (observed?: { head: string; dirty: boolean }) =>
+    observed ? `Observed HEAD ${observed.head} · ${observed.dirty ? "Working changes present" : "Clean checkout"}` : undefined;
+  field("Workspace at review completion", checkoutObservation(card.verification?.observed));
+  if (card.integrationUncertain) field("Integration needs checking", "The recorded approval was used, but the team branch could not be confirmed at " + card.integrationUncertain + ".");
+  field("Integrated into", card.integrated?.branch);
+  const currentAttempt = data.tasks.find(task => task.id === card.taskId)?.assignmentRef;
+  const displayedReport = currentAttempt && board.assignments?.some(assignment => assignment.ref === currentAttempt &&
+    assignment.updates?.some(update => update.kind === "report"));
+  if (card.report && !displayedReport) activity.push(ticketReport(card.report, card.id, board));
+  if(!card.report)field("Worker result", card.result);
+  if (card.submission && !card.reviews?.some(review => review.current))
+    field("Verification", "No accepted review for this commit.");
+  for (const review of card.reviews ?? []) {
+    const kind = !review.builder ? "Reviewed" : review.builder === review.reviewer ? "Self-reviewed" : "Independently reviewed";
+    field(review.current ? kind : "Prior review", [review.card, review.reviewer,
+      review.commit && "Target " + review.commit, checkoutObservation(review.observed)].filter(Boolean).join(" · "));
+  }
+  if (!activity.length) activity.push(element("p", "No activity recorded yet.", "ticket-empty"));
+  content.push(ticketDetailTabs(card.id, {Acceptance: acceptance, Activity: activity, Resources: resources},
+    images.length + clips.length + artifacts.length));
+  if (writeKey && card.status === "backlog") {
+    const change = element("button", "Change routing", "task-action");
+    change.onclick = () => openEditor(card);
+    content.push(change);
+  }
+  const task=data.tasks.find(t=>t.id===taskId);
+  if(task)properties.append(routeLink("Open agent session",task.worker === "Lead" ? "lead" : chatRoute("worker:" + task.worker)+"/chat/"+task.id));
+  const body=element("div",undefined,"inspect-body");
+  const article=element("article",undefined,"issue-content");
+  article.append(...content);
+  body.append(article,properties);
+  const detailKey = card.id + "/" + fullTask;
+  const focusedControl = document.activeElement?.closest<HTMLButtonElement>(".ticket-tab,.ticket-description-toggle")?.id;
+  const scroll = workDetail.dataset.detail === detailKey ? workDetail.querySelector(".inspect-body")?.scrollTop ?? 0 : 0;
+  workDetail.dataset.detail = detailKey;
+  workDetail.replaceChildren(body);
+  body.scrollTop=scroll;
+  if (focusedControl) document.getElementById(focusedControl)?.focus({preventScroll: true});
+
+}
+
+workColumns.addEventListener("click", (event) => {
+  if (!(event.target instanceof HTMLElement)) return;
+  const id = event.target.closest<HTMLButtonElement>("button[data-work]")?.dataset.work;
+  if (!id) return;
+  if (!editor.hidden) return;
+  go("task/"+id);
+});
+
+function closeInspector() {
+  const id=selectedWork;
+  go("work");
+  requestAnimationFrame(()=>workColumns.querySelector<HTMLButtonElement>(`[data-work="${id}"]`)?.focus({preventScroll:true}));
+}
+document.addEventListener("keydown",e=>{
+  if(ticketGallery.open) return;
+  if(e.key==="Escape" && selected==="work" && selectedWork && editor.hidden){e.preventDefault();closeInspector();}
+});
+
+function renderSnapshot(): void {
+  workLink.hidden = !data.workBoard;
+  find("team-link").hidden = !data.workBoard;
+  find("approvals-link").hidden = !data.workBoard;
+  const pending=data.approvals?.length ?? 0;
+  find("approval-count").hidden=!pending;
+  find("approval-count").textContent=String(pending);
+  if (chooseInitialView) {
+    if (data.workBoard || !writeKey) chooseInitialView = false;
+    applyRoute();
+  }
+  const names = workerNames();
+  renderRoomNav();
+  const roster = JSON.stringify([names,data.workBoard?.roles,data.workBoard?.staffing?.types,data.workBoard?.telemetry?.attempts.filter(a=>a.muted.length).map(a=>[a.agent,a.card,a.muted])]);
+  if (rosterRevision !== roster) {
+    workerViews.replaceChildren(...names.map(workerEntry));
+    filterSidebarAgents();
+    if (selected.startsWith("worker:") && !names.includes(selected.slice(7))) selected = "all";
+    selectView(selected);
+    rosterRevision = roster;
+  }
+  storageNotice.hidden = !data.error;
+  storageNotice.textContent = data.error ?? "";
+  renderProcedureQuestion();
+  if (selected === "team") renderTeam();
+  else if(selected.startsWith("room/")) { /* Room history refreshes independently. */ }
+  else if(selected==="approvals") renderApprovalInbox();
+  else if (selected === "work") renderWork();
+  else if (selected === "trace") renderSessionTrace();
+  else if (selected === "all") renderThread();
+  else if (selected === "settings") renderBoardUpdateSettings();
+  else if (selected==="lead" || selected.startsWith("worker:")) renderAgent();
+}
+
+function setConnection(state: "live" | "offline", text: string): void {
+  if (connection.dataset.state === state) return;
+  connection.dataset.state = state;
+  connection.textContent = text;
+}
+
+let lastRecentMinute=0;
+async function refresh(scheduleNext=true): Promise<void> {
+  try {
+    const response = await fetch("snapshot.json", { cache: "no-store" });
+    if (!response.ok) throw new Error("Disconnected");
+    const content = await response.text();
+    if (revision !== content) {
+      data = JSON.parse(content) as SessionViewSnapshot;
+      renderSnapshot();
+      revision = content;
+    }
+    if (selected==="lead" || selected.startsWith("worker:")) {
+      const minute=Math.floor(Date.now()/60000);
+      if(minute!==lastRecentMinute){lastRecentMinute=minute;renderAgentTasks((data.workBoard?.items??[]).filter(c=>selected==="lead" || c.assignee===selected.slice(7)));}
+    }
+    const room=data.workBoard?.rooms?.find(r=>selected==="room/"+r.id);
+    if(room) await showRoom(room);
+    if(selected==="approvals")renderGrants();
+    if(selected==="lead" && scopeControl.matches(":hover,:focus-within"))renderScopeTooltip();
+    setConnection("live", "Live");
+  } catch {
+    setConnection("offline", "Disconnected");
+  } finally {
+    if(scheduleNext)window.setTimeout(refresh, 750);
+  }
+}
+
+void checkBrowserAccess();
+void refresh();
