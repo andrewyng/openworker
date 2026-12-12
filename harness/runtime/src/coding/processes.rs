@@ -2,10 +2,12 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
+    io::Write,
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
@@ -14,7 +16,6 @@ struct Log {
     dropped: u64,
 }
 impl Log {
-    #[cfg(target_os = "linux")]
     fn push(&mut self, chunk: &[u8]) {
         self.bytes.extend_from_slice(chunk);
         if self.bytes.len() > 24000 {
@@ -24,6 +25,65 @@ impl Log {
         }
     }
 }
+const MAX_LOG_BYTES: usize = 512 * 1024;
+
+struct FileLog {
+    path: String,
+    file: std::fs::File,
+    remaining: usize,
+    truncated: bool,
+    failed: bool,
+}
+impl FileLog {
+    fn create(root: &Path, id: &str) -> Result<Self> {
+        let path = format!(".openworker-{id}.log");
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options
+            .open(root.join(&path))
+            .context("Create process log")?;
+        Ok(Self {
+            path,
+            file,
+            remaining: MAX_LOG_BYTES,
+            truncated: false,
+            failed: false,
+        })
+    }
+
+    fn write(&mut self, chunk: &[u8]) {
+        if self.failed {
+            return;
+        }
+        let count = chunk.len().min(self.remaining);
+        self.truncated |= count < chunk.len();
+        self.remaining -= count;
+        self.failed = self.file.write_all(&chunk[..count]).is_err();
+    }
+}
+
+async fn drain(
+    mut stream: impl AsyncRead + Unpin,
+    tail: Arc<Mutex<Log>>,
+    file: Option<Arc<Mutex<FileLog>>>,
+) {
+    let mut chunk = [0; 4096];
+    while let Ok(n) = stream.read(&mut chunk).await {
+        if n == 0 {
+            break;
+        }
+        tail.lock().unwrap().push(&chunk[..n]);
+        if let Some(file) = &file {
+            file.lock().unwrap().write(&chunk[..n]);
+        }
+    }
+}
+
 struct Status {
     state: &'static str,
     exit_code: Option<i32>,
@@ -32,6 +92,7 @@ struct Process {
     status: Arc<Mutex<Status>>,
     stdout: Arc<Mutex<Log>>,
     stderr: Arc<Mutex<Log>>,
+    file: Option<Arc<Mutex<FileLog>>>,
     stop: CancellationToken,
     task: tokio::task::JoinHandle<()>,
 }
@@ -120,6 +181,12 @@ impl Processes {
             v["code"] = json!("process_outcome_unknown");
             v["message"] = json!("Could not confirm process-group cleanup. Inspect the original handle and environment; do not repeat a launch.");
         }
+        if let Some(file) = &p.file {
+            let file = file.lock().unwrap();
+            v["log_file"] = json!(file.path);
+            v["log_file_truncated"] = json!(file.truncated);
+            v["log_file_write_failed"] = json!(file.failed);
+        }
         if logs {
             for (key, log) in [("stdout", &p.stdout), ("stderr", &p.stderr)] {
                 let log = log.lock().unwrap();
@@ -143,18 +210,18 @@ impl Processes {
             }
         }
     }
-    #[cfg(not(target_os = "linux"))]
-    fn start(
-        &mut self,
-        _: &Path,
-        _: &Value,
-        _: bool,
-        _: Option<&str>,
-        _: Option<&super::openshell_git::Environment>,
-    ) -> Result<String> {
-        anyhow::bail!("Managed coding processes currently require Linux; native macOS/Windows lifecycle support is not enabled")
+    pub(super) fn check_stopped(&self) -> Result<()> {
+        ensure!(
+            self.entries.values().all(|process| {
+                !matches!(
+                    process.status.lock().unwrap().state,
+                    "running" | "cleanup_unknown"
+                )
+            }),
+            "Could not confirm sandbox-owned process cleanup"
+        );
+        Ok(())
     }
-    #[cfg(target_os = "linux")]
     fn start(
         &mut self,
         root: &Path,
@@ -163,8 +230,6 @@ impl Processes {
         launch_id: Option<&str>,
         git: Option<&super::openshell_git::Environment>,
     ) -> Result<String> {
-        use std::process::Stdio;
-        use tokio::io::AsyncReadExt;
         let command = crate::runner::bounded_text(args, "command", 16000)?;
         ensure!(!command.trim().is_empty(), "Nonempty command required");
         ensure!(
@@ -200,61 +265,28 @@ impl Processes {
             !self.entries.contains_key(&id),
             "Launch identity already used; inspect its status, do not replay"
         );
-        let mut cmd = tokio::process::Command::new("/bin/sh");
-        cmd.args(["-c", command])
-            .current_dir(root)
-            .env_clear()
-            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-            .env("HOME", "/tmp")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .process_group(0);
-        // Only sandbox proxy/CA plumbing; never inherit model keys from the host.
-        for key in [
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-            "NO_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "all_proxy",
-            "no_proxy",
-            "SSL_CERT_FILE",
-            "SSL_CERT_DIR",
-            "REQUESTS_CA_BUNDLE",
-            "CURL_CA_BUNDLE",
-            "NODE_EXTRA_CA_CERTS",
-            "NODE_USE_ENV_PROXY",
-            "GIT_SSL_CAINFO",
-        ] {
-            if let Some(value) = std::env::var_os(key) {
-                cmd.env(key, value);
+        let file = args["log_file"]
+            .as_bool()
+            .unwrap_or(false)
+            .then(|| FileLog::create(root, &id))
+            .transpose()?
+            .map(|file| Arc::new(Mutex::new(file)));
+        let launched = self.spawn(root, command, git);
+        let (out_stream, err_stream, process) = match launched {
+            Ok(launched) => launched,
+            Err(error) => {
+                if let Some(file) = file {
+                    let path = root.join(&file.lock().unwrap().path);
+                    drop(file);
+                    let _ = std::fs::remove_file(path);
+                }
+                return Err(error);
             }
-        }
-        if let Some(git) = git {
-            git.apply(&mut cmd)?;
-        }
-        let mut child = cmd.spawn()?;
-        let mut group = Group {
-            leader: child.id().context("Missing child PID")?,
-            reap: self.reap_groups,
-            complete: false,
         };
         let stdout = Arc::new(Mutex::new(Log::default()));
         let stderr = Arc::new(Mutex::new(Log::default()));
-        async fn drain<R: tokio::io::AsyncRead + Unpin>(mut stream: R, log: Arc<Mutex<Log>>) {
-            let mut chunk = [0; 4096];
-            loop {
-                match stream.read(&mut chunk).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => log.lock().unwrap().push(&chunk[..n]),
-                }
-            }
-        }
-        let out = tokio::spawn(drain(child.stdout.take().unwrap(), stdout.clone()));
-        let err = tokio::spawn(drain(child.stderr.take().unwrap(), stderr.clone()));
+        let out = tokio::spawn(drain(out_stream, stdout.clone(), file.clone()));
+        let err = tokio::spawn(drain(err_stream, stderr.clone(), file.clone()));
         let stop = CancellationToken::new();
         let cancel = stop.clone();
         let status = Arc::new(Mutex::new(Status {
@@ -263,21 +295,7 @@ impl Processes {
         }));
         let state = status.clone();
         let task = tokio::spawn(async move {
-            let reason = tokio::select! { biased;
-                _ = cancel.cancelled() => "stopped",
-                _ = tokio::time::sleep(Duration::from_secs(timeout)) => "timed_out",
-                result = exited_without_reaping(group.leader) => match result {
-                    Ok(()) => "exited",
-                    Err(_) => "failed",
-                },
-            };
-            // The unreaped child reserves the process-group ID during cleanup.
-            // Reaping first could allow PID reuse before signalling the group.
-            let cleaned = group.terminate().await.is_ok();
-            drop(group); // Always before reaping the root: never signal a reused ID.
-            let waited = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
-            let cleaned = cleaned && matches!(&waited, Ok(Ok(_)));
-            let exit = waited.ok().and_then(Result::ok).and_then(|s| s.code());
+            let (reason, exit, cleaned) = process.finish(cancel, timeout).await;
             let mut out = out;
             let mut err = err;
             if tokio::time::timeout(Duration::from_secs(1), &mut out)
@@ -303,59 +321,247 @@ impl Processes {
                 status,
                 stdout,
                 stderr,
+                file,
                 stop,
                 task,
             },
         );
         Ok(id)
     }
+    #[cfg(unix)]
+    fn spawn(
+        &self,
+        root: &Path,
+        command: &str,
+        git: Option<&super::openshell_git::Environment>,
+    ) -> Result<(
+        tokio::process::ChildStdout,
+        tokio::process::ChildStderr,
+        OwnedProcess,
+    )> {
+        use std::process::Stdio;
+        #[cfg(target_os = "linux")]
+        let reap = self.reap_groups;
+        #[cfg(target_os = "macos")]
+        let path = std::env::var_os("PATH")
+            .unwrap_or_else(|| "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin".into());
+        #[cfg(not(target_os = "macos"))]
+        let path = "/usr/local/bin:/usr/bin:/bin";
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        cmd.args(["-c", command])
+            .current_dir(root)
+            .env_clear()
+            .env("PATH", path)
+            .env("HOME", "/tmp")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .process_group(0);
+        // Only sandbox proxy/CA plumbing; never inherit model keys from the host.
+        for key in super::PROXY_ENV {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(git) = git {
+            git.apply(&mut cmd)?;
+        }
+        #[cfg(not(target_os = "linux"))]
+        ensure!(git.is_none(), "OpenShell Git execution requires Linux");
+        let mut child = cmd.spawn()?;
+        let group = Group {
+            leader: child.id().context("Missing child PID")?,
+            #[cfg(target_os = "linux")]
+            reap,
+            complete: false,
+        };
+
+        let out = child.stdout.take().context("Missing child stdout")?;
+        let err = child.stderr.take().context("Missing child stderr")?;
+        Ok((out, err, OwnedProcess { group, child }))
+    }
+
+    #[cfg(windows)]
+    fn spawn(
+        &self,
+        root: &Path,
+        command: &str,
+        _git: Option<&super::openshell_git::Environment>,
+    ) -> Result<(tokio::fs::File, tokio::fs::File, OwnedProcess)> {
+        let path = std::env::var_os("PATH");
+        let (job, child, out, err) =
+            crate::platform::windows::spawn_shell(root, command, path.as_deref())?;
+        Ok((
+            tokio::fs::File::from_std(out),
+            tokio::fs::File::from_std(err),
+            OwnedProcess { job, child },
+        ))
+    }
 }
-#[cfg(target_os = "linux")]
+
+#[cfg(unix)]
+struct OwnedProcess {
+    // Drop the process group before the child that reserves its ID.
+    group: Group,
+    child: tokio::process::Child,
+}
+
+#[cfg(windows)]
+struct OwnedProcess {
+    job: crate::platform::windows::Job,
+    child: crate::platform::windows::Handle,
+}
+
+impl OwnedProcess {
+    async fn finish(
+        mut self,
+        cancel: CancellationToken,
+        timeout: u64,
+    ) -> (&'static str, Option<i32>, bool) {
+        let reason = tokio::select! { biased;
+            _ = cancel.cancelled() => "stopped",
+            _ = tokio::time::sleep(Duration::from_secs(timeout)) => "timed_out",
+            result = self.exited() => match result {
+                Ok(()) => "exited",
+                Err(_) => "failed",
+            },
+        };
+        let (exit, cleaned) = self.cleanup().await;
+        (reason, exit, cleaned)
+    }
+
+    #[cfg(unix)]
+    async fn exited(&self) -> Result<()> {
+        exited_without_reaping(self.group.leader).await
+    }
+
+    #[cfg(windows)]
+    async fn exited(&self) -> Result<()> {
+        while !self.child.exited()? {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    async fn cleanup(&mut self) -> (Option<i32>, bool) {
+        // Keep the root unreaped until all signalling (including the fallback)
+        // finishes, so it continues to reserve the process-group ID.
+        let cleaned = self.group.terminate().await.is_ok();
+        self.group.kill_if_incomplete();
+        let waited = tokio::time::timeout(Duration::from_secs(1), self.child.wait()).await;
+        let cleaned = cleaned && matches!(&waited, Ok(Ok(_)));
+        let exit = waited.ok().and_then(Result::ok).and_then(|s| s.code());
+        (exit, cleaned)
+    }
+
+    #[cfg(windows)]
+    async fn cleanup(&mut self) -> (Option<i32>, bool) {
+        let exit = self
+            .child
+            .exited()
+            .ok()
+            .filter(|exited| *exited)
+            .and_then(|_| self.child.exit_code().ok())
+            .map(|code| code as i32);
+        let cleaned = async {
+            self.job.terminate()?;
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while self.job.active()? != 0 {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await?
+        }
+        .await
+        .is_ok();
+        (exit, cleaned)
+    }
+}
+
+#[cfg(unix)]
 async fn exited_without_reaping(pid: u32) -> Result<()> {
     loop {
-        // siginfo_t may contain non-Send pointers in downstream libc versions.
-        // Keep the synchronous probe out of the future's suspended state.
-        let exited = {
-            let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
-            let result = unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    pid,
-                    info.as_mut_ptr(),
-                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-                )
-            };
-            if result < 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
-            unsafe { info.assume_init().si_pid() != 0 }
-        };
-        if exited {
+        if has_exited_without_reaping(pid)? {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
+fn has_exited_without_reaping(pid: u32) -> Result<bool> {
+    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+    let result = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid,
+            info.as_mut_ptr(),
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if result < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(unsafe { info.assume_init().si_pid() } == pid as i32)
+}
+
+#[cfg(target_os = "macos")]
+fn only_exited_leader_remains(leader: u32) -> Result<bool> {
+    // The unreaped child reserves the group ID and can no longer fork.
+    // Two slots distinguish a lone zombie from a possibly truncated group.
+    if !has_exited_without_reaping(leader)? {
+        return Ok(false);
+    }
+    let mut members = [0i32; 2];
+    let count = unsafe {
+        libc::proc_listpgrppids(
+            leader as i32,
+            members.as_mut_ptr().cast(),
+            std::mem::size_of_val(&members) as i32,
+        )
+    };
+    Ok(count == 1 && members[0] == leader as i32)
+}
+
+#[cfg(unix)]
 struct Group {
     leader: u32,
+    #[cfg(target_os = "linux")]
     reap: bool,
     complete: bool,
 }
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 impl Group {
     async fn terminate(&mut self) -> Result<()> {
         let group = unsafe { libc::kill(-(self.leader as i32), libc::SIGKILL) };
         if group < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
-            ensure!(self.reap, "Group signalling denied; cleanup is unknown");
-            // OpenShell may deny negative-PID signalling. The unreaped root is
-            // our child; kill it by positive PID so descendants are adopted by
-            // this dedicated subreaper. Never relax the sandbox policy.
-            ensure!(
-                unsafe { libc::kill(self.leader as i32, libc::SIGKILL) } == 0,
-                "Could not stop owned root"
-            );
+            #[cfg(target_os = "macos")]
+            {
+                // Darwin returns EPERM when the only member is our zombie.
+                ensure!(
+                    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+                        && only_exited_leader_remains(self.leader)?,
+                    "Group signalling denied; cleanup is unknown"
+                );
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            anyhow::bail!("Group signalling denied; cleanup is unknown");
+            #[cfg(target_os = "linux")]
+            {
+                ensure!(self.reap, "Group signalling denied; cleanup is unknown");
+                // OpenShell may deny negative-PID signalling. The unreaped root is
+                // our child; kill it by positive PID so descendants are adopted by
+                // this dedicated subreaper. Never relax the sandbox policy.
+                ensure!(
+                    unsafe { libc::kill(self.leader as i32, libc::SIGKILL) } == 0,
+                    "Could not stop owned root"
+                );
+            }
         }
+        #[cfg(target_os = "linux")]
         if self.reap {
             tokio::time::timeout(Duration::from_secs(2), async {
                 exited_without_reaping(self.leader).await?;
@@ -420,9 +626,16 @@ fn adopted_group_children(group: u32) -> Result<Vec<i32>> {
     }
     Ok(children)
 }
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 impl Drop for Group {
     fn drop(&mut self) {
+        self.kill_if_incomplete();
+    }
+}
+
+#[cfg(unix)]
+impl Group {
+    fn kill_if_incomplete(&mut self) {
         if !self.complete {
             // Unwind fallback only. Normal stop/expiry checks terminate() and
             // surfaces uncertainty; Drop alone is never evidence of cleanup.
@@ -430,6 +643,7 @@ impl Drop for Group {
                 libc::kill(-(self.leader as i32), libc::SIGKILL);
                 libc::kill(self.leader as i32, libc::SIGKILL);
             }
+            self.complete = true;
         }
     }
 }

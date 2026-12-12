@@ -136,6 +136,7 @@ export class Transport {
   private stopPromise?: Promise<void>;
   private directory = "";
   private configPath = "";
+  private launchFrame?: Buffer;
   private disconnect?: (message: string) => void;
   private readonly timeout: number;
   private readonly shutdownTimeout: number;
@@ -146,7 +147,7 @@ export class Transport {
   private constructor(private readonly options: ResolvedHarnessOptions) {
     this.timeout = options.requestTimeoutMs ?? 180_000;
     this.shutdownTimeout = options.shutdownTimeoutMs ?? 20_000;
-    this.maxRestarts = options.restart?.maxRestarts ?? 3;
+    this.maxRestarts = options.restart?.maxRestarts ?? (options.openshellSsh || options.insideOpenShell ? 0 : 3);
     this.restartDelay = options.restart?.delayMs ?? 250;
     for (const n of [this.timeout, this.shutdownTimeout]) {
       if (!Number.isInteger(n) || n < 1 || n > 600_000)
@@ -175,11 +176,20 @@ export class Transport {
     if(safety!==undefined)launch.desktop.safety=safety;
     const config = JSON.stringify(launch);
     environment(resolved); // Reject missing declarations before spawning.
-    transport.directory = await mkdtemp(join(tmpdir(), "openworker-ts-"));
-    transport.configPath = join(transport.directory, "host.json");
     try {
-      // Temp directory is private; @file avoids argv limits and leaking prompts in ps.
-      await writeFile(transport.configPath, config, { mode: 0o600 });
+      if (resolved.openshellSsh || resolved.insideOpenShell) {
+        const content = Buffer.from(config);
+        if (content.byteLength > 64_000)
+          throw new HarnessError("InvalidInput", "Sandbox launch configuration exceeds 64,000 bytes");
+        const header = Buffer.alloc(4);
+        header.writeUInt32BE(content.byteLength);
+        transport.launchFrame = Buffer.concat([header, content]);
+      } else {
+        transport.directory = await mkdtemp(join(tmpdir(), "openworker-ts-"));
+        transport.configPath = join(transport.directory, "host.json");
+        // The private file keeps the configuration out of process arguments.
+        await writeFile(transport.configPath, config, { mode: 0o600 });
+      }
       transport.recovery = transport.launch();
       await transport.recovery;
       return transport;
@@ -262,15 +272,19 @@ export class Transport {
     if (this.closed) throw new HarnessError("Closed", "Harness is closed");
     this.healthy = false;
     this.generation++;
-    const child = spawn(
-      this.options.executable,
-      ["harness-stdio", `@${this.configPath}`],
-      {
-        env: environment(this.options),
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-      },
-    );
+    const ssh = this.options.openshellSsh;
+    const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+    const args = ssh
+      ? ["-F", ssh.configPath, "-T", "-o", "BatchMode=yes", "--", ssh.host,
+          [this.options.executable, "harness-stdio", "@-"].map(quote).join(" ")]
+      : ["harness-stdio", this.options.insideOpenShell ? "@-" : `@${this.configPath}`];
+    const env = environment(this.options);
+    if (ssh) delete env.OPENSHELL_GATEWAY;
+    const child = spawn(ssh ? "ssh" : this.options.executable, args, {
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
     this.child = child;
     let buffer = Buffer.alloc(0);
     let failed = false;
@@ -383,6 +397,14 @@ export class Transport {
       child.stderr.destroy();
     });
     child.on("close", () => lose("Harness closed"));
+    if (this.launchFrame) {
+      await new Promise<void>((resolve, reject) => {
+        child.stdin.write(this.launchFrame!, (error) => {
+          if (error) reject(new HarnessError("OutcomeUnknown", "Sandbox bootstrap pipe closed"));
+          else resolve();
+        });
+      });
+    }
     const info = record(
       await this.call("initialize", { protocol_version: "0.1" }),
     );
@@ -396,7 +418,9 @@ export class Transport {
         "Runtime does not support protocol 0.1 agent runs",
       );
     }
-    try { validateRuntimeVersion(info, this.options.packagedRuntime); } catch (error) { child.kill("SIGKILL"); throw error; }
+    try { validateRuntimeVersion(info, this.options.packagedRuntime || !!ssh || !!this.options.insideOpenShell); } catch (error) { child.kill("SIGKILL"); throw error; }
+    if ((ssh || this.options.insideOpenShell) && record(info.capabilities).sandbox_owned_runner !== true)
+      throw new HarnessError("Setup", "The sandbox runtime did not enable sandbox-owned process handling");
     if (failed || this.closed)
       throw new HarnessError(
         "Unavailable",
@@ -472,13 +496,13 @@ export class Transport {
       });
     });
   }
-  private async terminate(): Promise<void> {
+  private async terminate(verifyExit = false): Promise<void> {
     const child = this.child;
     if (!child || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-    await new Promise<void>((resolve) => {
-      child.once("exit", () => {
+    const exitCode = await new Promise<number | null>((resolve) => {
+      child.once("exit", (code) => {
         clearTimeout(timer);
-        resolve();
+        resolve(code);
       });
       const timer = setTimeout(
         () => child.kill("SIGKILL"),
@@ -486,16 +510,22 @@ export class Transport {
       );
       child.stdin.end();
     });
+    if (verifyExit && exitCode !== 0)
+      throw new HarnessError("OutcomeUnknown", "OpenShell runner shutdown could not be confirmed");
   }
   stop(): Promise<void> {
     this.stopPromise ??= (async () => {
+      const verifyExit = this.healthy && !!this.options.openshellSsh;
       this.closed = true;
       this.healthy = false;
       this.notify();
-      await this.terminate();
-      await this.recovery?.catch(() => {});
-      if (this.directory)
-        await rm(this.directory, { recursive: true, force: true });
+      try {
+        await this.terminate(verifyExit);
+      } finally {
+        await this.recovery?.catch(() => {});
+        if (this.directory)
+          await rm(this.directory, { recursive: true, force: true });
+      }
     })();
     return this.stopPromise;
   }

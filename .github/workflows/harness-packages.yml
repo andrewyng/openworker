@@ -48,6 +48,14 @@ jobs:
           OW_RELEASE_TARGET: ${{ matrix.target }}
         run: |
           node -e 'const fs=require("fs"),t=process.env.OW_RELEASE_TARGET,k="CARGO_TARGET_"+t.toUpperCase().replaceAll("-","_")+"_RUSTFLAGS";fs.appendFileSync(process.env.GITHUB_ENV,`CARGO_BUILD_TARGET=${t}\n${k}=-Ctarget-feature=+crt-static\n`);'
+      - name: Link OpenSSL into the standalone Linux runtime
+        if: runner.os == 'Linux'
+        run: |
+          {
+            echo 'OPENSSL_STATIC=1'
+            echo "OPENSSL_LIB_DIR=$(pkg-config --variable=libdir openssl)"
+            echo "OPENSSL_INCLUDE_DIR=$(pkg-config --variable=includedir openssl)"
+          } >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: harness
@@ -56,6 +64,8 @@ jobs:
           node --test harness/release/*.test.mjs harness/desktop-starters/test.mjs
           npm --prefix harness/typescript-sdk ci
           npm --prefix harness/typescript-sdk run build
+          npm --prefix workerbots ci
+          npm --prefix workerbots run build
           node --test harness/typescript-sdk/test/runtime-package.test.mjs
       - name: Native lifecycle/provider qualification
         run: cargo test --manifest-path harness/Cargo.toml --locked --release -p openworker-sdk --features test-support --test desktop_api --test tool_free -- --test-threads=1
@@ -69,6 +79,8 @@ jobs:
           node -e 'const fs=require("fs"),path=require("path"),binary=path.resolve("harness/target",process.env.CARGO_BUILD_TARGET||"","release",process.env.OW_RELEASE_EXE);fs.appendFileSync(process.env.GITHUB_ENV,"OW_RELEASE_BINARY="+binary+"\n");'
       - name: Prepare immutable candidate artifacts
         run: node harness/release/prepare.mjs "$OW_RELEASE_BINARY" '${{ matrix.target }}' .sdk-release
+      - name: Install each WorkerBots name and start a local Board
+        run: node harness/release/smoke-bots.mjs .sdk-release/archives
       - name: Install tarballs and run the exact TypeScript guide
         run: node harness/release/smoke-npm.mjs .sdk-release/archives
       - uses: actions/upload-artifact@v4
