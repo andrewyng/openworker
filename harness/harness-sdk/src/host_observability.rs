@@ -174,6 +174,15 @@ impl Host {
         if method == "observability/evals-trial" {
             return self.trial_dispatch(p);
         }
+        // Past turns across sessions read the journal only, so recording may be off.
+        #[cfg(feature = "evaluations")]
+        if method == "observability/runs" {
+            return self.runs_dispatch(p);
+        }
+        #[cfg(feature = "evaluations")]
+        if method == "observability/run-summary" {
+            return self.run_summary_dispatch(p);
+        }
         #[cfg(feature = "evaluations")]
         if method == "observability/evals-report" {
             return self.report_dispatch(p).await;

@@ -40,6 +40,9 @@ mod named_lifecycle;
 mod named_types;
 #[path = "host_observability.rs"]
 mod observability;
+#[cfg(feature = "evaluations")]
+#[path = "host_past_runs.rs"]
+mod past_runs;
 #[path = "host_runs.rs"]
 mod runs;
 #[cfg(feature = "evaluations")]

@@ -7,8 +7,10 @@ mod instrumentation;
 pub mod recording;
 pub use recording::{
     EvalsConfig, EvidencePolicy, JudgeConfig, JudgeModel, RecordingConfig, RecordingDatabase,
-    TraceQuery,
+    RunFilter, TraceQuery,
 };
+#[cfg(feature = "evaluations")]
+pub use recording::{PastRun, RunPage, RunSummary};
 mod application_tools;
 mod callbacks;
 mod provider_callbacks;

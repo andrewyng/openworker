@@ -20,6 +20,8 @@ pub mod query;
 #[cfg(feature = "evaluations")]
 pub mod run_record;
 #[cfg(feature = "evaluations")]
+pub mod run_summary;
+#[cfg(feature = "evaluations")]
 pub mod scorers;
 pub mod sqlite;
 pub mod summary;

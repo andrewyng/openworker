@@ -242,9 +242,28 @@ impl Host {
         Ok(json!({"version":1}))
     }
 
+    /// Whether a session is an agent-team member that another agent started.
+    pub(super) fn is_sub_run(
+        &self,
+        session_id: &str,
+        session: &openworker_runtime::store::Session,
+    ) -> bool {
+        session.agent_team.as_ref().is_some_and(|member| {
+            self.store
+                .lock()
+                .unwrap()
+                .agent_team(session_id, "snapshot", &json!({}), None)
+                .ok()
+                .and_then(|doc| {
+                    serde_json::from_value::<openworker_runtime::agent_team::Document>(doc).ok()
+                })
+                .is_some_and(|doc| doc.trace_origins.contains_key(&member.agent_id))
+        })
+    }
+
     /// Whether a session is a trial of the eval runner: it works in an open trial folder, or
     /// was found to before.
-    fn is_trial(&self, session_id: &str, workspace: &str) -> bool {
+    pub(super) fn is_trial(&self, session_id: &str, workspace: &str) -> bool {
         let mut watching = self.watching.lock().unwrap();
         if !watching.trial_sessions_loaded {
             watching.trial_sessions_loaded = true;
@@ -421,12 +440,23 @@ impl Host {
 
     /// A turn ended: queue it for every rule of its agent that covers it.
     fn turn_ended(&self, session_id: &str, turn_id: &str) {
-        if self.watching.lock().unwrap().rules.is_empty() {
+        let (no_rules, no_trials) = {
+            let watching = self.watching.lock().unwrap();
+            (watching.rules.is_empty(), watching.trial_roots.is_empty())
+        };
+        if no_rules && no_trials {
             return;
         }
-        let Ok(session) = self.store.lock().unwrap().get(session_id) else {
+        let Ok(session) = self.store.lock().unwrap().metadata(session_id) else {
             return;
         };
+        if no_rules {
+            // Only remembered, so a run summary can leave the eval runner's turns out.
+            if session.agent_team.is_none() {
+                self.is_trial(session_id, &session.workspace);
+            }
+            return;
+        }
         let (rules, queue) = {
             let watching = self.watching.lock().unwrap();
             let Some(rules) = watching.rules.get(&session.coworker).cloned() else {
@@ -435,17 +465,7 @@ impl Host {
             (rules, watching.queue.clone())
         };
         let agent = session.coworker.clone();
-        let sub_run = session.agent_team.as_ref().is_some_and(|member| {
-            self.store
-                .lock()
-                .unwrap()
-                .agent_team(session_id, "snapshot", &json!({}), None)
-                .ok()
-                .and_then(|doc| {
-                    serde_json::from_value::<openworker_runtime::agent_team::Document>(doc).ok()
-                })
-                .is_some_and(|doc| doc.trace_origins.contains_key(&member.agent_id))
-        });
+        let sub_run = self.is_sub_run(session_id, &session);
         let trial = !sub_run && self.is_trial(session_id, &session.workspace);
         for rule in rules {
             self.count(&agent, &rule.name, |c| c.ended += 1);

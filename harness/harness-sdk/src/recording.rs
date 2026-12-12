@@ -335,6 +335,36 @@ impl Observability {
             .request("observability/health", serde_json::json!({}))
             .await
     }
+    /// Past turns across sessions, newest first, from the journal. Works with recording
+    /// off. A page can hold fewer than `limit` turns when trials or sub-runs were left out.
+    #[cfg(feature = "evaluations")]
+    pub async fn runs(
+        &self,
+        filter: &RunFilter,
+        before: Option<i64>,
+        limit: u16,
+    ) -> crate::Result<RunPage> {
+        let mut wire =
+            serde_json::to_value(filter).map_err(|e| crate::Error::InvalidInput(e.to_string()))?;
+        wire["limit"] = limit.into();
+        if let Some(before) = before {
+            wire["before"] = before.into();
+        }
+        let page = refused_in_words(self.client.request("observability/runs", wire).await?)?;
+        serde_json::from_value(page).map_err(|e| crate::Error::Remote(e.to_string()))
+    }
+    /// Past turns added up: runs, durations, tokens and failures, by agent, model and tool.
+    #[cfg(feature = "evaluations")]
+    pub async fn run_summary(&self, filter: &RunFilter) -> crate::Result<RunSummary> {
+        let wire =
+            serde_json::to_value(filter).map_err(|e| crate::Error::InvalidInput(e.to_string()))?;
+        let summary = refused_in_words(
+            self.client
+                .request("observability/run-summary", wire)
+                .await?,
+        )?;
+        serde_json::from_value(summary).map_err(|e| crate::Error::Remote(e.to_string()))
+    }
     pub async fn turns(
         &self,
         session_id: &str,
@@ -577,6 +607,84 @@ pub struct TurnPage {
     pub turns: Vec<RecordedTurn>,
     pub next_cursor: Option<i64>,
     pub through: i64,
+}
+/// Which past turns to list or add up. Every field narrows; the default is every turn of
+/// real use. Times are milliseconds since 1970: `since_ms` counts, `until_ms` does not.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RunFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// `completed`, `failed`, `cancelled`, `interrupted`, `truncated`, `blocked`, or
+    /// `running` for turns that have not ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Also the eval runner's trials. Left out by default.
+    #[serde(default)]
+    pub include_trials: bool,
+    /// Also turns of agent-team members that another agent started. Left out by default.
+    #[serde(default)]
+    pub include_sub_runs: bool,
+}
+impl RunFilter {
+    /// The turns started in the last `hours` hours.
+    pub fn last_hours(hours: u32) -> Self {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        Self {
+            since_ms: Some(now - i64::from(hours) * 3_600_000),
+            ..Self::default()
+        }
+    }
+}
+/// An answer that says the request was wrong becomes an error with the engine's words.
+#[cfg(feature = "evaluations")]
+fn refused_in_words(answer: serde_json::Value) -> crate::Result<serde_json::Value> {
+    match answer["invalid"].as_str() {
+        Some(message) => Err(crate::Error::InvalidInput(message.to_owned())),
+        None => Ok(answer),
+    }
+}
+/// One past turn.
+#[cfg(feature = "evaluations")]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PastRun {
+    pub session_id: String,
+    pub turn_id: String,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    /// `running` until the turn ends.
+    pub status: String,
+    /// `None` for turns saved before the journal kept times.
+    pub started_ms: Option<i64>,
+    pub ended_ms: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub kind: openworker_observability::run_summary::Kind,
+}
+#[cfg(feature = "evaluations")]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RunPage {
+    pub runs: Vec<PastRun>,
+    /// Pass as `before` for the next page; `None` on the last.
+    pub next_before: Option<i64>,
+}
+/// Past turns added up.
+#[cfg(feature = "evaluations")]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RunSummary {
+    pub since_ms: Option<i64>,
+    pub until_ms: Option<i64>,
+    pub turns_read: usize,
+    /// `false` when the window held more turns than `limit`: the newest were counted.
+    pub complete: bool,
+    pub limit: usize,
+    pub summary: openworker_observability::run_summary::Summary,
 }
 #[cfg(feature = "recording")]
 #[derive(Debug, Serialize, Deserialize)]

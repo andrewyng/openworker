@@ -277,6 +277,24 @@ pub trait StateStore: Send {
         Ok(self.metadata(sid)?.turn.is_some_and(|t| t.id == tid))
     }
 
+    /// Turns across sessions, newest first: when each started and ended, its status and
+    /// its agent.
+    fn list_runs(&self, _query: &RunQuery) -> Result<Vec<RunRow>> {
+        bail!("Listing runs is not offered by this store")
+    }
+
+    /// The entries of one turn of these kinds, oldest first, with the time each was saved.
+    /// `span` is the turn's first entry and its last, or `None` while it runs.
+    fn turn_entries(
+        &self,
+        _sid: &str,
+        _tid: &str,
+        _span: (i64, Option<i64>),
+        _kinds: &[&str],
+    ) -> Result<Vec<TimedEntry>> {
+        bail!("Reading a turn's entries by kind is not offered by this store")
+    }
+
     fn observation_children(
         &self,
         _sid: &str,
@@ -497,9 +515,68 @@ pub trait StateStore: Send {
     fn recover(&mut self) -> Result<()>;
 }
 
+/// The most turns one page of [`StateStore::list_runs`] gives.
+pub const MAX_RUN_PAGE: usize = 500;
+/// The most entries [`StateStore::turn_entries`] gives for one turn.
+pub const MAX_TURN_ENTRIES: usize = 20_000;
+
+/// Which turns to list. Every field narrows the list; none lists every turn.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunQuery {
+    /// Only turns started before this cursor (a row's `cursor`): the next page.
+    #[serde(default)]
+    pub before: Option<i64>,
+    /// Only turns started at or after this time, and before `until_ms`. Turns saved before
+    /// the journal kept times have none, and are left out by either.
+    #[serde(default)]
+    pub since_ms: Option<i64>,
+    #[serde(default)]
+    pub until_ms: Option<i64>,
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// `completed`, `failed`, `cancelled`, ..., or `running` for a turn that has not ended.
+    #[serde(default)]
+    pub status: Option<String>,
+    pub limit: usize,
+}
+/// One turn in a list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunRow {
+    /// Pass as `before` for the next page.
+    pub cursor: i64,
+    pub session_id: String,
+    pub turn_id: String,
+    pub agent: Option<String>,
+    pub started_ms: Option<i64>,
+    pub ended_ms: Option<i64>,
+    /// The status the turn ended with; `None` while it runs.
+    pub status: Option<String>,
+    /// The model the session was set to use.
+    pub model: Option<String>,
+    pub workspace: Option<String>,
+    /// The session is a member of an agent team.
+    pub team_member: bool,
+    /// The turn's last entry, once it ended.
+    pub end_cursor: Option<i64>,
+}
+/// A journal entry with the time it was saved, when the journal kept one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TimedEntry {
+    pub id: i64,
+    pub kind: String,
+    pub data: Value,
+    pub created_ms: Option<i64>,
+}
+
 pub type SharedStore = std::sync::Arc<std::sync::Mutex<Box<dyn StateStore>>>;
 #[path = "scoped_store.rs"]
 mod scoped_store;
+#[cfg(test)]
+#[path = "store_times_tests.rs"]
+mod times_tests;
 pub use scoped_store::ScopedStore;
 
 pub struct Store {
@@ -523,6 +600,35 @@ pub fn terminal(s: &str) -> bool {
     )
 }
 
+/// The milliseconds since 1970 when a journal entry was saved, by the database's clock.
+const NOW_MS: &str =
+    "CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)";
+
+/// Schema 10: each journal entry keeps the time it was saved (`created_ms`), set in the same
+/// commit, so no writer has to name it: by the column's default in a journal made with
+/// times, by a trigger in one that gained the column later. Entries saved before the change
+/// have none. Two partial indexes find turn starts and ends across sessions; they hold only
+/// those entries, so other writes do not pay for them.
+fn journal_times(db: &Connection) -> Result<()> {
+    let has_time: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('events') WHERE name='created_ms')",
+        [],
+        |r| r.get(0),
+    )?;
+    db.execute_batch(&format!(
+        "BEGIN IMMEDIATE;
+        {}
+        CREATE TRIGGER IF NOT EXISTS event_times AFTER INSERT ON events WHEN NEW.created_ms IS NULL
+            BEGIN UPDATE events SET created_ms={NOW_MS} WHERE id=NEW.id; END;
+        CREATE INDEX IF NOT EXISTS turn_starts ON events(id) WHERE kind='turn_accepted';
+        CREATE INDEX IF NOT EXISTS turn_ends ON events(session_id,turn_id) WHERE kind='turn_completed';
+        PRAGMA user_version=10;
+        COMMIT;",
+        if has_time { "" } else { "ALTER TABLE events ADD COLUMN created_ms INTEGER;" }
+    ))?;
+    Ok(())
+}
+
 impl Store {
     pub fn open(root: &Path) -> Result<Self> {
         let path = root.join("runtime.sqlite3");
@@ -535,7 +641,7 @@ impl Store {
                 [],
                 |r| r.get(0),
             )?;
-            if !(matches!(version, 7..=9) || version == 0 && tables == 0) {
+            if !(matches!(version, 7..=10) || version == 0 && tables == 0) {
                 bail!("Incompatible runtime state schema {version}; use a fresh state directory. M1 migration is intentionally unsupported; existing data was not reset.");
             }
         }
@@ -568,10 +674,13 @@ impl Store {
             CREATE TABLE IF NOT EXISTS history(session_id TEXT NOT NULL,seq INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(session_id,seq));
             CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,turn_id TEXT NOT NULL,status TEXT NOT NULL,text TEXT NOT NULL,truncated INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS submissions(session_id TEXT, submission_id TEXT, text TEXT, turn_id TEXT, PRIMARY KEY(session_id,submission_id));
-            CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT NOT NULL, turn_id TEXT,kind TEXT NOT NULL,data TEXT NOT NULL);
-            CREATE INDEX IF NOT EXISTS session_events ON events(session_id,id);
-            PRAGMA user_version=9;
             COMMIT;")?;
+        // A new journal is made with entry times; an older one gains them in `journal_times`.
+        db.execute_batch(&format!(
+            "CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT NOT NULL, turn_id TEXT,kind TEXT NOT NULL,data TEXT NOT NULL,created_ms INTEGER DEFAULT ({NOW_MS}));
+            CREATE INDEX IF NOT EXISTS session_events ON events(session_id,id);"
+        ))?;
+        journal_times(&db)?;
         if cfg!(feature = "attachments") {
             db.execute_batch("CREATE TABLE IF NOT EXISTS input_attachments(session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,id TEXT NOT NULL,metadata TEXT NOT NULL,data BLOB NOT NULL,sealed INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL,referenced INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(session_id,id))")?;
         }
@@ -1179,6 +1288,83 @@ impl Store {
 impl StateStore for Store {
     fn supports_input_attachments(&self) -> bool {
         cfg!(feature = "attachments")
+    }
+
+    fn list_runs(&self, q: &RunQuery) -> Result<Vec<RunRow>> {
+        let limit = q.limit.clamp(1, MAX_RUN_PAGE) as i64;
+        let mut statement = self.db.prepare(
+            "SELECT a.id,a.session_id,a.turn_id,a.created_ms,json_extract(s.data,'$.coworker'),e.created_ms,json_extract(e.data,'$.status'),
+                    json_extract(s.data,'$.model'),json_extract(s.data,'$.workspace'),COALESCE(json_type(s.data,'$.agent_team'),'null')<>'null',e.id
+             FROM events a JOIN sessions s ON s.id=a.session_id
+             LEFT JOIN events e ON e.id=(SELECT MAX(x.id) FROM events x WHERE x.kind='turn_completed' AND x.session_id=a.session_id AND x.turn_id=a.turn_id)
+             WHERE a.kind='turn_accepted'
+               AND (?1 IS NULL OR a.id<?1)
+               AND (?2 IS NULL OR a.created_ms>=?2)
+               AND (?3 IS NULL OR a.created_ms<?3)
+               AND (?4 IS NULL OR json_extract(s.data,'$.coworker')=?4)
+               AND (?5 IS NULL OR a.session_id=?5)
+               AND (?6 IS NULL OR (?6='running' AND e.id IS NULL) OR json_extract(e.data,'$.status')=?6)
+             ORDER BY a.id DESC LIMIT ?7",
+        )?;
+        let rows = statement.query_map(
+            params![
+                q.before,
+                q.since_ms,
+                q.until_ms,
+                q.agent,
+                q.session_id,
+                q.status,
+                limit
+            ],
+            |r| {
+                Ok(RunRow {
+                    cursor: r.get(0)?,
+                    session_id: r.get(1)?,
+                    turn_id: r.get(2)?,
+                    started_ms: r.get(3)?,
+                    agent: r.get(4)?,
+                    ended_ms: r.get(5)?,
+                    status: r.get(6)?,
+                    model: r.get(7)?,
+                    workspace: r.get(8)?,
+                    team_member: r.get(9)?,
+                    end_cursor: r.get(10)?,
+                })
+            },
+        )?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn turn_entries(
+        &self,
+        sid: &str,
+        tid: &str,
+        (first, last): (i64, Option<i64>),
+        kinds: &[&str],
+    ) -> Result<Vec<TimedEntry>> {
+        // The session's index reads only the turn's own stretch of the journal.
+        let mut statement = self.db.prepare(
+            "SELECT id,kind,data,created_ms FROM events WHERE session_id=?1 AND id>=?3 AND (?4 IS NULL OR id<=?4) AND turn_id=?2 ORDER BY id",
+        )?;
+        let mut out = vec![];
+        let mut rows = statement.query(params![sid, tid, first, last])?;
+        while let Some(row) = rows.next()? {
+            let kind: String = row.get(1)?;
+            if !kinds.contains(&kind.as_str()) {
+                continue;
+            }
+            let data: String = row.get(2)?;
+            out.push(TimedEntry {
+                id: row.get(0)?,
+                kind,
+                data: serde_json::from_str(&data)?,
+                created_ms: row.get(3)?,
+            });
+            if out.len() >= MAX_TURN_ENTRIES {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     fn input_attachment(

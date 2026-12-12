@@ -42,6 +42,44 @@ export interface Summary {
   run:{session_id:string;turn_id:string};
   summary:{projection_version:number;through:number;coverage:TraceCoverage;wall_elapsed_us:number|null;observed_window_us:number|null;active_segments_accumulated_us:Measure;model_accumulated_us:Measure;tool_accumulated_us:Measure;exclusive_observed_us:Record<string,number>;usage:Usage;models:TraceGroup[];tools:TraceGroup[]};
 }
+/** Which past turns to list or add up. Every field narrows; the default is every turn of real use. */
+export interface RunFilter {
+  /** Turns started at or after this time, and before `until`. Turns saved before the journal kept times are left out by either. */
+  since?:Date|number; until?:Date|number;
+  agent?:string;
+  /** completed, failed, cancelled, interrupted, truncated, blocked, or running. */
+  status?:string;
+  sessionId?:string;
+  /** Also the eval runner's trials. Off by default. */
+  includeTrials?:boolean;
+  /** Also turns of agent-team members that another agent started. Off by default. */
+  includeSubRuns?:boolean;
+}
+export interface PastRun {session_id:string;turn_id:string;agent:string|null;model:string|null;status:string;started_ms:number|null;ended_ms:number|null;duration_ms:number|null;kind:"real"|"trial"|"sub_run"}
+export interface RunPage {runs:PastRun[];next_before:number|null}
+export interface RunSummaryTokens {input:number|null;output:number|null;cache_read:number|null;reasoning:number|null}
+export interface RunSummaryDurations {measured:number;total_ms:number;p50_ms:number|null;p95_ms:number|null;max_ms:number|null}
+export interface RunSummaryTotals {runs:number;running:number;by_status:Record<string,number>;not_completed:number;duration:RunSummaryDurations;model_calls:number;tokens:RunSummaryTokens;other_model_calls:number;other_tokens:RunSummaryTokens;tool_calls:number;tool_errors:number;tools_denied:number}
+export interface RunSummary {since_ms:number|null;until_ms:number|null;turns_read:number;complete:boolean;limit:number;
+  summary:{all:RunSummaryTotals;trials:number;sub_runs:number;agents:Record<string,RunSummaryTotals>;models:Record<string,RunSummaryTotals>;
+    tools:Record<string,{calls:number;errors:number;denied:number;not_run:number;duration:RunSummaryDurations}>}}
+/** An answer that says the request was wrong becomes an error with the engine's words. */
+function refusedInWords(answer:unknown):unknown {
+  const invalid=(answer as {invalid?:unknown}|null)?.invalid;
+  if(typeof invalid==="string")throw new HarnessError("InvalidInput",invalid);
+  return answer;
+}
+function runFilterWire(f:RunFilter):Record<string,unknown> {
+  const time=(t:Date|number|undefined,name:string)=>{
+    if(t===undefined)return undefined;
+    const ms=t instanceof Date?t.getTime():t;
+    if(!Number.isSafeInteger(ms)||ms<0)throw new HarnessError("InvalidInput",`\`${name}\` must be a date or milliseconds since 1970`);
+    return ms;
+  };
+  const wire:Record<string,unknown>={since_ms:time(f.since,"since"),until_ms:time(f.until,"until"),agent:f.agent,status:f.status,session_id:f.sessionId,include_trials:f.includeTrials??false,include_sub_runs:f.includeSubRuns??false};
+  for(const k of Object.keys(wire))if(wire[k]===undefined)delete wire[k];
+  return wire;
+}
 export interface TurnPage {turns:{session_id:string;turn_id:string;status:string|null;agent:string;name:string}[];next_cursor:number|null;through:number}
 export interface ChildLink {
  origin:{parent_session_id:string;parent_turn_id:string;parent_call_id:string|null};
@@ -416,6 +454,16 @@ export class Observability implements ObservabilityAdapter {
   async listTurns(q:{sessionId:string;after?:number;limit?:number}):Promise<TurnPage> {
     if(!Number.isSafeInteger(q.after??0)||(q.after??0)<0||!Number.isSafeInteger(q.limit??25)||(q.limit??25)<1||(q.limit??25)>100)throw new HarnessError("InvalidInput","Invalid turn page");
     return await this.request("observability/turns",{session_id:q.sessionId,after:q.after??0,limit:q.limit??25}) as TurnPage;
+  }
+  /** Past turns across sessions, newest first, from the journal; works with recording off. A page can hold fewer than `limit` turns when trials or sub-runs were left out. */
+  async listRuns(q:RunFilter&{before?:number;limit?:number}={}):Promise<RunPage> {
+    const limit=q.limit??50;
+    if(!Number.isSafeInteger(limit)||limit<1||limit>500||(q.before!==undefined&&!Number.isSafeInteger(q.before)))throw new HarnessError("InvalidInput","`limit` is 1 to 500, and `before` a cursor from an earlier page");
+    return refusedInWords(await this.request("observability/runs",{...runFilterWire(q),limit,...(q.before!==undefined?{before:q.before}:{})})) as RunPage;
+  }
+  /** Past turns added up: runs, durations, tokens and failures, by agent, model and tool. */
+  async runSummary(q:RunFilter={}):Promise<RunSummary> {
+    return refusedInWords(await this.request("observability/run-summary",runFilterWire(q))) as RunSummary;
   }
   async subtreeSummary(q:TraceQuery):Promise<SubtreeSummary>{return await this.request("observability/subtree-summary",wire(q)) as SubtreeSummary;}
   async children(q:TraceQuery):Promise<Children>{return await this.request("observability/children",wire(q)) as Children;}

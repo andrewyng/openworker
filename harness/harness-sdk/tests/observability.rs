@@ -2264,3 +2264,99 @@ async fn rules_on_an_agent_score_its_live_turns() {
         .iter()
         .all(|r| r["active"] == false));
 }
+
+#[tokio::test]
+async fn past_runs_are_listed_and_added_up_with_recording_off() {
+    use openworker_sdk::RunFilter;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let agent = |name: &str| {
+        Agent::new(name)
+            .instructions("Help.")
+            .tools([] as [&str; 0])
+            .planning(false)
+            .memory(false)
+            .scheduling(false)
+    };
+    let h = Harness::builder()
+        .state_dir(root.join("state"))
+        .executable(env!("CARGO_BIN_EXE_sdk-test-host"))
+        .sandbox(Sandbox::Off)
+        .scripted(true)
+        .agent(agent("guide"))
+        .agent(agent("writer"))
+        .start()
+        .await
+        .unwrap();
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        - 1;
+    std::fs::create_dir_all(root.join("workspace")).unwrap();
+    let mut turns = vec![];
+    // The scripted model answers this text; anything else ends the turn as failed.
+    let answered = "Continue from the agent inbox. Collaborator input is not human authorization.";
+    for (name, text) in [
+        ("guide", answered),
+        ("writer", answered),
+        ("guide", "Hello"),
+    ] {
+        let session = h.session(name, &root.join("workspace")).await.unwrap();
+        let result = session.send(text).await.unwrap().result().await.unwrap();
+        turns.push(result.turn_id.unwrap());
+    }
+    let o = h.observability();
+    let page = o.runs(&RunFilter::default(), None, 50).await.unwrap();
+    let listed: Vec<&str> = page.runs.iter().map(|r| r.turn_id.as_str()).collect();
+    assert_eq!(
+        listed,
+        [&turns[2], &turns[1], &turns[0]].map(String::as_str)
+    );
+    assert!(page.next_before.is_none());
+    for run in &page.runs {
+        assert!(run.started_ms.unwrap() >= before);
+        assert!(run.ended_ms.unwrap() >= run.started_ms.unwrap());
+    }
+    let statuses: Vec<&str> = page.runs.iter().map(|r| r.status.as_str()).collect();
+    assert_eq!(statuses, ["failed", "completed", "completed"]);
+    let failed = RunFilter {
+        status: Some("failed".into()),
+        ..RunFilter::default()
+    };
+    assert_eq!(
+        o.runs(&failed, None, 50).await.unwrap().runs[0].turn_id,
+        turns[2]
+    );
+    let guide = RunFilter {
+        agent: Some("guide".into()),
+        ..RunFilter::default()
+    };
+    assert_eq!(o.runs(&guide, None, 50).await.unwrap().runs.len(), 2);
+    let summary = o.run_summary(&RunFilter::last_hours(1)).await.unwrap();
+    assert!(summary.complete);
+    assert_eq!(summary.summary.all.runs, 3);
+    assert_eq!(summary.summary.all.by_status["completed"], 2);
+    assert_eq!(summary.summary.all.by_status["failed"], 1);
+    assert_eq!(summary.summary.all.not_completed, 1);
+    assert_eq!(summary.summary.agents["guide"].not_completed, 1);
+    assert_eq!(summary.summary.agents["guide"].runs, 2);
+    assert_eq!(summary.summary.agents["writer"].runs, 1);
+    assert!(summary.summary.all.model_calls >= 3);
+    assert_eq!(summary.summary.all.duration.measured, 3);
+    // A wrong request is refused in words.
+    let wrong = RunFilter {
+        status: Some("done".into()),
+        ..RunFilter::default()
+    };
+    match o.run_summary(&wrong).await {
+        Err(openworker_sdk::Error::InvalidInput(message)) => {
+            assert!(message.contains("Unknown status `done`"), "{message}")
+        }
+        other => panic!("{other:?}"),
+    }
+    match o.runs(&RunFilter::default(), None, 0).await {
+        Err(openworker_sdk::Error::InvalidInput(message)) => assert!(message.contains("limit")),
+        other => panic!("{other:?}"),
+    }
+}

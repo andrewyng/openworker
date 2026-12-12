@@ -22,6 +22,7 @@ turn took (`maxDuration`), and a store for saved scores (`saveScores`,
 | Verdict | One outcome for the run, with one result and a reason per check |
 | Dataset file | A list of test cases kept next to your code: what to ask, which folder to start from, what to check |
 | Runner | One call that runs every case, several times if asked, each time in a fresh folder, and returns a report |
+| Past runs | Which turns ran in a time window, and their totals: how many failed, how long they took, the tokens they used, per agent, model and tool |
 
 The harness builds the record and runs the ready-made checks, so a check gives the
 same result from TypeScript and from Rust. Your own checks run in your application.
@@ -781,6 +782,82 @@ may have been missed.
 What leaves the machine: nothing beyond what each check sends. A judge sends what the judge
 section above says, to the judge model's provider.
 
+## Look at past runs
+
+Every turn, live or a trial, leaves its entries in the harness's journal, each with the time
+it was saved. Two calls read them back across sessions, with recording off as well as on:
+one lists turns, the other adds them up. Use them for a daily look at an agent (how many
+turns failed today, how long they took, how many tokens they used), for a status page, or
+to find the turns to look at before writing a check.
+
+### TypeScript
+
+```ts
+const day = { since: new Date(Date.now() - 24 * 3600_000) };
+
+const { summary } = await harness.observability.runSummary(day);
+console.log(summary.all.runs, summary.all.not_completed, summary.all.duration.p95_ms, summary.all.tokens.input);
+for (const [agent, totals] of Object.entries(summary.agents)) console.log(agent, totals.by_status);
+
+let page = await harness.observability.listRuns({ ...day, status: "failed", limit: 50 });
+for (const run of page.runs) console.log(run.agent, run.session_id, run.turn_id, run.duration_ms);
+if (page.next_before !== null) page = await harness.observability.listRuns({ ...day, status: "failed", before: page.next_before });
+```
+
+### Rust
+
+```rust
+use openworker_sdk::RunFilter;
+
+let day = RunFilter::last_hours(24);
+let totals = harness.observability().run_summary(&day).await?;
+println!("{} runs, {} not completed", totals.summary.all.runs, totals.summary.all.not_completed);
+
+let failed = RunFilter { status: Some("failed".into()), ..day };
+let page = harness.observability().runs(&failed, None, 50).await?;
+for run in &page.runs {
+    println!("{:?} {} {}", run.agent, run.session_id, run.turn_id);
+}
+```
+
+Every option narrows; with none, every turn of real use is read.
+
+| Option | Default | What it does |
+|---|---|---|
+| `since`, `until` (TS: `Date` or ms; Rust: `since_ms`, `until_ms`) | none | Turns started at or after `since` and before `until`. |
+| `agent` | none | Turns of one agent. |
+| `status` | none | `completed`, `failed`, `cancelled`, `interrupted`, `truncated`, `blocked`, or `running` for turns that have not ended. |
+| `sessionId` / `session_id` | none | Turns of one session. |
+| `includeTrials` / `include_trials` | off | Also the turns of `runEvals` / `run_evals` trials. Without it they are counted in `trials` and left out of the totals. |
+| `includeSubRuns` / `include_sub_runs` | off | Also the turns of agent-team members that another agent started. Without it they are counted in `sub_runs`. |
+| `limit` (list only) | 50 | 1 to 500 turns per page. |
+| `before` (list only) | none | `next_before` of the page before, for the next page. |
+
+A listed turn has its session and turn IDs, agent, the session's model, status, start and
+end times, duration, and `kind`: `real`, `trial` or `sub_run`. Pass the IDs to
+`runRecord` / `run_record` to see the turn in full, or to `score` to check it. A page can
+hold fewer turns than `limit` when trials or sub-runs were left out; go on while
+`next_before` is set.
+
+The summary has the same totals for all turns (`all`), per agent, per model and per tool:
+
+| Total | Meaning |
+|---|---|
+| `runs`, `running` | Turns read; those not ended yet |
+| `by_status`, `not_completed` | Ended turns by status; those not `completed` |
+| `duration` | Ended turns' durations: `measured`, `total_ms`, `p50_ms`, `p95_ms`, `max_ms` |
+| `model_calls`, `tokens` | Model calls for the agent's own work, and their tokens: `input`, `output`, `cache_read`, `reasoning` |
+| `other_model_calls`, `other_tokens` | Calls for other purposes, such as compacting a long conversation |
+| `tool_calls`, `tool_errors`, `tools_denied` | Tool calls; those that failed; those an approval denied |
+| per tool: `calls`, `errors`, `denied`, `not_run`, `duration` | The same per tool, with how long each call took |
+
+`turns_read` says how many turns were read and `complete` whether that was all of them: a
+summary reads at most 5,000 turns, newest first.
+
+Cost: no model calls. The summary reads the journal entries of every turn in the window,
+so a long window takes longer; it runs on the engine's machine. What leaves the machine:
+nothing.
+
 ## Write your own check
 
 `scorers.custom(name, fn, {needs})` / `Scorer::custom(name, needs, fn)` runs your code
@@ -817,6 +894,16 @@ an `error` result for that check, and the other checks still run.
   approval has not ended, so it is not scored until it does.
 - Saved live scores are kept like other saved scores: 30 days by default
   (`evaluationRetentionDays`).
+- Past runs are read from the local journal, so a harness that keeps its sessions in
+  PostgreSQL cannot list them yet. Turns saved before the journal kept times have no times:
+  they are listed, but have no duration, and a time window leaves them out. The time is when
+  the entry was saved, close to but not exactly when the action happened.
+- The journal keeps entry times from this version on. A state folder opened by this version
+  cannot be opened by an earlier one.
+- Tokens in the summary are those the provider reported. The model is the one the session
+  was set to use; calls for other purposes count under it too, in `other_model_calls`.
+- A trial is known as one when its session works in a trial's folder while the harness
+  runs. Trials run by an earlier harness, before trials were remembered, count as real use.
 
 See [observability](observability.md) for recording and [tools](tools.md#report-a-failure-from-an-application-callback)
 for how a tool reports an error that the model can act on.
