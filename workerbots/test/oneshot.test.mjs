@@ -125,7 +125,7 @@ test("mistakes on the command line exit with code 2 and say what to do", { skip:
   await bad(["run", "-m", "nope/x", "x"], /Unknown provider "nope"/);
   await bad(["run", "-m", "openai/gpt", "x"], /No key for OpenAI/);
   await bad(["run", "--format", "xml", "x"], /--format must be/);
-  await bad(["--format", "json"], /belong to `bots run`/);
+  await bad(["--format", "json"], /belong to `owteams-cli run`/);
   await bad(["run", "--bogus"], /Unknown option/);
   await bad(["run", "--dir", join(s.root, "missing"), "x"], /is not a folder/);
   const { ANTHROPIC_API_KEY: _key, ...noKey } = s.env;
@@ -190,8 +190,8 @@ test("help, version, providers and models need no runtime", { timeout: 30_000 },
   const env = { ...s.env, OPENWORKER_EXECUTABLE: "/nonexistent" };
   const help = await cli(["--help"], { cwd: s.work, env });
   assert.equal(help.code, 0);
-  assert.match(help.stdout, /bots run \[options\] \[message\]/);
-  assert.match((await cli(["--version"], { cwd: s.work, env })).stdout, /^bots \d+\.\d+\.\d+/);
+  assert.match(help.stdout, /owteams-cli run \[options\] \[message\]/);
+  assert.match((await cli(["--version"], { cwd: s.work, env })).stdout, /^owteams-cli \d+\.\d+\.\d+/);
   const providers = await cli(["providers"], { cwd: s.work, env });
   assert.match(providers.stdout, /anthropic\s+ready/);
   assert.match(providers.stdout, /openai\s+no key \(set OPENAI_API_KEY\)/);

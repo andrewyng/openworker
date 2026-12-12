@@ -37,7 +37,7 @@ test("a session: approve once, approve always, refuse", opts, async (t) => {
   assert.match(r.stdout, /Allow this\? \$ echo ran > d\.txt/);
   assert.match(r.stdout, /Type y, a or n\./);
   assert.match(r.stdout, /● Write c\.txt \(1 line\)\n    \+ 3\n/, "a call that was not on a card shows its content when it runs");
-  assert.match(r.stdout, /Session saved\. Continue it with: bots -s [0-9a-f]{8}/);
+  assert.match(r.stdout, /Session saved\. Continue it with: owteams-cli -s [0-9a-f]{8}/);
 });
 
 test("a session: the agent's question takes a number or the exact option, nothing else", opts, async (t) => {
