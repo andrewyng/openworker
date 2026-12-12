@@ -23,6 +23,7 @@ turn took (`maxDuration`), and a store for saved scores (`saveScores`,
 | Dataset file | A list of test cases kept next to your code: what to ask, which folder to start from, what to check |
 | Runner | One call that runs every case, several times if asked, each time in a fresh folder, and returns a report |
 | Past runs | Which turns ran in a time window, and their totals: how many failed, how long they took, the tokens they used, per agent, model and tool |
+| Trends | Saved scores per check by hour or day, the checks whose pass rate fell, an alert when one starts to fall, and a file of saved scores |
 
 The harness builds the record and runs the ready-made checks, so a check gives the
 same result from TypeScript and from Rust. Your own checks run in your application.
@@ -858,6 +859,83 @@ Cost: no model calls. The summary reads the journal entries of every turn in the
 so a long window takes longer; it runs on the engine's machine. What leaves the machine:
 nothing.
 
+## Follow scores over time
+
+Saved scores, from live rules with `save`, the runner, or your own `recordEvaluation` (a
+thumbs up or down, say), can be read back over time. Use it to answer "did quality drop
+this week?", to be told when a check starts failing more, and to take scores to a
+spreadsheet or another tool. It needs recording with `evaluations` on, like saving.
+
+### TypeScript
+
+```ts
+const week = Date.now() - 7 * 24 * 3600_000;
+const trend = await harness.observability.scoreTrend({ since: week, bucket: "day", liveOnly: true });
+for (const p of trend.points) console.log(new Date(p.start_ms), p.name, p.pass_rate, p.scored);
+
+const { drops } = await harness.observability.scoreDrops({ windowHours: 24, baselineHours: 168, fall: 0.1 });
+
+const alerts = harness.observability.onDrop(
+  fall => notifyTeam(`${fall.name}: ${fall.before.pass_rate} -> ${fall.now.pass_rate}`),
+  { everyMinutes: 60, onError: e => console.error(e) },
+);
+// alerts.stop() when the app shuts down
+
+await harness.observability.exportScores("scores.jsonl", { since: week });
+
+// A person's thumbs down on a reply, kept with the turn's own scores.
+await harness.observability.recordEvaluation({ sessionId, turnId }, {
+  id: `thumbs-${turnId}`, name: "thumbs", status: "completed", score: { type: "boolean", value: false },
+  evaluator: { name: "support-app", version: "1", source: "human" }, createdMs: Date.now(),
+});
+```
+
+### Rust
+
+```rust
+use openworker_sdk::trends::{Bucket, DropRule, ScoreFilter};
+
+let o = harness.observability();
+let live = ScoreFilter { live_only: true, ..ScoreFilter::default() };
+let trend = o.score_trend(week_ago_ms, None, Bucket::Day, &live).await?;
+let drops = o.score_drops(&DropRule::default(), &live).await?;
+let alerts = o.on_drop(DropRule::default(), live.clone(), Duration::from_secs(3600),
+    |fall| eprintln!("{} fell to {:?}", fall.key.name, fall.now.pass_rate),
+    |error| eprintln!("{error}"))?;
+o.export_scores(Path::new("scores.jsonl"), week_ago_ms, None, &ScoreFilter::default()).await?;
+```
+
+Options of all four (each narrows):
+
+| Option | Default | What it does |
+|---|---|---|
+| `name` | none | One check. |
+| `experiment` | none | The scores of one runner experiment. |
+| `liveOnly` / `live_only` | off | Only scores of live turns, which belong to no experiment. |
+| `source` | none | Who scored: `code`, `model` or `human`. |
+
+The trend and the file also take `since` (required) and `until` (default now), at most 90
+days apart; the trend takes `bucket`, `hour` (default) or `day`, in UTC. A point counts one
+check over one hour or day: `scored`, `passed`, `failed`, `insufficient`, `errors`,
+`pass_rate` (passed out of passed and failed) and `mean` (of number scores, such as a judge's
+grade). A check with no scores in an hour has no point there. A correction (`supersedes`)
+replaces the score it corrects when both are in the window.
+
+A drop is a check whose pass rate in the last `windowHours` (default 24) is lower than in the
+`baselineHours` before it (default 168) by at least `fall` (default 0.1, ten points), with at
+least `minScored` (default 20) pass-or-fail scores in both. `onDrop` asks every `everyMinutes`
+(default 60), the first time at once, and calls your function once when a check starts to
+drop; again only after it recovered. It runs in your app while the harness runs; stop it with
+`stop()` (TypeScript) or by dropping the handle (Rust).
+
+The file has one JSON object per line, oldest first: `{"recorded_ms": ..., "evaluation":
+{...}}`, the score as saved, with hashes of the session and turn IDs, not the IDs. It replaces
+the file at that path.
+
+Times are when the score was saved, to the second. Cost: no model calls; a trend or drop
+check reads at most 50,000 scores (`complete` says whether that was all). What leaves the
+machine: nothing; the file is written where you say.
+
 ## Write your own check
 
 `scorers.custom(name, fn, {needs})` / `Scorer::custom(name, needs, fn)` runs your code
@@ -904,6 +982,11 @@ an `error` result for that check, and the other checks still run.
   was set to use; calls for other purposes count under it too, in `other_model_calls`.
 - A trial is known as one when its session works in a trial's folder while the harness
   runs. Trials run by an earlier harness, before trials were remembered, count as real use.
+- Trends reach back as far as saved scores are kept: 30 days by default
+  (`evaluationRetentionDays`). A drop needs scores in both windows, so a check that has only
+  just started being saved cannot drop yet.
+- Scores go to an outside tool only through Langfuse (`evaluationSinks`) or the file; an
+  OpenTelemetry event per score is not offered yet.
 
 See [observability](observability.md) for recording and [tools](tools.md#report-a-failure-from-an-application-callback)
 for how a tool reports an error that the model can act on.

@@ -137,7 +137,7 @@ impl Postgres {
         }
         tx.batch_execute("CREATE INDEX IF NOT EXISTS observation_turn ON observation_steps(deployment,session_hash,(data->>'turn_hash'),cursor)")?;
         #[cfg(feature="evaluations")]
-        tx.batch_execute("CREATE TABLE IF NOT EXISTS observation_evaluation_delivery(deployment TEXT NOT NULL,sink TEXT NOT NULL,data JSONB NOT NULL,PRIMARY KEY(deployment,sink)); CREATE TABLE IF NOT EXISTS observation_evaluations(cursor BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,deployment TEXT NOT NULL,id TEXT NOT NULL,session_hash TEXT NOT NULL,turn_hash TEXT NOT NULL,data JSONB NOT NULL,recorded_ms BIGINT NOT NULL DEFAULT ((extract(epoch FROM clock_timestamp())*1000)::bigint),UNIQUE(deployment,id)); CREATE INDEX IF NOT EXISTS observation_evaluation_scope ON observation_evaluations(deployment,session_hash,turn_hash,cursor)")?;
+        tx.batch_execute("CREATE TABLE IF NOT EXISTS observation_evaluation_delivery(deployment TEXT NOT NULL,sink TEXT NOT NULL,data JSONB NOT NULL,PRIMARY KEY(deployment,sink)); CREATE TABLE IF NOT EXISTS observation_evaluations(cursor BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,deployment TEXT NOT NULL,id TEXT NOT NULL,session_hash TEXT NOT NULL,turn_hash TEXT NOT NULL,data JSONB NOT NULL,recorded_ms BIGINT NOT NULL DEFAULT ((extract(epoch FROM clock_timestamp())*1000)::bigint),UNIQUE(deployment,id)); CREATE INDEX IF NOT EXISTS observation_evaluation_scope ON observation_evaluations(deployment,session_hash,turn_hash,cursor); CREATE INDEX IF NOT EXISTS observation_evaluation_time ON observation_evaluations(deployment,recorded_ms,cursor)")?;
         tx.commit()?;
         Ok(())
     }
@@ -373,6 +373,42 @@ impl Store for Postgres {
             })
             .collect::<Result<Vec<_>>>()?;
         crate::evaluations::page(rows, q)
+    }
+
+    #[cfg(feature = "evaluations")]
+    fn scores_between(
+        &mut self,
+        deployment: &str,
+        since_ms: u64,
+        until_ms: u64,
+        (after_ms, after_cursor): (u64, u64),
+        limit: u16,
+    ) -> Result<Vec<crate::trend::Saved>> {
+        crate::query(deployment, None, 0, limit.max(1))?;
+        ensure!(
+            since_ms <= until_ms && until_ms <= i64::MAX as u64 && after_ms <= i64::MAX as u64,
+            "Invalid time window"
+        );
+        let rows = self.client.query(
+            "SELECT cursor,recorded_ms,data FROM observation_evaluations WHERE deployment=$1 AND recorded_ms>=$2 AND recorded_ms<$3 AND (recorded_ms,cursor)>($4,$5) ORDER BY recorded_ms,cursor LIMIT $6",
+            &[
+                &deployment,
+                &(since_ms as i64),
+                &(until_ms as i64),
+                &(after_ms as i64),
+                &(after_cursor as i64),
+                &i64::from(limit),
+            ],
+        )?;
+        rows.into_iter()
+            .map(|r| {
+                Ok(crate::trend::Saved {
+                    cursor: r.get::<_, i64>(0) as u64,
+                    recorded_ms: r.get::<_, i64>(1).max(0) as u64,
+                    evaluation: serde_json::from_value(r.get(2))?,
+                })
+            })
+            .collect()
     }
 
     fn timeline(&mut self, q: &crate::query::Query) -> Result<crate::query::Page> {

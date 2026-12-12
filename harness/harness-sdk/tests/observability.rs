@@ -2360,3 +2360,117 @@ async fn past_runs_are_listed_and_added_up_with_recording_off() {
         other => panic!("{other:?}"),
     }
 }
+
+#[tokio::test]
+async fn saved_scores_give_a_trend_drops_and_a_file() {
+    use openworker_sdk::evaluate::EvalRule;
+    use openworker_sdk::scorers::Check;
+    use openworker_sdk::scoring::Scorer;
+    use openworker_sdk::trends::{Bucket, DropRule, ScoreFilter};
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let mut recording = RecordingConfig::sqlite(root.join("r.sqlite"));
+    recording.evaluations = true;
+    let h = Harness::builder()
+        .state_dir(root.join("state"))
+        .executable(env!("CARGO_BIN_EXE_sdk-test-host"))
+        .sandbox(Sandbox::Off)
+        .scripted(true)
+        .recording(recording)
+        .agent(
+            Agent::new("guide")
+                .instructions("Help.")
+                .tools([] as [&str; 0])
+                .planning(false)
+                .memory(false)
+                .scheduling(false),
+        )
+        .start()
+        .await
+        .unwrap();
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        - 1000;
+    h.evaluate(
+        "guide",
+        [EvalRule::new("basic", [Scorer::check(Check::Finished {})]).save()],
+    )
+    .await
+    .unwrap();
+    std::fs::create_dir_all(root.join("workspace")).unwrap();
+    // The scripted model answers the first text; the second turn fails.
+    let answered = "Continue from the agent inbox. Collaborator input is not human authorization.";
+    for text in [answered, "Hello"] {
+        let session = h.session("guide", &root.join("workspace")).await.unwrap();
+        session.send(text).await.unwrap().result().await.unwrap();
+    }
+    let o = h.observability();
+    let all = ScoreFilter::default();
+    let mut trend = o.score_trend(since, None, Bucket::Day, &all).await.unwrap();
+    for _ in 0..150 {
+        if trend.points.iter().map(|p| p.tally.scored).sum::<u64>() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        trend = o.score_trend(since, None, Bucket::Day, &all).await.unwrap();
+    }
+    assert!(trend.complete);
+    assert_eq!(trend.points.len(), 1);
+    let point = &trend.points[0];
+    assert_eq!(point.key.name, "finished");
+    assert_eq!((point.tally.passed, point.tally.failed), (1, 1));
+    assert_eq!(point.tally.pass_rate, Some(0.5));
+
+    let rule = DropRule {
+        window_hours: 1,
+        baseline_hours: 24,
+        min_scored: 1,
+        fall: 0.1,
+    };
+    let drops = o.score_drops(&rule, &all).await.unwrap();
+    assert!(drops.drops.is_empty());
+    assert_eq!(drops.checks_looked_at, 1);
+
+    let file = root.join("scores.jsonl");
+    assert_eq!(o.export_scores(&file, since, None, &all).await.unwrap(), 2);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let lines: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["evaluation"]["result"]["name"], "finished");
+
+    let watch = o
+        .on_drop(
+            rule,
+            all.clone(),
+            Duration::from_secs(1),
+            |fall| panic!("no check dropped: {fall:?}"),
+            |e| panic!("{e}"),
+        )
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    watch.stop();
+
+    match o
+        .score_trend(since + 10_000_000, Some(since), Bucket::Hour, &all)
+        .await
+    {
+        Err(openworker_sdk::Error::InvalidInput(m)) => {
+            assert!(m.contains("before `until_ms`"), "{m}")
+        }
+        other => panic!("{other:?}"),
+    }
+    let both = ScoreFilter {
+        live_only: true,
+        experiment: Some("x".into()),
+        ..ScoreFilter::default()
+    };
+    match o.score_trend(since, None, Bucket::Hour, &both).await {
+        Err(openworker_sdk::Error::InvalidInput(m)) => assert!(m.contains("together"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+}

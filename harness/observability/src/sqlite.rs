@@ -283,7 +283,7 @@ impl Store for Sqlite {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        tx.execute_batch("CREATE TABLE IF NOT EXISTS ow_evaluation_delivery(deployment TEXT NOT NULL,sink TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(deployment,sink)); CREATE TABLE IF NOT EXISTS ow_observation_evaluations(cursor INTEGER PRIMARY KEY AUTOINCREMENT,deployment TEXT NOT NULL,id TEXT NOT NULL,session_hash TEXT NOT NULL,turn_hash TEXT NOT NULL,data TEXT NOT NULL,recorded_ms INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)*1000),UNIQUE(deployment,id)); CREATE INDEX IF NOT EXISTS ow_evaluation_scope ON ow_observation_evaluations(deployment,session_hash,turn_hash,cursor)")?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS ow_evaluation_delivery(deployment TEXT NOT NULL,sink TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(deployment,sink)); CREATE TABLE IF NOT EXISTS ow_observation_evaluations(cursor INTEGER PRIMARY KEY AUTOINCREMENT,deployment TEXT NOT NULL,id TEXT NOT NULL,session_hash TEXT NOT NULL,turn_hash TEXT NOT NULL,data TEXT NOT NULL,recorded_ms INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)*1000),UNIQUE(deployment,id)); CREATE INDEX IF NOT EXISTS ow_evaluation_scope ON ow_observation_evaluations(deployment,session_hash,turn_hash,cursor); CREATE INDEX IF NOT EXISTS ow_evaluation_time ON ow_observation_evaluations(deployment,recorded_ms,cursor)")?;
         let retained: i64 = tx.query_row(
             "SELECT count(*) FROM ow_observation_evaluations e WHERE deployment=? AND EXISTS(SELECT 1 FROM ow_evaluation_delivery d WHERE d.deployment=e.deployment AND json_extract(d.data,'$.cursor')<e.cursor)",
             [&value.deployment],
@@ -367,6 +367,61 @@ impl Store for Sqlite {
             })
             .collect::<Result<Vec<_>>>()?;
         crate::evaluations::page(rows, q)
+    }
+
+    #[cfg(feature = "evaluations")]
+    fn scores_between(
+        &mut self,
+        deployment: &str,
+        since_ms: u64,
+        until_ms: u64,
+        (after_ms, after_cursor): (u64, u64),
+        limit: u16,
+    ) -> Result<Vec<crate::trend::Saved>> {
+        crate::query(deployment, None, 0, limit.max(1))?;
+        ensure!(
+            since_ms <= until_ms && until_ms <= i64::MAX as u64 && after_ms <= i64::MAX as u64,
+            "Invalid time window"
+        );
+        if self.db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='ow_observation_evaluations'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? == 0
+        {
+            return Ok(vec![]);
+        }
+        // Stores made before trends gain the time index on first use.
+        self.db.execute_batch("CREATE INDEX IF NOT EXISTS ow_evaluation_time ON ow_observation_evaluations(deployment,recorded_ms,cursor)")?;
+        let mut stmt = self.db.prepare(
+            "SELECT cursor,recorded_ms,data FROM ow_observation_evaluations WHERE deployment=?1 AND recorded_ms>=?2 AND recorded_ms<?3 AND (recorded_ms,cursor)>(?4,?5) ORDER BY recorded_ms,cursor LIMIT ?6",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                deployment,
+                since_ms as i64,
+                until_ms as i64,
+                after_ms as i64,
+                after_cursor as i64,
+                i64::from(limit)
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )?;
+        rows.map(|r| {
+            let (cursor, recorded_ms, data) = r?;
+            Ok(crate::trend::Saved {
+                cursor: cursor as u64,
+                recorded_ms: recorded_ms.max(0) as u64,
+                evaluation: serde_json::from_str(&data)?,
+            })
+        })
+        .collect()
     }
 
     fn timeline(&mut self, q: &crate::query::Query) -> Result<crate::query::Page> {

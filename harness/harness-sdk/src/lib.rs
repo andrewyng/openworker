@@ -557,6 +557,8 @@ pub mod evals;
 pub mod evaluate;
 #[cfg(feature = "evaluations")]
 pub mod scoring;
+#[cfg(feature = "evaluations")]
+pub mod trends;
 
 mod attachments;
 pub use attachments::{Attachment, InputContent, UserInput};

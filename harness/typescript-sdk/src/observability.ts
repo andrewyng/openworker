@@ -80,6 +80,49 @@ function runFilterWire(f:RunFilter):Record<string,unknown> {
   for(const k of Object.keys(wire))if(wire[k]===undefined)delete wire[k];
   return wire;
 }
+/** Which saved scores count. Every field narrows. */
+export interface ScoreFilter {
+  /** One check's name. */
+  name?:string;
+  /** Scores of one runner experiment. */
+  experiment?:string;
+  /** Only scores of live turns, which belong to no experiment. */
+  liveOnly?:boolean;
+  /** Who scored. */
+  source?:"code"|"model"|"human";
+}
+export interface ScoreTally {scored:number;passed:number;failed:number;insufficient:number;errors:number;pass_rate:number|null;mean:number|null}
+export interface ScorePoint extends ScoreTally {start_ms:number;name:string;experiment:string|null}
+export interface ScoreTrend {since_ms:number;until_ms:number;bucket:"hour"|"day";points:ScorePoint[];scores_read:number;complete:boolean}
+export interface ScoreFall {name:string;experiment:string|null;before:ScoreTally;now:ScoreTally}
+export interface ScoreDrops {baseline_start_ms:number;window_start_ms:number;now_ms:number;drops:ScoreFall[];checks_looked_at:number;scores_read:number;complete:boolean}
+/** When a fall counts as a drop. */
+export interface DropRule {
+  /** The recent window, in hours. Default 24. */
+  windowHours?:number;
+  /** The window before it, compared against, in hours. Default 168 (a week). */
+  baselineHours?:number;
+  /** Both windows need at least this many pass-or-fail scores. Default 20. */
+  minScored?:number;
+  /** How far the pass rate must fall, 0 to 1. Default 0.1 (ten points). */
+  fall?:number;
+}
+function scoreFilterWire(f:ScoreFilter):Record<string,unknown> {
+  const wire:Record<string,unknown>={name:f.name,experiment:f.experiment,source:f.source,...(f.liveOnly?{live_only:true}:{})};
+  for(const k of Object.keys(wire))if(wire[k]===undefined)delete wire[k];
+  return wire;
+}
+function msOf(t:Date|number|undefined,name:string):number|undefined {
+  if(t===undefined)return undefined;
+  const ms=t instanceof Date?t.getTime():t;
+  if(!Number.isSafeInteger(ms)||ms<0)throw new HarnessError("InvalidInput",`\`${name}\` must be a date or milliseconds since 1970`);
+  return ms;
+}
+function dropRuleWire(r:DropRule):Record<string,unknown> {
+  const wire:Record<string,unknown>={window_hours:r.windowHours,baseline_hours:r.baselineHours,min_scored:r.minScored,fall:r.fall};
+  for(const k of Object.keys(wire))if(wire[k]===undefined)delete wire[k];
+  return wire;
+}
 export interface TurnPage {turns:{session_id:string;turn_id:string;status:string|null;agent:string;name:string}[];next_cursor:number|null;through:number}
 export interface ChildLink {
  origin:{parent_session_id:string;parent_turn_id:string;parent_call_id:string|null};
@@ -460,6 +503,66 @@ export class Observability implements ObservabilityAdapter {
     const limit=q.limit??50;
     if(!Number.isSafeInteger(limit)||limit<1||limit>500||(q.before!==undefined&&!Number.isSafeInteger(q.before)))throw new HarnessError("InvalidInput","`limit` is 1 to 500, and `before` a cursor from an earlier page");
     return refusedInWords(await this.request("observability/runs",{...runFilterWire(q),limit,...(q.before!==undefined?{before:q.before}:{})})) as RunPage;
+  }
+  /** Saved scores per check, by hour or day (UTC), from `since` to `until` (now by default). At most 90 days. */
+  async scoreTrend(q:ScoreFilter&{since:Date|number;until?:Date|number;bucket?:"hour"|"day"}):Promise<ScoreTrend> {
+    const until=msOf(q.until,"until");
+    return refusedInWords(await this.request("observability/score-trend",{since_ms:msOf(q.since,"since"),...(until!==undefined?{until_ms:until}:{}),bucket:q.bucket??"hour",...scoreFilterWire(q)})) as ScoreTrend;
+  }
+  /** The checks whose pass rate in the last `windowHours` is lower than in the `baselineHours` before, by at least `fall`. */
+  async scoreDrops(q:ScoreFilter&DropRule={}):Promise<ScoreDrops> {
+    return refusedInWords(await this.request("observability/score-drops",{...dropRuleWire(q),...scoreFilterWire(q)})) as ScoreDrops;
+  }
+  /** Writes the saved scores of a window to `path`, one JSON object per line, oldest first: `{"recorded_ms":…,"evaluation":{…}}`. Replaces the file. Returns how many. */
+  async exportScores(path:string,q:ScoreFilter&{since:Date|number;until?:Date|number}):Promise<number> {
+    const {open,rename,rm}=await import("node:fs/promises");
+    const since=msOf(q.since,"since"), until=msOf(q.until,"until");
+    const beside=`${path}.part`;
+    const file=await open(beside,"w");
+    let written=0;
+    try {
+      let after:unknown=null;
+      for(;;){
+        const page=refusedInWords(await this.request("observability/score-export",{since_ms:since,...(until!==undefined?{until_ms:until}:{}),...(after!==null?{after}:{}),...scoreFilterWire(q)})) as {scores:unknown[];next_after:unknown};
+        if(page.scores.length)await file.write(page.scores.map(s=>JSON.stringify(s)+"\n").join(""));
+        written+=page.scores.length;
+        if(page.next_after===null||page.next_after===undefined)break;
+        after=page.next_after;
+      }
+      await file.close();
+      await rename(beside,path);
+      return written;
+    } catch(e) {
+      await file.close().catch(()=>{});
+      await rm(beside,{force:true}).catch(()=>{});
+      throw e;
+    }
+  }
+  /**
+   * Asks for drops every `everyMinutes` (default 60; the first time now) and calls `onDrop` once for each check
+   * that starts to drop; it is called again only after the check recovered. A failed ask goes to `onError`.
+   */
+  onDrop(onDrop:(fall:ScoreFall)=>void,q:ScoreFilter&DropRule&{everyMinutes?:number;onError?:(error:unknown)=>void}={}):{stop():void} {
+    const every=(q.everyMinutes??60)*60_000;
+    if(!Number.isFinite(every)||every<1000)throw new HarnessError("InvalidInput","Drops are asked for at most once a second");
+    let dropping=new Set<string>();
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    let stopped=false;
+    const ask=async()=>{
+      try {
+        const found=await this.scoreDrops(q);
+        const now=new Set<string>();
+        for(const fall of found.drops){
+          const key=JSON.stringify([fall.name,fall.experiment]);
+          now.add(key);
+          if(!dropping.has(key)){try{onDrop(fall);}catch(e){q.onError?.(e);}}
+        }
+        dropping=now;
+      } catch(e) { q.onError?.(e); }
+      if(!stopped){timer=setTimeout(()=>void ask(),every);timer.unref?.();}
+    };
+    void ask();
+    return {stop(){stopped=true;if(timer)clearTimeout(timer);}};
   }
   /** Past turns added up: runs, durations, tokens and failures, by agent, model and tool. */
   async runSummary(q:RunFilter={}):Promise<RunSummary> {

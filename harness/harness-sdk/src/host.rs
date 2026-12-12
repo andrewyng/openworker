@@ -46,6 +46,9 @@ mod past_runs;
 #[path = "host_runs.rs"]
 mod runs;
 #[cfg(feature = "evaluations")]
+#[path = "host_trends.rs"]
+mod trends;
+#[cfg(feature = "evaluations")]
 #[path = "host_watch.rs"]
 mod watch;
 

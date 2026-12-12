@@ -26,6 +26,8 @@ pub mod scorers;
 pub mod sqlite;
 pub mod summary;
 #[cfg(feature = "evaluations")]
+pub mod trend;
+#[cfg(feature = "evaluations")]
 pub mod watch;
 mod writer;
 pub use writer::{Controller, Recorder, RecordingSink, Snapshot, Statistics};
@@ -423,6 +425,19 @@ pub trait Store: Send + 'static {
     }
     #[cfg(feature = "evaluations")]
     fn evaluations(&mut self, _query: &evaluations::Query) -> Result<evaluations::Page> {
+        anyhow::bail!("Evaluation storage unsupported")
+    }
+    /// Saved scores of one deployment saved in `[since_ms, until_ms)`, in the order they
+    /// were saved, after the `(recorded_ms, cursor)` of the last one read.
+    #[cfg(feature = "evaluations")]
+    fn scores_between(
+        &mut self,
+        _deployment: &str,
+        _since_ms: u64,
+        _until_ms: u64,
+        _after: (u64, u64),
+        _limit: u16,
+    ) -> Result<Vec<trend::Saved>> {
         anyhow::bail!("Evaluation storage unsupported")
     }
 

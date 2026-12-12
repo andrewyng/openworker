@@ -183,6 +183,16 @@ impl Host {
         if method == "observability/run-summary" {
             return self.run_summary_dispatch(p);
         }
+        // Trends answer in words when scores are not saved, so they come before the check.
+        #[cfg(feature = "evaluations")]
+        if matches!(
+            method,
+            "observability/score-trend"
+                | "observability/score-drops"
+                | "observability/score-export"
+        ) {
+            return self.trend_dispatch(method, p).await;
+        }
         #[cfg(feature = "evaluations")]
         if method == "observability/evals-report" {
             return self.report_dispatch(p).await;
