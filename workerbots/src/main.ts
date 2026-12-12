@@ -41,7 +41,7 @@ import { SessionIndex, ago, findSession, matchSession, shortId, type SessionEntr
 
 const VERSION = (createRequire(import.meta.url)("../package.json") as { version: string }).version;
 
-const HELP = `WorkerBots by OpenWorker — a coding agent and team Board in your terminal.
+const HELP = `OpenWorker Agent Teams CLI — a coding agent and team Board in your terminal.
 
 Usage
   workerbots serve                             Serve the team Board in the foreground

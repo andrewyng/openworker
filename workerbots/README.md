@@ -1,4 +1,4 @@
-# WorkerBots by OpenWorker
+# OpenWorker Agent Teams CLI
 
 A coding agent in your terminal. You type a request, and it reads your project, edits files and runs commands. It asks before it changes anything.
 
