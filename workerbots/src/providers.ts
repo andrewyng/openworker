@@ -27,6 +27,8 @@ export interface ProviderSpec {
 export const protocols=["chat-completions","responses","anthropic","gemini"] as const;
 export type ProviderProtocol=typeof protocols[number];
 export const geminiEndpoint="https://generativelanguage.googleapis.com/v1beta";
+const nvidiaEndpoint = "https://integrate.api.nvidia.com/v1";
+const huggingFaceEndpoint = "https://router.huggingface.co/v1";
 export type CloudProvider = "bedrock" | "azure";
 export const ergoProfiles = ["us.amazon.ergo-1.0", "global.amazon.ergo-1.0"] as const;
 export const defaultBedrockRegion = "us-west-2";
@@ -63,13 +65,23 @@ const BUILT_IN: ProviderSpec[] = [
   {id:"gemini",label:"Google Gemini",api:"gemini",protocol:"gemini",baseUrl:geminiEndpoint,keyEnv:"GEMINI_API_KEY"},
   {id:"fireworks",label:"Fireworks AI",api:"chat-completions",baseUrl:"https://api.fireworks.ai/inference/v1",keyEnv:"FIREWORKS_API_KEY"},
   {id:"together",label:"Together AI",api:"chat-completions",baseUrl:"https://api.together.xyz/v1",keyEnv:"TOGETHER_API_KEY"},
+  { id: "nvidia", label: "NVIDIA Nemotron", api: "chat-completions", baseUrl: nvidiaEndpoint, keyEnv: "NVIDIA_API_KEY" },
+  { id: "huggingface", label: "Hugging Face", api: "chat-completions", baseUrl: huggingFaceEndpoint, keyEnv: "HF_TOKEN" },
   { id: "bedrock", cloud: "bedrock", label: "Amazon Bedrock", api: "responses", keyEnv: "AWS_BEARER_TOKEN_BEDROCK" },
   { id: "azure", cloud: "azure", label: "Azure / Microsoft Foundry", api: "responses", keyEnv: "AZURE_OPENAI_API_KEY" },
   {id:"openrouter-account",label:"OpenRouter account",api:"chat-completions",baseUrl:"https://openrouter.ai/api/v1",keyEnv:"OPENWORKER_OPENROUTER_ACCOUNT_KEY"},
 ];
 
-export function builtInProtocol(id: string) {
-  return BUILT_IN.find(provider => provider.id === id && !provider.cloud)?.api;
+export function builtInProtocol(spec: ProviderSpec) {
+  const builtIn = BUILT_IN.find(provider => provider.id === spec.id && !provider.cloud);
+  if (builtIn && hasPublicChatCatalog(builtIn) && !hasPublicChatCatalog(spec)) return;
+  return builtIn?.api;
+}
+
+export function hasPublicChatCatalog(spec: ProviderSpec): boolean {
+  return spec.api === "chat-completions" &&
+    ((spec.id === "nvidia" && spec.baseUrl === nvidiaEndpoint) ||
+      (spec.id === "huggingface" && spec.baseUrl === huggingFaceEndpoint));
 }
 
 /** Built-in providers, a local server if one is named, and any from config.json. */
@@ -224,8 +236,9 @@ export async function listModels(spec: ProviderSpec, env: NodeJS.ProcessEnv): Pr
   requireEndpoint(spec);
   if (spec.cloud === "bedrock") return [...ergoProfiles];
   if (spec.cloud === "azure") throw new UsageError("Use your Azure deployment name with -m azure/DEPLOYMENT. You can find it in Foundry.");
-  const key = spec.keyEnv ? env[spec.keyEnv] : undefined;
-  if (spec.keyEnv && !key) throw new UsageError(`No key for ${spec.label}. Set ${spec.keyEnv}.`);
+  const publicCatalog = hasPublicChatCatalog(spec);
+  const key = publicCatalog ? undefined : environmentKey(spec, env);
+  if (!publicCatalog && spec.keyEnv && !key) throw new UsageError(`No key for ${spec.label}. Set ${spec.keyEnv}.`);
   const base = (spec.baseUrl ?? (spec.api === "anthropic" ? "https://api.anthropic.com/v1" : spec.api==="gemini" ? geminiEndpoint : "https://api.openai.com/v1")).replace(/\/+$/, "");
   if(spec.api==="gemini"){
     const models=new Set<string>(),pages=new Set<string>();let token="";
@@ -249,7 +262,13 @@ export async function listModels(spec: ProviderSpec, env: NodeJS.ProcessEnv): Pr
   const response = await fetch(`${base}/models`, { headers, redirect:"error", signal: AbortSignal.timeout(20_000) });
   if (!response.ok) throw new Error(`${spec.label} refused the request (HTTP ${response.status})`);
   const body = (await response.json()) as { data?: { id?: unknown }[] };
-  return (body.data ?? []).flatMap(m=>typeof m?.id==="string" && m.id.trim() ? [m.id] : []).sort();
+  const models = (body.data ?? []).flatMap(m => typeof m?.id === "string" && m.id.trim() ? [m.id] : []);
+  if (publicCatalog && spec.id === "nvidia") {
+    // NVIDIA's catalog also includes models served on embedding, safety and speech endpoints.
+    return models.filter(id => modelId(id) && /^nvidia\/.*nemotron/i.test(id) &&
+      !/(?:^|[-/])(?:safety|guard|embed|embedding|rerank|asr|tts|parse|transcribe|reward)(?:[-/]|$)/i.test(id)).sort();
+  }
+  return (publicCatalog ? models.filter(modelId) : models).sort();
 }
 
 type SavedEndpoint=Pick<ProviderSpec,"id"|"label"|"api"|"protocol"|"baseUrl"|"keyEnv"|"cloud">;

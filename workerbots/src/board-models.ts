@@ -7,10 +7,10 @@ import { homedir } from "node:os";
 import type { Json } from "@openworkerai/harness-sdk";
 import { readJson, writeJsonAtomic, UsageError } from "./config.js";
 import type { Engine, Conversation } from "./engine.js";
-import { builtInProtocol, cloudAddress, cloudEndpoint, ergoProfiles, listModels, modelId, probeCloudModel, registerProvider, saveProviderKey, usable, protocols, geminiEndpoint, storeEndpoint, type CloudProvider, type ProviderSpec, type ProviderProtocol } from "./providers.js";
+import { builtInProtocol, cloudAddress, cloudEndpoint, ergoProfiles, hasPublicChatCatalog, listModels, modelId, probeCloudModel, registerProvider, saveProviderKey, usable, protocols, geminiEndpoint, storeEndpoint, type CloudProvider, type ProviderSpec, type ProviderProtocol } from "./providers.js";
 
 export interface BoardModels {
-  providers:{id:string;label:string;configured:boolean;endpoint:string;cloud?:CloudProvider;address?:string;fixedProtocol?:ProviderProtocol;protocol:ProviderProtocol;models:string[];canSave:boolean}[];
+  providers:{id:string;label:string;configured:boolean;endpoint:string;cloud?:CloudProvider;address?:string;publicCatalog?:boolean;fixedProtocol?:ProviderProtocol;protocol:ProviderProtocol;models:string[];canSave:boolean}[];
   vendorLogins:Record<string,string>;vendors:Record<string,string[]>;
   lead:{runtime:string;model:string;limits?:import("./model-limits.js").ModelLimits;editable:boolean};
   customLimits:string[];
@@ -37,9 +37,10 @@ export class BoardModelSettings {
     const model=this.conversation?.entry?.leadModel ?? (leadRuntime==="codex"?env.OPENWORKER_CODEX_MODEL:undefined) ?? this.conversation?.entry?.vendorModel ?? (leadRuntime?"":this.conversation?.entry?.model ?? "");
     return {providers:specs.map(s=>{
       const cloud = s.cloud;
-      return {id:s.id,label:s.label,configured:usable(s,env),fixedProtocol:cloud?"responses":builtInProtocol(s.id),protocol:s.protocol ?? s.api,
+      return {id:s.id,label:s.label,configured:usable(s,env),fixedProtocol:cloud?"responses":builtInProtocol(s),protocol:s.protocol ?? s.api,
         endpoint:cloud ? s.baseUrl ?? "" : new URL(s.baseUrl ?? (s.api==="anthropic"?"https://api.anthropic.com":s.api==="gemini"?geminiEndpoint:"https://api.openai.com")).origin,
         ...(cloud ? { cloud, address: cloudAddress(cloud, s.baseUrl) } : {}),
+        ...(hasPublicChatCatalog(s) ? { publicCatalog: true } : {}),
         canSave:!!s.keyEnv && !openshell,models:cloud==="bedrock"?[...ergoProfiles]:this.catalogs[s.id] ?? (s.defaultModel?[s.defaultModel]:[])};
     }),
       vendorLogins:{...this.vendorLogins},vendors:{codex:[...new Set([...this.codex,...(runtime==="codex" && model?[model]:[])])],claude:["sonnet","opus","haiku"]},
@@ -185,6 +186,8 @@ export class BoardModelSettings {
       let endpoint:URL;try{endpoint=new URL(address);}catch{throw new UsageError("Enter the provider’s HTTPS endpoint.");}
       if(endpoint.username || endpoint.password || endpoint.hash || endpoint.search || (endpoint.protocol!=="https:" && !(endpoint.protocol==="http:" && ["127.0.0.1","localhost","[::1]"].includes(endpoint.hostname))))throw new UsageError("Use HTTPS or loopback HTTP without URL credentials.");
       if(existing){
+        if (hasPublicChatCatalog(existing) && (protocol !== existing.api || endpoint.href.replace(/\/$/, "") !== existing.baseUrl))
+          throw new UsageError("Use a custom provider ID for a different endpoint or protocol.");
         const original=new URL(existing.baseUrl ?? (existing.api==="anthropic"?"https://api.anthropic.com":"https://api.openai.com"));
         if(endpoint.origin!==original.origin)throw new UsageError("Add a new provider ID to use a different host.");
       }
@@ -209,7 +212,10 @@ export class BoardModelSettings {
         if(!auth.ok)throw new Error("Invalid credential");
       }
       models=await listModels(spec,env);
-    }catch{throw new UsageError("Connection test failed. Check the key and provider endpoint.");}
+    }catch{
+      if (hasPublicChatCatalog(spec)) throw new UsageError(`Could not load the ${spec.label} model catalog. Try again.`);
+      throw new UsageError("Connection test failed. Check the key and provider endpoint.");
+    }
     if(saving){
       await this.storeCredential(spec, String(key));
       spec.savedKey=true;

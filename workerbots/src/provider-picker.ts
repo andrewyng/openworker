@@ -71,7 +71,7 @@ export async function providerPicker(settings:BoardModelSettings,prompt:Prompter
   let endpoint=provider && (provider.fixedProtocol || !changedWire) ? "" : await prompt.ask("API base URL"+(protocol==="gemini"?" (Enter for Google)":provider?" (Enter to keep current)":"")+" › ");
   if(endpoint==="" && protocol==="gemini" && (!provider || (changedWire && !provider.fixedProtocol)))endpoint=geminiEndpoint;
   if(typeof endpoint!=="string")return;
-  say("Testing "+id+"…");
+  say(provider?.publicCatalog ? "Loading " + provider.label + " models…" : "Testing "+id+"…");
   await settings.change({action:"configure",provider:id.trim(),protocol,endpoint:endpoint || (!provider && protocol==="gemini"?geminiEndpoint:""),key:key.trim()});
   say("Saved "+id+" · "+protocol+" · "+settings.read().storage);
   return { id: id.trim() };

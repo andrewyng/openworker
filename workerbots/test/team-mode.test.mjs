@@ -787,7 +787,7 @@ test("built-in API key setup uses each default protocol without a second choice"
   const f=await sandbox(t);
   const settings=new BoardModelSettings({options:{env:{CODEX_HOME:f.root},paths:{dir:f.root},specs:providerSpecs({},{})}});
   const providers=settings.read().providers.filter(p=>p.id!=="openrouter-account" && p.canSave);
-  for(const [id,protocol] of Object.entries({openai:"responses",anthropic:"anthropic",gemini:"gemini",fireworks:"chat-completions",together:"chat-completions",openrouter:"chat-completions"})){
+  for(const [id,protocol] of Object.entries({openai:"responses",anthropic:"anthropic",gemini:"gemini",fireworks:"chat-completions",together:"chat-completions",openrouter:"chat-completions",nvidia:"chat-completions",huggingface:"chat-completions"})){
     let picks=0;
     const prompt={
       choose:async()=>{assert.equal(picks++,0);return providers.findIndex(p=>p.id===id);},
@@ -796,6 +796,52 @@ test("built-in API key setup uses each default protocol without a second choice"
     const manager={read:()=>settings.read(),change:async args=>{assert.equal(args.protocol,protocol);assert.equal(args.endpoint,"");}};
     assert.deepEqual(await providerPicker(manager,prompt,()=>{},true),{id});
   }
+});
+
+test("NVIDIA and Hugging Face share provider setup and keep credentials off their public catalogs", async t => {
+  const { BoardModelSettings } = await import("../dist/board-models.js");
+  const { listModels, providerSpecs, resolveModel } = await import("../dist/providers.js");
+  const f = await sandbox(t);
+  const env = { CODEX_HOME: f.root };
+  const specs = providerSpecs({}, env);
+  const key = "fixture-hosted-key";
+  const nvidiaModel = "nvidia/nemotron-3.5-super-vl-120b-a12b";
+  const hfModel = "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-FP8";
+  const keys = [];
+  const settings = new BoardModelSettings({
+    options: { env, specs, paths: { dir: f.root } },
+    harness: { setModelProvider: async spec => keys.push(spec) },
+  });
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(options.headers.authorization, undefined);
+    const nvidia = String(url) === "https://integrate.api.nvidia.com/v1/models";
+    if (!nvidia) assert.equal(String(url), "https://router.huggingface.co/v1/models");
+    return Response.json({ data: (nvidia
+      ? [nvidiaModel, "nvidia/nemotron-3.5-embed-1b", "nvidia/nemotron-3.5-content-safety", "openai/gpt-oss-20b"]
+      : [hfModel, "deepseek-ai/DeepSeek-V4.1-Flash"]).map(id => ({ id })) });
+  });
+  for (const [provider, keyEnv, model, expected] of [
+    ["nvidia", "NVIDIA_API_KEY", nvidiaModel, [nvidiaModel]],
+    ["huggingface", "HF_TOKEN", hfModel, ["deepseek-ai/DeepSeek-V4.1-Flash", hfModel]],
+  ]) {
+    const spec = specs.find(p => p.id === provider);
+    assert.equal(spec.keyEnv, keyEnv);
+    assert.deepEqual(await listModels(spec, {}), expected);
+    const action = { action: "configure", provider, key, endpoint: "" };
+    await assert.rejects(settings.change({ ...action, protocol: "responses" }), /custom provider ID/);
+    await settings.change({ ...action, protocol: "chat-completions" });
+    const published = settings.read().providers.find(p => p.id === provider);
+    assert.equal(published.fixedProtocol, "chat-completions");
+    assert.equal(published.publicCatalog, true);
+    assert.equal(published.configured, true);
+    assert.deepEqual(published.models, expected);
+    assert.deepEqual(resolveModel(`${provider}/${model}`, {}, specs, env), { provider, name: model });
+  }
+  assert.deepEqual(keys.map(spec => [spec.name, spec.api, spec.credentials.apiKey]), [
+    ["nvidia", "chat-completions", key], ["huggingface", "chat-completions", key],
+  ]);
+  assert.ok(!JSON.stringify(settings.read()).includes(key));
+  assert.ok(!(await readFile(join(f.root, "provider-endpoints.json"), "utf8")).includes(key));
 });
 
 test("cloud provider setup probes the selected deployment and keeps API keys out of project metadata", async t => {

@@ -2993,10 +2993,10 @@ function providerSetup(p?:ProviderRow){
   if(!p?.fixedProtocol)providerField("API protocol",protocol);
   key.type="password";key.autocomplete="new-password";providerField("API key",key);
   providerBody.append(element("small","Credential storage · "+data.modelSettings!.storage));
-  if(p?.configured)providerActions.append(modelButton("Test connection",async()=>{
+  if(p?.configured && !p.publicCatalog)providerActions.append(modelButton("Test connection",async()=>{
     try{await updateModels({action:"test",provider:p.id});providerMessage.textContent="Connection verified.";}catch(e){providerMessage.textContent=e instanceof Error?e.message:"Connection failed.";}
   }));
-  commitButton("Test & save",async()=>{
+  commitButton(p?.publicCatalog ? "Save key" : "Test & save",async()=>{
     if(!key.value.trim())throw Error("Enter an API key.");
     const endpoint=address.value.trim() || (!p?.fixedProtocol && protocol.value==="gemini" && p?.protocol!=="gemini"?"https://generativelanguage.googleapis.com/v1beta":"");
     const credential=key.value;key.value="";
