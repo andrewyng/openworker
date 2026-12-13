@@ -72,10 +72,7 @@ pub fn main_with_integrations(registry: ToolRegistry, integrations: crate::integ
                 &launch.state_dir,
                 &launch.workspace,
             ])?;
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()?
-                .block_on(crate::acp::serve(launch, registry, integrations))
+            crate::acp::runtime()?.block_on(crate::acp::serve(launch, registry, integrations))
         })();
         if let Err(error) = result {
             eprintln!("ACP startup failed: {error}");

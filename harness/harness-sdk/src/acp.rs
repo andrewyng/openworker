@@ -5,11 +5,14 @@ use crate::{
 };
 use agent_client_protocol::{
     v1::{schema as s, ConnectionTo},
-    Agent as AcpAgent, Client, Error, Stdio,
+    Agent as AcpAgent, Client, Error,
 };
 use anyhow::{ensure, Result};
 use serde::Deserialize;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tokio::sync::{Mutex, OnceCell};
 
 #[derive(Deserialize)]
@@ -46,20 +49,35 @@ struct Endpoint {
 }
 
 impl Endpoint {
-    async fn open(
+    fn check_workspace(
         &self,
-        r: s::NewSessionRequest,
-    ) -> agent_client_protocol::Result<s::NewSessionResponse> {
-        if !r.cwd.is_absolute()
-            || r.cwd.canonicalize().ok().as_ref() != Some(&self.workspace)
-            || !r.mcp_servers.is_empty()
-            || !r.additional_directories.is_empty()
-            || r.system_prompt.is_some()
+        cwd: &Path,
+        additional: &[PathBuf],
+        mcp: &[s::McpServer],
+        system: Option<&s::SystemPrompt>,
+    ) -> agent_client_protocol::Result<()> {
+        if !cwd.is_absolute()
+            || cwd.canonicalize().ok().as_ref() != Some(&self.workspace)
+            || !additional.is_empty()
+            || !mcp.is_empty()
+            || system.is_some()
         {
             return Err(invalid(
                 "Session must use the configured workspace and tools",
             ));
         }
+        Ok(())
+    }
+    async fn open(
+        &self,
+        r: s::NewSessionRequest,
+    ) -> agent_client_protocol::Result<s::NewSessionResponse> {
+        self.check_workspace(
+            &r.cwd,
+            &r.additional_directories,
+            &r.mcp_servers,
+            r.system_prompt.as_ref(),
+        )?;
         let initializing = self.turn.try_lock().map_err(|_| invalid("Session busy"))?;
         if self.session.initialized() {
             return Err(invalid("Session already bound"));
@@ -75,6 +93,100 @@ impl Endpoint {
             .map_err(|_| invalid("Session already bound"))?;
         drop(initializing);
         Ok(s::NewSessionResponse::new(id))
+    }
+
+    async fn load(
+        &self,
+        request: s::LoadSessionRequest,
+        client: ConnectionTo<Client>,
+    ) -> agent_client_protocol::Result<s::LoadSessionResponse> {
+        self.check_workspace(
+            &request.cwd,
+            &request.additional_directories,
+            &request.mcp_servers,
+            request.system_prompt.as_ref(),
+        )?;
+        let _guard = self.turn.try_lock().map_err(|_| invalid("Session busy"))?;
+        if self.session.initialized() {
+            return Err(invalid("Session already bound"));
+        }
+        let id = request.session_id.to_string();
+        let missing = || Error::from(s::Error::session_not_found(request.session_id.clone()));
+        let saved = self
+            .harness
+            .client()
+            .snapshot(&id)
+            .await
+            .map_err(|_| missing())?;
+        let identity = &saved["session"];
+        if identity["coworker"].as_str() != Some(&self.agent)
+            || identity["workspace"]
+                .as_str()
+                .and_then(|p| Path::new(p).canonicalize().ok())
+                .as_ref()
+                != Some(&self.workspace)
+            || identity["closed"] == true
+        {
+            return Err(missing());
+        }
+        let session = self
+            .harness
+            .resume(crate::agents::SessionRef {
+                session_id: id.clone(),
+                agent: self.agent.clone(),
+                team: None,
+            })
+            .await
+            .map_err(internal)?;
+        let mut cursor = 0;
+        loop {
+            let page = self
+                .harness
+                .client()
+                .request(
+                    "history/read",
+                    serde_json::json!({"session_id":id,"after":cursor}),
+                )
+                .await
+                .map_err(internal)?;
+            for entry in page["items"].as_array().into_iter().flatten() {
+                let item = &entry["item"];
+                if !item["runtime_notice"].is_null() {
+                    continue;
+                }
+                let role = item["role"].as_str();
+                let text = match &item["content"] {
+                    serde_json::Value::String(text) => text.clone(),
+                    serde_json::Value::Array(parts) => parts
+                        .iter()
+                        .filter_map(|p| p["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    _ => continue,
+                };
+                let chunk = s::ContentChunk::new(s::ContentBlock::Text(s::TextContent::new(text)));
+                let update = match role {
+                    Some("user") => s::SessionUpdate::UserMessageChunk(chunk),
+                    Some("assistant") => s::SessionUpdate::AgentMessageChunk(chunk),
+                    _ => continue,
+                };
+                client.send_notification(s::SessionNotification::new(
+                    request.session_id.clone(),
+                    update,
+                ))?;
+            }
+            if page["has_more"] != true {
+                break;
+            }
+            cursor = page["cursor"]
+                .as_u64()
+                .filter(|next| *next > cursor)
+                .ok_or_else(|| Error::internal_error().data("Invalid history cursor"))?;
+        }
+        self.session
+            .set(session)
+            .map_err(|_| invalid("Session already bound"))?;
+        Ok(s::LoadSessionResponse::new())
     }
 
     fn bound(&self, id: &s::SessionId) -> agent_client_protocol::Result<&Session> {
@@ -185,10 +297,35 @@ impl Endpoint {
     }
 }
 
+pub(crate) fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    // A worker polls both the embedded provider transport and the ACP dispatcher.
+    // The full HTTP/TLS polling stack can exceed Tokio's 2 MiB debug default.
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_stack_size(8 * 1024 * 1024)
+        .enable_all()
+        .build()
+}
+
+#[cfg(windows)]
 pub(crate) async fn serve(
     launch: Launch,
     registry: crate::ToolRegistry,
     integrations: crate::integrations::Registry,
+) -> Result<()> {
+    serve_transport(
+        launch,
+        registry,
+        integrations,
+        agent_client_protocol::Stdio::new(),
+    )
+    .await
+}
+async fn serve_transport(
+    launch: Launch,
+    registry: crate::ToolRegistry,
+    integrations: crate::integrations::Registry,
+    transport: impl agent_client_protocol::ConnectTo<AcpAgent>,
 ) -> Result<()> {
     let workspace = launch.workspace.canonicalize()?;
     let state = launch.state_dir.canonicalize()?;
@@ -222,6 +359,7 @@ pub(crate) async fn serve(
         turn: Mutex::new(()),
     });
     let new = endpoint.clone();
+    let load = endpoint.clone();
     let prompt = endpoint.clone();
     let cancel = endpoint.clone();
     let served = AcpAgent
@@ -230,9 +368,12 @@ pub(crate) async fn serve(
         .on_receive_request(
             async move |_: s::InitializeRequest, responder, _| {
                 responder.respond(
-                    s::InitializeResponse::new(agent_client_protocol::schema::ProtocolVersion::V1).agent_info(
-                        s::Implementation::new("openworker-harness", env!("CARGO_PKG_VERSION")),
-                    ),
+                    s::InitializeResponse::new(agent_client_protocol::schema::ProtocolVersion::V1)
+                        .agent_capabilities(s::AgentCapabilities::new().load_session(true))
+                        .agent_info(s::Implementation::new(
+                            "openworker-harness",
+                            env!("CARGO_PKG_VERSION"),
+                        )),
                 )
             },
             agent_client_protocol::on_receive_request!(),
@@ -240,6 +381,12 @@ pub(crate) async fn serve(
         .on_receive_request(
             async move |r: s::NewSessionRequest, responder, _| {
                 responder.respond_with_result(new.open(r).await)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |r: s::LoadSessionRequest, responder, client| {
+                responder.respond_with_result(load.load(r, client).await)
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -263,10 +410,13 @@ pub(crate) async fn serve(
             },
             agent_client_protocol::on_receive_notification!(),
         )
-        .connect_to(Stdio::new())
+        .connect_to(transport)
         .await;
     let stopped = endpoint.harness.shutdown().await;
     served?;
     stopped?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
