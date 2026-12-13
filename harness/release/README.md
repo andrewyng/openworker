@@ -63,7 +63,7 @@ After building `workerbots`, prepare and test the CLI tarball on its own:
 
 ```sh
 node harness/release/prepare-agent-teams.mjs /absolute/new-cli-candidate
-node harness/release/smoke-bots.mjs /absolute/new-cli-candidate/openworkerai-agent-teams-cli-0.1.0-beta.7.tgz
+node harness/release/smoke-bots.mjs /absolute/new-cli-candidate/openworkerai-agent-teams-cli-0.1.0-beta.8.tgz
 ```
 
 This builds the npm tarball from the compiled CLI and pins the exact SDK version

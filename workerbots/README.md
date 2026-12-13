@@ -2,7 +2,7 @@
 
 A coding agent in your terminal. You type a request, and it reads your project, edits files and runs commands. It asks before it changes anything.
 
-The CLI uses the [OpenWorker harness SDK for TypeScript](https://github.com/andrewyng/openworker/blob/main/harness/typescript-sdk/README.md). The terminal interface runs on your machine. The Rust runtime runs on your machine by default, or inside a local OpenShell sandbox on macOS and Linux.
+The CLI uses the [OpenWorker harness SDK for TypeScript](https://github.com/andrewyng/openworker/blob/main/harness/typescript-sdk/README.md). The terminal interface runs on your machine. The Rust runtime runs on your machine by default. OpenShell supports guided setup on macOS and Linux, and named MXC sandboxes on Windows in Mode 3.
 
 ## Install the beta
 

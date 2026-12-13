@@ -114,7 +114,7 @@ Approval modes
   bypass-approvals  Nothing asks. The runtime's fixed safety rules still apply.
 
 New sessions default to --sandbox off. Continuing restores the saved sandbox settings.
-OpenShell is available on macOS and Linux.
+OpenShell supports guided setup on macOS and Linux and named MXC sandboxes on Windows in Mode 3.
 `;
 
 interface Flags {
