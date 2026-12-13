@@ -569,7 +569,7 @@ impl Host {
         tid: &str,
         agent_id: Option<String>,
     ) -> Result<(TurnData, bool)> {
-        let (session, entries, entries_truncated, approvals, ended) = {
+        let (session, entries, entries_truncated, approvals, ended, earlier) = {
             let store = self.store.lock().unwrap();
             ensure!(
                 store.has_turn(sid, tid)?,
@@ -583,6 +583,7 @@ impl Host {
             let mut truncated = false;
             let mut observed: Option<openworker_runtime::store::TurnObservation> = None;
             let mut ended = false;
+            let mut end_status: Option<String> = None;
             let mut after = 0;
             // Journal reads are bounded pages; walk them to the end of the session.
             'pages: while after < through {
@@ -601,7 +602,17 @@ impl Host {
                                 .ok()
                                 .or(observed);
                         }
-                        "turn_completed" | "turn_failed" | "turn_cancelled" => ended = true,
+                        "turn_completed" | "turn_failed" | "turn_cancelled" => {
+                            ended = true;
+                            end_status = Some(
+                                event.data["status"]
+                                    .as_str()
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| {
+                                        event.kind.trim_start_matches("turn_").to_owned()
+                                    }),
+                            );
+                        }
                         _ => {}
                     }
                     // The engine's own rule for what an approval entry means.
@@ -634,18 +645,28 @@ impl Host {
                 }
             }
             let ended = observed.filter(|_| ended && !truncated);
-            (session, entries, truncated, approvals, ended)
+            // An earlier turn: its request is in the journal's submissions, and its status
+            // in its last entry.
+            let earlier = if session.turn.as_ref().is_some_and(|t| t.id == tid) {
+                None
+            } else {
+                Some((store.turn_request(sid, tid).ok().flatten(), end_status))
+            };
+            (session, entries, truncated, approvals, ended, earlier)
         };
         let current = session.turn.as_ref().filter(|t| t.id == tid);
-        let input = current.map_or_else(
-            || {
-                Input::Unavailable(
-                    "The engine keeps the request text only for the session's latest turn, and this is an earlier one.".into(),
-                )
-            },
-            |t| Input::Text(t.text.clone()),
-        );
-        let status = current.map(|t| t.status.clone());
+        let (input, status) = match (current, earlier) {
+            (Some(t), _) => (Input::Text(t.text.clone()), Some(t.status.clone())),
+            (None, Some((Some(text), status))) => (Input::Text(text), status),
+            (None, Some((None, status))) => (
+                Input::Unavailable("The journal does not hold this turn's request text.".into()),
+                status,
+            ),
+            (None, None) => (
+                Input::Unavailable("The journal does not hold this turn's request text.".into()),
+                None,
+            ),
+        };
         let mut closing_step_missing = false;
         let (steps, steps_truncated, summary) = match self.recording.clone() {
             None => (None, false, None),

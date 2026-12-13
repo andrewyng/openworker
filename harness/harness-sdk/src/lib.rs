@@ -548,7 +548,7 @@ pub use openworker_observability::evaluations;
 #[cfg(feature = "evaluations")]
 pub use openworker_observability::run_record;
 #[cfg(feature = "evaluations")]
-pub use openworker_observability::{file_scorers, judge, scorers};
+pub use openworker_observability::{conversation, file_scorers, judge, scorers};
 #[cfg(feature = "evaluations")]
 pub mod dataset;
 #[cfg(feature = "evaluations")]

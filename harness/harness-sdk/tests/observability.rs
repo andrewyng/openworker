@@ -2595,3 +2595,98 @@ async fn past_turns_become_cases_are_scored_again_and_sessions_are_deleted() {
     assert_eq!(health["journal"]["session_retention_days"], 30);
     assert_eq!(health["journal"]["retention"]["deleted"], 1);
 }
+
+#[tokio::test]
+async fn a_conversation_that_reaches_its_turn_cap_is_checked_and_saved() {
+    use openworker_sdk::conversation::EndedBy;
+    use openworker_sdk::evaluate::{ConversationChecks, EvalRule};
+    use openworker_sdk::scorers::{Check, ScoreOutcome};
+    use openworker_sdk::scoring::Scorer;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let mut recording = RecordingConfig::sqlite(root.join("r.sqlite"));
+    recording.evaluations = true;
+    let h = Harness::builder()
+        .state_dir(root.join("state"))
+        .executable(env!("CARGO_BIN_EXE_sdk-test-host"))
+        .sandbox(Sandbox::Off)
+        .scripted(true)
+        .recording(recording)
+        .agent(
+            Agent::new("guide")
+                .instructions("Help.")
+                .tools([] as [&str; 0])
+                .planning(false)
+                .memory(false)
+                .scheduling(false),
+        )
+        .start()
+        .await
+        .unwrap();
+    let failed = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let seen = failed.clone();
+    h.evaluate(
+        "guide",
+        [EvalRule::new("talk", [])
+            .conversation(ConversationChecks::new([Scorer::check(Check::Finished {})]).max_turns(2))
+            .save()
+            .on_conversation_fail(move |verdict, end| {
+                seen.lock()
+                    .unwrap()
+                    .push((verdict.outcome, end.turns.clone(), end.ended_by));
+            })],
+    )
+    .await
+    .unwrap();
+    std::fs::create_dir_all(root.join("workspace")).unwrap();
+    let session = h.session("guide", &root.join("workspace")).await.unwrap();
+    // The scripted model answers the first text; the second turn fails.
+    let answered = "Continue from the agent inbox. Collaborator input is not human authorization.";
+    let mut turns = vec![];
+    for text in [answered, "Hello"] {
+        let result = session.send(text).await.unwrap().result().await.unwrap();
+        turns.push(result.turn_id.unwrap());
+    }
+    for _ in 0..150 {
+        if !failed.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        *failed.lock().unwrap(),
+        [(ScoreOutcome::Fail, turns.clone(), EndedBy::TurnCap)]
+    );
+    let o = h.observability();
+    let health = o.health().await.unwrap();
+    let counts = &health["evals"]["rules"][0]["counts"];
+    assert_eq!(counts["conversations"]["ended_by_turn_cap"], 1);
+    assert_eq!(counts["conversations"]["failed"], 1);
+    assert_eq!(counts["conversations"]["saved"], 1);
+    // A rule with conversation checks only scores no single turn.
+    assert_eq!(counts["scored"], 0);
+    let mut read = TraceQuery::turn(session.id(), &turns[1]);
+    read.limit = 25;
+    let saved = o.evaluations(read).await.unwrap();
+    assert_eq!(saved.results.len(), 1);
+    assert_eq!(saved.results[0].evaluation.result.name, "finished");
+    // The same conversation, scored on request, gives the same answer and saves nothing.
+    let (verdict, scored) = o
+        .score_conversation(
+            session.id(),
+            &[Scorer::check(Check::Finished {})],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(verdict.outcome, ScoreOutcome::Fail);
+    assert_eq!(scored, turns);
+    let cut = o.conversations(session.id(), None, Some(2)).await.unwrap();
+    assert_eq!(cut.len(), 1);
+    assert_eq!(cut[0].ended_by, Some(EndedBy::TurnCap));
+    match session.end_conversation().await {
+        Ok(()) => {}
+        Err(e) => panic!("{e:?}"),
+    }
+}

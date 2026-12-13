@@ -30,6 +30,9 @@ pub struct Rule {
     /// a turn needs them. The engine then leaves the whole rule to the app.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub code: Vec<String>,
+    /// Checks on whole conversations of a session, and where a conversation ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<crate::conversation::Settings>,
     /// The share of sessions whose turns are scored, from more than 0 to 1. Chosen from the
     /// session ID, so every turn of a chosen session is scored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -64,9 +67,10 @@ pub fn validate(rules: &[Rule]) -> Result<(), Invalid> {
         need(names.insert(rule.name.as_str()), || {
             format!("two rules are named `{shown}`")
         })?;
-        need(!rule.turn.is_empty() || !rule.code.is_empty(), || {
-            format!("rule `{shown}` has no checks")
-        })?;
+        need(
+            !rule.turn.is_empty() || !rule.code.is_empty() || rule.conversation.is_some(),
+            || format!("rule `{shown}` has no checks"),
+        )?;
         need(rule.turn.len() + rule.code.len() <= MAX_ITEMS, || {
             format!("rule `{shown}` has more than {MAX_ITEMS} checks")
         })?;
@@ -90,6 +94,9 @@ pub fn validate(rules: &[Rule]) -> Result<(), Invalid> {
             })?;
             if let Some(judge) = &item.judge {
                 crate::judge::validate(judge)?;
+                need(judge.about.is_none(), || {
+                    format!("rule `{shown}`: `about` is for a conversation's judge; a turn's judge reads the whole turn")
+                })?;
             }
             if let Some(check) = &item.check {
                 crate::scorers::validate(check)
@@ -106,6 +113,12 @@ pub fn validate(rules: &[Rule]) -> Result<(), Invalid> {
                     clean(&name, 80)
                 )
             })?;
+        }
+        if let Some(conversation) = &rule.conversation {
+            let mut taken = checks.clone();
+            taken.extend(rule.code.iter().cloned());
+            crate::conversation::validate(conversation, &taken)
+                .map_err(|e| Invalid(format!("rule `{shown}`: {}", e.0)))?;
         }
         let mut code = std::collections::BTreeSet::new();
         for name in &rule.code {

@@ -204,6 +204,31 @@ impl Host {
         if method == "observability/evals-report" {
             return self.report_dispatch(p).await;
         }
+        // Conversations read the journal, so recording may be off; not a PostgreSQL one.
+        #[cfg(feature = "evaluations")]
+        if matches!(
+            method,
+            "observability/conversation-end"
+                | "observability/conversations"
+                | "observability/score-conversation"
+        ) && matches!(self.config.storage, super::Storage::Postgres { .. })
+        {
+            return Ok(
+                serde_json::json!({"version":1,"invalid":"Conversations are read from the local journal; this harness keeps its sessions in PostgreSQL"}),
+            );
+        }
+        #[cfg(feature = "evaluations")]
+        if method == "observability/conversation-end" {
+            return self.conversation_end_dispatch(p);
+        }
+        #[cfg(feature = "evaluations")]
+        if method == "observability/conversations" {
+            return self.conversations_dispatch(p);
+        }
+        #[cfg(feature = "evaluations")]
+        if method == "observability/score-conversation" {
+            return self.score_conversation_dispatch(p).await;
+        }
         // Saving scores answers in words when recording is off, so it comes before the check.
         #[cfg(feature = "evaluations")]
         if method == "observability/eval-save" {

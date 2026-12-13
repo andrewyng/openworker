@@ -5,6 +5,8 @@ use openworker_telemetry::Record;
 use serde::{Deserialize, Serialize};
 use std::time::UNIX_EPOCH;
 #[cfg(feature = "evaluations")]
+pub mod conversation;
+#[cfg(feature = "evaluations")]
 pub mod dataset;
 #[cfg(feature = "evaluations")]
 pub mod evaluations;

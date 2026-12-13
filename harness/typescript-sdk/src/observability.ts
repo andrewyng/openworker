@@ -7,6 +7,7 @@ import { scoreItems, verdictFromWire, type RunVerdict, type ScoreOutcome, type S
 import { appendFile, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { caseScorers, checkNames, comparisonFromWire, linkIn, reportFromWire, reportToWire, trialFolder, usageWire, type EvalChecks, type EvalComparison, type EvalOptions, type EvalRan, type EvalReport, type EvalTrial } from "./evals.js";
 import { FILE_CHECKS, snapshotFiles } from "./scorers.js";
+import { engineItem } from "./evaluate.js";
 import { dirname, join, resolve } from "node:path";
 import { DatasetError, datasetFromWire, type Dataset } from "./dataset.js";
 /** Snapshots up to this size, as JSON text, travel inside the scoring call; larger ones go first, in pieces of this size. */
@@ -628,6 +629,27 @@ export class Observability implements ObservabilityAdapter {
       catch(e) { out.push({...turn,error:e instanceof Error?e.message:String(e)}); }
     }
     return out;
+  }
+  /**
+   * Scores a stretch of a session's ended turns as one conversation (default: all of them, at most 200), with
+   * ready-made checks and judges as `evaluate`'s `conversation` runs them. Nothing is saved.
+   */
+  async scoreConversation(sessionId:string,list:Scorer[],options:{fromTurnId?:string;toTurnId?:string;maxPieces?:number}={}):Promise<{verdict:RunVerdict;turns:string[]}> {
+    if(!Array.isArray(list)||!list.length)throw new HarnessError("InvalidInput","Give at least one check");
+    const items=list.map(s=>engineItem(s,"scoreConversation"));
+    const answer=refusedInWords(await this.request("observability/score-conversation",{session_id:sessionId,items,
+      ...(options.fromTurnId!==undefined?{from_turn_id:options.fromTurnId}:{}),...(options.toTurnId!==undefined?{to_turn_id:options.toTurnId}:{}),
+      ...(options.maxPieces!==undefined?{max_pieces:options.maxPieces}:{})})) as {verdict:unknown;turns:string[]};
+    return {verdict:verdictFromWire(answer.verdict),turns:answer.turns};
+  }
+  /**
+   * How a session is cut into conversations: by the ends the app gave (`endConversation`), idle time (default 30
+   * minutes) and a turn cap (default 50). The last one has `endedBy: null` while it goes on.
+   */
+  async conversations(sessionId:string,options:{idleMinutes?:number;maxTurns?:number}={}):Promise<{turns:string[];background:string[];endedBy:"app"|"idle"|"turn_cap"|null;endedMs:number|null;ready:boolean}[]> {
+    const answer=refusedInWords(await this.request("observability/conversations",{session_id:sessionId,
+      ...(options.idleMinutes!==undefined?{idle_minutes:options.idleMinutes}:{}),...(options.maxTurns!==undefined?{max_turns:options.maxTurns}:{})})) as {conversations:{turns:string[];background:string[];ended_by:string|null;ended_ms:number|null;ready:boolean}[]};
+    return answer.conversations.map(c=>({turns:c.turns,background:c.background,endedBy:c.ended_by as "app"|"idle"|"turn_cap"|null,endedMs:c.ended_ms,ready:c.ready}));
   }
   /** Past turns added up: runs, durations, tokens and failures, by agent, model and tool. */
   async runSummary(q:RunFilter={}):Promise<RunSummary> {

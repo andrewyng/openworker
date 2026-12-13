@@ -38,8 +38,8 @@ const MAX_WAITING_MESSAGES: usize = 64;
 /// What the host knows about live checks.
 #[derive(Default)]
 pub(super) struct Watching {
-    rules: BTreeMap<String, Vec<Rule>>,
-    counts: BTreeMap<(String, String), Counts>,
+    pub(super) rules: BTreeMap<String, Vec<Rule>>,
+    pub(super) counts: BTreeMap<(String, String), Counts>,
     /// Folders the eval runner made its trials in, newest last, with when it said so. A
     /// session working in one is a trial. Kept a day, at most [`MAX_TRIAL_FOLDERS`].
     trial_roots: std::collections::VecDeque<(String, std::time::Instant)>,
@@ -79,13 +79,23 @@ pub(super) struct Counts {
     /// Why the last turn that could not be scored was not, in words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// The rule's conversation checks.
+    pub conversations: super::conversations::Counts,
 }
 
-struct Job {
-    agent: String,
-    rule: Rule,
-    session_id: String,
-    turn_id: String,
+impl Watching {
+    pub(super) fn queue_sender(&self) -> Option<mpsc::Sender<Job>> {
+        self.queue.clone()
+    }
+}
+
+pub(super) struct Job {
+    pub agent: String,
+    pub rule: Rule,
+    pub session_id: String,
+    pub turn_id: String,
+    /// Set for a conversation; otherwise the job is the turn.
+    pub conversation: Option<super::conversations::Job>,
 }
 
 #[derive(Deserialize)]
@@ -165,6 +175,11 @@ impl Host {
             return invalid(error.0);
         }
         // What cannot work is refused now, not found out turn by turn.
+        if rules.iter().any(|r| r.conversation.is_some())
+            && matches!(self.config.storage, super::Storage::Postgres { .. })
+        {
+            return invalid("conversation checks read the local journal; this harness keeps its sessions in PostgreSQL");
+        }
         if rules.iter().any(|r| r.save) {
             let ready = self
                 .recording
@@ -176,7 +191,11 @@ impl Host {
         }
         let judged: Vec<&Item> = rules
             .iter()
-            .flat_map(|r| r.turn.iter())
+            .flat_map(|r| {
+                r.turn
+                    .iter()
+                    .chain(r.conversation.iter().flat_map(|c| c.checks.iter()))
+            })
             .filter(|i| i.judge.is_some())
             .collect();
         if !judged.is_empty() {
@@ -214,6 +233,8 @@ impl Host {
                 .entry((q.agent.clone(), rule.name.clone()))
                 .or_default();
         }
+        drop(watching);
+        self.conversation_rules_set(&q.agent, &rules);
         Ok(json!({"version":1,"rules":rules.len()}))
     }
 
@@ -355,7 +376,7 @@ impl Host {
         Ok(json!({"version":1,"saved":saved}))
     }
 
-    fn count(&self, agent: &str, rule: &str, change: impl FnOnce(&mut Counts)) {
+    pub(super) fn count(&self, agent: &str, rule: &str, change: impl FnOnce(&mut Counts)) {
         let mut watching = self.watching.lock().unwrap();
         change(
             watching
@@ -408,7 +429,7 @@ impl Host {
 
     /// Sends a message to the app on the application channel, unless the app is not reading
     /// them; then it is counted.
-    fn tell_app(&self, agent: &str, rule: &str, message: Value) {
+    pub(super) fn tell_app(&self, agent: &str, rule: &str, message: Value) {
         let sent = self.callbacks.events.len() < MAX_WAITING_MESSAGES
             && self.callbacks.events.send(message).is_ok();
         self.count(agent, rule, |c| {
@@ -435,7 +456,11 @@ impl Host {
             })
             .collect();
         let waiting = watching.queue.as_ref().map_or(0, |q| QUEUE - q.capacity());
-        json!({"rules":rules,"waiting":waiting,"missed_streams":watching.missed_streams,"trial_folders_open":watching.trial_roots.len()})
+        let summary = json!({"rules":rules,"waiting":waiting,"missed_streams":watching.missed_streams,"trial_folders_open":watching.trial_roots.len()});
+        drop(watching);
+        let mut summary = summary;
+        summary["conversations"] = self.conversation_health();
+        summary
     }
 
     /// A turn ended: queue it for every rule of its agent that covers it.
@@ -467,7 +492,12 @@ impl Host {
         let agent = session.coworker.clone();
         let sub_run = self.is_sub_run(session_id, &session);
         let trial = !sub_run && self.is_trial(session_id, &session.workspace);
-        for rule in rules {
+        self.conversation_turn_ended(&agent, session_id);
+        // Rules with conversation checks only have nothing to do per turn.
+        for rule in rules
+            .into_iter()
+            .filter(|r| !r.turn.is_empty() || !r.code.is_empty())
+        {
             self.count(&agent, &rule.name, |c| c.ended += 1);
             if sub_run {
                 self.count(&agent, &rule.name, |c| c.sub_runs += 1);
@@ -488,6 +518,7 @@ impl Host {
                     rule,
                     session_id: session_id.to_owned(),
                     turn_id: turn_id.to_owned(),
+                    conversation: None,
                 })
                 .is_ok()
             });
@@ -504,7 +535,13 @@ impl Host {
             rule,
             session_id,
             turn_id,
+            conversation,
         } = job;
+        if let Some(conversation) = conversation {
+            self.score_conversation_job(&agent, &rule, &session_id, conversation)
+                .await;
+            return;
+        }
         let message = |verdict: Option<&Verdict>| {
             let mut message = json!({
                 "kind":"evals_turn","owner":"evals",

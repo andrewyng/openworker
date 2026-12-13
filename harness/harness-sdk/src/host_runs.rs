@@ -225,6 +225,9 @@ impl Host {
             "agent/close" => {
                 let sid = text(&p, "session_id")?;
                 let (members, _) = self.members(sid)?;
+                // Closing a session ends its conversation, for conversation checks.
+                #[cfg(feature = "evaluations")]
+                self.conversation_closed(sid);
                 // Attempt every member; report failures instead of stopping halfway.
                 let mut closed = 0;
                 let mut errors = Map::new();

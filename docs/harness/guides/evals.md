@@ -24,6 +24,7 @@ turn took (`maxDuration`), and a store for saved scores (`saveScores`,
 | Runner | One call that runs every case, several times if asked, each time in a fresh folder, and returns a report |
 | Past runs | Which turns ran in a time window, and their totals: how many failed, how long they took, the tokens they used, per agent, model and tool |
 | Trends | Saved scores per check by hour or day, the checks whose pass rate fell, an alert when one starts to fall, and a file of saved scores |
+| Conversations | Checks and judges on a whole conversation of a session once it ends, by the app's word, idle time or a turn cap |
 | Look back | A past turn saved as a dataset case, new checks run over past turns, and sessions deleted on request or after a number of days |
 
 The harness builds the record and runs the ready-made checks, so a check gives the
@@ -784,6 +785,113 @@ may have been missed.
 What leaves the machine: nothing beyond what each check sends. A judge sends what the judge
 section above says, to the judge model's provider.
 
+## Check whole conversations
+
+Some rules are about a conversation, not a turn: "polite all the way through", "the problem
+was solved in the end". A chat app needs these; a task agent such as a file organizer
+needs turn checks only.
+
+A conversation is a stretch of turns of one session. It starts after the previous one
+ended, and ends at the first of:
+
+| Ends when | Set by | Default |
+|---|---|---|
+| The app says so: `session.endConversation()`, or the session is closed | Your code | Always |
+| No turn has run for this many minutes | `idleMinutes` | 30 |
+| It has this many turns | `maxTurns` | 50 |
+
+```
+session:  t1 t2 t3 ....(40 min, nothing)..... t4 t5  endConversation()  t6 ...
+          [ conversation 1, ended by idle ]   [ conversation 2, app ]   [ 3, goes on ]
+```
+
+### TypeScript
+
+```ts
+await harness.evaluate("support", [{
+  name: "chat",
+  turn: [scorers.noToolErrors()],                       // optional: checks on every turn
+  conversation: {
+    checks: [
+      scorers.judge("The agent stays polite in every reply.", { name: "polite", about: "every_turn" }),
+      scorers.judge("By the end, the problem is solved or handed to a person.", { name: "solved", about: "outcome" }),
+      scorers.toolCalled("tickets.close"),                // ready-made checks see the whole conversation
+    ],
+    idleMinutes: 30, maxTurns: 50, minTurns: 2,
+  },
+  sample: 0.2,
+  save: true,
+  onFail: (verdict, conversation) => { if (conversation) console.log("conversation failed", conversation.turns); },
+}]);
+
+// where the app resolves a ticket:
+await session.endConversation();
+
+// any stretch, now, without saving (to try a check, or in a test):
+const { verdict, turns } = await harness.observability.scoreConversation(sessionId, [scorers.finished()], { fromTurnId, toTurnId });
+const cut = await harness.observability.conversations(sessionId);   // how the session is cut
+```
+
+### Rust
+
+```rust
+use openworker_sdk::evaluate::{ConversationChecks, EvalRule};
+use openworker_sdk::judge::{About, Judge};
+
+let polite = Scorer::judge(Judge { rule: "The agent stays polite in every reply.".into(),
+    about: Some(About::EveryTurn), ..Judge::default() })?.named("polite");
+harness.evaluate("support", [EvalRule::new("chat", [])
+    .conversation(ConversationChecks::new([polite]).idle_minutes(30).max_turns(50))
+    .save()
+    .on_conversation_fail(|verdict, end| eprintln!("failed: {:?} {:?}", end.turns, verdict.outcome))]).await?;
+
+session.end_conversation().await?;
+let (verdict, turns) = harness.observability().score_conversation(&session_id, &[check], None, None).await?;
+```
+
+**What each check sees.** A ready-made check sees the conversation as one run: every
+turn's tool calls and replies in order, the first turn's request, and the last turn's final
+reply and status. So `toolCalled` means "at some point", `toolNotCalled` "never", and
+`finished` "the last turn finished". A judge reads each turn's user message and final
+reply (and tool calls with `include: ["tools"]`), plus the last 2 turns of the previous
+conversation, marked as background not to be graded. A check written as code cannot run on
+a conversation yet.
+
+**When a conversation is too long for one judge call** (`evals.judge.maxInputBytes`,
+default 64 KB), `about` decides:
+
+| `about` | The judge reads | Fails when |
+|---|---|---|
+| `every_turn` | All of it, in pieces (at most `maxPieces`, default 10); each piece starts with the last 2 turns of the one before as background | Any piece fails |
+| `outcome` | The first 3 turns and as many of the last as fit; the middle is named as not shown | The judge says so |
+| not given | Nothing: the result is `insufficient_evidence`, with the reason | - |
+
+A fail found in any piece counts. A pass counts only when every turn was read in full,
+except for `outcome`, which is read by its ends on purpose. Each judge result's `settings`
+carries `turns_seen`, `turns_total`, `pieces` and `about`. A judge stops after the first
+piece that fails.
+
+**When it runs.** The engine finds ended conversations from the journal, not from the app
+being open: when a turn ends (for the app's end and the turn cap), when the rules are set,
+and every 5 minutes (for idle time). Each conversation is claimed once, and what was claimed
+is kept in the state folder, so a restart does not judge it again. After a restart,
+conversations that ended while the app was closed are judged once the app sets its rules
+again, up to 7 days back. Conversations that ended before a rule first had conversation
+checks are not judged, so adding a rule does not judge your history.
+
+**Cost and what leaves the machine.** One judge call per conversation and judge (more for
+a long `every_turn` conversation), within the harness's daily limits. The judge model's
+provider receives the turns' messages and final replies as the evidence switches allow.
+What was skipped is counted in `health().evals`: per rule under `counts.conversations`
+(`ended_by_app`, `ended_by_idle`, `ended_by_turn_cap`, `too_short`, `not_sampled`,
+`trials`, `sub_runs`, `dropped`, then `scored`, `passed`, `failed`, `errored`,
+`insufficient`, `saved`), and overall under `conversations`. Saved scores belong to the
+conversation's last turn, under IDs from the agent, rule, session, first and last turn and
+check, so a score is never saved twice.
+
+**Earlier turns' records.** A run record of any turn of a session now holds that turn's
+request and status, not only the latest turn's; conversation judges need this.
+
 ## Look at past runs
 
 Every turn, live or a trial, leaves its entries in the harness's journal, each with the time
@@ -1063,6 +1171,13 @@ an `error` result for that check, and the other checks still run.
   just started being saved cannot drop yet.
 - Scores go to an outside tool only through Langfuse (`evaluationSinks`) or the file; an
   OpenTelemetry event per score is not offered yet.
+- Idle time is counted from the end of the last turn. A user who answers after a pause
+  longer than `idleMinutes` starts a new conversation, so an "in the end" rule may judge a
+  conversation the user meant to go on; `endedBy` (in `onFail`, and in `conversations`) says
+  how each ended. A turn still running after 24 hours counts as abandoned.
+- Conversation checks written as code, and conversations in dataset cases, are not offered
+  yet. A judge with `about` inside a turn's checks gives `insufficient_evidence`.
+- Conversations are found in sessions of up to 10,000 turns, from the local journal only.
 - `sessionRetentionDays` goes by the time of a session's last journal entry. Sessions whose
   entries were saved before the journal kept times have none, so they are not deleted by age;
   delete them one by one with `deleteSession`. Saving cases, deleting sessions and retention

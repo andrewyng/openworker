@@ -1167,6 +1167,24 @@ impl Session {
         Err(Error::Remote(message.into()))
     }
 
+    /// Ends the session's conversation after its latest turn, for conversation checks on
+    /// the agent ([`crate::evaluate::ConversationChecks`]): the next turn starts a new one.
+    /// A turn still running ends the conversation when it ends.
+    #[cfg(feature = "evaluations")]
+    pub async fn end_conversation(&self) -> Result<()> {
+        let answer = self
+            .client
+            .request(
+                "observability/conversation-end",
+                json!({"session_id": self.id()}),
+            )
+            .await?;
+        match answer["invalid"].as_str() {
+            Some(message) => Err(Error::InvalidInput(message.to_owned())),
+            None => Ok(()),
+        }
+    }
+
     /// Close the session and its workers. Cancel active turns first.
     pub async fn close(&self) -> Result<()> {
         self.client

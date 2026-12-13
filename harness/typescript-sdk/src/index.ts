@@ -826,6 +826,15 @@ export class Session {
   snapshot(): Promise<unknown> {
     return this.harness.read("session/attach", { session_id: this.id });
   }
+  /**
+   * Ends the session's conversation after its latest turn, for `evaluate`'s conversation checks: the next
+   * turn starts a new one. Call it where the app knows a conversation is over, such as when a ticket is resolved.
+   * A turn still running ends the conversation when it ends.
+   */
+  async endConversation(): Promise<void> {
+    const answer = await this.harness.request("observability/conversation-end", { session_id: this.id }) as { invalid?: unknown } | null;
+    if (typeof answer?.invalid === "string") throw new HarnessError("InvalidInput", answer.invalid);
+  }
   /** Change a session’s approval policy between turns, or opt in to subsequent calls on a running local worker. */
   async setLocalApprovalMode(mode: "ask" | "auto-approve" | "bypass", futureCalls = false): Promise<void> {
     if (this.harness.capabilities.session_approval_mode !== true)

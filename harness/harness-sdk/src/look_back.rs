@@ -161,6 +161,74 @@ impl Observability {
     }
 }
 
+impl Observability {
+    /// Scores a stretch of a session's ended turns as one conversation (default: all of
+    /// them, at most 200; `from` and `to` are turn IDs), with ready-made checks and judges
+    /// as conversation checks run them. Nothing is saved. Returns the verdict and the turns.
+    pub async fn score_conversation(
+        &self,
+        session_id: &str,
+        scorers: &[Scorer],
+        from: Option<&str>,
+        to: Option<&str>,
+    ) -> crate::Result<(Verdict, Vec<String>)> {
+        if scorers.is_empty() {
+            return Err(crate::Error::InvalidInput("Give at least one check".into()));
+        }
+        let mut items = Vec::with_capacity(scorers.len());
+        for scorer in scorers {
+            match scorer.live_item()? {
+                Some(item) => items.push(item),
+                None => {
+                    return Err(crate::Error::InvalidInput(
+                        "a check written as code cannot be run on a conversation; use ready-made checks and judges".into(),
+                    ))
+                }
+            }
+        }
+        let mut wire = json!({"session_id": session_id, "items": items});
+        if let Some(from) = from {
+            wire["from_turn_id"] = from.into();
+        }
+        if let Some(to) = to {
+            wire["to_turn_id"] = to.into();
+        }
+        let answer = refused_in_words(
+            self.client
+                .request("observability/score-conversation", wire)
+                .await?,
+        )?;
+        let verdict = serde_json::from_value(answer["verdict"].clone())
+            .map_err(|e| crate::Error::Remote(format!("Malformed verdict: {e}")))?;
+        let turns = serde_json::from_value(answer["turns"].clone()).unwrap_or_default();
+        Ok((verdict, turns))
+    }
+
+    /// How a session is cut into conversations: by the app's ends, idle time (default 30
+    /// minutes) and a turn cap (default 50). The last one has no `ended_by` while it goes on.
+    pub async fn conversations(
+        &self,
+        session_id: &str,
+        idle_minutes: Option<u32>,
+        max_turns: Option<u32>,
+    ) -> crate::Result<Vec<openworker_observability::conversation::Stretch>> {
+        let mut wire = json!({"session_id": session_id});
+        if let Some(idle) = idle_minutes {
+            wire["idle_minutes"] = idle.into();
+        }
+        if let Some(max) = max_turns {
+            wire["max_turns"] = max.into();
+        }
+        let answer = refused_in_words(
+            self.client
+                .request("observability/conversations", wire)
+                .await?,
+        )?;
+        serde_json::from_value(answer["conversations"].clone())
+            .map_err(|e| crate::Error::Remote(format!("Malformed conversations: {e}")))
+    }
+}
+
 /// Which turns [`Observability::score_turns`] scores.
 pub enum Turns<'a> {
     List(&'a [TraceQuery]),

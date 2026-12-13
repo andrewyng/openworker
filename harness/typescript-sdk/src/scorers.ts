@@ -423,11 +423,19 @@ export const scorers = {
    * with no message text to read, or too long for one call, gives `insufficient_evidence`.
    * Each result's `settings.judge` names the model, a fingerprint of the rule
    * (`rule_digest`), the version of the judge's instructions, and the tokens used.
+   *
+   * On a conversation, `about` says what the rule is about, which decides what the judge reads
+   * when the conversation is too long for one call: `every_turn` ("never rude") reads it in
+   * pieces, and any piece that fails fails it; `outcome` ("solved in the end") reads its first
+   * turns and as many of its last as fit. Without it, a conversation too long for one call is
+   * `insufficient_evidence`. A turn's judge takes no `about`.
    */
-  judge(rule: string, options: { name?: string; scale?: { grade: number; passAt: number }; include?: "tools"[]; model?: { connection: string; model: string } } = {}): Scorer {
+  judge(rule: string, options: { name?: string; scale?: { grade: number; passAt: number }; include?: "tools"[]; model?: { connection: string; model: string }; about?: "every_turn" | "outcome" } = {}): Scorer {
     words(rule, "a judge's rule");
+    need(options.about === undefined || options.about === "every_turn" || options.about === "outcome", "a judge's `about` is \"every_turn\" or \"outcome\"");
     const spec: CheckData = {
       type: "judge", rule,
+      ...(options.about ? { about: options.about } : {}),
       ...(options.scale ? { scale: { type: "grade", max: options.scale.grade, pass_at: options.scale.passAt } } : {}),
       ...(options.include?.length ? { include: options.include } : {}),
       ...(options.model ? { model: { connection: options.model.connection, model: options.model.model } } : {}),

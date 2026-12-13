@@ -67,6 +67,19 @@ pub enum Include {
     Tools,
 }
 
+/// What a conversation judge's rule is about. It decides what the judge reads when the
+/// conversation is too long for one call. A turn's judge takes none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum About {
+    /// Something every turn must do, such as "never rude": the conversation is read in
+    /// pieces, and any piece that fails fails it.
+    EveryTurn,
+    /// How the conversation ended, such as "solved in the end": the judge reads its first
+    /// turns and as many of its last as fit.
+    Outcome,
+}
+
 /// A judge check, as a scoring call or a dataset file writes it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,6 +93,9 @@ pub struct Judge {
     /// The model that judges. When it is not given, the harness's own judge model is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<Model>,
+    /// For a conversation check: what the rule is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<About>,
 }
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
@@ -123,12 +139,15 @@ pub fn validate(judge: &Judge) -> Result<(), Invalid> {
 /// The fingerprint of a judge's rule: the rule, the scale, what it reads and the version of
 /// the instructions. Two scores with the same fingerprint were asked the same question.
 pub fn rule_digest(judge: &Judge) -> String {
-    let value = json!({
+    let mut value = json!({
         "version": VERSION,
         "rule": judge.rule.trim(),
         "scale": judge.scale,
         "include": judge.include,
     });
+    if let Some(about) = judge.about {
+        value["about"] = json!(about);
+    }
     let mut text = String::new();
     crate::run_record::canonical(&value, &mut text);
     Sha256::digest(text.as_bytes())
@@ -223,18 +242,12 @@ pub fn prompt(
             if tools { " Leave tool calls out (include), or raise the limit." } else { " Raise the limit." }
         )));
     }
-    let (answer, format) = match judge.scale {
-        Scale::PassFail => (
-            "Answer with JSON only: {\"verdict\": \"pass\" or \"fail\", \"reason\": \"one or two sentences\"}.".to_owned(),
-            json!({"type":"json_schema","name":"judge_verdict","strict":true,
-                "schema":{"type":"object","properties":{"verdict":{"type":"string","enum":["pass","fail"]},"reason":{"type":"string"}},"required":["verdict","reason"],"additionalProperties":false}}),
-        ),
-        Scale::Grade { max, .. } => (
-            format!("Grade how well the run meets the rule, from 1 (not at all) to {max} (fully). Answer with JSON only: {{\"grade\": a whole number from 1 to {max}, \"reason\": \"one or two sentences\"}}."),
-            json!({"type":"json_schema","name":"judge_grade","strict":true,
-                "schema":{"type":"object","properties":{"grade":{"type":"integer"},"reason":{"type":"string"}},"required":["grade","reason"],"additionalProperties":false}}),
-        ),
-    };
+    if judge.about.is_some() {
+        return Err(Unjudgeable(
+            "`about` is for a conversation's judge; a turn's judge reads the whole turn".into(),
+        ));
+    }
+    let (answer, format) = answer_format(&judge.scale);
     Ok(Prompt {
         instructions: format!("{INSTRUCTIONS}{answer}"),
         input: format!(
@@ -244,6 +257,22 @@ pub fn prompt(
         format,
         needs,
     })
+}
+
+/// How the judge is asked to answer, and the shape a provider can hold it to.
+pub(crate) fn answer_format(scale: &Scale) -> (String, Value) {
+    match scale {
+        Scale::PassFail => (
+            "Answer with JSON only: {\"verdict\": \"pass\" or \"fail\", \"reason\": \"one or two sentences\"}.".to_owned(),
+            json!({"type":"json_schema","name":"judge_verdict","strict":true,
+                "schema":{"type":"object","properties":{"verdict":{"type":"string","enum":["pass","fail"]},"reason":{"type":"string"}},"required":["verdict","reason"],"additionalProperties":false}}),
+        ),
+        &Scale::Grade { max, .. } => (
+            format!("Grade how well the run meets the rule, from 1 (not at all) to {max} (fully). Answer with JSON only: {{\"grade\": a whole number from 1 to {max}, \"reason\": \"one or two sentences\"}}."),
+            json!({"type":"json_schema","name":"judge_grade","strict":true,
+                "schema":{"type":"object","properties":{"grade":{"type":"integer"},"reason":{"type":"string"}},"required":["grade","reason"],"additionalProperties":false}}),
+        ),
+    }
 }
 
 /// What a judge's answer says: the outcome, the reason in the judge's words, and the grade.

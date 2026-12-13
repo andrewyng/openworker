@@ -20,6 +20,9 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 #[path = "host_catalog.rs"]
 mod catalog;
+#[cfg(feature = "evaluations")]
+#[path = "host_conversations.rs"]
+mod conversations;
 #[path = "host_development_tools.rs"]
 mod development_tools;
 #[cfg(feature = "evaluations")]
@@ -185,6 +188,9 @@ pub(crate) struct Host {
     /// Rules on agents' live turns, and what they did.
     #[cfg(feature = "evaluations")]
     watching: std::sync::Mutex<watch::Watching>,
+    /// Conversations found, claimed and waiting.
+    #[cfg(feature = "evaluations")]
+    conversations: std::sync::Mutex<conversations::Conversations>,
     journal: std::sync::Mutex<journal::Counts>,
     pub events: broadcast::Sender<openworker_runtime::store::Event>,
     pub gaps: broadcast::Sender<()>,
@@ -632,6 +638,8 @@ impl Host {
             judging: Default::default(),
             #[cfg(feature = "evaluations")]
             watching: Default::default(),
+            #[cfg(feature = "evaluations")]
+            conversations: Default::default(),
             journal: Default::default(),
             events,
             gaps,
@@ -688,6 +696,8 @@ impl Host {
         runs::spawn_auto_approver(&host);
         #[cfg(feature = "evaluations")]
         watch::start(&host);
+        #[cfg(feature = "evaluations")]
+        conversations::start(&host);
         journal::start(&host);
         for rt in host.runtimes() {
             host.forward_events(&rt);

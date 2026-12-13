@@ -189,14 +189,13 @@ impl Host {
             version: judge::VERSION.into(),
             ..Made::default()
         };
-        let finish = |outcome: ScoreOutcome, reason: String, grade, needs, made: &Made| {
-            judge::result(name, written, outcome, reason, grade, needs, made)
-        };
         let prompt = match judge::prompt(record, written, max_input) {
             Ok(prompt) => prompt,
             Err(judge::Unjudgeable(reason)) => {
                 self.judging.lock().unwrap().counts.unjudgeable += 1;
-                return finish(
+                return judge::result(
+                    name,
+                    written,
                     ScoreOutcome::InsufficientEvidence,
                     reason,
                     None,
@@ -205,6 +204,47 @@ impl Host {
                 );
             }
         };
+        match self
+            .ask_judge(
+                runtime, &prompt, written, model, budget, max_output, &mut made,
+            )
+            .await
+        {
+            Ok(reading) => judge::result(
+                name,
+                written,
+                reading.outcome,
+                reading.reason,
+                reading.grade,
+                prompt.needs.clone(),
+                &made,
+            ),
+            Err(reason) => judge::result(
+                name,
+                written,
+                ScoreOutcome::Error,
+                reason,
+                None,
+                vec![],
+                &made,
+            ),
+        }
+    }
+
+    /// Asks the judge model once (once more when the call fails or its answer cannot be
+    /// read), within the daily limits. `made` gains the calls and tokens. An error is why
+    /// there is no answer.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn ask_judge(
+        &self,
+        runtime: &openworker_runtime::runtime::Runtime,
+        prompt: &judge::Prompt,
+        written: &Judge,
+        model: &judge::Model,
+        budget: &Budget,
+        max_output: usize,
+        made: &mut Made,
+    ) -> Result<judge::Reading, String> {
         let called = match runtime.connection_model(&openworker_runtime::connections::Choice::new(
             &model.connection,
             &model.model,
@@ -212,26 +252,25 @@ impl Host {
             Ok(called) => called,
             Err(error) => {
                 self.judging.lock().unwrap().counts.errored += 1;
-                return finish(
-                    ScoreOutcome::Error,
-                    format!("The judge model {} cannot be used: {error}", model.label()),
-                    None,
-                    vec![],
-                    &made,
-                );
+                return Err(format!(
+                    "The judge model {} cannot be used: {error}",
+                    model.label()
+                ));
             }
         };
         let mut last_problem = String::new();
+        let mut calls = 0;
         for _ in 0..ATTEMPTS {
             if let Err(stop) = self.take_call(budget) {
                 let mut judging = self.judging.lock().unwrap();
-                if made.calls == 0 {
+                if calls == 0 {
                     judging.counts.over_budget += 1;
                 } else {
                     judging.counts.errored += 1;
                 }
-                return finish(ScoreOutcome::Error, stop, None, vec![], &made);
+                return Err(stop);
             }
+            calls += 1;
             made.calls += 1;
             let answer = called
                 .judge_text(
@@ -265,25 +304,49 @@ impl Host {
             match judge::read(&text, written) {
                 Ok(reading) => {
                     self.judging.lock().unwrap().counts.judged += 1;
-                    return finish(
-                        reading.outcome,
-                        reading.reason,
-                        reading.grade,
-                        prompt.needs.clone(),
-                        &made,
-                    );
+                    return Ok(reading);
                 }
                 Err(problem) => last_problem = problem,
             }
         }
         self.judging.lock().unwrap().counts.errored += 1;
-        finish(
-            ScoreOutcome::Error,
-            format!("{last_problem} (asked {} times)", made.calls),
-            None,
-            vec![],
-            &made,
-        )
+        Err(format!("{last_problem} (asked {calls} times)"))
+    }
+
+    /// A judge that could not read what it was given, counted.
+    pub(super) fn judge_unjudgeable(&self) {
+        self.judging.lock().unwrap().counts.unjudgeable += 1;
+    }
+
+    /// What judging needs from the harness's settings: the model calls go through an agent
+    /// runtime, within the daily limits and the size limits.
+    pub(super) fn judge_setup(&self, record: &RunRecord) -> Result<Setup, String> {
+        let settings = self
+            .config
+            .evals
+            .as_ref()
+            .and_then(|e| e.judge.clone())
+            .unwrap_or_default();
+        let runtime = self
+            .runtime_for_record(record)
+            .map_err(|e| format!("no agent runtime can call the judge model: {e}"))?;
+        Ok(Setup {
+            runtime,
+            budget: Budget {
+                calls_per_day: settings.calls_per_day,
+                tokens_per_day: settings.tokens_per_day,
+            },
+            max_input: settings
+                .max_input_bytes
+                .unwrap_or(judge::DEFAULT_MAX_INPUT_BYTES),
+            max_output: settings
+                .max_output_tokens
+                .unwrap_or(judge::DEFAULT_MAX_OUTPUT_TOKENS),
+            model: settings.model.map(|m| judge::Model {
+                connection: m.connection,
+                model: m.model,
+            }),
+        })
     }
 
     /// The runtime of the agent that ran the turn, or any runtime: a judge model is a
@@ -302,6 +365,16 @@ impl Host {
             .next()
             .context("the harness has no agents")
     }
+}
+
+/// What judging needs from the harness: see [`Host::judge_setup`].
+pub(super) struct Setup {
+    pub runtime: std::sync::Arc<openworker_runtime::runtime::Runtime>,
+    pub budget: Budget,
+    pub max_input: usize,
+    pub max_output: usize,
+    /// The harness's judge model, for checks that name none.
+    pub model: Option<judge::Model>,
 }
 
 fn add(current: Option<u64>, more: Option<u64>) -> Option<u64> {
