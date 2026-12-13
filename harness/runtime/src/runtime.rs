@@ -98,6 +98,12 @@ pub struct Runtime {
     shutting_down: AtomicBool,
     pub state_dir: PathBuf,
 }
+enum AfterTools {
+    Wait,
+    Summarize(String),
+    Sample,
+}
+
 enum CompactResult {
     Skipped,
     Applied,
@@ -647,7 +653,7 @@ impl Runtime {
         }
         Ok(())
     }
-    async fn finish_budget(&self, sid: &str, reason: &str, _tools: &[Value]) -> Result<()> {
+    async fn finish_budget(&self, sid: &str, reason: &str) -> Result<()> {
         let s = self.store.lock().unwrap().get(sid)?;
         let turn = s.turn.as_ref().context("No turn")?;
         for call in &turn.queue {
@@ -4035,15 +4041,15 @@ impl Runtime {
         }
         Ok(waiting)
     }
-    async fn drive(&self, sid: &str, clients: Clients, tools: Vec<Value>) -> Result<()> {
-        self.update(sid, "turn_started", json!({}), |s| {
-            let t = s.turn.as_mut().context("No turn")?;
-            if t.status == "cancelling" {
-                bail!("Turn cancelling");
-            }
-            t.status = "running".into();
-            Ok(())
-        })?;
+    // Drain queued calls before polling a provider. Tool dispatch and model sampling
+    // both have large debug-build poll frames; keeping them siblings bounds the
+    // stack even when sampling also needs the final budget summary.
+    async fn drain_tool_queue(
+        &self,
+        sid: &str,
+        clients: &Clients,
+        tools: &[Value],
+    ) -> Result<AfterTools> {
         loop {
             let s = self.store.lock().unwrap().get(sid)?;
             let t = s.turn.as_ref().context("Missing turn")?;
@@ -4053,11 +4059,11 @@ impl Runtime {
                 .clone()
                 .or_else(|| t.budget.reason().map(str::to_owned))
             {
-                return Box::pin(self.finish_budget(sid, &reason, &tools)).await;
+                return Ok(AfterTools::Summarize(reason));
             }
             if s.loop_environment.is_some() && t.queue.len() > 1 {
-                if self.prepare_batch(sid, &s, &tools).await? {
-                    return Ok(());
+                if self.prepare_batch(sid, &s, tools).await? {
+                    return Ok(AfterTools::Wait);
                 }
                 if self.store.lock().unwrap().metadata(sid)?.storage_revision != s.storage_revision
                 {
@@ -4206,12 +4212,12 @@ impl Runtime {
                             if interaction.is_none() {
                                 let decision = self.authorize_call(sid, call).await?;
                                 if decision.response.is_none() {
-                                    return Ok(());
+                                    return Ok(AfterTools::Wait);
                                 }
                                 continue;
                             }
                             if interaction.unwrap().response.is_none() {
-                                return Ok(());
+                                return Ok(AfterTools::Wait);
                             }
                         }
                         _ => {}
@@ -4242,12 +4248,12 @@ impl Runtime {
                     if interaction.is_none() {
                         let i = self.authorize_call(sid, call).await?;
                         if i.response.is_none() {
-                            return Ok(());
+                            return Ok(AfterTools::Wait);
                         }
                         continue;
                     }
                     if interaction.unwrap().response.is_none() {
-                        return Ok(());
+                        return Ok(AfterTools::Wait);
                     }
                     let mut observation =
                         self.internal_observation(sid, &t.id, alias, call["call_id"].as_str());
@@ -4296,7 +4302,7 @@ impl Runtime {
                             continue;
                         };
                         let Some(response) = &interaction.response else {
-                            return Ok(());
+                            return Ok(AfterTools::Wait);
                         };
                         if response == "deny" {
                             self.reject_unexecuted(sid,call,"team_handoff_denied","Action denied. Do not retry or vary this action to evade the decision.",false)?;
@@ -4325,7 +4331,7 @@ impl Runtime {
                             if alias == crate::subagents::CREATE && result["parked"] == true {
                                 observation.finish(Outcome::Waiting);
                                 self.progress(sid,"subagent_activity",json!({"operation":alias,"result":result,"call_id":call["call_id"]}))?;
-                                return Ok(());
+                                return Ok(AfterTools::Wait);
                             }
                             let (_, result) =
                                 self.release_internal_result(sid, call, result).await?;
@@ -4343,7 +4349,7 @@ impl Runtime {
                             observation.finish(Outcome::Denied);
                             if error.downcast_ref::<crate::coding_handoff::workflow::ApprovalInvalidated>().is_some() {
                                 let interaction=self.authorize_call(sid,call).await?;
-                                if interaction.response.is_none(){return Ok(())}
+                                if interaction.response.is_none(){return Ok(AfterTools::Wait)}
                                 continue;
                             }
                             self.reject_unexecuted(
@@ -4357,7 +4363,7 @@ impl Runtime {
                         }
                     }
                     if alias == "team_wait_agent" || alias == "wait_agent" {
-                        return Ok(());
+                        return Ok(AfterTools::Wait);
                     }
                     continue;
                 }
@@ -4392,12 +4398,12 @@ impl Runtime {
                 let Some(interaction) = interaction else {
                     let i = self.authorize_call(sid, call).await?;
                     if i.response.is_none() && !self.budget_exhausted(sid)? {
-                        return Ok(());
+                        return Ok(AfterTools::Wait);
                     }
                     continue;
                 };
                 let Some(response) = &interaction.response else {
-                    return Ok(());
+                    return Ok(AfterTools::Wait);
                 };
                 let output = if alias == "ask_user" {
                     if interaction.origin.as_deref() == Some("question_policy") {
@@ -4444,7 +4450,7 @@ impl Runtime {
                     } else {
                         backend.enforcement()
                     };
-                    if !self.start_tool(sid,interaction,json!({"interaction_id":interaction.id,"call_id":call["call_id"],"execution_kind":if workspace_tool{"workspace"}else if interaction.server.as_ref().is_some_and(|id|self.bundle.tools.servers.get(id).is_some_and(|s|s.program=="$NATIVE")){"native"}else if interaction.server.is_some(){"mcp"}else{"internal"},"name":alias,"server":interaction.server,"remote_tool":interaction.remote_tool,"policy_digest":interaction.policy_digest,"resource_policy_digest":s.resource_policy.digest,"arguments":args,"approval_origin":interaction.origin,"grant_id":interaction.grant_id,"enforcement":if alias=="read_history"{"session-read-only"}else if crate::skills::internal(alias){"bundle-read-only"}else{enforcement},"sandbox":if alias=="read_history"||crate::skills::internal(alias){"not-applicable"}else{tool_backend}}))? { return Ok(()); }
+                    if !self.start_tool(sid,interaction,json!({"interaction_id":interaction.id,"call_id":call["call_id"],"execution_kind":if workspace_tool{"workspace"}else if interaction.server.as_ref().is_some_and(|id|self.bundle.tools.servers.get(id).is_some_and(|s|s.program=="$NATIVE")){"native"}else if interaction.server.is_some(){"mcp"}else{"internal"},"name":alias,"server":interaction.server,"remote_tool":interaction.remote_tool,"policy_digest":interaction.policy_digest,"resource_policy_digest":s.resource_policy.digest,"arguments":args,"approval_origin":interaction.origin,"grant_id":interaction.grant_id,"enforcement":if alias=="read_history"{"session-read-only"}else if crate::skills::internal(alias){"bundle-read-only"}else{enforcement},"sandbox":if alias=="read_history"||crate::skills::internal(alias){"not-applicable"}else{tool_backend}}))? { return Ok(AfterTools::Wait); }
                     // A crash after this checkpoint is uncertain: never automatically replay.
                     if crate::assistant_tools::internal(alias) {
                         let mut span =
@@ -4660,6 +4666,27 @@ impl Runtime {
                     .lock()
                     .unwrap()
                     .agent_team(sid, "deliver", &json!({}), None)?;
+            }
+            return Ok(AfterTools::Sample);
+        }
+    }
+
+    async fn drive(&self, sid: &str, clients: Clients, tools: Vec<Value>) -> Result<()> {
+        self.update(sid, "turn_started", json!({}), |s| {
+            let t = s.turn.as_mut().context("No turn")?;
+            if t.status == "cancelling" {
+                bail!("Turn cancelling");
+            }
+            t.status = "running".into();
+            Ok(())
+        })?;
+        loop {
+            match Box::pin(self.drain_tool_queue(sid, &clients, &tools)).await? {
+                AfterTools::Wait => return Ok(()),
+                AfterTools::Summarize(reason) => {
+                    return Box::pin(self.finish_budget(sid, &reason)).await
+                }
+                AfterTools::Sample => {}
             }
             if matches!(
                 Box::pin(self.compact(sid, false)).await?,
