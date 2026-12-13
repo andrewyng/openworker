@@ -103,6 +103,8 @@ enum Listings {
     Report(String),
     /// Two reports, compared: the comparison, as JSON text, waiting to be fetched.
     Comparison(String),
+    /// Variants' reports, set side by side: the benchmark, as JSON text.
+    Benchmark(String),
 }
 /// What the pieces of one upload add up to.
 #[derive(Clone, Copy, PartialEq)]
@@ -115,6 +117,8 @@ pub(super) enum Sent {
     Trials,
     /// Two reports to compare, as JSON text: `{"before": ..., "after": ...}`.
     Reports,
+    /// Variants' reports for a benchmark, as JSON text: `{"variants": [...], "prices": {}}`.
+    Variants,
 }
 
 /// One read of a dataset answer that was made from uploaded text.
@@ -289,6 +293,15 @@ impl Host {
                 .replace("its first piece", "their first piece")
                 .replace("it was dropped", "they were dropped")
                 .replace("replace it", "replace them"),
+            Sent::Variants => dataset
+                .replace("a dataset text", "the variants' reports")
+                .replace("this dataset text", "these reports")
+                .replace("the dataset text", "the reports")
+                .replace("the dataset is larger than 16 MiB. Split it into several files, or move inline workspace files into folders (workspace.dir)", "the variants' reports are larger than 128 MiB together. Benchmark fewer variants, cases or trials")
+                .replace("Send it again", "Send them again")
+                .replace("its first piece", "their first piece")
+                .replace("it was dropped", "they were dropped")
+                .replace("replace it", "replace them"),
             Sent::Reports => dataset
                 .replace("a dataset text", "two reports")
                 .replace("this dataset text", "these reports")
@@ -355,7 +368,7 @@ impl Host {
                 "the pieces of the dataset text did not arrive in order. Send them again from the first piece",
             ));
         }
-        let most = if matches!(sent, Sent::Trials | Sent::Reports) {
+        let most = if matches!(sent, Sent::Trials | Sent::Reports | Sent::Variants) {
             MAX_TRIALS_BYTES
         } else {
             MAX_FILES_BYTES
@@ -423,6 +436,17 @@ impl Host {
                     };
                     upload.listings = Listings::Comparison(serde_json::to_string(&answer)?);
                 }
+                Sent::Variants => {
+                    use openworker_observability::benchmark;
+                    let made = serde_json::from_str::<benchmark::Input>(text)
+                        .map_err(|error| format!("the variants: {error}"))
+                        .and_then(|input| benchmark::benchmark(input).map_err(|e| e.0));
+                    let answer = match made {
+                        Ok(made) => json!({"text":benchmark::text(&made),"benchmark":made}),
+                        Err(message) => json!({"invalid":message}),
+                    };
+                    upload.listings = Listings::Benchmark(serde_json::to_string(&answer)?);
+                }
                 Sent::Dataset => {
                     let answer = match openworker_observability::dataset::parse_with(
                         text,
@@ -457,7 +481,8 @@ impl Host {
                 .and_then(|upload| match (&mut upload.listings, sent) {
                     (Listings::Dataset(text), Sent::Dataset)
                     | (Listings::Report(text), Sent::Trials)
-                    | (Listings::Comparison(text), Sent::Reports) => {
+                    | (Listings::Comparison(text), Sent::Reports)
+                    | (Listings::Benchmark(text), Sent::Variants) => {
                         Some((text, &mut upload.touched))
                     }
                     _ => None,
@@ -465,6 +490,11 @@ impl Host {
         if found.is_none() && sent == Sent::Reports {
             return Ok(
                 json!({"version":1,"invalid":"the comparison named by `upload` is not here: the last piece of the two reports never arrived, it was already fetched, or they were sent more than 10 minutes ago. Send the reports again"}),
+            );
+        }
+        if found.is_none() && sent == Sent::Variants {
+            return Ok(
+                json!({"version":1,"invalid":"the benchmark named by `upload` is not here: the last piece of the reports never arrived, it was already fetched, or they were sent more than 10 minutes ago. Send the reports again"}),
             );
         }
         if found.is_none() && sent == Sent::Trials {

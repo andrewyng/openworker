@@ -391,7 +391,7 @@ pub fn evaluation_id(experiment: &str, case_id: &str, trial: u32, criterion: &st
     format!("eval-{hash}")
 }
 
-fn name_ok(name: &str) -> bool {
+pub(crate) fn name_ok(name: &str) -> bool {
     (1..=MAX_NAME).contains(&name.len())
         && name.as_bytes()[0].is_ascii_alphanumeric()
         && name

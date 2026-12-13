@@ -165,6 +165,35 @@ impl Host {
         if method == "observability/eval-comparison" {
             return self.dataset_dispatch(p, super::evals::Sent::Reports);
         }
+        // So is setting variants' reports side by side.
+        #[cfg(feature = "evaluations")]
+        if method == "observability/eval-bench-check" {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Check {
+                experiment: String,
+                names: Vec<String>,
+            }
+            let answer = match serde_json::from_value::<Check>(p) {
+                Err(e) => serde_json::json!({"version":1,"invalid":e.to_string()}),
+                Ok(q) => match openworker_observability::benchmark::check_variants(
+                    Some(&q.experiment),
+                    &q.names,
+                ) {
+                    Ok(()) => serde_json::json!({"version":1}),
+                    Err(e) => serde_json::json!({"version":1,"invalid":e.0}),
+                },
+            };
+            return Ok(answer);
+        }
+        #[cfg(feature = "evaluations")]
+        if method == "observability/eval-bench" {
+            return self.pieces_dispatch(p, super::evals::Sent::Variants);
+        }
+        #[cfg(feature = "evaluations")]
+        if method == "observability/eval-bench-table" {
+            return self.dataset_dispatch(p, super::evals::Sent::Variants);
+        }
         // Checks on live turns work with recording off; only saving their scores needs it.
         #[cfg(feature = "evaluations")]
         if method == "observability/evals-watch" {

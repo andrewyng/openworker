@@ -5,10 +5,11 @@ import { hostJson } from "./transport.js";
 import { runRecordFromWire, type RunRecord } from "./run-record.js";
 import { scoreItems, verdictFromWire, type RunVerdict, type ScoreOutcome, type ScoredRun, type Scorer } from "./scorers.js";
 import { appendFile, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { benchmarkFromWire, pricesToWire, type EvalBenchmark, type EvalVariant, type ModelPrice } from "./evals.js";
 import { caseScorers, checkNames, comparisonFromWire, linkIn, reportFromWire, reportToWire, trialFolder, usageWire, type EvalChecks, type EvalComparison, type EvalOptions, type EvalRan, type EvalReport, type EvalTrial } from "./evals.js";
 import { FILE_CHECKS, snapshotFiles } from "./scorers.js";
 import { engineItem } from "./evaluate.js";
-import { dirname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 import { DatasetError, datasetFromWire, type Dataset } from "./dataset.js";
 /** Snapshots up to this size, as JSON text, travel inside the scoring call; larger ones go first, in pieces of this size. */
 const FILES_PIECE_BYTES=256*1024;
@@ -444,6 +445,41 @@ export class Observability implements ObservabilityAdapter {
    * A report read back from a file written with `JSON.stringify` can be given as it is.
    * Throws `InvalidInput` when a report is of another format version or lists a case twice.
    */
+  /**
+   * Runs the same cases once per variant (a model, a prompt, a setting) and sets the runs side by side:
+   * pass rate, whether a change could be chance, p50 and p95 time, tokens and, for models you give a price
+   * for, cost per trial. `run` is called for every trial with the variant, and starts the agent the way that
+   * variant says. Each variant is an experiment of its own, named `<experiment>-<variant>`, with the label
+   * `variant`; with `resultsFile`, each writes its own file (`results.haiku.jsonl` for `results.jsonl`).
+   */
+  async runBenchmark<V extends EvalVariant>(dataset:Dataset,variants:V[],run:(trial:EvalTrial,variant:V)=>EvalRan|Promise<EvalRan>,options:EvalOptions&{prices?:Record<string,ModelPrice>}):Promise<{reports:{name:string;report:EvalReport}[];benchmark:EvalBenchmark}> {
+    if (!Array.isArray(variants)||variants.length<2||variants.length>20||variants.some(v=>v===null||typeof v!=="object"||typeof v.name!=="string")) throw new HarnessError("InvalidInput","runBenchmark needs 2 to 20 variants, each with a `name`");
+    if (typeof run!=="function"||options===null||typeof options!=="object") throw new HarnessError("InvalidInput","runBenchmark needs a function that runs one trial of a variant, and options with the experiment's name");
+    const {prices,...shared}=options;
+    pricesToWire(prices);
+    // The engine checks the names before the first variant runs, so a bad one costs nothing.
+    refusedInWords(await this.request("observability/eval-bench-check",{experiment:shared.experiment,names:variants.map(v=>v.name)}));
+    const reports:{name:string;report:EvalReport}[]=[];
+    for (const variant of variants) {
+      const file=shared.resultsFile===undefined?undefined:(()=>{const ext=extname(shared.resultsFile!);return `${shared.resultsFile!.slice(0,shared.resultsFile!.length-ext.length)}.${variant.name}${ext}`;})();
+      const report=await this.runEvals(dataset,trial=>run(trial,variant),{...shared,experiment:`${shared.experiment}-${variant.name}`,labels:{...(shared.labels??{}),variant:variant.name},...(file===undefined?{}:{resultsFile:file})});
+      reports.push({name:variant.name,report});
+    }
+    return {reports,benchmark:await this.benchmarkReports(reports,{prices})};
+  }
+  /**
+   * Sets reports of the same cases side by side, as `runBenchmark` does: for reports saved by separate runs,
+   * such as one CI job per model. Throws `InvalidInput` when they did not run the same cases of one dataset.
+   */
+  async benchmarkReports(variants:{name:string;report:EvalReport}[],options:{prices?:Record<string,ModelPrice>}={}):Promise<EvalBenchmark> {
+    if (!Array.isArray(variants)) throw new HarnessError("InvalidInput","benchmarkReports needs a list of variants, each with a name and a report");
+    const wire={variants:variants.map(v=>({name:v?.name,report:reportToWire(v?.report)})),prices:pricesToWire(options.prices)};
+    const upload=`bench-${randomUUID()}`;
+    await this.sendPieces("observability/eval-bench",upload,Buffer.from(hostJson(wire)));
+    const answer=await this.fetchAnswer("observability/eval-bench-table",upload) as Record<string,unknown>|null;
+    if (typeof answer?.invalid==="string") throw new HarnessError("InvalidInput",answer.invalid);
+    return benchmarkFromWire(answer?.benchmark,answer?.text);
+  }
   async compareReports(before:EvalReport,after:EvalReport):Promise<EvalComparison> {
     const upload=`compare-${randomUUID()}`;
     await this.sendPieces("observability/eval-compare",upload,Buffer.from(hostJson({before:reportToWire(before),after:reportToWire(after)})));

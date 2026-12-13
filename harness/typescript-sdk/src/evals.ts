@@ -252,6 +252,47 @@ export interface EvalComparison {
   text: string;
 }
 
+/** What a million tokens of a model cost, in your own unit (such as US dollars). */
+export interface ModelPrice { inputPerMillion: number; outputPerMillion: number }
+/** One variant's row of a benchmark. */
+export interface EvalBenchmarkRow {
+  name: string;
+  experiment: string;
+  /** The model the variant's trials ran on, when they all ran on one. */
+  model?: string;
+  trials: number; trialsPassed: number; trialsErrored: number;
+  passRate: number; standardError: number;
+  cases: number; casesPassedEveryTrial: number;
+  /** Over the trials whose time is known: half took at most `p50Ms`, nineteen in twenty at most `p95Ms`. */
+  p50Ms?: number; p95Ms?: number;
+  inputTokensPerTrial?: number; outputTokensPerTrial?: number;
+  /** Every model call of the trial's turn, at your price for the agent's model. Absent without a price. */
+  costPerTrial?: number; costTotal?: number;
+  /** Why there is no cost, when there is none. */
+  costUnknown?: string;
+  /** Against the first variant; absent for the first. */
+  againstFirst?: {
+    passRateChange: number;
+    /** True when the change is small enough to come from chance alone with this many trials. */
+    couldBeChance: boolean;
+    /** What else was not the same in how the two ran: agent, model, tools, labels, trials, pass mark. */
+    differences: { what: string; before: string; after: string }[];
+    worse: number; better: number;
+  };
+}
+/** Variants' runs of the same cases, side by side. */
+export interface EvalBenchmark {
+  schemaVersion: 1;
+  datasetDigest: string;
+  /** The cases every variant ran. */
+  cases: number;
+  rows: EvalBenchmarkRow[];
+  /** The table as text for a person. */
+  text: string;
+}
+/** A variant of a benchmark: its name, and anything your run function needs to run it (a model, a prompt). */
+export interface EvalVariant { name: string; [setting: string]: unknown }
+
 function need(ok: boolean, message: string): asserts ok { if (!ok) throw new HarnessError("InvalidInput", message); }
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -391,6 +432,18 @@ export function reportToWire(report: EvalReport): Record<string, unknown> {
   need(isObject(report) && report.schemaVersion !== undefined && isObject(report.totals) && Array.isArray(report.cases), "compareReports needs two reports, as runEvals returns them");
   const { text: _text, ...rest } = report;
   return renamed(rest, snake) as Record<string, unknown>;
+}
+/** Prices in the engine's field names. */
+export function pricesToWire(prices: Record<string, ModelPrice> | undefined): Record<string, unknown> {
+  need(prices === undefined || isObject(prices), "prices are an object of model names and prices");
+  return Object.fromEntries(Object.entries(prices ?? {}).map(([model, price]) => {
+    need(isObject(price) && typeof price.inputPerMillion === "number" && typeof price.outputPerMillion === "number", `the price of \`${model}\` gives inputPerMillion and outputPerMillion as numbers`);
+    return [model, { input_per_million: price.inputPerMillion, output_per_million: price.outputPerMillion }];
+  }));
+}
+export function benchmarkFromWire(wire: unknown, text: unknown): EvalBenchmark {
+  if (!isObject(wire) || wire.schema_version !== 1 || !Array.isArray(wire.rows) || typeof text !== "string") throw malformed();
+  return { ...(renamed(wire, camel) as Record<string, unknown>), text } as unknown as EvalBenchmark;
 }
 export function comparisonFromWire(wire: unknown, text: unknown): EvalComparison {
   if (!isObject(wire) || wire.schema_version !== 1 || !Array.isArray(wire.cases) || !Array.isArray(wire.differences) || typeof text !== "string") throw malformed();

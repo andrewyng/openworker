@@ -47,6 +47,51 @@ pub fn compare(before: &Report, after: &Report) -> Result<Comparison> {
     openworker_observability::experiment::compare(before, after)
         .map_err(|e| Error::InvalidInput(e.0))
 }
+pub use openworker_observability::benchmark::{
+    text as benchmark_text, AgainstFirst, Benchmark, Price, Row as BenchmarkRow,
+};
+
+/// Sets variants' reports of the same cases side by side: pass rate, whether a change could
+/// be chance, p50 and p95 time, tokens and, for models given a price, cost per trial.
+/// [`benchmark_text`] gives it as a table. Prices are keyed by the model's name as the
+/// report shows it (`report.setups`).
+///
+/// Fails with `InvalidInput` when there are not 2 to 20 variants, a name is used twice, or
+/// the reports did not run the same cases of one dataset.
+pub fn benchmark(
+    variants: &[(&str, &Report)],
+    prices: &BTreeMap<String, Price>,
+) -> Result<Benchmark> {
+    openworker_observability::benchmark::benchmark(openworker_observability::benchmark::Input {
+        variants: variants
+            .iter()
+            .map(
+                |(name, report)| openworker_observability::benchmark::Variant {
+                    name: (*name).to_owned(),
+                    report: (*report).clone(),
+                },
+            )
+            .collect(),
+        prices: prices.clone(),
+    })
+    .map_err(|e| Error::InvalidInput(e.0))
+}
+
+/// A variant of a benchmark: its name, and whatever your run function needs to run it (a
+/// model, a prompt).
+#[derive(Clone, Debug)]
+pub struct Variant<V> {
+    pub name: String,
+    pub setup: V,
+}
+impl<V> Variant<V> {
+    pub fn new(name: impl Into<String>, setup: V) -> Self {
+        Self {
+            name: name.into(),
+            setup,
+        }
+    }
+}
 pub use openworker_observability::scorers::ScoreOutcome;
 use openworker_observability::{
     file_scorers::{self, Files, SnapshotOptions},
@@ -378,6 +423,58 @@ impl crate::recording::Observability {
     /// number of trials cannot be used, or a case names a check of your own that is not in
     /// `options.checks`. After that nothing fails the call: what goes wrong in a trial is in
     /// the report, as that trial's `error`.
+    /// Runs the same cases once per variant and sets the runs side by side. Each variant is
+    /// an experiment of its own, named `<experiment>-<variant>`, with the label `variant`;
+    /// with `results_file`, each writes its own file (`results.haiku.jsonl` for
+    /// `results.jsonl`). `run` is given each trial and the variant's setup. Returns each
+    /// variant's report, by name, and the benchmark.
+    pub async fn run_benchmark<V, F, Fut, E>(
+        &self,
+        loaded: &Loaded,
+        options: &Options,
+        variants: &[Variant<V>],
+        prices: &BTreeMap<String, Price>,
+        mut run: F,
+    ) -> Result<(Vec<(String, Report)>, Benchmark)>
+    where
+        V: Clone,
+        F: FnMut(Trial, V) -> Fut,
+        Fut: Future<Output = std::result::Result<Ran, E>>,
+        E: std::fmt::Display,
+    {
+        // Names are checked before the first variant runs, so a bad one costs nothing.
+        openworker_observability::benchmark::check_variants(
+            Some(&options.experiment),
+            &variants.iter().map(|v| v.name.clone()).collect::<Vec<_>>(),
+        )
+        .map_err(|e| Error::InvalidInput(e.0))?;
+        let mut reports = Vec::with_capacity(variants.len());
+        for variant in variants {
+            let mut own = options.clone();
+            own.experiment = format!("{}-{}", options.experiment, variant.name);
+            own.labels.insert("variant".into(), variant.name.clone());
+            own.results_file = options.results_file.as_ref().map(|path| {
+                let stem = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let name = match path.extension() {
+                    Some(ext) => format!("{stem}.{}.{}", variant.name, ext.to_string_lossy()),
+                    None => format!("{stem}.{}", variant.name),
+                };
+                path.with_file_name(name)
+            });
+            let setup = variant.setup.clone();
+            let report = self
+                .run_evals(loaded, &own, |trial| run(trial, setup.clone()))
+                .await?;
+            reports.push((variant.name.clone(), report));
+        }
+        let pairs: Vec<(&str, &Report)> = reports.iter().map(|(n, r)| (n.as_str(), r)).collect();
+        let made = benchmark(&pairs, prices)?;
+        Ok((reports, made))
+    }
+
     pub async fn run_evals<F, Fut, E>(
         &self,
         loaded: &Loaded,

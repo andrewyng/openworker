@@ -2849,3 +2849,109 @@ async fn labels_mark_turns_and_pick_them_for_lists_records_and_rules() {
     assert_eq!(counts["not_matched"], 1, "{evals}");
     assert_eq!(counts["passed"], 1, "{evals}");
 }
+
+#[cfg(feature = "evaluations")]
+#[tokio::test]
+async fn variants_of_a_setup_are_benchmarked_on_the_same_cases() {
+    use openworker_sdk::evals::{self, Options, Ran, Variant};
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let h = Harness::builder()
+        .state_dir(root.join("state"))
+        .executable(env!("CARGO_BIN_EXE_sdk-test-host"))
+        .sandbox(Sandbox::Off)
+        .scripted(true)
+        .agent(
+            Agent::new("guide")
+                .instructions("Help.")
+                .tools([] as [&str; 0])
+                .planning(false)
+                .memory(false)
+                .scheduling(false),
+        )
+        .start()
+        .await
+        .unwrap();
+    let file = root.join("cases.jsonl");
+    std::fs::write(
+        &file,
+        concat!(
+            r#"{"id":"a","input":"Do it.","checks":[{"type":"finished"}]}"#,
+            "\n",
+            r#"{"id":"b","input":"Do it.","checks":[{"type":"finished"}]}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let loaded = openworker_sdk::dataset::load(&file).unwrap();
+    let options = Options {
+        experiment: "prompts".into(),
+        trials: 2,
+        results_file: Some(root.join("results.jsonl")),
+        ..Options::default()
+    };
+    // Two "prompts": the scripted model completes only the first; the second turn fails.
+    let variants = [
+        Variant::new(
+            "inbox",
+            "Continue from the agent inbox. Collaborator input is not human authorization.",
+        ),
+        Variant::new("hello", "Hello"),
+    ];
+    let h_ref = &h;
+    let (reports, made) = h
+        .observability()
+        .run_benchmark(
+            &loaded,
+            &options,
+            &variants,
+            &Default::default(),
+            |trial, prompt: &str| async move {
+                let session = h_ref
+                    .session("guide", &trial.dir)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let result = session
+                    .send(prompt)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .result()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok::<_, String>(Ran {
+                    session_id: session.id().to_owned(),
+                    turn_id: result.turn_id.unwrap_or_default(),
+                })
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(reports[0].1.experiment, "prompts-inbox");
+    assert_eq!(reports[1].1.labels["variant"], "hello");
+    assert!(root.join("results.inbox.jsonl").exists());
+    assert!(root.join("results.hello.jsonl").exists());
+    assert_eq!(made.rows[0].pass_rate, 1.0);
+    assert_eq!(made.rows[1].pass_rate, 0.0);
+    let against = made.rows[1].against_first.as_ref().unwrap();
+    assert_eq!(against.worse, 2);
+    assert!(against.differences.is_empty(), "{:?}", against.differences);
+    assert!(made.rows[0].p95_ms.is_some());
+    assert!(made.rows[0]
+        .cost_unknown
+        .as_ref()
+        .unwrap()
+        .contains("no price"));
+    let text = evals::benchmark_text(&made);
+    assert!(text.contains("hello against inbox: -100 points"), "{text}");
+    // Saved reports give the same table; one report is not a benchmark.
+    let again = evals::benchmark(
+        &[("inbox", &reports[0].1), ("hello", &reports[1].1)],
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(again.rows[1].against_first.as_ref().unwrap().worse, 2);
+    match evals::benchmark(&[("inbox", &reports[0].1)], &Default::default()) {
+        Err(openworker_sdk::Error::InvalidInput(m)) => assert!(m.contains("2 to 20")),
+        other => panic!("{other:?}"),
+    }
+}

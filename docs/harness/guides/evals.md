@@ -521,9 +521,108 @@ Of the 3 case(s) both ran: 1 worse, 1 better, 1 the same.
   `setupUnknown` / `setup_unknown` is then true, and the text says a change of agent,
   model or tools would not show.
 - **Chance.** With few trials a case can change by chance. The comparison does not say
-  yet whether a change is larger than chance; look at `standardError` in each report.
+  whether a change is larger than chance; look at `standardError` in each report, or set
+  the two reports side by side with `benchmarkReports`, which does.
 - A report written to a file with `JSON.stringify` in TypeScript, or with `serde_json` in
   Rust, can be read back and compared.
+
+### Benchmark setups
+
+To pick between setups (two models, two prompts, a setting on or off), run the same cases
+once per setup and read one table. Use it before a release, or when you consider a cheaper
+or faster model. Each setup is a **variant**: a name, and whatever your run function needs
+to start the agent that way.
+
+<!-- sdk-tabs -->
+### TypeScript
+
+```ts
+const { reports, benchmark } = await harness.observability.runBenchmark(
+  dataset,
+  [{ name: "haiku", model: "claude-haiku" }, { name: "sonnet", model: "claude-sonnet" }],
+  async (trial, variant) => {
+    const session = await agents[variant.model].newSession({ workspace: trial.dir });
+    const result = await (await session.send(trial.case.input)).result();
+    return { sessionId: session.id, turnId: result.turnId };
+  },
+  {
+    experiment: "pick-model", trials: 3, resultsFile: "evals/results.jsonl",
+    prices: { "claude-haiku": { inputPerMillion: 1, outputPerMillion: 5 } },   // optional
+  },
+);
+console.log(benchmark.text);
+
+// Reports saved by separate runs (one CI job per model) give the same table:
+const table = await harness.observability.benchmarkReports([{ name: "haiku", report: a }, { name: "sonnet", report: b }], { prices });
+```
+
+### Rust
+
+```rust
+use openworker_sdk::evals::{self, Options, Price, Ran, Variant};
+
+// Each variant names an agent registered with its own model.
+let variants = [Variant::new("haiku", "support-haiku"), Variant::new("sonnet", "support-sonnet")];
+let prices = [("claude-haiku".to_owned(), Price { input_per_million: 1.0, output_per_million: 5.0 })].into();
+let (reports, benchmark) = harness.observability()
+    .run_benchmark(&loaded, &options, &variants, &prices, |trial, agent| async move {
+        let session = harness.session(agent, &trial.dir).await?;
+        let result = session.send(&trial.case.input).await?.result().await?;
+        Ok::<_, openworker_sdk::Error>(Ran { session_id: session.id().into(), turn_id: result.turn_id.unwrap_or_default() })
+    }).await?;
+println!("{}", evals::benchmark_text(&benchmark));
+
+let table = evals::benchmark(&[("haiku", &a), ("sonnet", &b)], &prices)?;   // saved reports
+```
+<!-- /sdk-tabs -->
+
+```text
+Benchmark of 2 variant(s) on 12 case(s), dataset 5d1d37fb339c4f3c.
+variant  pass  +/-    every trial  errors  p50    p95     tokens/trial       cost/trial
+haiku    83%   6 pts  10/12        0       4.1 s  9.8 s   5200 in, 300 out   0.0067
+sonnet   92%   4 pts  11/12        0       6.0 s  12.2 s  5900 in, 400 out   -
+sonnet against haiku: +9 points, which could be chance: run more trials to tell; 0 case(s) worse, 1 better. Not the same: model (claude-haiku -> claude-sonnet).
+sonnet: no cost, as no price was given for the model `claude-sonnet`.
+```
+
+| Column | Means |
+|---|---|
+| pass, +/- | Share of trials that passed, and its standard error |
+| every trial | Cases that passed in every trial |
+| errors | Trials that could not be run or scored |
+| p50, p95 | Half the trials took at most p50; nineteen in twenty at most p95 |
+| tokens/trial | Every model call of the trial's turn, an approval reviewer's too |
+| cost/trial | Those tokens at your price for the variant's model |
+
+- **Each variant is an experiment.** It is named `<experiment>-<variant>` and carries the
+  label `variant`, so its scores, saved scores and report can be told apart. Every runner
+  option applies to each variant (`trials`, `checks`, `scorers`, `passMark`, `only`,
+  `saveScores`, `keepSessions`, `onTrial`). With `resultsFile`, each variant writes its own
+  file (`results.haiku.jsonl` for `results.jsonl`), so a stopped benchmark resumes where it
+  stopped. Variants run one after the other.
+- **Names.** 2 to 20 variants, each named like a case ID (letters, digits, `.`, `_`, `-`),
+  and `<experiment>-<variant>` at most 80 characters. They are checked before anything
+  runs.
+- **Against the first variant.** Each later row says how its pass rate changed, how many
+  cases got worse or better, and what else was not the same in how they ran (the agent,
+  model, tools, labels, trials). If more changed than the variant was meant to change, you
+  see it.
+- **Could be chance.** A change smaller than twice the two pass rates' combined standard
+  error is marked as possibly chance. The error is counted as if each side had one more
+  passed and one more failed trial, so 0% or 100% from a few trials still counts as
+  uncertain. More trials make the mark rarer.
+- **Cost.** The harness has no price list. Give `prices` by the model's name as the report
+  shows it (`report.setups[].model`; the name you gave the model, without the provider).
+  A variant without a price, whose trials ran on more than one model, or with no token
+  counts has no cost, and the text says why. Cached input counts as plain input, and an
+  approval reviewer's tokens are priced at the agent model's price, so the cost is an
+  estimate. It is in your prices' unit.
+- **Refused, in words:** reports of different datasets or different cases (the message
+  names the missing and extra cases), a name used twice, a price that is not a number from
+  0 to 1,000,000.
+- **Cost of running it.** One run of every case per variant and trial: the model calls of
+  your agent, plus any judge in your checks. Nothing leaves the machine but those calls;
+  the table is made locally.
 
 ### Save scores
 
@@ -1240,7 +1339,7 @@ an `error` result for that check, and the other checks still run.
 - The runner does not store its report. It returns it; write it to a file to keep it.
   A results file keeps the trials, not the report. Saved scores are kept by turn; listing
   them by experiment, across turns, is not offered yet.
-- The runner runs one trial at a time.
+- The runner runs one trial at a time, and a benchmark one variant at a time.
 - `onTrial` is told the outcome of the trial's own checks. The report can still count the
   trial as an error, when it answered with a turn that an earlier trial already used.
 - When the engine is holding as many uploads as it can, the TypeScript SDK tries again
