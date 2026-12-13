@@ -120,6 +120,40 @@ fn local_mxc_proxy(value: &str) -> bool {
     })
 }
 
+// Hosted inference in MXC uses the same authenticated gateway as Git.
+// Local model servers and ordinary host sessions keep their direct transport.
+pub(crate) fn mxc_model_route(endpoint: &str, key: &str, credential: &str) -> Result<bool> {
+    if MXC_ROOTS.get().is_none() {
+        return Ok(false);
+    }
+    let url = reqwest::Url::parse(endpoint)?;
+    if url.host_str().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    }) {
+        return Ok(false);
+    }
+    anyhow::ensure!(
+        url.scheme() == "https",
+        "Hosted MXC inference requires HTTPS"
+    );
+    let proxy = std::env::var("HTTPS_PROXY").context("MXC inference needs the gateway proxy")?;
+    anyhow::ensure!(
+        local_mxc_proxy(&proxy),
+        "Expected the MXC loopback egress proxy"
+    );
+    anyhow::ensure!(
+        key.strip_prefix("openshell:resolve:env:")
+            .is_some_and(|name| name.ends_with(credential)
+                && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')),
+        "MXC inference requires the attached provider credential placeholder"
+    );
+    Ok(true)
+}
+
 #[cfg(test)]
 mod mxc_proxy_tests {
     use super::local_mxc_proxy;
