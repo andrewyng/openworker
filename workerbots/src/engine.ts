@@ -26,13 +26,14 @@ import { loadTemplates } from "./procedure-store.js";
 import { describeProcedure } from "./procedures.js";
 import { leadGuideInstructions } from "./operating-guide.js";
 import { buildAgent, projectInstructions } from "./agent.js";
-import { readJson, writeJsonAtomic, VendorSessionMissing, UsageError, type ApprovalMode, type ProjectPaths, type WorkerConcurrency } from "./config.js";
+import { cliHome, readJson, writeJsonAtomic, VendorSessionMissing, UsageError, type ApprovalMode, type ProjectPaths, type WorkerConcurrency } from "./config.js";
 import { mcpFingerprint, registerMcp, type ProjectMcp } from "./mcp.js";
 import { Translator, type UiEvent } from "./events.js";
 import { cloudEndpoint, environmentKey, formatModel, parseModel, registerProvider, savedProviderConnections, usable, type ModelRef, type ProviderSpec } from "./providers.js";
 import { SessionIndex, titleFrom, type SessionEntry } from "./sessions.js";
 import { workTools } from "./work-board.js";
 import { CliTeam } from "./team.js";
+import { TeamConnectors } from "./team-connectors.js";
 import { SessionTrace, journalTrace } from "./trace.js";
 import type { GitTeam, GitTeamRef } from "./git-team.js";
 import { presetWorker, type WorkerPersona } from "./team-personas.js";
@@ -69,6 +70,7 @@ export interface EngineOptions {
   paths: ProjectPaths;
   specs: ProviderSpec[];
   mcp?: ProjectMcp[];
+  roleConnectorTools?: boolean;
   openshell?: OpenShellSession;
   openshellSettings?: OpenShellSessionSettings;
   workers?: { openshell: OpenShellSession; paths: ProjectPaths }[];
@@ -152,6 +154,7 @@ function cliAgentDefinition(engine:Engine,choice:SessionChoice,hasGitTeam:boolea
   const mailroomRole = options.workerRole ? "worker" : engine.team ? "lead" : undefined;
   return buildAgent({
     mode: choice.mode, reviewer: choice.reviewer, extraTools, mailroomRole, subagents: options.subagents,
+    roleConnectorTools: options.roleConnectorTools || (!!engine.team?.connectors && !options.leadRuntime),
     multipleWorkers: (engine.team?.count ?? 0) > 1 || hasGitTeam,
     boardLead: options.boardRoles !== undefined,
     boardWorkerRole: options.boardWorkerRole,
@@ -213,7 +216,7 @@ export class Engine {
         provisionWorker: undefined, localWorkerPaths: undefined,
         boardWorkerRole: persona?.role, workerPersona: persona, workerRole: true, harnessProtocol: undefined, leadRuntime: undefined, teamProtocol: undefined,
         gitWorker: !!options.git, worktreeProject: openshell ? undefined : options.worktreeProject ?? (options.git?.repository.head ? await options.git.localMetadataProject() : undefined),
-        mcp: undefined,
+        mcp: undefined, roleConnectorTools: !openshell && !!this.team?.connectors,
         specs: (openshell && persona?.model && options.sandboxProviderSpecs
           ? options.sandboxProviderSpecs.filter(spec => spec.id === parseModel(persona.model!).provider) : options.specs).map(spec => ({ ...spec })),
       };
@@ -235,7 +238,8 @@ export class Engine {
       return openWorker(worker.paths, worker.openshell, persona);
     } : options.localWorkerPaths ? (name, persona, ref) => openWorker(options.localWorkerPaths!(name, ref), undefined, persona) : undefined,
     !!options.localWorkerPaths, options.workerConcurrency, options.workerRuntimes, options.externalWorkerEnv, options.workerRoles, options.defaultWorkerModel,
-    options.provisionWorker && (async (name, ref, saved, persona) => (await options.provisionWorker!(name, ref, saved, persona)).openshell), options.managedRoles, options.openshell,true, options.procedureDirectory, options.teamProtocol, ownedHarness?.capabilities.future_call_approval_mode===true, options.paths.workspace,options.specs);
+    options.provisionWorker && (async (name, ref, saved, persona) => (await options.provisionWorker!(name, ref, saved, persona)).openshell), options.managedRoles, options.openshell,true, options.procedureDirectory, options.teamProtocol, ownedHarness?.capabilities.future_call_approval_mode===true, options.paths.workspace,options.specs,
+    options.boardRoles && options.git && options.localWorkerPaths && !options.openshell ? new TeamConnectors(cliHome(options.env)) : undefined);
   }
 
   get harness(): Harness {

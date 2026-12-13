@@ -132,6 +132,7 @@ export const page = `<!doctype html>
                 <label>Agent name<input name="name" required pattern="[a-z]([a-z0-9]|-){0,39}" maxlength="40"></label>
                 <label>Runtime<select name="runtime"></select></label>
                 <label>Model<input name="model" placeholder="Use runtime default" maxlength="200"></label>
+                <fieldset id="agent-connector-tools" class="connector-tools" hidden disabled><legend>Tools</legend><div id="agent-connector-options"></div></fieldset>
                 <footer><button type="button" id="cancel-agent">Cancel</button><button type="submit" class="work-primary">Add agent</button></footer>
               </section>
               <p id="add-agent-error" role="alert"></p>
@@ -198,8 +199,13 @@ export const page = `<!doctype html>
               <nav class="model-tabs" aria-label="Model settings"><button id="connections-tab" aria-pressed="true">Connections</button><button id="defaults-tab" aria-pressed="false">Agent defaults</button></nav>
               <div id="connections-pane"><div class="provider-toolbar"><input type="search" id="provider-search" placeholder="Search providers…" aria-label="Search providers"><button id="provider-add">＋ Add provider</button></div><div id="provider-connections"></div></div>
               <div id="defaults-pane" hidden><h3>Model for new assignments</h3><div class="provider-toolbar"><label>Role <select id="default-role"></select></label><label>Runtime <select id="default-runtime"></select></label></div>
-              <div class="provider-toolbar"><strong id="role-model-current"></strong><button id="choose-role-model">Change model</button><button id="choose-role-skills">Manage skills</button></div><small id="default-feedback" role="status"></small></div>
+              <div class="provider-toolbar"><strong id="role-model-current"></strong><button id="choose-role-model">Change model</button><button id="choose-role-skills">Manage skills</button><button id="choose-role-tools" hidden>Manage tools</button></div><small id="default-feedback" role="status"></small></div>
               </section>
+            <section id="connector-settings" hidden aria-labelledby="connector-settings-title">
+              <h2 id="connector-settings-title">MCP connections</h2>
+              <div class="provider-toolbar"><button id="add-connector" type="button">＋ Add connection</button><button id="refresh-connectors" type="button">Refresh</button></div>
+              <div id="connector-list"></div><small id="connector-settings-status" role="status"></small>
+            </section>
             <form id="lead-approval-settings" class="setting-row" hidden>
               <div><label for="lead-approval-mode">Lead approval mode</label><small id="lead-approval-help"></small></div>
               <div class="setting-control"><select id="lead-approval-mode">
@@ -1080,6 +1086,17 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 #add-agent-form label { display:grid; gap:5px; margin:12px 0; font-size:13px; }
 #add-agent-form input,#add-agent-form select,#add-agent-form textarea { width:100%; font:inherit; padding:8px; border-radius:6px; border:1px solid var(--control-border); color:var(--ink);background:var(--surface-muted);box-sizing:border-box }
 #add-agent-form fieldset { border:1px solid var(--line); border-radius:8px }
+.connector-tools details { margin:8px 0; padding:8px 10px; border:1px solid var(--line); border-radius:7px }
+.connector-tools summary { cursor:pointer; font-weight:550; overflow-wrap:anywhere }
+.connector-tools small { color:var(--muted); overflow-wrap:anywhere }
+.connector-tools details label,#add-agent-form .connector-tools details label { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:3px 8px; margin:9px 0; font-size:13px; overflow-wrap:anywhere }
+.connector-tools details label small { grid-column:2 }
+.connector-tools input[type=checkbox],#add-agent-form .connector-tools input[type=checkbox] { width:auto; margin:2px 0 0 }
+.connector-setup { margin:10px 0 }
+.connector-setup label { display:grid; gap:5px; margin:8px 0 }
+.connector-setup button + button { margin-left:8px }
+.connector-setup a { color:var(--accent-ink) }
+.connector-address { overflow-wrap:anywhere }
 #role-tags { display:flex; flex-wrap:wrap; gap:8px }
 #role-tags label { display:flex; align-items:center; margin:0 }
 #role-tags input { width:auto }

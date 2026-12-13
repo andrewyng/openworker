@@ -2178,6 +2178,123 @@ async function accessRequest(action:string, args:Record<string,unknown>={}) {
   if (!response.ok) throw new Error(result.error ?? "Worker access unavailable.");
   return result;
 }
+type RoleToolChoice = { connection: string; tool: string };
+type ConnectorView = {
+  id: string; label: string; endpoint: string; status: "connected" | "disconnected" | "needs-sign-in";
+  tools: { name: string; description?: string }[];
+};
+type RoleToolSettings = { connections: ConnectorView[]; assigned: RoleToolChoice[] };
+
+function connectorSetup(parent: HTMLElement, onConnected: () => Promise<void>, existing?: ConnectorView, onCancel?: () => void) {
+  const box = element("div", undefined, "connector-setup"), feedback = element("p");
+  feedback.setAttribute("role", "status");
+  const name = element("input"), endpoint = element("input");
+  name.maxLength = 80; endpoint.maxLength = 2048;
+  endpoint.placeholder = "https://example.com/mcp";
+  if (!existing) {
+    for (const [label, input] of [["Connection name", name], ["MCP endpoint", endpoint]] as const) {
+      const field = element("label", label); field.append(input); box.append(field);
+    }
+  }
+  let attempt: string | undefined;
+  let cancelled = false;
+  const cancel = modelButton("Cancel", () => {
+    cancelled = true;
+    if (attempt) void accessRequest("connector-cancel", { attempt }).catch(() => {});
+    box.remove();
+    onCancel?.();
+  });
+  const button = modelButton(existing ? "Reconnect" : "Connect", async () => {
+    button.disabled = true;
+    feedback.textContent = "Checking the connection…";
+    try {
+      const result = existing
+        ? await accessRequest("connector-reconnect", { connection: existing.id })
+        : await accessRequest("connector-connect", { label: name.value.trim(), endpoint: endpoint.value.trim() });
+      if (result.status === "sign-in") {
+        const id = String(result.attempt);
+        attempt = id;
+        if (cancelled || !box.isConnected) {
+          await accessRequest("connector-cancel", { attempt: id }).catch(() => {});
+          return;
+        }
+        const link = element("a", "Sign in in your browser");
+        link.href = result.url;
+        link.target = "_blank"; link.rel = "noopener noreferrer";
+        feedback.replaceChildren(link);
+        for (;;) {
+          await new Promise(resolve => setTimeout(resolve, 1200));
+          const dialog = box.closest("dialog");
+          if (cancelled || !box.isConnected || (dialog && !dialog.open)) {
+            await accessRequest("connector-cancel", { attempt: id }).catch(() => {});
+            return;
+          }
+          const state = await accessRequest("connector-status", { attempt: id });
+          if (state.status === "connected") break;
+          if (state.status === "failed") throw new Error(state.error ?? "Sign-in could not complete.");
+          if (state.status === "connecting") feedback.textContent = "Finishing sign-in…";
+        }
+      }
+      if (!cancelled && box.isConnected) await onConnected();
+      box.remove();
+    } catch (error) {
+      feedback.textContent = error instanceof Error ? error.message : "Could not connect to the MCP server.";
+    } finally {
+      button.disabled = false;
+    }
+  }, "work-primary");
+  box.addEventListener("keydown", event => {
+    if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+      event.preventDefault();
+      button.click();
+    }
+  });
+  box.append(button, cancel, feedback);
+  parent.replaceChildren(box);
+  (existing ? button : name).focus();
+}
+
+function mountConnectorChoices(
+  parent: HTMLElement,
+  settings: RoleToolSettings,
+  refreshChoices: () => Promise<ConnectorView[]>,
+): () => RoleToolChoice[] {
+  const selected = new Map(settings.assigned.map(grant => [grant.connection + "/" + grant.tool, grant]));
+  const list = element("div"), editor = element("div");
+  let connections = settings.connections;
+  const render = () => {
+    list.replaceChildren();
+    if (!connections.length) list.append(element("p", "Connect an MCP server to choose tools."));
+    for (const connection of connections) {
+      const group = element("details");
+      group.open = connections.length === 1 || [...selected.values()].some(grant => grant.connection === connection.id);
+      group.append(element("summary", connection.label + (connection.status === "connected" ? "" : " · " + fieldLabel(connection.status))));
+      const available = new Map(connection.tools.map(tool => [tool.name, tool.description]));
+      for (const grant of selected.values()) {
+        if (grant.connection === connection.id && !available.has(grant.tool)) available.set(grant.tool, "Unavailable");
+      }
+      for (const [tool, description] of available) {
+        const key = connection.id + "/" + tool, label = element("label"), input = element("input");
+        input.type = "checkbox"; input.checked = selected.has(key);
+        input.disabled = !input.checked && (connection.status !== "connected" || !connection.tools.some(item => item.name === tool));
+        input.onchange = () => {
+          if (input.checked) selected.set(key, { connection: connection.id, tool });
+          else {
+            selected.delete(key);
+            if (connection.status !== "connected" || !connection.tools.some(item => item.name === tool)) input.disabled = true;
+          }
+        };
+        label.append(input, element("span", tool), ...(description ? [element("small", description)] : []));
+        group.append(label);
+      }
+      list.append(group);
+    }
+  };
+  parent.replaceChildren(element("small", "Applies to all native OpenWorker agents in this role."), list,
+    modelButton("＋ Add connection", () => connectorSetup(editor, async () => { connections = await refreshChoices(); render(); })), editor);
+  render();
+  return () => [...selected.values()];
+}
 function invitationAction(id:string, action:()=>Promise<void>) {
   const button = find<HTMLButtonElement>(id);
   button.onclick=async()=>{
@@ -2254,6 +2371,11 @@ const addAgentDialog=find<HTMLDialogElement>("add-agent-dialog");
 const addAgentForm=find<HTMLFormElement>("add-agent-form");
 const agentRole=addAgentForm.elements.namedItem("role") as HTMLInputElement;
 const agentRuntime=addAgentForm.elements.namedItem("runtime") as HTMLSelectElement;
+let agentTools: { previous: RoleToolChoice[]; read: () => RoleToolChoice[] } | undefined;
+function showNativeRoleTools() {
+  const fields = find<HTMLFieldSetElement>("agent-connector-tools");
+  fields.hidden = fields.disabled = !data.modelSettings?.roleConnectors || agentRuntime.value !== "openworker";
+}
 function toggleCustomRole() {
   const fields=find<HTMLFieldSetElement>("custom-role-fields");
   fields.hidden=fields.disabled=agentRole.value!=="__custom";
@@ -2268,11 +2390,13 @@ function applyRoleSettings(){
   model.value=route?.model ?? "";
   model.placeholder="Custom model";
   mountModelPicker(model,agentRuntime.value,"Use role default");
+  showNativeRoleTools();
 }
 
 agentRuntime.onchange=()=>{
   const model=addAgentForm.elements.namedItem("model") as HTMLInputElement;
   model.value="";mountModelPicker(model,agentRuntime.value,"Use role default");
+  showNativeRoleTools();
 };
 type PickerRole={id:string;label:string;summary:string;category:string;tags:string[]};
 let pickerRoles:PickerRole[]=[];
@@ -2302,6 +2426,9 @@ async function selectRole(role:PickerRole,blank=false){
   const seq=++selection;
   find("role-library").hidden=true;find("agent-configure").hidden=false;
   find("add-agent-error").textContent="";
+  agentTools = undefined;
+  const toolOptions = find("agent-connector-options");
+  toolOptions.replaceChildren();
   const name=addAgentForm.elements.namedItem("name") as HTMLInputElement;
   const typeName=addAgentForm.elements.namedItem("typeName") as HTMLInputElement;
   const prompt=addAgentForm.elements.namedItem("system_prompt") as HTMLTextAreaElement;
@@ -2336,6 +2463,18 @@ async function selectRole(role:PickerRole,blank=false){
       mountModelPicker(addAgentForm.elements.namedItem("model") as HTMLInputElement,agentRuntime.value,"Use role default");typeName.focus();
     };
   }catch(error){if(seq===selection)find("add-agent-error").textContent=error instanceof Error?error.message:"Could not load role.";}
+  if (data.modelSettings?.roleConnectors && seq === selection) {
+    try {
+      const settings = await accessRequest("role-tools", { role: blank ? "implementer" : role.id }) as RoleToolSettings;
+      if (seq !== selection || !addAgentDialog.open) return;
+      const previous = blank ? [] : settings.assigned;
+      const read = mountConnectorChoices(toolOptions, { ...settings, assigned: previous },
+        async () => (await accessRequest("connector-list")).connections as ConnectorView[]);
+      agentTools = { previous, read };
+    } catch (error) {
+      if (seq === selection) toolOptions.textContent = error instanceof Error ? error.message : "Could not load MCP tools.";
+    }
+  }
 }
 roleSearch.oninput=renderRoles;
 roleSearch.onkeydown=event=>{if(event.key==="Enter"){event.preventDefault();find("role-results").querySelector("button")?.focus();}};
@@ -2377,9 +2516,10 @@ addAgentForm.onsubmit=async event=>{
     args.tags=fields.getAll("tags").join(",");
     args.skills=fields.getAll("skills").join(",");
   }
+  const tools = agentTools && agentRuntime.value === "openworker" ? agentTools.read() : undefined;
   submit.disabled=true;
   try {
-    await accessRequest("add",args);
+    await accessRequest("add",tools ? { ...args, connectorTools: tools, previousTools: agentRole.value === "__custom" ? [] : agentTools!.previous } : args);
     await refresh(false);
     addAgentDialog.close();go("team/worker:"+args.name);
   } catch(error){find("add-agent-error").textContent=error instanceof Error?error.message:"Could not add agent.";}
@@ -3111,9 +3251,66 @@ async function editRoleSkills(role: string) {
     find("default-feedback").textContent = "Skills saved for the role’s next turn.";
   });
 }
+async function editRoleTools(role: string) {
+  const settings = await accessRequest("role-tools", { role }) as RoleToolSettings;
+  dialogStep("Tools for " + fieldLabel(role), "Agent defaults");
+  const read = mountConnectorChoices(providerBody, settings, async () => {
+    const { connections } = await accessRequest("connector-list") as { connections: ConnectorView[] };
+    void refreshConnectorSettings();
+    return connections;
+  });
+  commitButton("Save role tools", async () => {
+    await accessRequest("set-role-tools", { role, connectorTools: read(), previousTools: settings.assigned });
+    providerDialog.close();
+    find("default-feedback").textContent = "Role tools saved.";
+  });
+}
+
+async function refreshConnectorSettings() {
+  const list = find("connector-list"), status = find("connector-settings-status");
+  status.textContent = "";
+  try {
+    const { connections } = await accessRequest("connector-list") as { connections: ConnectorView[] };
+    if (!writeKey || find("connector-settings").hidden) return;
+    list.replaceChildren();
+    if (!connections.length) list.append(element("p", "No MCP connections yet."));
+    for (const connection of connections) {
+      const row = element("div", undefined, "setting-row"), description = element("div");
+      const title = element("strong", connection.label);
+      const detail = element("small", (connection.status === "connected" ? "Connected · " + connection.tools.length + " tools" : fieldLabel(connection.status)));
+      description.append(title, detail, element("small", connection.endpoint, "connector-address"));
+      const actions = element("div", undefined, "provider-toolbar");
+      actions.append(modelButton("Reconnect", () => editConnection(connection)));
+      if (connection.status !== "disconnected") actions.append(modelButton("Disconnect", async () => {
+        try {
+          await accessRequest("connector-disconnect", { connection: connection.id });
+          await refreshConnectorSettings();
+        } catch (error) {
+          status.textContent = error instanceof Error ? error.message : "Could not disconnect.";
+        }
+      }));
+      row.append(description, actions);
+      list.append(row);
+    }
+  } catch (error) {
+    status.textContent = error instanceof Error ? error.message : "Could not load MCP connections.";
+  }
+}
+function editConnection(connection?: ConnectorView) {
+  dialogStep(connection?.label ?? "Add MCP connection", "MCP connections");
+  connectorSetup(providerBody, async () => { providerDialog.close(); await refreshConnectorSettings(); }, connection, () => providerDialog.close());
+}
 let providerRevision="";
 function renderModelSettings(){
   const settings=data.modelSettings,section=find("provider-settings");section.hidden=!settings || !data.workBoard;if(section.hidden || !settings)return;
+  const connectorSettings = find("connector-settings");
+  const showConnectors = !!writeKey && !!settings.roleConnectors;
+  const showConnectorList = showConnectors && connectorSettings.hidden;
+  connectorSettings.hidden = !showConnectors;
+  if (showConnectorList) void refreshConnectorSettings();
+  if (!showConnectors) find("connector-list").replaceChildren();
+  find("add-connector").onclick = () => editConnection();
+  find("refresh-connectors").onclick = () => void refreshConnectorSettings();
   const board=data.workBoard!,staff=board.staffing,signature=JSON.stringify([settings,board.roleModels,board.roleLimits,staff?.routes,staff?.types,!!writeKey]);
   if(signature===providerRevision)return;providerRevision=signature;
   function tab(defaults:boolean){find("connections-pane").hidden=defaults;find("defaults-pane").hidden=!defaults;find("connections-tab").setAttribute("aria-pressed",String(!defaults));find("defaults-tab").setAttribute("aria-pressed",String(defaults));}
@@ -3152,6 +3349,10 @@ function renderModelSettings(){
     const skills = find<HTMLButtonElement>("choose-role-skills");
     skills.disabled = !writeKey || role.value === "*" || runtime.value !== "openworker";
     skills.onclick = () => { void editRoleSkills(lead ? "lead" : role.value).catch(e => { find("default-feedback").textContent = e.message; }); };
+    const tools = find<HTMLButtonElement>("choose-role-tools");
+    tools.hidden = !settings!.roleConnectors;
+    tools.disabled = skills.disabled;
+    tools.onclick = () => { void editRoleTools(lead ? "lead" : role.value).catch(e => { find("default-feedback").textContent = e.message; }); };
     button.onclick=()=>defaultPicker(role.value,runtime.value,previous);}
   function selectRuntime(){const route=staff?.routes[role.value],choices=role.value==="Lead"?[settings!.lead.runtime]:route?[route.runtime]:staff?.runtimes ?? ["openworker"];runtime.replaceChildren(...choices.map(r=>new Option(r,r)));if(choices.includes(priorRuntime))runtime.value=priorRuntime;runtime.disabled=choices.length===1;selectModel();}
   role.onchange=selectRuntime;runtime.onchange=selectModel;selectRuntime();

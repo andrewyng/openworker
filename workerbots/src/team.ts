@@ -16,6 +16,8 @@ import { formatModel, parseModel, type ProviderSpec } from "./providers.js";
 import { journalTrace, publicAssistantText, type PendingApprovalView, type TraceEvent } from "./trace.js";
 import { WorkBoard, boardToolNames, workTools, type WorkActor, type WorkItem } from "./work-board.js";
 import { WorkMcp } from "./work-mcp.js";
+import { parseConnectorGrants, type ConnectorGrant } from "./connector-store.js";
+import type { TeamConnectors } from "./team-connectors.js";
 import { isWorkerRuntime, runExternalWorker, WorkerDisconnected, type WorkerRuntime } from "./external-worker.js";
 import { InvitedWorker } from "./invited-worker.js";
 import { MergeConflict, type GitAssignment, type GitTeam, type GitTeamRef } from "./git-team.js";
@@ -30,7 +32,7 @@ export type WorkerLaunch = {
 type DynamicWorker = (name: string, persona: WorkerPersona, ref: GitTeamRef, target?: OpenShellSandboxRef) => Promise<WorkerLaunch>;
 type BoundAssignment = { board: WorkBoard; actor: Extract<WorkActor, { role: "worker" }>; workspace?: GitAssignment; ref?: GitTeamRef };
 type InitialControl = { approvalMode?:"auto-approve"; model?:string; limits?:ModelLimits };
-type Roster = { migratedSkillRoles?:string[]; initialControls?:Record<string,InitialControl>; operatorAdds?:string[]; seeded?:boolean; types?:Record<string,CustomRole>; names: Record<string, WorkerPersona>; targets?: Record<string, OpenShellSandboxRef>; invited?: string[] };
+type Roster = { migratedSkillRoles?:string[]; initialControls?:Record<string,InitialControl>; operatorAdds?:string[]; seeded?:boolean; types?:Record<string,CustomRole>; names: Record<string, WorkerPersona>; targets?: Record<string, OpenShellSandboxRef>; invited?: string[]; roleConnectors?: Record<string, ConnectorGrant[]> };
 type Invitation = { worker: InvitedWorker; url?: Promise<string> };
 const activeTask = (task: MailroomTask) => ["queued", "running", "waiting"].includes(task.status);
 // The shared runtime accepts four concurrent turns for a single agent profile.
@@ -58,6 +60,13 @@ function readRoster(path: string): Roster {
       || (roster.targets && !Object.entries(roster.targets).every(([name, target]) =>
         Object.hasOwn(roster.names, name) && validSandboxRef(target))))
       throw new Error("Invalid saved roster.");
+    if (roster.roleConnectors) {
+      if (Array.isArray(roster.roleConnectors) || typeof roster.roleConnectors !== "object") throw new Error("Invalid role tools.");
+      for (const [role, grants] of Object.entries(roster.roleConnectors)) {
+        if (!validWorkerName.test(role) || Object.hasOwn(Object.prototype, role)) throw new Error("Invalid role tools.");
+        roster.roleConnectors[role] = parseConnectorGrants(grants);
+      }
+    }
     return roster;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { names: {} };
@@ -147,6 +156,7 @@ export class CliTeam {
     private readonly liveWorkerApprovals=false,
     private readonly skillProject = git?.repository.root,
     private readonly sandboxSpecs:ProviderSpec[] = [],
+    readonly connectors?: TeamConnectors,
   ) {
     this.staticWorkers = workers.map((worker) => ({ ...worker, rooms: new Map(), assignments: new Map() }));
     this.workers = [...this.staticWorkers];
@@ -334,13 +344,14 @@ export class CliTeam {
     return changed;
   }
 
-  private registerMember(id:string, room:Mailroom, board:WorkBoard, name:string, persona:WorkerPersona, types?:Roster["types"], announce=false, modelOverride?:string, limits?:ModelLimits) {
+  private registerMember(id:string, room:Mailroom, board:WorkBoard, name:string, persona:WorkerPersona, types?:Roster["types"], announce=false, modelOverride?:string, limits?:ModelLimits, connectorTools?:ConnectorGrant[]) {
     const roster=this.rosters.get(room), ref=this.gitRefs.get(room);
     if (!roster || !ref || !this.spawnWorker) throw new UsageError("Managed workers require a dynamically staffed Git team.");
     if (!validWorkerName.test(name) || name==="lead" || Object.hasOwn(Object.prototype,name)) throw new UsageError("Choose an unused lowercase worker name.");
     if (Object.hasOwn(board.snapshot().roles,name)) throw new UsageError("That worker name already exists.");
     const initial:InitialControl={...(supportsWorkerReviewer(persona.runtime) ? {approvalMode:"auto-approve"} : {}),model:modelOverride,limits};
-    const next={...roster,initialControls:{...roster.initialControls,[name]:initial},...(announce?{operatorAdds:[...roster.operatorAdds ?? [],name]}:{}),types:types ?? roster.types,names:{...roster.names,[name]:persona}};
+    const next={...roster,initialControls:{...roster.initialControls,[name]:initial},...(announce?{operatorAdds:[...roster.operatorAdds ?? [],name]}:{}),types:types ?? roster.types,names:{...roster.names,[name]:persona},
+      ...(connectorTools ? { roleConnectors: { ...roster.roleConnectors, [persona.role]: connectorTools } } : {})};
     this.migrateRoleSkills(next);
     writeJsonAtomic(this.rosterPath(id), next);
     this.rosters.set(room,next);
@@ -355,6 +366,21 @@ export class CliTeam {
     if (!board || !this.mcp) throw new UsageError("Open a team first.");
     const name = String(args.name ?? "");
     const role = String(args.role ?? "verifier");
+    if (action.startsWith("connector-") || action === "role-tools" || action === "set-role-tools") {
+      const connectors = this.connectors, roster = this.rosters.get(room!);
+      if (!connectors || !roster) throw new UsageError("MCP connections are available to local native OpenWorker teams.");
+      if (action.startsWith("connector-")) return connectors.change(action, args);
+      if (!validWorkerName.test(role) || Object.hasOwn(Object.prototype, role) ||
+          role !== "lead" && !Object.hasOwn(roleCatalog, role) && !Object.hasOwn(roster.types ?? {}, role))
+        throw new UsageError("Choose an available role.");
+      const current = roster.roleConnectors?.[role] ?? [];
+      if (action === "role-tools") return { assigned: current, connections: connectors.connections() };
+      const grants = this.roleToolChange(current, args);
+      const next = { ...roster, roleConnectors: { ...roster.roleConnectors, [role]: grants } };
+      writeJsonAtomic(this.rosterPath(id), next);
+      this.rosters.set(room!, next);
+      return { assigned: grants };
+    }
     if(action==="approval-mode"){
       const mode=args.mode;
       if(mode!=="ask" && mode!=="auto-approve")throw new UsageError("Choose Manual or Auto.");
@@ -451,6 +477,11 @@ export class CliTeam {
       const mapped=Object.hasOwn(this.workerRoles,role) ? this.workerRoles[role] : undefined;
       const runtime=args.runtime || mapped?.runtime || "openworker";
       const persona=this.rolePersona({...roster,types},role,String(runtime));
+      let connectorTools: ConnectorGrant[] | undefined;
+      if (args.connectorTools !== undefined) {
+        if (runtime !== "openworker" || !this.connectors) throw new UsageError("Choose a local native OpenWorker runtime for role tools.");
+        connectorTools = this.roleToolChange(roster.roleConnectors?.[role] ?? [], args);
+      }
       if (mapped && runtime!==mapped.runtime) throw new UsageError("This role uses the configured runtime "+mapped.runtime+".");
       if (runtime!=="openworker") {
         if (!isWorkerRuntime(runtime as string) || !this.enabledRuntimes.includes(runtime as WorkerRuntime) ||
@@ -466,7 +497,7 @@ export class CliTeam {
       }
       if (!roster.invited?.includes(name) && Object.hasOwn(roster.names,name) && JSON.stringify(roster.names[name])===JSON.stringify(persona))
         return {name,role,reused:true};
-      this.registerMember(id,room!,board,name,persona,types,true,typeof args.model==="string" && args.model || undefined);
+      this.registerMember(id,room!,board,name,persona,types,true,typeof args.model==="string" && args.model || undefined,undefined,connectorTools);
       return {name,role};
     }
     if (action === "invite") return this.invite(id,name,role,3600);
@@ -1047,7 +1078,25 @@ export class CliTeam {
         },
       };
     }
-    return [mail, board, ...this.leadTools(), this.submissionTools(assignment)];
+    const connectors = this.connectors?.applicationTools(sessionId => () => {
+      const member = memberFor(sessionId);
+      const room = member?.rooms.get(sessionId) ?? this.leadRoom(sessionId);
+      if (!room) return [];
+      if (!member) return this.rosters.get(room)?.roleConnectors?.lead ?? [];
+      const binding = assignment(sessionId);
+      if (!binding || binding.board.assignment(binding.actor.taskId)?.assignee !== member.name) return [];
+      const role = member.persona?.role;
+      return role ? this.rosters.get(room)?.roleConnectors?.[role] ?? [] : [];
+    });
+    return [mail, board, ...this.leadTools(), this.submissionTools(assignment), ...(connectors ? [connectors] : [])];
+  }
+
+  private roleToolChange(current: ConnectorGrant[], args: Record<string, Json>): ConnectorGrant[] {
+    const next = this.connectors!.grants(args.connectorTools, current);
+    if (JSON.stringify(next) !== JSON.stringify(current) &&
+        JSON.stringify(parseConnectorGrants(args.previousTools)) !== JSON.stringify(current))
+      throw new UsageError("This role’s tools changed. Reopen the role settings.");
+    return next;
   }
 
   private worker(member: Worker): Promise<WorkerLaunch> {
@@ -1270,6 +1319,7 @@ export class CliTeam {
         if (launch && !launch.shared) await launch.engine.close();
       }));
       await this.mcp?.close();
+      this.connectors?.close();
       this.rooms.clear();
       this.leadRooms.clear();
       for (const board of this.boards.values()) board.close();

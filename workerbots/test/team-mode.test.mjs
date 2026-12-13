@@ -1,13 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { sandbox, until } from "./helpers.mjs";
 import { CliTeam } from "../dist/team.js";
 import { GitTeam, gitRepository, inspectLeadFile } from "../dist/git-team.js";
 import { loadConfig } from "../dist/config.js";
+import { TeamConnectors } from "../dist/team-connectors.js";
+import { openMailroomView } from "../dist/ui.js";
+import { SessionTrace } from "../dist/trace.js";
+import { Mailroom } from "@openworkerai/harness-sdk";
 
 async function fixture(t, externalReview = false, seeded = false) {
   const f = await sandbox(t);
@@ -34,6 +39,193 @@ async function fixture(t, externalReview = false, seeded = false) {
   const board = team.board(room);
   const execute = (name, args) => board.execute({role:"lead"}, name, args, {sessionId:"s_test",turnId:"turn",callId:randomUUID()});
   return { ...f, team, board, execute, room, startTeam, ref };
+}
+
+test("local native assignments enforce role tools on a shared OAuth MCP connection", async t => {
+  const f = await sandbox(t);
+  const endpoint = await testMcpEndpoint(t);
+  const credentials = new Map();
+  const connectors = new TeamConnectors(f.home, {
+    async read(id) { return structuredClone(credentials.get(id) ?? {}); },
+    async save(id, value) { credentials.set(id, structuredClone(value)); },
+    async remove(id) { credentials.delete(id); },
+  });
+  const git = new GitTeam(await gitRepository(f.work, true), f.home);
+  const ref = git.newSession();
+  await git.lead(ref);
+  const observations = new Map();
+  const spawnWorker = async name => {
+    const session = { id: "session_" + name, async snapshot() { return {}; } };
+    const context = { sessionId: session.id, signal: AbortSignal.timeout(3000) };
+    return { shared: true, engine: {
+      start() { return {
+        id: session.id,
+        async ensureWorkerSession() { return session; },
+        async runTurn() {
+          const list = await gateway.list_tools.execute({}, context);
+          const invoke = tool => gateway.call_tool.execute({ connection, tool, arguments: {} }, context);
+          observations.set(name, {
+            list: list.tools.map(tool => tool.name),
+            read: await invoke("read_ticket"),
+            write: await invoke("write_ticket"),
+          });
+          return { status: "completed", text: "Checked the role tools." };
+        },
+      }; },
+    } };
+  };
+  const team = new CliTeam([], f.home, {}, git, spawnWorker, true, {}, [], {}, {}, "local/test",
+    undefined, true, undefined, false, undefined, undefined, false, f.work, [], connectors);
+  t.after(() => team.close());
+  const room = team.createRoom({ model: { provider: "local", name: "test" }, mode: "ask" });
+  const lead = "s_lead";
+  team.bindLead(lead, room, ref);
+  const board = team.board(room);
+  const registrations = team.sharedRegistrations(Mailroom.tools("lead", () => room), team.mcp.tools("lead", () => ({ board, actor: { role: "lead" } })));
+  const gateway = registrations.find(item => item.namespace === "connectors").tools;
+  const view = await openMailroomView(room, new SessionTrace(), () => board, undefined, () => lead, undefined,
+    (session, action, args) => team.workerAccess(session, action, args));
+  t.after(() => view.close());
+  const post = async (action, args = {}, write = view.writeKey) => fetch(view.url + "api/worker-access", {
+    method: "POST",
+    headers: { Origin: new URL(view.url).origin, "Content-Type": "application/json", "X-OpenWorker-Write": write },
+    body: JSON.stringify({ action, ...args }),
+  });
+  const operator = async (action, args) => {
+    const response = await post(action, args);
+    const result = await response.json();
+    assert.equal(response.status, 200, result.error);
+    return result;
+  };
+  assert.equal((await post("connector-list", {}, "")).status, 403);
+  const login = await operator("connector-connect", { label: "Project tracker", endpoint: endpoint.url });
+  assert.equal(login.status, "sign-in");
+  const authorization = new URL(login.url);
+  const callback = new URL(authorization.searchParams.get("redirect_uri"));
+  callback.searchParams.set("state", "forged");
+  callback.searchParams.set("code", "fake");
+  assert.equal((await fetch(callback)).status, 400);
+  assert.equal((await fetch(authorization)).status, 200);
+  await until(async () => {
+    const result = await operator("connector-status", { attempt: login.attempt });
+    assert.notEqual(result.status, "failed", result.error);
+    return result.status === "connected";
+  });
+  const saved = await operator("connector-list");
+  assert.doesNotMatch(JSON.stringify(saved), /fixture-token/);
+  const connection = saved.connections[0].id;
+  const anotherProject = new TeamConnectors(f.home);
+  assert.deepEqual(anotherProject.connections(), saved.connections);
+  anotherProject.close();
+  const grant = tool => ({ connection, tool });
+  const add = (name, role, tool) => operator("add", {
+    name, role, connectorTools: [grant(tool)], previousTools: [],
+  });
+  await add("builder", "implementer", "write_ticket");
+  await operator("add", { name: "builder-two", role: "implementer" });
+  await add("inspector", "verifier", "read_ticket");
+  assert.equal((await post("set-role-tools", {
+    role: "implementer", connectorTools: [grant("read_ticket")], previousTools: [],
+  })).status, 409);
+  const execute = (name, args) => board.execute({ role: "lead" }, name, args,
+    { sessionId: lead, turnId: "turn", callId: randomUUID() });
+  endpoint.expire();
+  for (const worker of ["builder", "builder-two", "inspector"]) {
+    const card = execute("create", { title: "Check " + worker, criteria: "Call the allowed tool" }).item;
+    const assignment = execute("assign", { id: card.id, revision: card.revision, worker });
+    assert.ok(assignment.item, assignment.error);
+  }
+  await until(() => observations.size === 3 && !board.snapshot().items.some(item => item.status === "running"));
+  for (const name of ["builder", "builder-two"]) {
+    assert.deepEqual(observations.get(name).list, ["write_ticket"]);
+    assert.match(observations.get(name).read.error, /unavailable/);
+    assert.deepEqual(observations.get(name).write.content, [{ type: "text", text: "write_ticket [redacted]" }]);
+  }
+  assert.deepEqual(observations.get("inspector").list, ["read_ticket"]);
+  assert.deepEqual(observations.get("inspector").read.content, [{ type: "text", text: "read_ticket [redacted]" }]);
+  assert.match(observations.get("inspector").write.error, /unavailable/);
+  assert.deepEqual(endpoint.calls.sort(), ["read_ticket", "write_ticket", "write_ticket"]);
+  assert.equal(endpoint.refreshes(), 1);
+  const outside = { sessionId: "session_builder", signal: new AbortController().signal };
+  assert.match((await gateway.call_tool.execute({ connection, tool: "write_ticket", arguments: {} }, outside)).error, /unavailable/);
+  await operator("connector-disconnect", { connection });
+  assert.equal(credentials.size, 0);
+  assert.equal((await operator("connector-list")).connections[0].status, "disconnected");
+});
+
+async function testMcpEndpoint(t) {
+  let origin, redirect, challenge;
+  const calls = [];
+  const tools = ["read_ticket", "write_ticket"].map(name => ({ name, inputSchema: { type: "object" } }));
+  let token = "fixture-token", expired = false, refreshes = 0;
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url, origin);
+    const json = (data, status = 200) => response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(data));
+    const body = async () => {
+      const parts = [];
+      for await (const chunk of request) parts.push(chunk);
+      return Buffer.concat(parts).toString("utf8");
+    };
+    if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+      return json({ resource: origin + "/mcp", authorization_servers: [origin] });
+    }
+    if (url.pathname === "/.well-known/oauth-authorization-server") {
+      return json({
+        issuer: origin, authorization_endpoint: origin + "/authorize", token_endpoint: origin + "/token",
+        registration_endpoint: origin + "/register", response_types_supported: ["code"],
+        code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"],
+        authorization_response_iss_parameter_supported: true,
+      });
+    }
+    if (url.pathname === "/register") {
+      const metadata = JSON.parse(await body());
+      [redirect] = metadata.redirect_uris;
+      return json({ ...metadata, client_id: "fixture-client" }, 201);
+    }
+    if (url.pathname === "/authorize") {
+      challenge = url.searchParams.get("code_challenge");
+      const callback = new URL(redirect);
+      callback.searchParams.set("state", url.searchParams.get("state"));
+      callback.searchParams.set("code", "fixture-code");
+      callback.searchParams.set("iss", origin);
+      return response.writeHead(302, { Location: callback.href }).end();
+    }
+    if (url.pathname === "/token") {
+      const form = new URLSearchParams(await body());
+      if (form.get("grant_type") === "refresh_token") {
+        if (form.get("refresh_token") !== "fixture-refresh") return json({ error: "invalid_grant" }, 400);
+        refreshes++;
+        token = "fixture-token-renewed";
+        expired = false;
+        return json({ access_token: token, token_type: "Bearer", refresh_token: "fixture-rotated" });
+      }
+      if (form.get("code") !== "fixture-code" || form.get("redirect_uri") !== redirect ||
+          createHash("sha256").update(form.get("code_verifier") ?? "").digest("base64url") !== challenge)
+        return json({ error: "invalid_grant" }, 400);
+      return json({ access_token: token, token_type: "Bearer", refresh_token: "fixture-refresh" });
+    }
+    if (url.pathname !== "/mcp") return response.writeHead(404).end();
+    if (expired || request.headers.authorization !== "Bearer " + token) {
+      return response.writeHead(401, { "WWW-Authenticate": 'Bearer resource_metadata="' + origin + '/.well-known/oauth-protected-resource/mcp"' }).end();
+    }
+    if (request.method !== "POST") return response.writeHead(405).end();
+    const { id, method, params } = JSON.parse(await body());
+    if (id === undefined) return response.writeHead(202).end();
+    let result;
+    if (method === "initialize") result = {
+      protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" },
+    };
+    if (method === "tools/list") result = { tools };
+    if (method === "tools/call") {
+      calls.push(params.name);
+      result = { content: [{ type: "text", text: params.name + " " + token }] };
+    }
+    return json({ jsonrpc: "2.0", id, result });
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  origin = "http://127.0.0.1:" + server.address().port;
+  return { url: origin + "/mcp", calls, expire() { expired = true; }, refreshes: () => refreshes };
 }
 
 test("managed Lead inspection reads the committed blob and patch in its checkout", async t => {

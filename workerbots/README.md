@@ -143,6 +143,10 @@ owteams-cli run -f notes.md -f diagram.png "Review these"
 
 ## MCP servers
 
+For a local OpenWorker team, open the Board in Operator mode and use **Add agent → Tools** to connect a Streamable HTTP MCP server and select the tools a role can use. Servers with OAuth prompt you to sign in in your browser. Every native agent in the role gets the same tool selection, and calls follow that agent's approval mode.
+
+Use **Settings → MCP connections** to manage saved connections and **Agent defaults → Manage tools** to change a role's selection. Connections are reusable across projects with the same CLI profile. The host encrypts OAuth credentials with a key held in the system credential store and brokers tool calls for workers on active assignments.
+
 Configure MCP tools per project using stdio or loopback Streamable HTTP. List the tool names you want to expose.
 
 ```sh
