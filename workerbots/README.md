@@ -230,6 +230,21 @@ For a non-interactive run, pass an existing `--openshell-provider NAME` and
 `-m provider/model`. You can supply `--openshell-install-runtime` when the
 matching npm package is unavailable.
 
+### Windows MXC qualification setup
+
+On the Windows host, select **Mode 3 · GitHub branches** for the project and open its Git checkout at a commit available from its GitHub origin. Start three named MXC sandboxes on the local OpenShell gateway. Give each a separate writable directory. In this example the grants are `C:\teams\lead`, `C:\teams\implementer-1` and `C:\teams\verifier-1`. Stage the matching Windows harness and Git installation read-only. Attach the model provider and the repository-scoped GitHub provider to the participating sandboxes.
+
+```powershell
+$env:OPENWORKER_MXC_GIT = 'C:\tools\git\cmd\git.exe'
+owteams-cli team --sandbox openshell --openshell-sandbox lead `
+  --openshell-workspace C:\teams\lead --openshell-runtime C:\tools\openworker-harness.exe `
+  --openshell-worker implementer-1 --board-role implementer-1=Implementer `
+  --openshell-worker verifier-1 --board-role verifier-1=Verifier `
+  --approval-mode ask -m anthropic/YOUR_MODEL
+```
+
+The host serves the Board. Each sandbox runs the Windows harness over OpenShell exec with ACP on standard input and output. The host exposes the Board tools for the active role on that connection. The Implementer pushes its branch, the Verifier checks the reported SHA in a separate checkout, and the designated closer confirms that SHA reached the repository’s default branch.
+
 ### Attach to a sandbox you prepared
 
 Create or start a sandbox and prepare a workspace under `/sandbox`. Put the

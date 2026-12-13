@@ -1,3 +1,5 @@
+import { McpOverAcpProvider, type McpMessageParams, type McpServerRegistration } from "@agentclientprotocol/sdk/unstable";
+import type { ApprovalMode } from "./config.js";
 import type { ModelRef, ProviderSpec } from "./providers.js";
 import { openManagedTransport } from "./managed-transport.js";
 import type { OpenShellSession } from "./openshell.js";
@@ -9,7 +11,7 @@ import { workerEnv } from "./external-worker.js";
 
 export const acpExecutable = (runtime:"claude"|"codex") => runtime === "claude" ? "claude-agent-acp" : "codex-acp";
 
-export type NativeLeadOptions = {model:ModelRef;provider:ProviderSpec;keyless:boolean};
+export type NativeLeadOptions = {model:ModelRef;provider:ProviderSpec;keyless:boolean;approvalMode?:ApprovalMode;reviewer?:ModelRef};
 
 type AcpTurn = {
   native?: NativeLeadOptions;
@@ -40,8 +42,8 @@ export async function runAcp(input:AcpTurn):Promise<string> {
     developer_instructions:input.instructions,
   });
   const binary=input.runtime==="openworker" ? "node" : acpExecutable(input.runtime);
-  if(input.runtime==="openworker" && (!input.target || !input.native?.provider || input.role!=="lead"))throw new UsageError("Native ACP requires an OpenShell Lead and a configured model.");
-  const native=input.native && input.target ? {...input.native,executable:input.target.executable,stateDir:input.target.stateDir+"/acp-lead"} : undefined;
+  if(input.runtime==="openworker" && (!input.target || !input.native?.provider || (input.role!=="lead" && input.target?.transport!=="mxc")))throw new UsageError("Native ACP requires an OpenShell Lead and a configured model.");
+  const native=input.native && input.target ? {...input.native,role:input.role,executable:input.target.executable,stateDir:input.target.stateDir+"/acp-lead"} : undefined;
   const transport=await openManagedTransport(binary,input.workspace,env,input.url,input.signal,input.target,[],native);
   const {child}=transport;
   let session:string|undefined, live=false, prose="";
@@ -92,6 +94,14 @@ export async function runAcp(input:AcpTurn):Promise<string> {
     const decision=approved ? allow : options.find(o=>o.kind==="reject_once");
     return decision && !signal.aborted && !input.signal.aborted ? {outcome:{outcome:"selected",optionId:decision.optionId}} : {outcome:{outcome:"cancelled"}};
   });
+  const mxc=input.target?.transport==="mxc";
+  const mcp=mxc ? new McpOverAcpProvider() : undefined;
+  if(mcp)app.onRequest("mcp/message",(raw:unknown)=>{
+    if(!raw || typeof raw!=="object" || !("serverId" in raw) || typeof raw.serverId!=="string" || !("requestId" in raw) || typeof raw.requestId!=="string" || !("method" in raw) || typeof raw.method!=="string")
+      throw new UsageError("Malformed MCP over ACP request.");
+    return raw as McpMessageParams;
+  },mcp.handleRequest);
+  let registration:McpServerRegistration|undefined;
   const connection=app.connect(ndJsonStream(Writable.toWeb(transport.stdin),Readable.toWeb(transport.stdout) as ReadableStream<Uint8Array>));
   child.once("error",()=>connection.close(new UsageError("Could not launch "+binary+".")));
   child.once("close",()=>connection.close(new UsageError("The ACP adapter exited.")));
@@ -104,17 +114,32 @@ export async function runAcp(input:AcpTurn):Promise<string> {
     const setup=AbortSignal.any([input.signal,AbortSignal.timeout(60000)]);
     const init=await connection.agent.request("initialize",{protocolVersion:1,clientCapabilities:{},
       clientInfo:{name:"openworker",version:"1"}},{cancellationSignal:setup,stopWaitingOnCancel:true});
-    if(init.protocolVersion!==1 || !init.agentCapabilities?.mcpCapabilities?.http)
-      throw new UsageError("The selected adapter must support ACP v1 and HTTP MCP servers.");
-    const mcpServers:McpServer[]=[{type:"http",name:"openworker",url:transport.url,headers:[]}];
+    const capabilities=init.agentCapabilities?.mcpCapabilities as {http?:boolean;acp?:boolean}|undefined;
+    if(init.protocolVersion!==1 || !(mxc?capabilities?.acp:capabilities?.http))
+      throw new UsageError("The adapter does not support the Board's MCP transport.");
+    if(mcp)registration=mcp.registerServer(connection.agent,{name:"openworker",
+      admit(request){
+        if(request.method === "tools/list")return;
+        if(request.method!=="tools/call" || !live || !session || request.requireSession()!==session)request.rejectSession();
+      },
+      async handler({method,params,requestId,signal}){
+        const response=await fetch(input.url,{method:"POST",redirect:"error",signal:AbortSignal.any([input.signal,signal]),
+          headers:{"Content-Type":"application/json", ...(session ? {"Mcp-Session-Id":encodeURIComponent(session)} : {})},
+          body:JSON.stringify({jsonrpc:"2.0",id:requestId,method,params})});
+        if(!response.ok)throw new UsageError("The assigned Board endpoint is unavailable.");
+        const rpc=await response.json() as {id:unknown;result:unknown;error?:{code:number;message:string}};
+        if(rpc.id!==requestId)throw new UsageError("The Board returned a mismatched request ID.");
+        return rpc.error?{error:rpc.error}:{result:rpc.result};
+      }});
+    const mcpServers=registration ? [registration.declaration] : [{type:"http",name:"openworker",url:transport.url,headers:[]} satisfies McpServer];
     const settings=input.runtime==="openworker" ? {_meta:{openworkerInstructions:input.instructions}} : input.runtime==="claude" ? {_meta:{claudeCode:{options:{
       strictMcpConfig:true,settingSources:["user"],permissionMode:"default",
       ...(input.model?{model:input.model}:{}),...(input.role==="lead"?{tools:[]}:{}),
       systemPrompt:input.instructions,
     }}}} : {};
-    const params:NewSessionRequest={cwd:input.workspace,mcpServers,...settings};
+    const params={cwd:input.workspace,mcpServers,...settings};
     if (input.resume) {
-      if (!init.agentCapabilities.loadSession) throw new VendorSessionMissing("This adapter cannot reload the saved session.");
+      if (!init.agentCapabilities?.loadSession) throw new VendorSessionMissing("This adapter cannot reload the saved session.");
       try {
         await connection.agent.request("session/load",{...params,sessionId:input.resume},{cancellationSignal:setup,stopWaitingOnCancel:true});
       } catch(error) {
@@ -137,7 +162,7 @@ export async function runAcp(input:AcpTurn):Promise<string> {
       input.record({kind:"tool",label:"Claude auto review",time:new Date().toISOString(),detail:"ACP session confirmed auto mode"});
     }
     live=true; input.ready(session);
-    const result=await connection.agent.request<PromptResponse>("session/prompt",{sessionId:session,prompt:[{type:"text",text:input.prompt}]},{cancellationSignal:input.signal,stopWaitingOnCancel:true});
+    const result=await connection.agent.request<PromptResponse>("session/prompt",{sessionId:session,prompt:[{type:"text",text:input.prompt}],...(mxc?{_meta:{openworkerInstructions:input.instructions}}:{})},{cancellationSignal:input.signal,stopWaitingOnCancel:true});
     input.signal.throwIfAborted();
     if (autoReviewFallback) throw new UsageError("Claude Code could not complete this assignment using auto review alone. Check the ticket before retrying.");
     if(result.stopReason!=="end_turn") throw new UsageError("ACP turn stopped: "+result.stopReason);
@@ -150,6 +175,6 @@ export async function runAcp(input:AcpTurn):Promise<string> {
     live=false;
     input.signal.removeEventListener("abort",cancel);
     if (cancellation) await Promise.race([cancellation,new Promise<void>(resolve=>setTimeout(resolve,500).unref())]);
-    transport.close();connection.close();
+    transport.close();connection.close();await registration?.dispose();
   }
 }

@@ -227,7 +227,7 @@ export class Engine {
         persona.runtime="codex";
         persona.model=options.workerRoles?.[persona.role]?.model;
       }
-      return { name, persona, appServerTarget:worker.openshell.appServerUrl ? worker.openshell : undefined,
+      return { name, persona, mxcTarget:worker.openshell.transport==="mxc" ? worker.openshell : undefined, appServerTarget:worker.openshell.appServerUrl ? worker.openshell : undefined,
         open: () => openWorker(worker.paths, worker.openshell, persona) };
     }), options.paths.dir, options.boardRoles, options.git,
     options.provisionWorker ? async (name, persona, ref, target) => {
@@ -235,7 +235,7 @@ export class Engine {
       return openWorker(worker.paths, worker.openshell, persona);
     } : options.localWorkerPaths ? (name, persona, ref) => openWorker(options.localWorkerPaths!(name, ref), undefined, persona) : undefined,
     !!options.localWorkerPaths, options.workerConcurrency, options.workerRuntimes, options.externalWorkerEnv, options.workerRoles, options.defaultWorkerModel,
-    options.provisionWorker && (async (name, ref, saved, persona) => (await options.provisionWorker!(name, ref, saved, persona)).openshell), options.managedRoles, options.openshell,true, options.procedureDirectory, options.teamProtocol, ownedHarness?.capabilities.future_call_approval_mode===true, options.paths.workspace);
+    options.provisionWorker && (async (name, ref, saved, persona) => (await options.provisionWorker!(name, ref, saved, persona)).openshell), options.managedRoles, options.openshell,true, options.procedureDirectory, options.teamProtocol, ownedHarness?.capabilities.future_call_approval_mode===true, options.paths.workspace,options.specs);
   }
 
   get harness(): Harness {

@@ -2,7 +2,7 @@ import { execFile as execFileCallback } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { appendFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, stat } from "node:fs/promises";
-import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, win32, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import type { LocalOpenShell, OpenShellSandboxRef } from "@openworkerai/harness-sdk";
 import { UsageError, writeJsonAtomic } from "./config.js";
@@ -15,6 +15,14 @@ const windows = process.platform === "win32";
 const gitConfig = ["-c", windows ? "core.hooksPath=NUL" : "core.hooksPath=/dev/null",
   ...(windows ? ["-c", "core.longpaths=true"] : []), "-c", "protocol.ext.allow=never", "-c", "submodule.recurse=false",
   "-c", "fetch.fsckObjects=true"];
+function sandboxGit() {
+  if (!windows) return "git";
+  const executable = process.env.OPENWORKER_MXC_GIT ?? "C:\\Program Files\\Git\\cmd\\git.exe";
+  if (!/^[a-z]:[\\/]/i.test(executable) || win32.basename(executable).toLowerCase() !== "git.exe")
+    throw new UsageError("Set OPENWORKER_MXC_GIT to the absolute path of the Git executable mounted in MXC.");
+  return executable;
+}
+
 const mergeConfig = ["-c", "user.name=OpenWorker", "-c", "user.email=openworker@localhost",
   "-c", "rerere.enabled=false", "-c", "merge.autoStash=false"];
 const safeGitEnv = (signal?: AbortSignal) => ({
@@ -299,7 +307,7 @@ export class GitTeam {
 
   private async remoteGit(target: OpenShellSandboxRef, directory: string, args: string[]): Promise<string> {
     if (!this.gateway) throw new UsageError("The OpenShell gateway is unavailable.");
-    return (await this.gateway.workspaceExec(target, ["git", ...gitConfig, "-C", directory, ...args])).trim();
+    return (await this.gateway.workspaceExec(target, [sandboxGit(), ...gitConfig, "-C", directory, ...args])).trim();
   }
 
   private seed(ref: GitTeamRef, base: string): Promise<string> {
@@ -551,18 +559,18 @@ export class GitTeam {
     if(!this.gateway || !objectId.test(commit))throw new UsageError("A sandbox and a pinned commit are required.");
     if(this.githubProvider)await this.gateway.attachProvider(target,this.githubProvider);
     const repository=await this.githubRepository();
-    const directory=posix.join(target.workspace,".openworker","github",ref.scope,createHash("sha256").update(assignment).digest("hex").slice(0,16));
+    const directory=(windows ? win32 : posix).join(target.workspace,".openworker","github",ref.scope,createHash("sha256").update(assignment).digest("hex").slice(0,16));
     const url="https://github.com/"+repository+".git";
     if(branch)await git(this.repository.root,["check-ref-format","refs/heads/"+branch]);
-    await this.gateway.workspaceExec(target,["mkdir","-p",directory]);
+    if (windows) {
+      await this.gateway.workspaceExec(target,[target.executable,"mxc-checkout",target.workspace,directory,sandboxGit(),repository]);
+    } else await this.gateway.workspaceExec(target,["mkdir","-p",directory]);
     const exec=(args:string[])=>this.remoteGit(target,directory,args);
-    await exec(["init","--template=","."]);
+    if (!windows) await exec(["init","--template=","."]);
     const origin=await exec(["remote","get-url","origin"]).catch(()=>undefined);
     if(origin && origin!==url)throw new UsageError("The existing checkout has a different origin.");
     if(!origin)await exec(["remote","add","origin",url]);
-    // Store the helper expression only. Git reads the provider placeholder in the sandbox at request time.
-
-    await exec(["config","--local","credential."+url+".helper",githubCredentialHelper]);
+    if (!windows) await exec(["config","--local","credential."+url+".helper",githubCredentialHelper]);
     const existing=await exec(["rev-parse","--verify","HEAD"]).catch(()=>undefined);
     if(existing && existing!==commit && assignment!=="lead")throw new UsageError("This assignment checkout already contains another revision.");
     if(!existing){
