@@ -29,7 +29,7 @@ import { buildAgent, projectInstructions } from "./agent.js";
 import { readJson, writeJsonAtomic, VendorSessionMissing, UsageError, type ApprovalMode, type ProjectPaths, type WorkerConcurrency } from "./config.js";
 import { mcpFingerprint, registerMcp, type ProjectMcp } from "./mcp.js";
 import { Translator, type UiEvent } from "./events.js";
-import { formatModel, parseModel, registerProvider, savedProviderNames, usable, type ModelRef, type ProviderSpec } from "./providers.js";
+import { cloudEndpoint, environmentKey, formatModel, parseModel, registerProvider, savedProviderConnections, usable, type ModelRef, type ProviderSpec } from "./providers.js";
 import { SessionIndex, titleFrom, type SessionEntry } from "./sessions.js";
 import { workTools } from "./work-board.js";
 import { CliTeam } from "./team.js";
@@ -298,7 +298,7 @@ export class Engine {
       throw error;
     }
     try {
-      const saved = options.openshell ? new Set<string>() : await savedProviderNames(harness);
+      const saved = options.openshell ? new Map<string, string | undefined>() : await savedProviderConnections(harness);
       for (const spec of options.specs) {
         if (options.openshell) {
           if (spec.plan) throw new UsageError("ChatGPT plan credentials are available only to local agents.");
@@ -315,8 +315,10 @@ export class Engine {
           continue;
         }
         spec.savedKey = saved.has(spec.id);
+        const cloud = spec.cloud, savedEndpoint = saved.get(spec.id);
+        if (cloud && savedEndpoint) spec.baseUrl = cloudEndpoint(cloud, savedEndpoint);
         if (options.providerManagement || !usable(spec, options.env)) continue;
-        const key = spec.keyEnv ? options.env[spec.keyEnv] : undefined;
+        const key = environmentKey(spec, options.env);
         if (spec.savedKey) {
           if (key) await harness.request("provider/key/override", { name: spec.id, api_key: key });
         } else {

@@ -775,7 +775,7 @@ test("TUI provider setup selects the wire protocol and persists only endpoint me
   const manager=new BoardModelSettings(settings,{}),choices=[0,3],answers=["fixture-gemini",secret,"http://127.0.0.1:4555/v1beta"],screen=[];
   t.mock.method(globalThis,"fetch",async(url,opts)=>{assert.equal(new URL(url).pathname,"/v1beta/models");assert.equal(opts.headers["x-goog-api-key"],secret);return Response.json({models:[{name:"models/test",supportedGenerationMethods:["generateContent"]}]})});
   const prompt={choose:async()=>choices.shift(),ask:async(label,opts)=>{if(label.includes("API key"))assert.equal(opts.secret,true);return answers.shift()}};
-  assert.equal(await providerPicker(manager,prompt,s=>screen.push(s)),"fixture-gemini");assert.ok(!screen.join("").includes(secret));
+  assert.deepEqual(await providerPicker(manager,prompt,s=>screen.push(s)),{id:"fixture-gemini"});assert.ok(!screen.join("").includes(secret));
   const saved=[];loadProjectEndpoints(f.root,saved);assert.equal(saved[0].api,"gemini");assert.ok(!JSON.stringify(saved).includes(secret));
   assert.deepEqual(manager.read().providers[0].models,["test"]);
 });
@@ -787,15 +787,171 @@ test("built-in API key setup uses each default protocol without a second choice"
   const f=await sandbox(t);
   const settings=new BoardModelSettings({options:{env:{CODEX_HOME:f.root},paths:{dir:f.root},specs:providerSpecs({},{})}});
   const providers=settings.read().providers.filter(p=>p.id!=="openrouter-account" && p.canSave);
-  for(const [id,protocol] of Object.entries({openai:"responses",anthropic:"anthropic",gemini:"gemini",fireworks:"chat-completions",together:"chat-completions",openrouter:"chat-completions"})){
+  for(const [id,protocol] of Object.entries({openai:"responses",anthropic:"anthropic",gemini:"gemini",fireworks:"chat-completions",together:"chat-completions",openrouter:"chat-completions",nvidia:"chat-completions",huggingface:"chat-completions"})){
     let picks=0;
     const prompt={
       choose:async()=>{assert.equal(picks++,0);return providers.findIndex(p=>p.id===id);},
       ask:async(label,options)=>{assert.match(label,/API key/);assert.ok(options.secret);return "fixture-key";}
     };
     const manager={read:()=>settings.read(),change:async args=>{assert.equal(args.protocol,protocol);assert.equal(args.endpoint,"");}};
-    assert.equal(await providerPicker(manager,prompt,()=>{},true),id);
+    assert.deepEqual(await providerPicker(manager,prompt,()=>{},true),{id});
   }
+});
+
+test("NVIDIA and Hugging Face share provider setup and keep credentials off their public catalogs", async t => {
+  const { BoardModelSettings } = await import("../dist/board-models.js");
+  const { listModels, providerSpecs, resolveModel } = await import("../dist/providers.js");
+  const f = await sandbox(t);
+  const env = { CODEX_HOME: f.root };
+  const specs = providerSpecs({}, env);
+  const key = "fixture-hosted-key";
+  const nvidiaModel = "nvidia/nemotron-3.5-super-vl-120b-a12b";
+  const hfModel = "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-FP8";
+  const keys = [];
+  const settings = new BoardModelSettings({
+    options: { env, specs, paths: { dir: f.root } },
+    harness: { setModelProvider: async spec => keys.push(spec) },
+  });
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(options.headers.authorization, undefined);
+    const nvidia = String(url) === "https://integrate.api.nvidia.com/v1/models";
+    if (!nvidia) assert.equal(String(url), "https://router.huggingface.co/v1/models");
+    return Response.json({ data: (nvidia
+      ? [nvidiaModel, "nvidia/nemotron-3.5-embed-1b", "nvidia/nemotron-3.5-content-safety", "openai/gpt-oss-20b"]
+      : [hfModel, "deepseek-ai/DeepSeek-V4.1-Flash"]).map(id => ({ id })) });
+  });
+  for (const [provider, keyEnv, model, expected] of [
+    ["nvidia", "NVIDIA_API_KEY", nvidiaModel, [nvidiaModel]],
+    ["huggingface", "HF_TOKEN", hfModel, ["deepseek-ai/DeepSeek-V4.1-Flash", hfModel]],
+  ]) {
+    const spec = specs.find(p => p.id === provider);
+    assert.equal(spec.keyEnv, keyEnv);
+    assert.deepEqual(await listModels(spec, {}), expected);
+    const action = { action: "configure", provider, key, endpoint: "" };
+    await assert.rejects(settings.change({ ...action, protocol: "responses" }), /custom provider ID/);
+    await settings.change({ ...action, protocol: "chat-completions" });
+    const published = settings.read().providers.find(p => p.id === provider);
+    assert.equal(published.fixedProtocol, "chat-completions");
+    assert.equal(published.publicCatalog, true);
+    assert.equal(published.configured, true);
+    assert.deepEqual(published.models, expected);
+    assert.deepEqual(resolveModel(`${provider}/${model}`, {}, specs, env), { provider, name: model });
+  }
+  assert.deepEqual(keys.map(spec => [spec.name, spec.api, spec.credentials.apiKey]), [
+    ["nvidia", "chat-completions", key], ["huggingface", "chat-completions", key],
+  ]);
+  assert.ok(!JSON.stringify(settings.read()).includes(key));
+  assert.ok(!(await readFile(join(f.root, "provider-endpoints.json"), "utf8")).includes(key));
+});
+
+test("cloud provider setup probes the selected deployment and keeps API keys out of project metadata", async t => {
+  const { providerPicker } = await import("../dist/provider-picker.js");
+  const { BoardModelSettings } = await import("../dist/board-models.js");
+  const { loadProjectEndpoints, providerSpecs, resolveModel } = await import("../dist/providers.js");
+  const f = await sandbox(t);
+  const env = { CODEX_HOME: f.root };
+  const specs = providerSpecs({}, env);
+  const credentials = [];
+  const settings = new BoardModelSettings({
+    options: { env, specs, paths: { dir: f.root } },
+    harness: { setModelProvider: async spec => credentials.push(spec) },
+  });
+  const key = "fixture-cloud-secret";
+  const calls = [];
+  let chatReply = "OK";
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(options.method, "POST");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers.authorization, "Bearer " + key);
+    const body = JSON.parse(options.body);
+    calls.push([String(url), body.model]);
+    if (String(url).endsWith("/chat/completions")) {
+      assert.deepEqual(body, {
+        model: "deepseek-deployment", messages: [{ role: "user", content: "Reply with OK." }], max_tokens: 8192,
+      });
+      return Response.json({ choices: [{ finish_reason: "stop", message: { content: chatReply } }] });
+    }
+    assert.equal(body.store, false);
+    assert.ok(body.max_output_tokens >= 8192);
+    return Response.json({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "OK" }] }] });
+  });
+
+  const providers = settings.read().providers.filter(p => p.canSave && p.id !== "openrouter-account");
+  const picks = [providers.findIndex(p => p.id === "bedrock"), 0];
+  const answers = ["us-east-1", key];
+  const screen = [];
+  const prompt = {
+    choose: async () => picks.shift(),
+    ask: async (label, options) => {
+      if (label.includes("key")) assert.equal(options.secret, true);
+      return answers.shift();
+    },
+  };
+  assert.deepEqual(await providerPicker(settings, prompt, line => screen.push(line), true),
+    { id: "bedrock", model: "us.amazon.ergo-1.0" });
+
+  const azure = { action: "configure", provider: "azure", model: "mai-flash-deployment", key };
+  await assert.rejects(settings.change({ ...azure, endpoint: "https://example.com" }), /Azure.*resource URL/);
+  await settings.change({ ...azure, endpoint: "https://my-resource.services.ai.azure.com/openai/v1/" });
+  const chatEndpoint = "https://my-resource.services.ai.azure.com/openai/v1/chat/completions";
+  const chatOptions = [];
+  const chatPicks = [
+    labels => {
+      assert.deepEqual(labels.filter(label => label.includes("Microsoft Foundry")), ["Azure / Microsoft Foundry · configured"]);
+      return labels.indexOf("Azure / Microsoft Foundry · configured");
+    },
+    labels => {
+      chatOptions.push(...labels);
+      return labels.indexOf("Chat Completions");
+    },
+    labels => labels.indexOf("Type a deployment name…"),
+  ];
+  answers.push(chatEndpoint, key, "deepseek-deployment");
+  assert.deepEqual(await providerPicker(settings, {
+    ...prompt, choose: async labels => chatPicks.shift()(labels),
+  }, line => screen.push(line), true), { id: "azure-chat", model: "deepseek-deployment" });
+  assert.deepEqual(chatOptions, ["Responses API", "Chat Completions"]);
+  assert.deepEqual(calls, [
+    ["https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1/responses", "us.amazon.ergo-1.0"],
+    ["https://my-resource.services.ai.azure.com/openai/v1/responses", "mai-flash-deployment"],
+    [chatEndpoint, "deepseek-deployment"],
+  ]);
+  chatReply = "";
+  await assert.rejects(settings.change({
+    ...azure, provider: "azure-chat", endpoint: chatEndpoint, model: "deepseek-deployment",
+  }), /did not return a completed reply/);
+  assert.deepEqual(credentials.map(c => [c.name, c.api]), [
+    ["bedrock", "responses"], ["azure", "responses"], ["azure-chat", "chat-completions"],
+  ]);
+  assert.deepEqual(settings.read().providers.filter(p => p.cloud === "azure").map(p => [p.id, p.fixedProtocol, p.models]), [
+    ["azure", "responses", ["mai-flash-deployment"]], ["azure-chat", "chat-completions", ["deepseek-deployment"]],
+  ]);
+  assert.ok(!JSON.stringify(settings.read()).includes(key));
+  assert.ok(!screen.join("\n").includes(key));
+  assert.ok(!(await readFile(join(f.root, "provider-endpoints.json"), "utf8")).includes(key));
+
+  const fresh = providerSpecs({}, {});
+  loadProjectEndpoints(f.root, fresh);
+  assert.equal(fresh.find(p => p.id === "azure").baseUrl, "https://my-resource.services.ai.azure.com/openai/v1");
+  assert.equal(fresh.find(p => p.id === "azure-chat").baseUrl, "https://my-resource.services.ai.azure.com/openai/v1");
+  assert.throws(() => resolveModel("azure/mai-flash-deployment", {}, providerSpecs({}, {}), { AZURE_OPENAI_API_KEY: key }), /AZURE_OPENAI_ENDPOINT/);
+  assert.deepEqual(resolveModel("azure/mai-flash-deployment", {}, fresh, { AZURE_OPENAI_API_KEY: key }),
+    { provider: "azure", name: "mai-flash-deployment" });
+  const chatEnv = { AZURE_OPENAI_ENDPOINT: chatEndpoint, AZURE_OPENAI_API_KEY: key };
+  assert.deepEqual(resolveModel("azure-chat/deepseek-deployment", {}, providerSpecs({}, chatEnv), chatEnv),
+    { provider: "azure-chat", name: "deepseek-deployment" });
+  const differentResource = { AZURE_OPENAI_ENDPOINT: "https://different.openai.azure.com", AZURE_OPENAI_API_KEY: key };
+  const pinned = providerSpecs({}, differentResource);
+  loadProjectEndpoints(f.root, pinned);
+  assert.throws(() => resolveModel("azure/mai-flash-deployment", {}, pinned, differentResource), /differs from this project's saved endpoint/);
+  const sandboxProviders = providerSpecs({}, {}, false);
+  loadProjectEndpoints(f.root, sandboxProviders);
+  assert.ok(!sandboxProviders.some(p => ["azure", "azure-chat", "bedrock"].includes(p.id)));
+  const legacy = providerSpecs({ providers: [{
+    id: "azure", api: "chat-completions", baseUrl: "https://example.test/v1", apiKeyEnv: "LEGACY_AZURE_KEY",
+  }] }, {});
+  loadProjectEndpoints(f.root, legacy);
+  assert.equal(legacy.find(p => p.id === "azure").baseUrl, "https://example.test/v1");
 });
 
 test("model picker offers new OpenAI aliases and accepts an unlisted model for any catalog size",async()=>{

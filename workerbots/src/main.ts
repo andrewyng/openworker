@@ -35,7 +35,7 @@ import { interactive, tildePath } from "./interactive.js";
 import { EXIT, oneshot } from "./oneshot.js";
 import { Prompter } from "./prompter.js";
 import { pairLocalWorker, runInvitedWorker, workerInvite } from "./worker-client.js";
-import { connectChatGPT, registerProvider, listModels, parseModel, providerSpecs, resolveModel, savedProviderNames, saveProviderKey, usable, type ProviderSpec } from "./providers.js";
+import { connectChatGPT, environmentKey, registerProvider, listModels, parseModel, providerSpecs, resolveModel, savedProviderNames, saveProviderKey, usable, type ProviderSpec } from "./providers.js";
 import { blinkStartupEyes, makeStyle, startupHeader } from "./render.js";
 import { SessionIndex, ago, findSession, matchSession, shortId, type SessionEntry } from "./sessions.js";
 
@@ -228,7 +228,7 @@ function approvalMode(text: string | undefined, fallback: ApprovalMode): Approva
 
 function printProviders(specs: ProviderSpec[], env: NodeJS.ProcessEnv, out: NodeJS.WriteStream): void {
   for (const s of specs) {
-    const state = s.savedKey && !(s.keyEnv && env[s.keyEnv]) ? "ready (saved key)" : usable(s, env) ? "ready" : s.keyEnv ? `no key (set ${s.keyEnv})` : "no address";
+    const state = s.cloud && !s.baseUrl ? "no address (run providers setup)" : s.savedKey && !environmentKey(s, env) ? "ready (saved key)" : usable(s, env) ? "ready" : s.keyEnv ? `no key (set ${s.keyEnv})` : "no address";
     out.write(`  ${s.id.padEnd(12)} ${state}${s.baseUrl ? `  ${s.baseUrl}` : ""}\n`);
   }
   out.write("\nEnvironment keys take precedence over keys saved for this project.\n");
@@ -336,7 +336,7 @@ export async function main(argv: string[]): Promise<number> {
     loadEnvFile(file, env);
   }
   const config = loadConfig(home);
-  let specs = providerSpecs(config, requestingOpenShell ? {} : env);
+  let specs = providerSpecs(config, requestingOpenShell ? {} : env, !requestingOpenShell);
 
   const plan = new ChatGPTPlan(home);
   if (!requestingOpenShell && plan.model) {
@@ -351,11 +351,19 @@ export async function main(argv: string[]): Promise<number> {
   }
 
   if (command === "models") {
-    loadProjectEndpoints(projectPaths(home,resolve(flags.dir ?? process.cwd())).dir,specs);
+    const {dir} = projectPaths(home,resolve(flags.dir ?? process.cwd()));
+    loadProjectEndpoints(dir,specs);
     const wanted = words[0] ? specs.filter((s) => s.id === words[0]) : specs.filter((s) => usable(s, env));
     if (words[0] && !wanted.length) throw new UsageError(`Unknown provider "${words[0]}". Known providers: ${specs.map((s) => s.id).join(", ")}`);
     if (!wanted.length) throw new UsageError("Model listing requires a key from the environment or an env file. Use -m provider/model with a saved project key.");
-    for (const spec of wanted) for (const id of await listModels(spec, env)) process.stdout.write(`${spec.id}/${id}\n`);
+    for (const spec of wanted) {
+      const models = spec.cloud === "azure"
+        ? readJson<Record<string,string[]>>(join(dir,"model-catalogs.json"),{})[spec.id] ?? []
+        : await listModels(spec, env);
+      if (spec.cloud === "azure" && words[0] && !models.length)
+        throw new UsageError(`Use your Azure deployment name with -m ${spec.id}/DEPLOYMENT, or run providers setup.`);
+      for (const id of models) process.stdout.write(`${spec.id}/${id}\n`);
+    }
     return EXIT.done;
   }
 
@@ -503,7 +511,7 @@ export async function main(argv: string[]): Promise<number> {
   const gateway = requestingOpenShell || saved ? await LocalOpenShell.connect(saved?.lead.gateway ?? gatewayName, saved?.lead.gatewayWorkspace).catch((error) => {
     throw new UsageError((error as Error).message);
   }) : undefined;
-  if (gateway) specs = providerSpecs(config, {});
+  if (gateway) specs = providerSpecs(config, {}, false);
   else {
     const selected=readJson<string | null>(join(basePaths.dir,"default-model.json"),null);
     if (selected) config.model=selected;
@@ -549,11 +557,12 @@ export async function main(argv: string[]): Promise<number> {
         try {
           const manager = new BoardModelSettings(engine);
           const say = (value:string)=>process.stderr.write(value+"\n");
-          const id = await providerPicker(manager,prompt,say);
-          if (!id) return EXIT.interrupted;
+          const provider = await providerPicker(manager,prompt,say);
+          if (!provider) return EXIT.interrupted;
+          const { id, model } = provider;
           const models=manager.read().providers.find(p=>p.id===id)?.models ?? [];
-          say("Choose a model for new teams in this project");
-          const selected = await pickProviderModel(id, models, prompt);
+          if (!model) say("Choose a model for new teams in this project");
+          const selected = model ?? await pickProviderModel(id, models, prompt);
           if (!selected) return EXIT.interrupted;
           writeJsonAtomic(join(paths.dir,"default-model.json"),id+"/"+selected);
           say("Saved "+id+"/"+selected);
@@ -572,7 +581,7 @@ export async function main(argv: string[]): Promise<number> {
         throw new UsageError("Secure provider storage is available on macOS and Windows. Supply a key through the environment on this platform.");
       let key: string | undefined;
       if (action === "add") {
-        key = env[spec!.keyEnv!];
+        key = environmentKey(spec!, env);
         if (!key && !process.stdin.isTTY) key = (await readAll(process.stdin, 4100)).trim();
         if (!key) throw new UsageError(`Set ${spec!.keyEnv!} or pipe the key to standard input.`);
       }
@@ -790,6 +799,7 @@ export async function main(argv: string[]): Promise<number> {
           process.stderr.write("\n");
           const say=(line:string)=>process.stderr.write(line+"\n");
           let id: string | undefined;
+          let verifiedModel: string | undefined;
           if (method === 1) {
             const model = await loginPlan();
             const connection = connectChatGPT(plan);
@@ -801,13 +811,15 @@ export async function main(argv: string[]): Promise<number> {
           } else if(method===2 || method===3){
             id=await connectLocalProvider(method===2?"vllm":"ollama",manager,prompt,say);
           } else {
-            id = await providerPicker(manager,prompt,say,true);
+            const provider = await providerPicker(manager,prompt,say,true);
+            id = provider?.id;
+            verifiedModel = provider?.model;
           }
           if(!id)return EXIT.interrupted;
           if(!flags.model && !config.model && !env.OPENWORKER_MODEL){
             const models=manager.read().providers.find(p=>p.id===id)?.models ?? [];
-            process.stderr.write("\nChoose your first model\n");
-            const selected = await pickProviderModel(id, models, prompt);
+            if (!verifiedModel) process.stderr.write("\nChoose your first model\n");
+            const selected = verifiedModel ?? await pickProviderModel(id, models, prompt);
             if (!selected) return EXIT.interrupted;
             flags.model=id+"/"+selected;
             writeJsonAtomic(join(paths.dir,"default-model.json"),flags.model);
