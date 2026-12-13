@@ -113,6 +113,7 @@ See the [Skill guide](../../skills/README.md) and runnable
 | Accept images, PDFs and text files | [Attachments](../../docs/harness/guides/attachments.md) |
 | Isolate tools and inspect content | [OpenShell](../../docs/harness/guides/openshell.md) · [Guardrails](../../docs/harness/guides/guardrails.md) |
 | Inspect turns and export traces | [Observability](../../docs/harness/guides/observability.md) |
+| Test what the agent does: checks, test cases, comparing prompts or models, live quality | [Evaluations](../../docs/harness/guides/evals.md) · `harness.evals`, or `npx openworker-eval` for CI |
 | Run a shared service | [Deployment options](../../docs/harness/guides/deployment.md) |
 
 ## Integration contract
