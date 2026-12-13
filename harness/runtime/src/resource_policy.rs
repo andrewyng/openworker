@@ -295,8 +295,19 @@ fn absolute_path(p: &Path) -> Result<()> {
 pub fn checked_path(p: &Path) -> Result<fs::Metadata> {
     absolute_path(p)?;
     crate::platform::validate_path(p)?;
-    let mut current = PathBuf::new();
-    for c in p.components() {
+    #[cfg(windows)]
+    let root = crate::platform::windows::mxc_root(p);
+    #[cfg(not(windows))]
+    let root: Option<&Path> = None;
+    let mut current = root.map(Path::to_path_buf).unwrap_or_default();
+    if root.is_some() && crate::platform::linked(&fs::symlink_metadata(&current)?) {
+        bail!("MXC grant has become a reparse point");
+    }
+    for c in root
+        .and_then(|r| p.strip_prefix(r).ok())
+        .unwrap_or(p)
+        .components()
+    {
         current.push(c);
         #[cfg(windows)]
         if matches!(c, Component::Prefix(_)) {

@@ -56,6 +56,77 @@ impl Handle {
         }
     }
 }
+// MXC grants individual directory trees. The ancestors above a grant (including
+// the drive root) can legitimately be unreadable to the AppContainer token.
+static MXC_ROOTS: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+pub fn configure_mxc_roots(roots: &[&Path]) -> Result<()> {
+    let mut isolated = 0u32;
+    unsafe {
+        let mut token = ptr::null_mut();
+        check(OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY,
+            &mut token,
+        ))?;
+        let token = Handle::new(token)?;
+        let mut returned = 0;
+        check(GetTokenInformation(
+            token.0,
+            TokenIsAppContainer,
+            (&mut isolated as *mut u32).cast(),
+            4,
+            &mut returned,
+        ))?;
+    }
+    anyhow::ensure!(
+        isolated == 1,
+        "--inside-mxc requires an AppContainer process token"
+    );
+    let mut checked = Vec::new();
+    for root in roots {
+        super::validate_path(root)?;
+        anyhow::ensure!(
+            root.is_absolute()
+                && root.parent().is_some()
+                && root
+                    .components()
+                    .all(|c| !matches!(c, Component::ParentDir | Component::CurDir)),
+            "Expected an absolute MXC grant directory"
+        );
+        let metadata = root.symlink_metadata()?;
+        anyhow::ensure!(
+            metadata.is_dir() && !super::linked(&metadata),
+            "MXC grant must be a directory"
+        );
+        // Reject aliases through an inaccessible ancestor. canonicalize obtains
+        // the resolved path from the opened Windows file handle.
+        let canonical = root.canonicalize()?;
+        let verbatim = std::path::PathBuf::from(r"\\?\");
+        let ordinary = std::path::absolute(root)?;
+        let extended = match ordinary.components().next() {
+            Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)) => {
+                let mut raw = verbatim.into_os_string();
+                raw.push(ordinary.as_os_str());
+                std::path::PathBuf::from(raw)
+            }
+            _ => ordinary.clone(),
+        };
+        anyhow::ensure!(canonical == extended, "MXC grant resolves through an alias");
+        checked.extend([ordinary, canonical]);
+    }
+    MXC_ROOTS
+        .set(checked)
+        .map_err(|_| anyhow::anyhow!("MXC roots already configured"))
+}
+
+pub(crate) fn mxc_root(path: &Path) -> Option<&'static Path> {
+    MXC_ROOTS
+        .get()?
+        .iter()
+        .find(|root| path.starts_with(root))
+        .map(|p| p.as_path())
+}
 pub fn process(pid: u32) -> Result<Handle> {
     Handle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) })
 }
