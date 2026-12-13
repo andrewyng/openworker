@@ -11,6 +11,7 @@ test("MXC exposes the assigned Board through ACP only during the bound turn", {s
   const directory = await mkdtemp(join(tmpdir(), "ow-mxc-peer-"));
   const board = new WorkMcp();
   const calls = [];
+  const events = [];
   const endpoint = await board.assignmentUrl([
     {name:"work_get", description:"Read the assigned ticket", inputSchema:{type:"object",properties:{id:{type:"string"}}}},
   ], async (name,args,id) => { calls.push({name,args,id}); return {ticket:"work-5"}; });
@@ -43,7 +44,11 @@ createInterface({input:process.stdin}).on("line",async line=>{
   if(m.method==="session/prompt"){
     assert.ok((await call("foreign","tools/call",{name:"work_get"},"s_other")).error);
     const ok=await call("read-ticket","tools/call",{name:"work_get",arguments:{id:"work-5"}},"s_active");
-    write({method:"session/update",params:{sessionId:"s_active",update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:ok.result.result.content[0].text}}}});
+    const update=value=>write({method:"session/update",params:{sessionId:"s_active",update:value}});
+    update({sessionUpdate:"agent_message_chunk",content:{type:"text",text:"I will commit the change."}});
+    update({sessionUpdate:"tool_call",toolCallId:"git-1",title:"coding.process_start",status:"in_progress",rawInput:{command:"& 'C:/Git/cmd/git.exe' commit -m private-argument"}});
+    update({sessionUpdate:"tool_call_update",toolCallId:"git-1",status:"completed"});
+    update({sessionUpdate:"agent_message_chunk",content:{type:"text",text:ok.result.result.content[0].text}});
     write({id:m.id,result:{stopReason:"end_turn"}});
   }
 });`;
@@ -53,8 +58,12 @@ createInterface({input:process.stdin}).on("line",async line=>{
     const reply=await runAcp({runtime:"openworker",role:"worker",workspace:"C:\\work\\ticket",url:endpoint.url,
       target:{transport:"mxc",id:"sandbox",name:"implementer-1",gateway:"local",gatewayWorkspace:"default",workspace:"C:\\work",executable:"C:\\bin\\openworker-harness.exe",stateDir:"C:\\work\\state"},
       native:{provider:{id:"fixture",api:"chat-completions"},model,keyless:true},instructions:"Read one ticket",prompt:"Read work-5",
-      signal:AbortSignal.timeout(12000),env:{},ready(){},record(){},confirm(){throw Error("unexpected approval");}});
+      signal:AbortSignal.timeout(12000),env:{},ready(){},record(event){events.push(event)},confirm(){throw Error("unexpected approval");}});
     assert.deepEqual(JSON.parse(reply),{ticket:"work-5"});
+    assert.deepEqual(events.map(e=>e.commentary ?? [e.commandName,e.detail]),[
+      "I will commit the change.",["git commit","Started"],[undefined,"Finished"],reply,
+    ]);
+    assert.ok(!JSON.stringify(events).includes("private-argument"));
     assert.deepEqual(calls,[{name:"work_get",args:{id:"work-5"},id:JSON.stringify(["s_active","read-ticket"])}]);
   } finally {
     process.env.PATH=oldPath;

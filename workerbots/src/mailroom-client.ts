@@ -887,6 +887,7 @@ const toolLabels: Record<string, [active: string, complete: string, failed: stri
 };
 
 type ToolCall = {
+  order: number;
   id?: string;
   started?: string;
   tool: string;
@@ -906,7 +907,7 @@ function turnCalls(events: TraceEvent[], waiting = false): ToolCall[] {
   const calls: ToolCall[] = [];
   const byId = new Map<string, ToolCall>();
   const legacyRequests = new Map<string, string>();
-  for (const event of events) {
+  for (const [order,event] of events.entries()) {
     if (event.kind === "model" || event.commentary || (event.kind === "tool" && !event.detail)) continue;
     const tool = event.label.replace("__", ".");
     if (!event.callId && event.kind === "approval" && event.detail === "Waiting for human decision") {
@@ -915,7 +916,7 @@ function turnCalls(events: TraceEvent[], waiting = false): ToolCall[] {
     }
     let call = event.callId && byId.get(event.callId);
     if (!call) {
-      call = {tool, id:event.callId, time: event.time};
+      call = {tool, order, id:event.callId, time: event.time};
       if (event.callId) byId.set(event.callId, call);
       calls.push(call);
     }
@@ -939,7 +940,7 @@ function turnCalls(events: TraceEvent[], waiting = false): ToolCall[] {
     }
   }
   if (waiting) {
-    for (const [tool, time] of legacyRequests) calls.push({tool, time, request:time});
+    for (const [tool, time] of legacyRequests) calls.push({tool, time, order:events.length, request:time});
   }
   return calls;
 }
@@ -1188,8 +1189,8 @@ function activityIcon(tool: string) {
   return icon;
 }
 
-type TurnStep = {time:string; node:HTMLElement; scope:TurnScope; call?:ToolCall; summary?:string};
-function turnSteps(calls: ToolCall[], updates: {time:string; text:string}[], live: boolean, pendingTools: Set<string>) {
+type TurnStep = {time:string; order?:number; node:HTMLElement; scope:TurnScope; call?:ToolCall; summary?:string};
+function turnSteps(calls: ToolCall[], updates: {time:string; text:string; order?:number}[], live: boolean, pendingTools: Set<string>) {
   const steps: TurnStep[] = [];
   for (const call of calls) {
     const action = toolAction(call,live,pendingTools.has(call.tool));
@@ -1213,12 +1214,12 @@ function turnSteps(calls: ToolCall[], updates: {time:string; text:string}[], liv
     }else if (state) row.append(element("small",state));
     const time = approved || !call.outcome ? call.request ?? call.time : call.time;
     row.title = formatTraceTime.format(new Date(time));
-    steps.push({time:call.started ?? time,node:row,call,scope:call.tool.startsWith("work.") ? "board" : "all",summary:action.label});
+    steps.push({time:call.started ?? time,order:call.order,node:row,call,scope:call.tool.startsWith("work.") ? "board" : "all",summary:action.label});
   }
   for (const update of updates) {
     const node = element("li",undefined,"turn-commentary");
     node.append(publicMessageText(update.text));
-    steps.push({time:update.time,node,scope:"all"});
+    steps.push({time:update.time,order:update.order,node,scope:"all"});
   }
   return steps;
 }
@@ -1317,7 +1318,7 @@ function workerTurn(task:MailroomTask, entry:AssignmentTimelineEntry|undefined, 
   body.lastElementChild!.remove();
   body.querySelector("header")!.append(element("small","Attempt "+number+" · "+status,"chat-note"));
   const events:TraceEvent[]=task.trace ?? [];
-  const updates=events.flatMap(e=>e.commentary && e.commentary!==task.result ? [{time:e.time,text:e.commentary}]:[]);
+  const updates=events.flatMap((e,order)=>e.commentary && e.commentary!==task.result ? [{time:e.time,text:e.commentary,order}]:[]);
 
   const pending=new Set(approvals.filter(a=>a.taskId===task.id).map(a=>a.tool.replace("__",".")));
   const steps=turnSteps(turnCalls(events,task.status==="waiting"),updates,live,pending);
@@ -1338,7 +1339,7 @@ function workerTurn(task:MailroomTask, entry:AssignmentTimelineEntry|undefined, 
     }
   }
   if(steps.length){
-    steps.sort((a,b)=>a.time.localeCompare(b.time));
+    steps.sort((a,b)=>a.time.localeCompare(b.time) || (a.order ?? events.length) - (b.order ?? events.length));
     const disclosure=element("details",undefined,"lead-work worker-work");
     disclosure.append(element("summary",steps.filter(s=>s.summary).at(-1)?.summary ?? "Worker activity"));
     appendActivityFilter(disclosure,"worker-"+task.id,steps);body.append(disclosure);

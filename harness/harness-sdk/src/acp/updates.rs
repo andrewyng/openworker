@@ -37,7 +37,8 @@ pub(super) fn from_journal(
             let title = summary["qualified_name"]
                 .as_str()
                 .or_else(|| summary["tool"].as_str())?;
-            let mut call = s::ToolCall::new(id.to_owned(), title).status(s::ToolCallStatus::InProgress);
+            let mut call =
+                s::ToolCall::new(id.to_owned(), title).status(s::ToolCallStatus::InProgress);
             // Only routing/display fields. Never forward written content or tool output.
             if let Some(args) = summary["arguments"].as_object() {
                 let display: serde_json::Map<_, _> = [
