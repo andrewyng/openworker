@@ -56,6 +56,33 @@ pub fn main_with_registry(registry: ToolRegistry) {
 /// Entry point for a managed harness executable with additional trusted crates.
 pub fn main_with_integrations(registry: ToolRegistry, integrations: crate::integrations::Registry) {
     let args = std::env::args().collect::<Vec<_>>();
+    #[cfg(windows)]
+    if args.get(1).map(String::as_str) == Some("acp") {
+        let result = (|| -> Result<()> {
+            ensure!(
+                args.len() == 4 && args[2] == "--inside-mxc",
+                "Expected acp --inside-mxc <launch.json>"
+            );
+            let launch: crate::acp::Launch =
+                serde_json::from_slice(&openworker_runtime::bundle::read_limited(
+                    std::path::Path::new(&args[3]),
+                    4 * 1024 * 1024,
+                )?)?;
+            openworker_runtime::platform::windows::configure_mxc_roots(&[
+                &launch.state_dir,
+                &launch.workspace,
+            ])?;
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?
+                .block_on(crate::acp::serve(launch, registry, integrations))
+        })();
+        if let Err(error) = result {
+            eprintln!("ACP startup failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.get(1).map(String::as_str) != Some("harness-stdio") {
         return openworker_runtime::cli::main_with_registry(registry);
     }

@@ -48,7 +48,11 @@ zeroize = "1"
 futures-util = "0.3"
 async-stream = "0.3"
 
+[target.'cfg(windows)'.dependencies]
+agent-client-protocol = { version = "=5.9.0", features = ["stdio"] }
+
 [dev-dependencies]
+agent-client-protocol = { version = "=5.9.0", features = ["stdio"] }
 tempfile = "3"
 postgres = "0.19"
 
