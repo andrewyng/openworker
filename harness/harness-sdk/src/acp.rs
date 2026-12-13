@@ -18,6 +18,11 @@ use tokio::sync::{Mutex, OnceCell};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Launch {
+    #[serde(default)]
+    pub board: bool,
+    #[cfg(windows)]
+    #[serde(default)]
+    pub grant_root: Option<PathBuf>,
     pub workspace: PathBuf,
     pub state_dir: PathBuf,
     pub agent: crate::Agent,
@@ -40,7 +45,10 @@ fn invalid(message: &'static str) -> Error {
     Error::invalid_params().data(message)
 }
 
+mod board;
 struct Endpoint {
+    board: bool,
+    definition: crate::Agent,
     harness: Harness,
     workspace: PathBuf,
     agent: String,
@@ -59,7 +67,11 @@ impl Endpoint {
         if !cwd.is_absolute()
             || cwd.canonicalize().ok().as_ref() != Some(&self.workspace)
             || !additional.is_empty()
-            || !mcp.is_empty()
+            || !(if self.board {
+                matches!(mcp, [s::McpServer::Acp(server)] if server.name == "openworker")
+            } else {
+                mcp.is_empty()
+            })
             || system.is_some()
         {
             return Err(invalid(
@@ -71,6 +83,7 @@ impl Endpoint {
     async fn open(
         &self,
         r: s::NewSessionRequest,
+        client: ConnectionTo<Client>,
     ) -> agent_client_protocol::Result<s::NewSessionResponse> {
         self.check_workspace(
             &r.cwd,
@@ -82,6 +95,7 @@ impl Endpoint {
         if self.session.initialized() {
             return Err(invalid("Session already bound"));
         }
+        self.prepare_agent(&r.mcp_servers, &client).await?;
         let session = self
             .harness
             .session(&self.agent, &self.workspace)
@@ -110,6 +124,7 @@ impl Endpoint {
         if self.session.initialized() {
             return Err(invalid("Session already bound"));
         }
+        self.prepare_agent(&request.mcp_servers, &client).await?;
         let id = request.session_id.to_string();
         let missing = || Error::from(s::Error::session_not_found(request.session_id.clone()));
         let saved = self
@@ -215,7 +230,24 @@ impl Endpoint {
         if text.trim().is_empty() {
             return Err(invalid("Empty prompt"));
         }
-        let mut result = session.run(&text).await.map_err(internal)?;
+        let instructions = request
+            .meta
+            .as_ref()
+            .filter(|_| self.board)
+            .and_then(|m| m.get("openworkerInstructions"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        let options = crate::TurnOptions {
+            instruction_addendum: instructions,
+            ..Default::default()
+        };
+        let mut result = session
+            .send_with_options(&text, options)
+            .await
+            .map_err(internal)?
+            .result()
+            .await
+            .map_err(internal)?;
         while result.status == RunStatus::Interrupted {
             if result.interruptions.is_empty() {
                 return Err(
@@ -348,16 +380,18 @@ async fn serve_transport(
         .model_provider(provider)
         .tools(registry)
         .integration_registry(integrations)
-        .agent(launch.agent)
         .embedded()
         .await?;
     let endpoint = Arc::new(Endpoint {
         harness,
+        definition: launch.agent,
+        board: launch.board,
         workspace,
         agent,
         session: OnceCell::new(),
         turn: Mutex::new(()),
     });
+    let board = endpoint.board;
     let new = endpoint.clone();
     let load = endpoint.clone();
     let prompt = endpoint.clone();
@@ -369,7 +403,11 @@ async fn serve_transport(
             async move |_: s::InitializeRequest, responder, _| {
                 responder.respond(
                     s::InitializeResponse::new(agent_client_protocol::schema::ProtocolVersion::V1)
-                        .agent_capabilities(s::AgentCapabilities::new().load_session(true))
+                        .agent_capabilities(
+                            s::AgentCapabilities::new()
+                                .load_session(true)
+                                .mcp_capabilities(s::McpCapabilities::new().acp(board)),
+                        )
                         .agent_info(s::Implementation::new(
                             "openworker-harness",
                             env!("CARGO_PKG_VERSION"),
@@ -379,14 +417,22 @@ async fn serve_transport(
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |r: s::NewSessionRequest, responder, _| {
-                responder.respond_with_result(new.open(r).await)
+            async move |r: s::NewSessionRequest, responder, client: ConnectionTo<Client>| {
+                let endpoint = new.clone();
+                let channel = client.clone();
+                client.spawn(async move {
+                    responder.respond_with_result(endpoint.open(r, channel).await)
+                })
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |r: s::LoadSessionRequest, responder, client| {
-                responder.respond_with_result(load.load(r, client).await)
+            async move |r: s::LoadSessionRequest, responder, client: ConnectionTo<Client>| {
+                let endpoint = load.clone();
+                let channel = client.clone();
+                client.spawn(async move {
+                    responder.respond_with_result(endpoint.load(r, channel).await)
+                })
             },
             agent_client_protocol::on_receive_request!(),
         )

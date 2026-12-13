@@ -57,21 +57,69 @@ pub fn main_with_registry(registry: ToolRegistry) {
 pub fn main_with_integrations(registry: ToolRegistry, integrations: crate::integrations::Registry) {
     let args = std::env::args().collect::<Vec<_>>();
     #[cfg(windows)]
+    if args.get(1).map(String::as_str) == Some("mxc-checkout") {
+        if let Err(error) = crate::mxc_git::prepare(&args[2..]) {
+            eprintln!("MXC checkout failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(windows)]
     if args.get(1).map(String::as_str) == Some("acp") {
         let result = (|| -> Result<()> {
             ensure!(
                 args.len() == 4 && args[2] == "--inside-mxc",
                 "Expected acp --inside-mxc <launch.json>"
             );
-            let launch: crate::acp::Launch =
-                serde_json::from_slice(&openworker_runtime::bundle::read_limited(
+            let launch: crate::acp::Launch = match args[3].strip_prefix("launch=") {
+                Some(encoded) => {
+                    use base64::Engine;
+                    ensure!(
+                        encoded.len() <= 24_000,
+                        "ACP launch configuration too large"
+                    );
+                    serde_json::from_slice(
+                        &base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded)?,
+                    )?
+                }
+                None => serde_json::from_slice(&openworker_runtime::bundle::read_limited(
                     std::path::Path::new(&args[3]),
                     4 * 1024 * 1024,
-                )?)?;
-            openworker_runtime::platform::windows::configure_mxc_roots(&[
-                &launch.state_dir,
-                &launch.workspace,
-            ])?;
+                )?)?,
+            };
+            if let Some(root) = &launch.grant_root {
+                use openworker_runtime::resource_policy::checked_path;
+                openworker_runtime::platform::windows::configure_mxc_roots(&[root])?;
+                ensure!(
+                    launch.workspace.starts_with(root)
+                        && launch.workspace != *root
+                        && launch.state_dir.parent() == Some(root.as_path())
+                        && launch
+                            .state_dir
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .and_then(|name| name.strip_prefix(".ow-state-"))
+                            .is_some_and(
+                                |id| id.len() == 20 && id.bytes().all(|b| b.is_ascii_hexdigit())
+                            ),
+                    "Invalid workspace or state for MXC grant"
+                );
+                ensure!(
+                    checked_path(&launch.workspace)?.is_dir(),
+                    "Expected a workspace directory"
+                );
+                match std::fs::create_dir(&launch.state_dir) {
+                    Ok(()) => (),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+                    Err(e) => return Err(e.into()),
+                }
+                checked_path(&launch.state_dir)?;
+            } else {
+                openworker_runtime::platform::windows::configure_mxc_roots(&[
+                    &launch.state_dir,
+                    &launch.workspace,
+                ])?;
+            }
             crate::acp::runtime()?.block_on(crate::acp::serve(launch, registry, integrations))
         })();
         if let Err(error) = result {

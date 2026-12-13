@@ -6,6 +6,8 @@ pub mod agents;
 #[cfg(feature = "evaluation-export")]
 mod evaluation_export;
 mod instrumentation;
+#[cfg(windows)]
+mod mxc_git;
 pub mod recording;
 pub use recording::{RecordingConfig, RecordingDatabase, TraceQuery};
 mod application_tools;

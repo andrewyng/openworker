@@ -49,11 +49,11 @@ futures-util = "0.3"
 async-stream = "0.3"
 
 [target.'cfg(windows)'.dependencies]
-agent-client-protocol = { version = "=5.9.0", features = ["stdio"] }
+agent-client-protocol = { version = "=5.9.0", features = ["stdio", "unstable_mcp_over_acp"] }
 
 [dev-dependencies]
 tokio-util = { version = "0.7", features = ["compat"] }
-agent-client-protocol = { version = "=5.9.0", features = ["stdio"] }
+agent-client-protocol = { version = "=5.9.0", features = ["stdio", "unstable_mcp_over_acp"] }
 tempfile = "3"
 postgres = "0.19"
 
