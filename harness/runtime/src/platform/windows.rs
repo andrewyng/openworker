@@ -68,7 +68,7 @@ impl Handle {
 // the drive root) can legitimately be unreadable to the AppContainer token.
 static MXC_ROOTS: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
 
-pub fn configure_mxc_roots(roots: &[&Path]) -> Result<()> {
+fn app_container_token() -> Result<bool> {
     let mut isolated = 0u32;
     unsafe {
         let mut token = ptr::null_mut();
@@ -87,8 +87,12 @@ pub fn configure_mxc_roots(roots: &[&Path]) -> Result<()> {
             &mut returned,
         ))?;
     }
+    Ok(isolated == 1)
+}
+
+pub fn configure_mxc_roots(roots: &[&Path]) -> Result<()> {
     anyhow::ensure!(
-        isolated == 1,
+        app_container_token()?,
         "--inside-mxc requires an AppContainer process token"
     );
     let mut checked = Vec::new();
@@ -99,6 +103,54 @@ pub fn configure_mxc_roots(roots: &[&Path]) -> Result<()> {
     MXC_ROOTS
         .set(checked)
         .map_err(|_| anyhow::anyhow!("MXC roots already configured"))
+}
+
+// This value can carry a gateway-issued proxy password. Keep it in the
+// verified sandbox's process tree, never in Git config or diagnostics.
+const MXC_CODING_PROXY: &str = "OPENWORKER_MXC_CODING_PROXY";
+
+fn local_mxc_proxy(value: &str) -> bool {
+    reqwest::Url::parse(value).is_ok_and(|url| {
+        url.scheme() == "http"
+            && url.host_str() == Some("127.0.0.1")
+            && url.port().is_some()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
+}
+
+#[cfg(test)]
+mod mxc_proxy_tests {
+    use super::local_mxc_proxy;
+
+    #[test]
+    fn mxc_proxy_accepts_only_a_local_gateway_endpoint() {
+        assert!(local_mxc_proxy("http://openshell:fixture@127.0.0.1:34291"));
+        for other in [
+            "http://127.0.0.1:34291@untrusted.example",
+            "http://192.0.2.3:34291",
+            "https://127.0.0.1:34291",
+            "http://127.0.0.1:34291/path",
+            "http://127.0.0.1:34291/?query=true",
+            "http://127.0.0.1",
+        ] {
+            assert!(!local_mxc_proxy(other));
+        }
+    }
+}
+
+pub(crate) fn configure_coding_supervisor(command: &mut std::process::Command) -> Result<()> {
+    if MXC_ROOTS.get().is_some() {
+        if let Ok(proxy) = std::env::var("HTTPS_PROXY") {
+            anyhow::ensure!(
+                local_mxc_proxy(&proxy),
+                "Expected the MXC loopback egress proxy"
+            );
+            command.env(MXC_CODING_PROXY, proxy);
+        }
+    }
+    Ok(())
 }
 
 fn checked_mxc_root(root: &Path) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
@@ -342,6 +394,16 @@ pub fn spawn_in_job(
     }
     let mut environment = Vec::new();
     let mut vars = std::collections::BTreeMap::new();
+    if let Ok(proxy) = std::env::var(MXC_CODING_PROXY) {
+        if app_container_token()? && local_mxc_proxy(&proxy) {
+            let key = if command.get(1).is_some_and(|arg| arg == "mcp-coding") {
+                MXC_CODING_PROXY
+            } else {
+                "HTTPS_PROXY"
+            };
+            vars.insert(key, proxy.into());
+        }
+    }
     for name in ["SystemRoot", "WINDIR", "SystemDrive"] {
         if let Ok(value) = std::env::var(name) {
             vars.insert(name, std::ffi::OsString::from(value));
