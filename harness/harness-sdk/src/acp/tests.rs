@@ -37,7 +37,7 @@ async fn fixture(board: bool) -> String {
                     .filter_map(|v| v["function"]["name"].as_str())
                     .find(|v| v.ends_with("list"))
                     .expect("registered Board tool");
-                json!({"tool_calls":[{"index":0,"id":"list-fixture","type":"function","function":{"name":name,"arguments":"{}"}}]})
+                json!({"content":"Checking the Board.","tool_calls":[{"index":0,"id":"list-fixture","type":"function","function":{"name":name,"arguments":"{}"}}]})
             } else {
                 if board {
                     assert!(
@@ -176,6 +176,24 @@ async fn exchange(launch: Launch, saved: Option<String>) -> String {
             assert!(updates
                 .iter()
                 .any(|v| v["content"]["text"] == "Hello from ACP"));
+            if board {
+                let kinds: Vec<_> = updates
+                    .iter()
+                    .map(|v| v["sessionUpdate"].as_str().unwrap())
+                    .collect();
+                assert_eq!(
+                    kinds,
+                    [
+                        "agent_message_chunk",
+                        "tool_call",
+                        "tool_call_update",
+                        "agent_message_chunk"
+                    ],
+                    "{updates:?}"
+                );
+                assert_eq!(updates[1]["toolCallId"], updates[2]["toolCallId"]);
+                assert_eq!(updates[2]["status"], "completed");
+            }
             id
         }
     };

@@ -46,6 +46,7 @@ fn invalid(message: &'static str) -> Error {
 }
 
 mod board;
+mod updates;
 struct Endpoint {
     board: bool,
     definition: crate::Agent,
@@ -241,14 +242,41 @@ impl Endpoint {
             instruction_addendum: instructions,
             ..Default::default()
         };
-        let mut result = session
+        let run = session
             .send_with_options(&text, options)
             .await
-            .map_err(internal)?
-            .result()
-            .await
             .map_err(internal)?;
-        while result.status == RunStatus::Interrupted {
+        let mut cursors = serde_json::json!(run.checkpoint().cursors);
+        let mut last_message = None;
+        let result = loop {
+            let page = self
+                .harness
+                .client()
+                .request(
+                    "run/wait",
+                    serde_json::json!({
+                        "session_id":session.id(), "submission_id":run.id(), "cursors":cursors,
+                        "wait_ms":1000, "max_events":128
+                    }),
+                )
+                .await
+                .map_err(internal)?;
+            for item in page["events"].as_array().into_iter().flatten() {
+                if let Some(update) = updates::from_journal(item, session.id(), &mut last_message) {
+                    client.send_notification(s::SessionNotification::new(
+                        request.session_id.clone(),
+                        update,
+                    ))?;
+                }
+            }
+            cursors = page["cursors"].clone();
+            if page["status"] == "running" || page["more_events"] == true {
+                continue;
+            }
+            let result = crate::agents::RunResult::from_wire(&page);
+            if result.status != RunStatus::Interrupted {
+                break result;
+            }
             if result.interruptions.is_empty() {
                 return Err(
                     Error::internal_error().data("Turn interrupted without an actionable request")
@@ -309,11 +337,13 @@ impl Endpoint {
                     .await
                     .map_err(internal)?;
             }
-            result = session.resume().await.map_err(internal)?;
-        }
+        };
         match result.status {
             RunStatus::Completed => {
-                if let Some(text) = result.final_output {
+                if let Some(text) = result
+                    .final_output
+                    .filter(|s| Some(s) != last_message.as_ref())
+                {
                     client.send_notification(s::SessionNotification::new(
                         request.session_id,
                         s::SessionUpdate::AgentMessageChunk(s::ContentChunk::new(

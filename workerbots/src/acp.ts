@@ -24,7 +24,7 @@ type AcpTurn = {
 };
 
 function publicTool(title:string, kind?:string) {
-  const board = /^(?:mcp__openworker__|openworker[./_: ]+)?(work|workspace|team|browser|mailroom)[._]([a-z_]+)$/i.exec(title);
+  const board = /^(?:mcp__openworker__|openworker[./_: ]+)?(coding|work|workspace|team|browser|mailroom)[._]+([a-z_]+)$/i.exec(title);
   if(board)return board[1]+"."+board[2];
   const kinds:Record<string,string>={read:"coding.read_file",edit:"coding.edit_file",execute:"coding.run_shell",search:"coding.search_files",fetch:"browser.fetch"};
   return (kind && kinds[kind]) || "runtime.tool";
@@ -166,7 +166,9 @@ export async function runAcp(input:AcpTurn):Promise<string> {
     input.signal.throwIfAborted();
     if (autoReviewFallback) throw new UsageError("Claude Code could not complete this assignment using auto review alone. Check the ticket before retrying.");
     if(result.stopReason!=="end_turn") throw new UsageError("ACP turn stopped: "+result.stopReason);
-    return prose.trim();
+    const reply = prose.trim();
+    if (input.runtime === "openworker" && input.role === "worker") flush();
+    return reply;
   } catch(error) {
     if (input.signal.aborted || error instanceof UsageError) throw error;
     if ((error as {code?:number}).code===-32000) throw new UsageError("The ACP adapter requires a model login.");

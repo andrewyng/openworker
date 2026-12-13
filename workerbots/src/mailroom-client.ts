@@ -1318,7 +1318,7 @@ function workerTurn(task:MailroomTask, entry:AssignmentTimelineEntry|undefined, 
   body.querySelector("header")!.append(element("small","Attempt "+number+" · "+status,"chat-note"));
   const events:TraceEvent[]=task.trace ?? [];
   const updates=events.flatMap(e=>e.commentary && e.commentary!==task.result ? [{time:e.time,text:e.commentary}]:[]);
-  const intro=updates.shift();if(intro)body.append(publicMessageText(intro.text));
+
   const pending=new Set(approvals.filter(a=>a.taskId===task.id).map(a=>a.tool.replace("__",".")));
   const steps=turnSteps(turnCalls(events,task.status==="waiting"),updates,live,pending);
   for(const event of events){
