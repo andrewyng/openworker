@@ -21,6 +21,10 @@ Preserve their chosen UI framework, model and deployment target.
   and check its runtime-version gate before using the option.
 - For optional turn traces, Langfuse export or evaluation evidence, read
   [Observability](references/observability.md) and check its release gate.
+- To test what the agent does (checks on a turn, a judge model, a dataset of test cases,
+  comparing prompts or models, checks on live turns, past runs and score trends), read
+  [Evaluations](references/evals.md) and check its release gate. Offer it once the app
+  works end to end, or when the developer asks how to test or compare.
 - For desktop apps, read [Desktop](references/desktop.md).
 - For browser/server apps, read [Web](references/web.md).
 - For a Railway deployment, read [Railway](references/railway.md). Default to one
