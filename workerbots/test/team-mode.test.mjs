@@ -874,3 +874,30 @@ test("legacy role migration keeps unavailable references and respects later unas
   const {skillContext}=await import("../dist/skill-library.js");
   assert.deepEqual(skillContext(work,"designer",[]),{});
 });
+
+test("a named MXC roster binds independent stage owners and the Lead closer", async t => {
+  const f = await sandbox(t);
+  const { defaults } = await import("../dist/procedures.js");
+  const templates = defaults();
+  templates.revision = 1;
+  templates.defaultMode = 2;
+  await writeFile(join(f.home, "operating-procedures.json"), JSON.stringify(templates));
+  const roles = {"implementer-1":"implementer","verifier-1":"verifier"};
+  const workers = Object.entries(roles).map(([name, role]) => ({
+    name, persona:{role}, open(){ throw Error("dispatch paused"); },
+  }));
+  const team = new CliTeam(workers, f.home, roles, undefined, undefined, false, {}, [], {}, {},
+    undefined, undefined, true, {transport:"mxc"}, true, f.home, "acp");
+  t.after(() => team.close());
+  const room = team.createRoom({model:{provider:"local",name:"test"},mode:"ask"});
+  team.bindLead("s_namedmxc", room, {base:"a".repeat(40),scope:"b".repeat(32)});
+  const board = team.board(room);
+  board.pauseDispatch();
+  const execute = (tool, args) => board.execute({role:"lead"}, tool, args,
+    {sessionId:"s_namedmxc", turnId:"qualification", callId:randomUUID()});
+  for (const title of ["First ticket", "Second ticket"]) {
+    const {item} = execute("create",{title,criteria:"Check the pushed SHA",role:"implementer"});
+    const result = execute("assign",{id:item.id,revision:item.revision,worker:"implementer-1"});
+    assert.deepEqual(result.item?.owners,{builder:"implementer-1",reviewer:"verifier-1",closer:"Lead"},result.error);
+  }
+});

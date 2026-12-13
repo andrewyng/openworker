@@ -189,6 +189,7 @@ export class CliTeam {
     }
     room.restore(readMailroom(path), (state) => writeJsonAtomic(path, state));
     if (roles) {
+      const canAssignOwners = !!this.spawnWorker || this.leadSandbox?.transport === "mxc";
       const board = new WorkBoard(join(this.directory, `work-board-${id}.json`), room, roles,
         (name) => !this.staticWorkers.find((worker) => worker.name === name)?.busy
           && (this.invitations.get(room)?.get(name)?.worker.online ?? true)
@@ -197,7 +198,7 @@ export class CliTeam {
             task.worker === name && ["queued", "running", "waiting", "needs_check"].includes(task.status)))),
         () => this.onBoardAttention?.(board), !!ref, ref && ((card, worker) => this.route(id, room, ref, card, worker)),
         () => Object.fromEntries([...(this.invitations.get(room) ?? [])].map(([name, {worker}]) =>
-          [name, {online: worker.online, membership:worker.membership, ...worker.reported}])), ref && this.spawnWorker ? [...new Set([...Object.keys(this.workerRoles),...Object.keys(roleCatalog),...Object.keys(this.rosters.get(room)?.types ?? {})])] : [],this.initializeProcedure && !!ref, ref && this.spawnWorker ? (item,named)=>this.allocateOwners(id,room,ref,item,named) : undefined, this.procedureDirectory, this.leadSandbox, () => this.staffing(room), !!this.rosters.get(room)?.seeded && !this.workerRoles.verifier);
+          [name, {online: worker.online, membership:worker.membership, ...worker.reported}])), ref && this.spawnWorker ? [...new Set([...Object.keys(this.workerRoles),...Object.keys(roleCatalog),...Object.keys(this.rosters.get(room)?.types ?? {})])] : [],this.initializeProcedure && !!ref, ref && canAssignOwners ? (item,named)=>this.allocateOwners(id,room,ref,item,named) : undefined, this.procedureDirectory, this.leadSandbox, () => this.staffing(room), !!this.rosters.get(room)?.seeded && !this.workerRoles.verifier);
       this.boards.set(room, board);
       for(const name of this.rosters.get(room)?.operatorAdds ?? []) {
         const initial=this.rosters.get(room)?.initialControls?.[name];
@@ -214,11 +215,19 @@ export class CliTeam {
     if (!ref.base) throw new UsageError("Call workspace.prepare before assigning project work.");
     const p=card.procedure!;
     const items=this.board(room)!.snapshot().items;
-    const reserved=new Set(items.flatMap(item=>Object.values(item.owners??{})));
+    const reserved=new Set(this.spawnWorker ? items.flatMap(item=>Object.values(item.owners??{})) : []);
     const occupied=new Set(items.filter(item=>["running","assigned","needs_check"].includes(item.status)).map(item=>item.assignee));
     const roster=this.rosters.get(room)!;
     const fresh=(role:string,override?:string)=>{
       if(override){reserved.add(override);return override}
+      if (!this.spawnWorker) {
+        // Named MXC workers receive a fresh session and checkout per assignment.
+        const worker = this.staticWorkers.find(({name, persona}) => persona?.role === role &&
+          !reserved.has(name) && this.board(room)!.acceptingWorker(name));
+        if (!worker) throw new UsageError("Attach a separate " + role + " worker for the published procedure.");
+        reserved.add(worker.name);
+        return worker.name;
+      }
       const joined=roster.invited?.find(name=>this.board(room)!.acceptingWorker(name) && !reserved.has(name) && roster.names[name]?.role===role &&
         this.invitations.get(room)?.get(name)?.worker.online);
       if(joined){reserved.add(joined);return joined}
