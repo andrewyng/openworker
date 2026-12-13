@@ -275,7 +275,34 @@ impl Observability {
         // A record larger than one message arrives in pieces. A turn that is still running
         // can change between two pieces; the engine says so, and the read starts again.
         for _ in 0..3 {
-            if let Some(record) = self.read_run_record(&query).await? {
+            if let Some(record) = self.read_run_record(&query, None).await? {
+                return Ok(record);
+            }
+        }
+        Err(crate::Error::Remote(
+            "Run record kept changing while it was being read; is the turn still running?".into(),
+        ))
+    }
+    /// The turns of a session from `from_turn_id` to `to_turn_id`, read as one conversation:
+    /// every turn's steps and replies in order (IDs prefixed `t1:`, `t2:`…), the first
+    /// turn's request, the last turn's reply and status, tokens and time added up. Its
+    /// `from_turn_id` names the first turn. Checks scored on it with
+    /// [`run_scorers`](Self::run_scorers) see the whole conversation.
+    #[cfg(feature = "evaluations")]
+    pub async fn conversation_record(
+        &self,
+        session_id: &str,
+        from_turn_id: &str,
+        to_turn_id: &str,
+    ) -> crate::Result<openworker_observability::run_record::RunRecord> {
+        let query = TraceQuery::turn(session_id, to_turn_id);
+        for id in [from_turn_id, to_turn_id] {
+            TraceQuery::turn(session_id, id)
+                .validate()
+                .map_err(|e| crate::Error::InvalidInput(e.to_string()))?;
+        }
+        for _ in 0..3 {
+            if let Some(record) = self.read_run_record(&query, Some(from_turn_id)).await? {
                 return Ok(record);
             }
         }
@@ -287,18 +314,20 @@ impl Observability {
     async fn read_run_record(
         &self,
         query: &TraceQuery,
+        from_turn_id: Option<&str>,
     ) -> crate::Result<Option<openworker_observability::run_record::RunRecord>> {
         use openworker_observability::run_record;
         let mut text = String::new();
         let mut digest: Option<String> = None;
         loop {
-            let part = self
-                .client
-                .request(
-                    "observability/run-record",
-                    serde_json::json!({"session_id":query.session_id,"turn_id":query.turn_id,"offset":text.len(),"digest":digest}),
-                )
-                .await?;
+            let mut ask = serde_json::json!({"session_id":query.session_id,"turn_id":query.turn_id,"offset":text.len(),"digest":digest});
+            if let Some(from) = from_turn_id {
+                ask["from_turn_id"] = serde_json::json!(from);
+            }
+            let part = self.client.request("observability/run-record", ask).await?;
+            if let Some(message) = part["invalid"].as_str() {
+                return Err(crate::Error::InvalidInput(message.to_owned()));
+            }
             if part["changed"] == true {
                 return Ok(None);
             }

@@ -36,8 +36,13 @@ export interface WorkspaceFile {
 export type CaseWorkspace = { dir: string } | { files: WorkspaceFile[] };
 export interface EvalCase {
   id: string;
-  /** The text sent to the agent. */
+  /** The text sent to the agent. For a case with `messages`, the first of them. */
   input: string;
+  /**
+   * A conversation: the user's messages in order, each sent once the agent has answered the one before,
+   * in the same session (`trial.converse(session)` does this). The trial is scored as one conversation.
+   */
+  messages?: string[];
   /** A reference answer, for your own check or for a judge. No ready-made check reads it. */
   expected?: string;
   workspace?: CaseWorkspace;
@@ -100,6 +105,7 @@ export function datasetFromWire(wire: unknown, dir: string | null): Dataset {
     if (!isObject(c) || typeof c.id !== "string" || typeof c.input !== "string") throw malformed();
     return {
       id: c.id, input: c.input,
+      ...(Array.isArray(c.messages) && c.messages.length > 0 ? { messages: c.messages as string[] } : {}),
       ...(typeof c.expected === "string" ? { expected: c.expected } : {}),
       ...(isObject(c.workspace) ? { workspace: c.workspace as CaseWorkspace } : {}),
       checks: (Array.isArray(c.checks) ? c.checks : []).map(scorerFromWire),

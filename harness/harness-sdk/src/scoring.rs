@@ -223,6 +223,15 @@ impl Scorer {
     pub(crate) fn is_file_check(&self) -> bool {
         matches!(self.kind, Kind::File(_))
     }
+    /// The name a message gives the check: the one it was given, or its type.
+    pub(crate) fn label(&self) -> String {
+        self.name.clone().unwrap_or_else(|| match &self.kind {
+            Kind::Check(check) => kind_name(serde_json::to_value(check)),
+            Kind::File(check) => kind_name(serde_json::to_value(check)),
+            Kind::Judge(_) => "judge".into(),
+            Kind::Custom { .. } => "custom".into(),
+        })
+    }
     pub(crate) fn dataset_value(&self) -> Result<Value> {
         let mut value = match &self.kind {
             Kind::Check(check) => serde_json::to_value(check),
@@ -368,6 +377,10 @@ impl crate::recording::Observability {
             "session_id": record.session_id, "turn_id": record.turn_id, "items": items,
             "record_digest": record.digest,
         });
+        // A conversation read as one run is scored as one again.
+        if let Some(from) = &record.from_turn_id {
+            call["from_turn_id"] = json!(from);
+        }
         if let Some(files) = files {
             let text = serde_json::to_string(files)
                 .map_err(|e| Error::InvalidInput(format!("files: {e}")))?;
@@ -439,4 +452,11 @@ impl crate::recording::Observability {
 }
 fn failed(why: &str) -> Answer {
     Answer::new(ScoreOutcome::Error, format!("The scorer failed: {why}"))
+}
+
+fn kind_name(value: serde_json::Result<Value>) -> String {
+    value
+        .ok()
+        .and_then(|v| v["type"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "check".into())
 }

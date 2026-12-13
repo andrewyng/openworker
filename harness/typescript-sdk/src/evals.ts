@@ -18,10 +18,10 @@
  *     files!.after.files.filter(f => f.path.includes("invoice")).every(f => f.path.startsWith(`${settings.folder}/`)),
  * };
  * const dataset = await harness.observability.loadDataset("evals/cases.jsonl", { checks });
- * const report = await harness.observability.runEvals(dataset, async ({ case: testCase, dir }) => {
- *   const session = await agent.newSession({ workspace: dir });
- *   const result = await (await session.send(testCase.input)).result();
- *   return { sessionId: session.reference().session_id, turnId: result.turnId };
+ * const report = await harness.observability.runEvals(dataset, async trial => {
+ *   const session = await agent.newSession({ workspace: trial.dir });
+ *   // Sends the case's input, or each of its messages in order for a conversation.
+ *   return await trial.converse(session);
  * }, { experiment: "baseline", trials: 3, checks });
  * console.log(report.text);
  * ```
@@ -64,6 +64,12 @@ export interface EvalTrial {
   trial: number;
   /** Aborted when the trial takes longer than `trialTimeoutMs`. Pass it on to stop work that would go on after the runner has moved to the next trial. */
   signal: AbortSignal;
+  /**
+   * Sends the case to the session and answers what the runner needs: its `input`, or each of its `messages`
+   * in order, each once the agent has answered the one before. A turn that does not complete stops the
+   * conversation there; it is scored as far as it went.
+   */
+  converse(session: { id: string; send(text: string): Promise<{ result(): Promise<{ turnId: string | null; status?: string }> }> }): Promise<EvalRan>;
 }
 /** What `onTrial` is told after every trial. */
 export interface EvalProgress {
@@ -80,8 +86,11 @@ export interface EvalProgress {
 /** Which cases to run: by ID, by tag, or both (a case must then match both). */
 export interface EvalOnly { ids?: string[]; tags?: string[] }
 
-/** What your function answers: the turn that was the run. */
-export interface EvalRan { sessionId: string; turnId: string }
+/**
+ * What your function answers: the turn that was the run. For a conversation, `turnId` is its last turn and
+ * `fromTurnId` its first; the turns between them are scored as one conversation.
+ */
+export interface EvalRan { sessionId: string; turnId: string; fromTurnId?: string }
 export interface EvalOptions {
   /** The experiment's name, written like a case ID. It is part of every result's ID, so running the same experiment again gives the same IDs. */
   experiment: string;
@@ -149,6 +158,8 @@ export interface EvalTrialReport {
   results: EvalCheckResult[];
   sessionId?: string;
   turnId?: string;
+  /** For a conversation: its first turn; `turnId` is its last. */
+  fromTurnId?: string;
   /** The `digest` of the run record that was scored. */
   recordDigest?: string;
   durationMs?: number;
@@ -397,7 +408,7 @@ export function reportFromWire(wire: unknown, text: unknown): EvalReport {
         id: String(c.id), passed: Number(c.passed), passRate: Number(c.pass_rate), passedEveryTrial: c.passed_every_trial === true,
         trials: (c.trials as Record<string, unknown>[]).map(trial => ({
           trial: Number(trial.trial), outcome: trial.outcome as ScoreOutcome,
-          ...given({ error: trial.error, sessionId: trial.session_id, turnId: trial.turn_id, recordDigest: trial.record_digest, durationMs: trial.duration_ms, leftFolder: trial.left_folder, inputTokens: trial.input_tokens, outputTokens: trial.output_tokens }),
+          ...given({ error: trial.error, sessionId: trial.session_id, turnId: trial.turn_id, fromTurnId: trial.from_turn_id, recordDigest: trial.record_digest, durationMs: trial.duration_ms, leftFolder: trial.left_folder, inputTokens: trial.input_tokens, outputTokens: trial.output_tokens }),
           resumed: trial.resumed === true,
           results: (Array.isArray(trial.results) ? trial.results as Record<string, unknown>[] : []).map(r => ({
             criterion: String(r.criterion), outcome: r.outcome as ScoreOutcome, optional: r.optional === true, evaluationId: String(r.evaluation_id),

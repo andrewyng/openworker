@@ -296,6 +296,7 @@ impl Host {
     }
 
     /// The labels a turn carries.
+    #[cfg(feature = "evaluations")]
     pub(super) fn turn_labels(&self, session_id: &str, turn_id: &str) -> Labels {
         parse(
             self.store

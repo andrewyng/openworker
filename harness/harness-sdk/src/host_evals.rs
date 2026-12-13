@@ -31,6 +31,9 @@ struct Query {
     /// versions are never glued together.
     #[serde(default)]
     digest: Option<String>,
+    /// Read the turns from this one to `turn_id` as one conversation.
+    #[serde(default)]
+    from_turn_id: Option<String>,
 }
 
 /// One scoring call: the turn to judge and the checks, as data.
@@ -39,6 +42,9 @@ struct Query {
 struct Score {
     session_id: String,
     turn_id: String,
+    /// Score the turns from this one to `turn_id` as one conversation.
+    #[serde(default)]
+    from_turn_id: Option<String>,
     /// Checked one by one, so a wrong check is answered with its position and its message.
     items: Vec<Value>,
     /// Two listings of a folder, one taken before the run and one after. The file checks are
@@ -167,7 +173,16 @@ impl Host {
             q.offset == 0 || q.digest.is_some(),
             "A later read of a run record needs the digest of the first"
         );
-        let record = self.run_record(&q.session_id, &q.turn_id).await?;
+        let record = match &q.from_turn_id {
+            None => self.run_record(&q.session_id, &q.turn_id).await?,
+            Some(from) => {
+                crate::TraceQuery::turn(&q.session_id, from).validate()?;
+                match self.stretch_records(&q.session_id, from, &q.turn_id).await {
+                    Ok(records) => openworker_observability::conversation::merged(&records),
+                    Err(message) => return Ok(json!({"version":1,"invalid":message})),
+                }
+            }
+        };
         // A turn that is still running can change between two reads. Say so as an answer,
         // not as an error: clients do not show error texts to apps.
         if q.digest.as_ref().is_some_and(|d| *d != record.digest) {
@@ -242,7 +257,20 @@ impl Host {
                 q.items.len()
             ));
         }
-        let record = self.run_record(&q.session_id, &q.turn_id).await?;
+        let records = match &q.from_turn_id {
+            None => None,
+            Some(from) => {
+                crate::TraceQuery::turn(&q.session_id, from).validate()?;
+                match self.stretch_records(&q.session_id, from, &q.turn_id).await {
+                    Ok(records) => Some(records),
+                    Err(message) => return invalid(message),
+                }
+            }
+        };
+        let record = match &records {
+            None => self.run_record(&q.session_id, &q.turn_id).await?,
+            Some(records) => openworker_observability::conversation::merged(records),
+        };
         if q.record_digest
             .as_ref()
             .is_some_and(|d| *d != record.digest)
@@ -250,7 +278,12 @@ impl Host {
             return Ok(json!({"version":1,"changed":true,"digest":record.digest}));
         }
         // Judge checks are answered by a model here, and then counted like any other result.
-        let items = match self.answer_judges(&record, items).await {
+        // A conversation's judges read it in pieces when it is long.
+        let answered = match &records {
+            None => self.answer_judges(&record, items).await,
+            Some(records) => self.answer_conversation_judges(records, items).await,
+        };
+        let items = match answered {
             Ok(items) => items,
             Err(message) => return invalid(message),
         };

@@ -154,6 +154,7 @@ fn record(n: usize, input: &str, reply: &str, tool: &str) -> RunRecord {
         coverage: parts.iter().map(|p| (*p, Coverage::Complete)).collect(),
         coverage_reasons: BTreeMap::new(),
         labels: BTreeMap::new(),
+        from_turn_id: None,
     }
 }
 

@@ -162,6 +162,9 @@ pub struct Trial {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    /// For a conversation: its first turn; `turn_id` is its last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_turn_id: Option<String>,
     /// The `digest` of the run record that was scored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record_digest: Option<String>,
@@ -252,6 +255,9 @@ pub struct TrialReport {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    /// For a conversation: its first turn; `turn_id` is its last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -833,6 +839,7 @@ pub fn report(input: Input) -> Result<Report, Invalid> {
                 results,
                 session_id: trial.session_id,
                 turn_id: trial.turn_id,
+                from_turn_id: trial.from_turn_id,
                 record_digest: trial.record_digest,
                 duration_ms: trial.duration_ms,
                 left_folder: trial.left_folder.map(|f| clean(&f, MAX_ERROR)),

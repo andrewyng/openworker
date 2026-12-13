@@ -3,6 +3,8 @@ import {Attachment,attachmentArgument,stageInput,userInput,type UserInput} from 
 export { Attachment } from "./attachments.js";
 export type { UserInput, InputContent, AttachmentSource } from "./attachments.js";
 import { Observability } from "./observability.js";
+import { Evals } from "./easy-evals.js";
+export { Evals, type Scored, type SnapshotOptions } from "./easy-evals.js";
 import { LiveChecks, type EvalRule } from "./evaluate.js";
 export * from "./evaluate.js";
 export * from "./observability.js";
@@ -135,6 +137,11 @@ function interruptionOf(value: unknown): Interruption {
 /** Node.js host owner. Agent logic, storage and permission enforcement remain in Rust. */
 export class Harness {
   get observability(): Observability { return new Observability((method,args)=>this.request(method,args as Json)); }
+  /**
+   * Where to start testing an agent: send a message and score it, score a turn that ran, read a
+   * dataset, run it, benchmark setups, compare reports, and score turns as they end.
+   */
+  get evals(): Evals { return new Evals(this.observability,(agent,rules)=>this.evaluate(agent,rules)); }
   private readonly live = new LiveChecks((method,args)=>this.request(method,args as Json),(key,wire,method)=>this.transport.rememberSafetyRegistration(key,wire,method));
   /**
    * Checks on every future turn of `agent`, written once. When a turn of the agent ends

@@ -57,6 +57,7 @@ fn record(input: Option<&str>, replies: &[&str]) -> RunRecord {
             .map(|p| (*p, vec![]))
             .collect::<BTreeMap<_, _>>(),
         labels: BTreeMap::new(),
+        from_turn_id: None,
     }
 }
 fn judge(rule: &str) -> Judge {

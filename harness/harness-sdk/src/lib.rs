@@ -552,6 +552,10 @@ pub use openworker_observability::{conversation, file_scorers, judge, scorers};
 #[cfg(feature = "evaluations")]
 pub mod dataset;
 #[cfg(feature = "evaluations")]
+pub mod easy_evals;
+#[cfg(feature = "evaluations")]
+pub mod eval_cli;
+#[cfg(feature = "evaluations")]
 pub mod evals;
 #[cfg(feature = "evaluations")]
 pub mod evaluate;

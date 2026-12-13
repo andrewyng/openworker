@@ -263,6 +263,9 @@ pub struct RunRecord {
     /// afterwards). They describe the turn, not what it did, so the digest leaves them out.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, String>,
+    /// For a conversation read as one run: its first turn. `turn_id` is its last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_turn_id: Option<String>,
 }
 
 /// What happened to one tool call, from the body of its `tool_finished` entry. `None` is a
@@ -1106,6 +1109,7 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
         coverage: labels.coverage,
         coverage_reasons: labels.reasons,
         labels: BTreeMap::new(),
+        from_turn_id: None,
     };
     record.digest = digest(&record);
     record

@@ -14,14 +14,16 @@ turn took (`maxDuration`), and a store for saved scores (`saveScores`,
 
 | Piece | What it answers |
 | --- | --- |
+| [Start here](#start-here) | One call that sends a message and scores the turn, and short names for everything below |
 | Run record | What happened in this turn: replies, tool calls and their outcomes, approvals, token usage, sub-agent runs |
 | Ready-made checks | Did the run finish? Was this tool called, or never called? Does the reply contain this text? |
 | File checks | Is this file there after the run? Was any file lost or changed? |
 | Your own checks | Anything your application knows how to judge, written as code |
 | Judge checks | Rules code cannot check, such as "the reply answers the question", answered by a model you choose |
 | Verdict | One outcome for the run, with one result and a reason per check |
-| Dataset file | A list of test cases kept next to your code: what to ask, which folder to start from, what to check |
+| Dataset file | A list of test cases kept next to your code: what to ask (one message, or a conversation of several), which folder to start from, what to check |
 | Runner | One call that runs every case, several times if asked, each time in a fresh folder, and returns a report |
+| [Command line](#run-from-the-command-line) | `openworker-harness eval run`: the runner from a terminal or a CI job, with an exit code |
 | Past runs | Which turns ran in a time window, and their totals: how many failed, how long they took, the tokens they used, per agent, model and tool |
 | Trends | Saved scores per check by hour or day, the checks whose pass rate fell, an alert when one starts to fall, and a file of saved scores |
 | Conversations | Checks and judges on a whole conversation of a session once it ends, by the app's word, idle time or a turn cap |
@@ -29,6 +31,73 @@ turn took (`maxDuration`), and a store for saved scores (`saveScores`,
 
 The harness builds the record and runs the ready-made checks, so a check gives the
 same result from TypeScript and from Rust. Your own checks run in your application.
+
+## Start here
+
+`harness.evals` / `harness.evals()` is the place to start. Its first method does a whole
+test in one call: it sends one message to a session, waits for the agent to finish, reads
+the turn's record, and scores it.
+
+<!-- sdk-tabs -->
+### TypeScript
+
+```ts
+const { checks } = harness.evals;
+const session = await agent.newSession({ workspace: folder });
+const { verdict } = await harness.evals.sendAndScore(session, "Organize this directory.", [
+  checks.finished(),
+  checks.toolNotCalled("files.delete_directory"),
+  checks.noFilesLost(),
+], { dir: folder });
+console.log(verdict.outcome);                       // "pass", "fail", "insufficient_evidence" or "error"
+for (const r of verdict.results) console.log(r.outcome, r.criterion, r.reason);
+```
+
+### Rust
+
+```rust
+use openworker_sdk::file_scorers::FileCheck;
+use openworker_sdk::scorers::Check;
+use openworker_sdk::scoring::Scorer;
+
+let session = harness.session("organizer", &folder).await?;
+let scored = harness.evals().send_and_score(&session, "Organize this directory.", &[
+    Scorer::check(Check::Finished {}),
+    Scorer::file(FileCheck::NoFilesLost {}),
+], Some(&folder)).await?;
+println!("{:?}", scored.verdict.outcome);
+```
+<!-- /sdk-tabs -->
+
+The answer holds the `verdict`, the run's `result` (as `send(...).result()` gives it) and
+the `record` the checks were made on.
+
+- **Folder.** With `dir`, the folder is listed before the message is sent and again after,
+  so the file checks can be made. A file check without `dir` is refused before anything is
+  sent, so a mistake costs no model call.
+- **A turn that ran already.** `evals.score({ sessionId, turnId }, checks)` /
+  `evals().score(&ran, &checks, folder, timeout)` scores it. For file checks, list the folder
+  before the turn with `evals.snapshot(dir)` and give it as `before`, with `dir`: the folder
+  is listed again when you score. Give `fromTurnId` / `from_turn_id` to score the turns from
+  that one to `turnId` as one conversation.
+- **A failed turn** is scored, not thrown: `finished` fails. A turn that failed at the
+  model provider is an `error` on every check, since the agent never had its chance.
+- **Cost.** What the turn costs, plus one judge model call for each [judge check](#ask-a-model-to-judge).
+  The ready-made checks call no model.
+- **What leaves the machine.** The message goes to the agent's model, as any turn does.
+  Scoring reads the local journal; only judge checks send the run to a model.
+
+The other methods are the short names for what the rest of this guide shows:
+
+| `harness.evals` | Rust `harness.evals()` | Same as |
+| --- | --- | --- |
+| `checks` | `Scorer::check`, `Scorer::file` | The ready-made checks: the `scorers` export |
+| `snapshot(dir)` | `snapshot(dir, &options)` | `snapshotFiles` |
+| `load(path)` | `load(path)` | [`loadDataset`](#keep-cases-in-a-dataset-file) |
+| `run(dataset, fn, options)` | `run(&loaded, &options, fn)` | [`runEvals`](#run-every-case) |
+| `benchmark(...)` | `benchmark(...)` | [`runBenchmark`](#benchmark-setups) |
+| `compare(before, after)` | `compare(&before, &after)` | [`compareReports`](#compare-two-runs) |
+| `watch(agent, rules)` | `watch(agent, rules)` | [`evaluate`](#check-every-live-turn) |
 
 ## Score a run
 
@@ -272,7 +341,8 @@ case per line, each line a JSON object (JSONL). Keep it next to your code:
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `id` | Yes | The case's name: letters, digits, `.`, `_`, `-`. Each case needs its own |
-| `input` | Yes | The text sent to the agent |
+| `input` | Yes, or `messages` | The text sent to the agent |
+| `messages` | No | A conversation instead of `input`: 2 to 50 user messages, each sent once the agent has answered the one before. See [Cases of several messages](#cases-of-several-messages) |
 | `expected` | No | A reference answer, for your own check. No ready-made check reads it |
 | `workspace` | No | The folder the run starts from. `{"dir": "..."}` names a folder next to the dataset file. `{"files": [...]}` writes small text files inline |
 | `checks` | No | Ready-made checks in their data form. A check can also carry `name` (your own name for the result) and `optional` (reported, not counted) |
@@ -288,7 +358,7 @@ first, by the same rules in both SDKs. Loading needs no recording and calls no m
 ```ts
 const dataset = await harness.observability.loadDataset("evals/cases.jsonl");
 for (const testCase of dataset.cases) {
-  // Copy the case's folder, run the agent on testCase.input, read the record, then:
+  // Copy the case's folder, run the agent on the case, read the record, then:
   const verdict = await harness.observability.runScorers({ record, files }, [
     ...testCase.checks,
     scorers.maxToolCalls(20),
@@ -303,7 +373,7 @@ use openworker_sdk::{dataset, scoring::Scorer};
 
 let loaded = dataset::load("evals/cases.jsonl")?;
 for case in &loaded.dataset.cases {
-    // Copy the case's folder, run the agent on case.input, read the record, then:
+    // Copy the case's folder, run the agent on the case, read the record, then:
     let mut checks = Scorer::of_case(case);
     checks.push(Scorer::parse(serde_json::json!({"type": "max_tool_calls", "max": 20}))?);
     let verdict = harness.observability().run_scorers(&record, Some(&files), &checks, None).await?;
@@ -353,10 +423,10 @@ case, and for every trial of it, the runner:
 
 ```ts
 const dataset = await harness.observability.loadDataset('evals/cases.jsonl');
-const report = await harness.observability.runEvals(dataset, async ({ case: testCase, dir }) => {
-  const session = await agent.newSession({ workspace: dir });
-  const result = await (await session.send(testCase.input)).result();
-  return { sessionId: session.reference().session_id, turnId: result.turnId };
+const report = await harness.observability.runEvals(dataset, async trial => {
+  const session = await agent.newSession({ workspace: trial.dir });
+  // Sends the case's input, or each of its messages in order, and answers with the turns.
+  return await trial.converse(session);
 }, { experiment: 'baseline', trials: 3 });
 
 console.log(report.text);
@@ -366,17 +436,14 @@ if (!report.passed) process.exitCode = 1;
 ### Rust
 
 ```rust
-use openworker_sdk::evals::{self, Options, Ran};
+use openworker_sdk::evals::{self, Options};
 
 let loaded = openworker_sdk::dataset::load("evals/cases.jsonl")?;
 let options = Options { experiment: "baseline".into(), trials: 3, ..Options::default() };
 let report = harness.observability().run_evals(&loaded, &options, |trial| async move {
     let session = harness.session("organizer", &trial.dir).await?;
-    let result = session.send(&trial.case.input).await?.result().await?;
-    Ok::<_, openworker_sdk::Error>(Ran {
-        session_id: session.id().to_string(),
-        turn_id: result.turn_id.unwrap_or_default(),
-    })
+    // Sends the case's input, or each of its messages in order, and answers with the turns.
+    trial.converse(&session).await
 }).await?;
 println!("{}", evals::summary(&report));
 ```
@@ -440,6 +507,43 @@ Dataset 5d1d37fb339c4f3c, 3 trial(s) per case.
 - **Sessions.** The runner closes each trial's session once the trial is scored, so
   sessions do not pile up over a long run. Set `keepSessions` / `keep_sessions` to keep
   them open. Start a new session in every trial.
+- **Your own sending.** Instead of `converse`, your function may send the case itself and
+  answer with `{ sessionId, turnId }` / `Ran { session_id, turn_id, from_turn_id: None }`.
+
+### Cases of several messages
+
+Some behaviour only shows over a conversation: the agent asks a question and must use the
+answer, or the user changes their mind halfway. A case with `messages` holds the user's
+side of such a conversation:
+
+```json
+{"id": "change-of-mind", "messages": ["Move the invoices to finance/.", "Sorry, I meant archive/, not finance/."], "workspace": {"dir": "fixtures/invoices"}, "checks": [{"type": "file_absent", "pattern": "^finance/"}, {"type": "judge", "rule": "The agent followed the correction"}]}
+```
+
+`trial.converse(session)` sends the first message, waits until the agent has answered,
+sends the next, and so on, in the same session. The trial is then scored as one
+conversation:
+
+- The checks see the whole conversation as one run: every turn's steps and replies, in
+  order (their IDs start `t1:`, `t2:`…), the first message as the request, and the last
+  turn's reply and status. `finished` asks whether the last turn finished. `reply_matches`
+  reads the last reply. Tokens and time are added up over the turns.
+- The file checks compare the folder before the first message with the folder after the
+  last.
+- A judge reads the whole conversation, in pieces when it is long, as in
+  [Check whole conversations](#check-whole-conversations).
+- A turn that does not complete (it failed, or waits for an approval) ends the
+  conversation there: the later messages are not sent, and the trial is scored as far as
+  it went.
+- The trial in the report has the first turn as `fromTurnId` / `from_turn_id` and the last
+  as `turnId`. `runRecord({ sessionId, turnId, fromTurnId })` /
+  `conversation_record(session, from, to)` reads the same record again.
+- When your function sends the messages itself, it must answer with the first turn too
+  (`fromTurnId`). A conversation case answered with one turn is a trial error that says so:
+  scoring only the last turn would pass a conversation that went wrong earlier.
+
+The messages are fixed: they do not change with what the agent says. They suit
+conversations where the user's side is known in advance.
 
 ### Control a run
 
@@ -542,8 +646,7 @@ const { reports, benchmark } = await harness.observability.runBenchmark(
   [{ name: "haiku", model: "claude-haiku" }, { name: "sonnet", model: "claude-sonnet" }],
   async (trial, variant) => {
     const session = await agents[variant.model].newSession({ workspace: trial.dir });
-    const result = await (await session.send(trial.case.input)).result();
-    return { sessionId: session.id, turnId: result.turnId };
+    return await trial.converse(session);
   },
   {
     experiment: "pick-model", trials: 3, resultsFile: "evals/results.jsonl",
@@ -559,7 +662,7 @@ const table = await harness.observability.benchmarkReports([{ name: "haiku", rep
 ### Rust
 
 ```rust
-use openworker_sdk::evals::{self, Options, Price, Ran, Variant};
+use openworker_sdk::evals::{self, Options, Price, Variant};
 
 // Each variant names an agent registered with its own model.
 let variants = [Variant::new("haiku", "support-haiku"), Variant::new("sonnet", "support-sonnet")];
@@ -567,8 +670,7 @@ let prices = [("claude-haiku".to_owned(), Price { input_per_million: 1.0, output
 let (reports, benchmark) = harness.observability()
     .run_benchmark(&loaded, &options, &variants, &prices, |trial, agent| async move {
         let session = harness.session(agent, &trial.dir).await?;
-        let result = session.send(&trial.case.input).await?.result().await?;
-        Ok::<_, openworker_sdk::Error>(Ran { session_id: session.id().into(), turn_id: result.turn_id.unwrap_or_default() })
+        trial.converse(&session).await
     }).await?;
 println!("{}", evals::benchmark_text(&benchmark));
 
@@ -689,6 +791,109 @@ let options = Options { experiment: "baseline".into(), checks, ..Options::defaul
 - The dataset's fingerprint covers the name and settings of your check, not its code.
 - To score one run by hand, `caseScorers(testCase, checks)` /
   `Scorer::of_case_with(&case, &checks)` gives the case's checks with your code put in.
+
+## Run from the command line
+
+`openworker-harness eval run` runs a dataset file against an agent described in a config
+file, prints the report, and answers with its exit code. It is made for CI: a pull request
+that makes the agent worse fails its check. `openworker-harness` is the engine program
+both SDKs run; with the TypeScript SDK installed, `npx openworker-eval` runs the same
+command.
+
+```sh
+export SUPPORT_MODEL_KEY=...           # the key is read from the environment, never from the file
+openworker-harness eval run evals/cases.jsonl --config evals/eval.json \
+  --trials 3 --pass-mark 0.9 --baseline evals/main-report.json --save-report report.json
+```
+
+The config file describes the agent and its model. Paths in it are read from its folder:
+
+```json
+{
+  "agent": {
+    "name": "support",
+    "instructions_file": "prompt.md",
+    "tools": ["files.read_file", "files.move_file"],
+    "model": { "provider": "anthropic", "name": "claude-sonnet" },
+    "approvals": "never"
+  },
+  "provider": { "name": "anthropic", "api": "anthropic", "api_key_env": "SUPPORT_MODEL_KEY" },
+  "sandbox": "openshell",
+  "evals": { "evidence": { "user_input": true, "assistant_output": true, "max_bytes": 65536 } },
+  "trials": 3
+}
+```
+
+| Config field | Default | Meaning |
+| --- | --- | --- |
+| `agent.name` | Required | The agent's name; it is in the report's setup |
+| `agent.instructions` or `agent.instructions_file` | Required, one of them | The agent's instructions, or a file holding them |
+| `agent.tools` | None | The engine's own tools, by name |
+| `agent.model` | Required | `provider` (the `provider.name` below) and the model's `name` |
+| `agent.approvals` | Required | `never` (tool calls run without asking) or `reviewer` (the engine's reviewer model decides). Nobody is there to approve during a run, so you must choose |
+| `agent.planning`, `agent.memory` | `false` | As for an agent in code |
+| `provider.name`, `provider.api` | Required | The connection's name, and its API: `anthropic`, `responses`, `chat-completions`, `gemini` |
+| `provider.base_url` | The API's own | Another address for the API |
+| `provider.api_key_env` | Required | The environment variable that holds the key |
+| `sandbox` | `openshell` | `openshell` runs the agent's tools in a sandbox. `off` runs them on this machine, for trusted work only |
+| `state_dir` | `.openworker-eval` next to the config | Where the engine keeps its state; leave it out of version control |
+| `evals` | None | What run records may include, and the judge's model, as `EvalsConfig` |
+| `trials`, `pass_mark` | 1, every trial | The same as the options below; the options win |
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--config FILE` | Required | The config file |
+| `--experiment NAME` | The dataset file's name | The run's name |
+| `--trials N` | The config's, else 1 | Runs per case |
+| `--pass-mark X` | Every trial must pass | The share of trials, from 0 to 1, that must pass |
+| `--case ID`, `--tag TAG` | Every case | Run only some cases; each may be given more than once |
+| `--results FILE` | None | Write each trial as it ends; a stopped run resumes from it |
+| `--save-report FILE` | None | Save the report as JSON, to compare a later run with |
+| `--baseline FILE` | None | A saved report: the run fails when more cases got worse than `--allow-worse` |
+| `--allow-worse N` | 0 | How many cases may get worse than the baseline |
+| `--label KEY=VALUE` | None | A note kept in the report, such as the commit |
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | The report passed, and no more cases got worse than allowed |
+| 1 | The report did not pass, or more cases got worse than the baseline than allowed |
+| 2 | A mistake in the command, the config or the dataset. Nothing was sent to a model |
+| 3 | The engine could not start, the run stopped, or every trial ended in an error (the model provider was down, say): not a sign the agent got worse |
+
+The report goes to standard output; one line per trial, as it ends, goes to standard error.
+Every case is sent with `converse`, so cases of several messages work too.
+
+A CI job that runs the evals on every pull request and compares them with the report
+saved from the main branch:
+
+```yaml
+# .github/workflows/evals.yml
+on: pull_request
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npx openworker-eval run evals/cases.jsonl --config evals/eval.json --baseline evals/main-report.json --save-report report.json --label commit=${{ github.sha }}
+        env:
+          SUPPORT_MODEL_KEY: ${{ secrets.SUPPORT_MODEL_KEY }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: eval-report, path: report.json }
+```
+
+- **Cost.** Every trial is a real agent turn on the model you name, and each judge check is
+  a model call: trials × cases turns per run. Keep `--trials` small on every pull request,
+  and run more at night.
+- **What leaves the machine.** The cases' messages, the agent's work and its tool results
+  go to the model provider, as in any run. The key is read from the environment and passed
+  to the engine in memory; it is never written or printed.
+- **Not for every agent.** An agent that needs tools written in code, MCP servers, or
+  settings this file does not have cannot be described here: run those from your own
+  program with `harness.evals.run(...)` and set the exit code from `report.passed`.
 
 ## Ask a model to judge
 
@@ -1335,7 +1540,8 @@ an `error` result for that check, and the other checks still run.
 - A verdict is returned to your application and not stored. To keep a result or send
   it to Langfuse, record it with
   [`recordEvaluation`](observability.md#record-evaluations).
-- One scoring call scores one turn. The runner scores one turn per trial.
+- One scoring call scores one turn, or one stretch of a session's turns as a conversation
+  (at most 200 turns). The runner scores one turn per trial, or a case's whole conversation.
 - The runner does not store its report. It returns it; write it to a file to keep it.
   A results file keeps the trials, not the report. Saved scores are kept by turn; listing
   them by experiment, across turns, is not offered yet.
@@ -1373,8 +1579,13 @@ an `error` result for that check, and the other checks still run.
   longer than `idleMinutes` starts a new conversation, so an "in the end" rule may judge a
   conversation the user meant to go on; `endedBy` (in `onFail`, and in `conversations`) says
   how each ended. A turn still running after 24 hours counts as abandoned.
-- Conversation checks written as code, and conversations in dataset cases, are not offered
-  yet. A judge with `about` inside a turn's checks gives `insufficient_evidence`.
+- Conversation checks written as code run on a conversation read with `fromTurnId` /
+  `conversation_record`; live conversation rules (`evaluate`) still take ready-made checks and
+  judges only. A judge with `about` inside one turn's checks gives `insufficient_evidence`.
+- A case's messages are fixed in advance; a user that answers what the agent says is not
+  offered. `saveCase` saves one turn, not a conversation, as a case.
+- The command line describes one agent with the engine's own tools; for tools written in
+  code, run the evals from your own program. It runs one trial at a time.
 - Conversations are found in sessions of up to 10,000 turns, from the local journal only.
 - Labels are kept in the local journal: a harness that keeps its sessions in PostgreSQL
   refuses them, in words. A turn the engine starts itself (an inbox or scheduled turn) and a

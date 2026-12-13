@@ -544,6 +544,83 @@ impl Host {
 
     /// `observability/score-conversation`: scores a stretch of a session's ended turns as one
     /// conversation (default: all of them, at most 200). Nothing is saved.
+    /// The run records of a stretch of a session's turns, `from` to `to` (both ended), oldest
+    /// first. Refused in words when a turn is unknown, the stretch is empty or too long, or
+    /// a turn is still running.
+    pub(super) async fn stretch_records(
+        &self,
+        session_id: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<RunRecord>, String> {
+        let rows = self
+            .session_turns(session_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("The session has more than {MAX_SESSION_TURNS} turns"))?;
+        let place = |id: &str| {
+            rows.iter().position(|r| r.turn_id == id).ok_or_else(|| {
+                format!(
+                    "There is no turn `{}` in the session",
+                    scorers::clean(id, 80)
+                )
+            })
+        };
+        let (first, last) = (place(from)?, place(to)?);
+        if first > last {
+            return Err(
+                "The stretch holds no turns: `from_turn_id` comes after the last turn".into(),
+            );
+        }
+        if last - first + 1 > MAX_SCORED_TURNS {
+            return Err(format!(
+                "A conversation read at once has at most {MAX_SCORED_TURNS} turns"
+            ));
+        }
+        if let Some(running) = rows[first..=last].iter().find(|r| r.end_cursor.is_none()) {
+            return Err(format!("The turn `{}` has not ended", running.turn_id));
+        }
+        let mut records = Vec::with_capacity(last - first + 1);
+        for row in &rows[first..=last] {
+            records.push(
+                self.run_record(session_id, &row.turn_id)
+                    .await
+                    .map_err(|e| {
+                        format!(
+                            "The run record of turn `{}` could not be read: {e}",
+                            row.turn_id
+                        )
+                    })?,
+            );
+        }
+        Ok(records)
+    }
+
+    /// The judges of a conversation scored as one run, answered by reading it in pieces as
+    /// [`conversation::plan`] says. Other checks are passed on as they are.
+    pub(super) async fn answer_conversation_judges(
+        &self,
+        records: &[RunRecord],
+        items: Vec<Item>,
+    ) -> Result<Vec<Item>, String> {
+        let mut answered = Vec::with_capacity(items.len());
+        for item in items {
+            let Some(written) = item.judge.clone() else {
+                answered.push(item);
+                continue;
+            };
+            let name = item.name.clone().unwrap_or_else(|| "judge".into());
+            let given = self
+                .judge_conversation(records, &[], &name, &written, 10)
+                .await?;
+            answered.push(Item {
+                result: Some(given),
+                optional: item.optional,
+                ..Item::default()
+            });
+        }
+        Ok(answered)
+    }
+
     pub(super) async fn score_conversation_dispatch(&self, p: Value) -> Result<Value> {
         let q: ScoreRequest = match serde_json::from_value(p) {
             Ok(q) => q,

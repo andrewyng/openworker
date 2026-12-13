@@ -66,8 +66,13 @@ pub struct Workspace {
 #[serde(deny_unknown_fields)]
 pub struct Case {
     pub id: String,
-    /// The text sent to the agent.
+    /// The text sent to the agent. For a case with `messages`, the first of them.
     pub input: String,
+    /// The user's messages of a conversation, in order: each is sent once the agent has
+    /// answered the one before, in the same session. The trial is scored as one
+    /// conversation. Empty for a case of one message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<String>,
     /// A reference answer, for a check written as code or for a judge. No ready-made check
     /// reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -142,6 +147,7 @@ pub fn report(problems: &[Problem]) -> String {
 struct Written {
     id: String,
     input: String,
+    messages: Vec<String>,
     expected: Option<String>,
     workspace: Option<Workspace>,
     checks: Vec<Value>,
@@ -149,9 +155,12 @@ struct Written {
     metadata: Option<Map<String, Value>>,
     source: Option<Source>,
 }
-const FIELDS: [&str; 8] = [
+/// At most this many messages in a case.
+pub const MAX_MESSAGES: usize = 50;
+const FIELDS: [&str; 9] = [
     "id",
     "input",
+    "messages",
     "expected",
     "workspace",
     "checks",
@@ -177,8 +186,33 @@ fn written(mut fields: Map<String, Value>) -> Result<Written, Invalid> {
     }
     let id = text(&mut fields, "id")?
         .ok_or_else(|| Invalid("a case needs an `id`: its own name in this file".into()))?;
-    let input = text(&mut fields, "input")?
-        .ok_or_else(|| Invalid("a case needs an `input`: the text sent to the agent".into()))?;
+    let input = text(&mut fields, "input")?;
+    let messages = match fields.remove("messages") {
+        None => vec![],
+        Some(Value::Array(list)) => list
+            .into_iter()
+            .map(|m| match m {
+                Value::String(m) => Ok(m),
+                _ => Err(Invalid("`messages` must be a list of texts".into())),
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err(Invalid("`messages` must be a list of texts".into())),
+    };
+    let input = match (input, messages.first()) {
+        (Some(_), Some(_)) => {
+            return Err(Invalid(
+                "a case has `input` (one message) or `messages` (a conversation), and not both"
+                    .into(),
+            ))
+        }
+        (Some(input), None) => input,
+        (None, Some(first)) => first.clone(),
+        (None, None) => {
+            return Err(Invalid(
+                "a case needs an `input`: the text sent to the agent (or `messages`, for a conversation)".into(),
+            ))
+        }
+    };
     let expected = text(&mut fields, "expected")?;
     let workspace = match fields.remove("workspace") {
         None => None,
@@ -232,6 +266,7 @@ fn written(mut fields: Map<String, Value>) -> Result<Written, Invalid> {
     Ok(Written {
         id,
         input,
+        messages,
         expected,
         workspace,
         checks,
@@ -471,9 +506,22 @@ fn workspace(written: Workspace) -> Result<Workspace, Invalid> {
 }
 
 fn case(written: Written, custom: &[String]) -> Result<Case, Invalid> {
-    need(!written.input.trim().is_empty(), || {
-        "`input` must not be empty: it is the text sent to the agent".into()
-    })?;
+    if written.messages.is_empty() {
+        need(!written.input.trim().is_empty(), || {
+            "`input` must not be empty: it is the text sent to the agent".into()
+        })?;
+    } else {
+        need((2..=MAX_MESSAGES).contains(&written.messages.len()), || {
+            format!(
+                "`messages` holds 2 to {MAX_MESSAGES} messages; a case of one message uses `input`"
+            )
+        })?;
+        for (n, message) in written.messages.iter().enumerate() {
+            need(!message.trim().is_empty(), || {
+                format!("message {} must not be empty", n + 1)
+            })?;
+        }
+    }
     let workspace = written.workspace.map(workspace).transpose()?;
     need(written.checks.len() <= scorers::MAX_ITEMS, || {
         format!(
@@ -506,6 +554,7 @@ fn case(written: Written, custom: &[String]) -> Result<Case, Invalid> {
     Ok(Case {
         id: written.id,
         input: written.input,
+        messages: written.messages,
         expected: written.expected,
         workspace,
         checks,

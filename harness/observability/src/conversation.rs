@@ -276,6 +276,7 @@ pub fn merged(turns: &[RunRecord]) -> RunRecord {
         coverage: Default::default(),
         coverage_reasons: Default::default(),
         labels: Default::default(),
+        from_turn_id: turns.first().map(|t| t.turn_id.clone()),
         ..last
     };
     for (n, turn) in turns.iter().enumerate() {

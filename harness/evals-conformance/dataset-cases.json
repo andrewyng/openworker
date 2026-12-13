@@ -320,7 +320,7 @@
           {
             "id": "a",
             "line": 1,
-            "message": "a case needs an `input`: the text sent to the agent"
+            "message": "a case needs an `input`: the text sent to the agent (or `messages`, for a conversation)"
           }
         ]
       },
@@ -345,7 +345,7 @@
           {
             "id": "a",
             "line": 1,
-            "message": "`check` is not a field of a case. The fields are: id, input, expected, workspace, checks, tags, metadata, source"
+            "message": "`check` is not a field of a case. The fields are: id, input, messages, expected, workspace, checks, tags, metadata, source"
           }
         ]
       },
@@ -858,6 +858,88 @@
       },
       "name": "an own check's settings can be any JSON",
       "text": "{\"id\":\"a\",\"input\":\"Sort.\",\"checks\":[{\"type\":\"tone.polite\",\"levels\":[1,2,{\"deep\":null}],\"strict\":true}]}"
+    },
+    {
+      "expect": {
+        "cases": [
+          {
+            "id": "talk",
+            "input": "Find the invoice.",
+            "messages": [
+              "Find the invoice.",
+              "Now move it to finance."
+            ]
+          }
+        ],
+        "digest": "09899ce2c6b6bb08add93938dd6dce307b92602e03b9b2bdc6f91273eed4d1e3"
+      },
+      "name": "a conversation: messages, and input is the first of them",
+      "text": "{\"id\":\"talk\",\"messages\":[\"Find the invoice.\",\"Now move it to finance.\"]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "a case has `input` (one message) or `messages` (a conversation), and not both"
+          }
+        ]
+      },
+      "name": "input and messages together",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"messages\":[\"x\",\"y\"]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "`messages` holds 2 to 50 messages; a case of one message uses `input`"
+          }
+        ]
+      },
+      "name": "a conversation of one message",
+      "text": "{\"id\":\"a\",\"messages\":[\"x\"]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "message 2 must not be empty"
+          }
+        ]
+      },
+      "name": "an empty message in a conversation",
+      "text": "{\"id\":\"a\",\"messages\":[\"x\",\" \"]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "`messages` must be a list of texts"
+          }
+        ]
+      },
+      "name": "messages that are not texts",
+      "text": "{\"id\":\"a\",\"messages\":[\"x\",3]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "`messages` holds 2 to 50 messages; a case of one message uses `input`"
+          }
+        ]
+      },
+      "name": "too many messages",
+      "text": "{\"id\":\"a\",\"messages\":[\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\"]}\n"
     }
   ],
   "version": 1

@@ -25,6 +25,7 @@ async function checkWire(check){
 async function wire(c){
   return {
     id:c.id,input:c.input,
+    ...(c.messages!==undefined?{messages:c.messages}:{}),
     ...(c.expected!==undefined?{expected:c.expected}:{}),
     ...(c.workspace!==undefined?{workspace:c.workspace}:{}),
     ...(c.checks.length?{checks:await Promise.all(c.checks.map(checkWire))}:{}),

@@ -94,6 +94,10 @@ export interface RunRecord {
   coverage: Record<RunPart, RunCoverage>;
   /** For each part that is not complete, why, in plain words. Empty for a complete part. */
   coverageReasons: Record<RunPart, string[]>;
+  /** The labels the turn carries. Left out of the digest. */
+  labels: Record<string, string>;
+  /** For a conversation read as one run: its first turn. `turnId` is its last. */
+  fromTurnId?: string;
 }
 
 type Dict = Record<string, unknown>;
@@ -164,6 +168,8 @@ function convert(wire: unknown): RunRecord {
     config,
     coverage,
     coverageReasons,
+    labels: Object.fromEntries(Object.entries(obj(w.labels)).filter((e): e is [string, string] => typeof e[1] === "string")),
+    ...(typeof w.from_turn_id === "string" ? { fromTurnId: w.from_turn_id } : {}),
   };
   return record;
 }

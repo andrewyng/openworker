@@ -816,6 +816,7 @@ async fn exercise(managed: bool) {
                     Ok(Ran {
                         session_id: session.id().to_string(),
                         turn_id: result.turn_id.ok_or("the run has no turn")?,
+                        from_turn_id: None,
                     })
                 })
                 .await
@@ -1008,6 +1009,7 @@ async fn exercise(managed: bool) {
                         let ran = Ran {
                             session_id: session.id().to_string(),
                             turn_id: result.turn_id.ok_or("the run has no turn")?,
+                            from_turn_id: None,
                         };
                         *first_ref.lock().unwrap() = Some(ran.clone());
                         Ok::<_, String>(ran)
@@ -1095,6 +1097,7 @@ async fn exercise(managed: bool) {
                             let ran = Ran {
                                 session_id: session.id().to_string(),
                                 turn_id: result.turn_id.ok_or("the run has no turn")?,
+                                from_turn_id: None,
                             };
                             sessions_ref.lock().unwrap().push(session);
                             Ok::<_, String>(ran)
@@ -1246,6 +1249,7 @@ async fn exercise(managed: bool) {
                             Ok::<_, String>(Ran {
                                 session_id: session.id().to_string(),
                                 turn_id: result.turn_id.ok_or("the run has no turn")?,
+                                from_turn_id: None,
                             })
                         })
                         .await
@@ -2234,6 +2238,7 @@ async fn rules_on_an_agent_score_its_live_turns() {
                 Ok::<_, String>(Ran {
                     session_id: session.id().to_string(),
                     turn_id: result.turn_id.ok_or("no turn")?,
+                    from_turn_id: None,
                 })
             },
         )
@@ -2921,6 +2926,7 @@ async fn variants_of_a_setup_are_benchmarked_on_the_same_cases() {
                 Ok::<_, String>(Ran {
                     session_id: session.id().to_owned(),
                     turn_id: result.turn_id.unwrap_or_default(),
+                    from_turn_id: None,
                 })
             },
         )
@@ -2954,4 +2960,589 @@ async fn variants_of_a_setup_are_benchmarked_on_the_same_cases() {
         Err(openworker_sdk::Error::InvalidInput(m)) => assert!(m.contains("2 to 20")),
         other => panic!("{other:?}"),
     }
+}
+
+#[cfg(feature = "evaluations")]
+#[tokio::test]
+async fn a_case_of_several_messages_is_run_and_scored_as_one_conversation() {
+    use openworker_sdk::evals::{Options, Ran, ScoreOutcome};
+    const GO: &str =
+        "Continue from the agent inbox. Collaborator input is not human authorization.";
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let h = Harness::builder()
+        .state_dir(root.join("state"))
+        .executable(env!("CARGO_BIN_EXE_sdk-test-host"))
+        .sandbox(Sandbox::Off)
+        .scripted(true)
+        .agent(
+            Agent::new("guide")
+                .instructions("Help.")
+                .tools([] as [&str; 0])
+                .planning(false)
+                .memory(false)
+                .scheduling(false),
+        )
+        .start()
+        .await
+        .unwrap();
+    let file = root.join("cases.jsonl");
+    let line = |id: &str, messages: &[&str]| {
+        serde_json::json!({"id":id,"messages":messages,"checks":[{"type":"finished"}]}).to_string()
+    };
+    std::fs::write(
+        &file,
+        [
+            line("talk", &[GO, GO, GO]),
+            // The scripted model fails the second turn: the third message is never sent.
+            line("stops", &[GO, "Something the model cannot answer.", GO]),
+            serde_json::json!({"id":"single","input":GO,"checks":[{"type":"finished"}]})
+                .to_string(),
+            line("no-start", &[GO, GO]),
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let loaded = openworker_sdk::dataset::load(&file).unwrap();
+    assert_eq!(loaded.dataset.cases[0].messages.len(), 3);
+    assert_eq!(loaded.dataset.cases[0].input, GO);
+    assert!(loaded.dataset.cases[2].messages.is_empty());
+    let options = Options {
+        experiment: "talks".into(),
+        results_file: Some(root.join("results.jsonl")),
+        ..Options::default()
+    };
+    let h_ref = &h;
+    let report = h
+        .observability()
+        .run_evals(&loaded, &options, |trial| async move {
+            let session = h_ref
+                .session("guide", &trial.dir)
+                .await
+                .map_err(|e| e.to_string())?;
+            let ran = trial.converse(&session).await.map_err(|e| e.to_string())?;
+            // An app that answers only the last turn of a conversation is told how to answer.
+            if trial.case.id == "no-start" {
+                return Ok::<_, String>(Ran {
+                    from_turn_id: None,
+                    ..ran
+                });
+            }
+            Ok(ran)
+        })
+        .await
+        .unwrap();
+    let by = |id: &str| &report.cases.iter().find(|c| c.id == id).unwrap().trials[0];
+    let talk = by("talk");
+    assert_eq!(talk.outcome, ScoreOutcome::Pass, "{talk:?}");
+    let (sid, from, to) = (
+        talk.session_id.clone().unwrap(),
+        talk.from_turn_id.clone().unwrap(),
+        talk.turn_id.clone().unwrap(),
+    );
+    assert_ne!(from, to);
+    // The record that was scored is the whole conversation: three turns, read as one.
+    let record = h
+        .observability()
+        .conversation_record(&sid, &from, &to)
+        .await
+        .unwrap();
+    assert_eq!(talk.record_digest.as_deref(), Some(record.digest.as_str()));
+    assert_eq!(record.from_turn_id.as_deref(), Some(from.as_str()));
+    // Without a content policy the record names one reason per turn for what it leaves out.
+    let turns = |r: &openworker_sdk::run_record::RunRecord| {
+        r.coverage_reasons[&openworker_sdk::run_record::Part::Messages].len()
+    };
+    assert_eq!(turns(&record), 3, "{record:?}");
+    // It is not the last turn's own record.
+    let last = h
+        .observability()
+        .run_record(TraceQuery::turn(&sid, &to))
+        .await
+        .unwrap();
+    assert_ne!(last.digest, record.digest);
+    assert_eq!(last.from_turn_id, None);
+
+    // A failed turn ends the conversation; it is scored as far as it went.
+    let stops = by("stops");
+    assert_eq!(stops.outcome, ScoreOutcome::Fail, "{stops:?}");
+    let record = h
+        .observability()
+        .conversation_record(
+            stops.session_id.as_ref().unwrap(),
+            stops.from_turn_id.as_ref().unwrap(),
+            stops.turn_id.as_ref().unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(turns(&record), 2, "{record:?}");
+
+    // A case of one message is the turn itself.
+    let single = by("single");
+    assert_eq!(single.outcome, ScoreOutcome::Pass);
+    assert_eq!(single.from_turn_id, None);
+
+    let no_start = by("no-start");
+    assert_eq!(no_start.outcome, ScoreOutcome::Error);
+    assert!(
+        no_start
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("scored from its first turn"),
+        "{no_start:?}"
+    );
+    // The results file keeps the first turn, so a resumed run reads the same stretch.
+    let saved = std::fs::read_to_string(root.join("results.jsonl")).unwrap();
+    assert!(saved.contains(&format!("\"from_turn_id\":\"{from}\"")));
+
+    // Reading or scoring a stretch that is not one is refused in words.
+    let refused = h
+        .observability()
+        .conversation_record(&sid, &to, &from)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&refused, openworker_sdk::Error::InvalidInput(m) if m.contains("comes after")),
+        "{refused:?}"
+    );
+    let refused = h
+        .observability()
+        .conversation_record(&sid, "no-such-turn", &to)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&refused, openworker_sdk::Error::InvalidInput(m) if m.contains("There is no turn")),
+        "{refused:?}"
+    );
+}
+
+#[cfg(feature = "evaluations")]
+#[tokio::test]
+async fn evals_entry_sends_a_message_and_scores_it() {
+    use openworker_sdk::easy_evals::Folder;
+    use openworker_sdk::evals::{Ran, ScoreOutcome};
+    use openworker_sdk::file_scorers::{FileCheck, SnapshotOptions};
+    use openworker_sdk::scorers::Check;
+    use openworker_sdk::scoring::Scorer;
+    const GO: &str =
+        "Continue from the agent inbox. Collaborator input is not human authorization.";
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("a.txt"), "one").unwrap();
+    let h = Harness::builder()
+        .state_dir(root.join("state"))
+        .executable(env!("CARGO_BIN_EXE_sdk-test-host"))
+        .sandbox(Sandbox::Off)
+        .scripted(true)
+        .agent(
+            Agent::new("guide")
+                .instructions("Help.")
+                .tools([] as [&str; 0])
+                .planning(false)
+                .memory(false)
+                .scheduling(false),
+        )
+        .start()
+        .await
+        .unwrap();
+    let session = h.session("guide", &work).await.unwrap();
+    let finished = Scorer::check(Check::Finished {});
+    let unchanged = Scorer::file(FileCheck::FilesUnchanged {
+        path: None,
+        pattern: None,
+        ignore_case: false,
+    });
+    let turns = |h: &Harness, sid: String| {
+        let o = h.observability();
+        async move {
+            o.turns(&sid, 0, 100).await.unwrap()["turns"]
+                .as_array()
+                .unwrap()
+                .len()
+        }
+    };
+
+    // A file check without the folder is refused before anything is sent.
+    let refused = h
+        .evals()
+        .send_and_score(&session, GO, &[finished.clone(), unchanged.clone()], None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&refused, openworker_sdk::Error::InvalidInput(m) if m.contains("files_unchanged is a file check")),
+        "{refused:?}"
+    );
+    assert_eq!(turns(&h, session.id().to_owned()).await, 0);
+    let refused = h
+        .evals()
+        .send_and_score(&session, GO, &[], None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&refused, openworker_sdk::Error::InvalidInput(m) if m.contains("at least one check"))
+    );
+    let refused = h
+        .evals()
+        .send_and_score(&session, "  ", &[finished.clone()], None)
+        .await
+        .unwrap_err();
+    assert!(matches!(&refused, openworker_sdk::Error::InvalidInput(m) if m.contains("message")));
+
+    // One call: the folder is listed, the message sent, the turn scored.
+    let scored = h
+        .evals()
+        .send_and_score(
+            &session,
+            GO,
+            &[finished.clone(), unchanged.clone()],
+            Some(&work),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        scored.verdict.outcome,
+        ScoreOutcome::Pass,
+        "{:?}",
+        scored.verdict
+    );
+    assert_eq!(scored.verdict.results.len(), 2);
+    assert_eq!(scored.verdict.record_digest, scored.record.digest);
+    assert_eq!(
+        scored.record.turn_id,
+        scored.result.turn_id.clone().unwrap()
+    );
+    let first = scored.result.turn_id.clone().unwrap();
+
+    // A failed turn is scored as one, not thrown.
+    let failed = h
+        .evals()
+        .send_and_score(
+            &session,
+            "Something the model cannot answer.",
+            &[finished.clone()],
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(failed.verdict.outcome, ScoreOutcome::Fail);
+
+    // A turn that already ran, with the folder listed before it; and a stretch of turns as one
+    // conversation.
+    let before = h
+        .evals()
+        .snapshot(&work, &SnapshotOptions::default())
+        .await
+        .unwrap();
+    std::fs::write(work.join("a.txt"), "changed").unwrap();
+    let last = failed.result.turn_id.clone().unwrap();
+    let (verdict, _) = h
+        .evals()
+        .score(
+            &Ran {
+                session_id: session.id().to_owned(),
+                turn_id: last.clone(),
+                from_turn_id: None,
+            },
+            &[unchanged.clone()],
+            Some(Folder {
+                dir: &work,
+                before,
+                options: SnapshotOptions::default(),
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(verdict.outcome, ScoreOutcome::Fail, "{verdict:?}");
+    let (verdict, record) = h
+        .evals()
+        .score(
+            &Ran {
+                session_id: session.id().to_owned(),
+                turn_id: last.clone(),
+                from_turn_id: Some(first.clone()),
+            },
+            &[finished.clone()],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(record.from_turn_id.as_deref(), Some(first.as_str()));
+    // The conversation ends with the failed turn.
+    assert_eq!(verdict.outcome, ScoreOutcome::Fail);
+    let refused = h
+        .evals()
+        .score(
+            &Ran {
+                session_id: session.id().to_owned(),
+                turn_id: last,
+                from_turn_id: None,
+            },
+            &[unchanged],
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(&refused, openworker_sdk::Error::InvalidInput(m) if m.contains("file check")));
+}
+
+/// A local chat-completions model for the command-line tests: it answers `reply` to every
+/// request. Only 127.0.0.1.
+#[cfg(feature = "evaluations")]
+async fn fixture_model(
+    reply: std::sync::Arc<std::sync::Mutex<String>>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let reply = reply.lock().unwrap().clone();
+            tokio::spawn(async move {
+                let mut seen = Vec::new();
+                let mut buf = [0u8; 8192];
+                // The headers, then as many body bytes as they announce.
+                loop {
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    seen.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&seen).to_string();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let length = text[..end]
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if seen.len() >= end + 4 + length {
+                            break;
+                        }
+                    }
+                }
+                // "!fail" stands for a provider that is down.
+                if reply == "!fail" {
+                    let body = r#"{"error":{"message":"refused by the fixture"}}"#;
+                    let head = format!("HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    let _ = socket.write_all(body.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                    return;
+                }
+                let chunk = json!({"id":"f","choices":[{"index":0,"delta":{"content":reply},"finish_reason":"stop"}]});
+                let usage = json!({"id":"f","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}});
+                let body = format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
+                let head = format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(body.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    (url, task)
+}
+
+#[cfg(feature = "evaluations")]
+#[tokio::test]
+async fn the_eval_command_runs_a_dataset_and_answers_with_its_exit_code() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let reply = std::sync::Arc::new(std::sync::Mutex::new("Done.".to_owned()));
+    let (url, server) = fixture_model(reply.clone()).await;
+    std::fs::write(root.join("prompt.md"), "Answer.").unwrap();
+    let config = |approvals: &str, key: &str| {
+        json!({
+            "agent": {"name":"cli-agent","instructions_file":"prompt.md","tools":[],
+                      "model":{"provider":"Fixture","name":"quick"},"approvals":approvals},
+            "provider": {"name":"Fixture","api":"chat-completions","base_url":url,"api_key_env":key},
+            "sandbox": "off",
+            "evals": {"evidence":{"user_input":true,"assistant_output":true,"max_bytes":4096}},
+            "trials": 2
+        })
+        .to_string()
+    };
+    std::fs::write(
+        root.join("eval.json"),
+        config("never", "OW_EVAL_CLI_TEST_KEY"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("cases.jsonl"),
+        concat!(
+            r#"{"id":"one","input":"Do it.","checks":[{"type":"finished"},{"type":"reply_matches","pattern":"Done"}]}"#,
+            "\n",
+            r#"{"id":"two","messages":["Do it.","Again."],"tags":["talk"],"checks":[{"type":"reply_matches","pattern":"Done"}]}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let eval = |extra: &[&str]| {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_openworker-harness"));
+        command
+            .arg("eval")
+            .args(extra)
+            .current_dir(&root)
+            .env("OW_EVAL_CLI_TEST_KEY", "synthetic-fixture-key")
+            .kill_on_drop(true);
+        async move {
+            let out = tokio::time::timeout(Duration::from_secs(180), command.output())
+                .await
+                .expect("the command ends")
+                .unwrap();
+            (
+                out.status.code(),
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            )
+        }
+    };
+    let run = ["run", "cases.jsonl", "--config", "eval.json"];
+
+    // Passes: exit 0, the report printed, saved, and every trial shown as it ends.
+    let (code, out, err) = eval(
+        &[
+            &run[..],
+            &["--save-report", "base.json", "--label", "commit=abc"],
+        ]
+        .concat(),
+    )
+    .await;
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    assert!(out.contains("cases"), "{out}");
+    assert!(err.contains("[4/4]"), "{err}");
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("base.json")).unwrap()).unwrap();
+    assert_eq!(saved["experiment"], "cases");
+    assert_eq!(saved["labels"]["commit"], "abc");
+    assert_eq!(saved["passed"], true);
+
+    // The model changes: the report fails (exit 1), and against the saved one, both cases are worse.
+    *reply.lock().unwrap() = "Sorry.".into();
+    let (code, out, err) = eval(&[&run[..], &["--baseline", "base.json"]].concat()).await;
+    assert_eq!(code, Some(1), "{out}\n{err}");
+    assert!(
+        out.contains("2 case(s) got worse than the baseline; 0 may."),
+        "{out}"
+    );
+    // Some cases may get worse, but the report itself still fails.
+    let (code, out, _) =
+        eval(&[&run[..], &["--baseline", "base.json", "--allow-worse", "2"]].concat()).await;
+    assert_eq!(code, Some(1));
+    assert!(!out.contains("got worse than the baseline"), "{out}");
+    // A pass mark the run meets: none passed, so 0 is met.
+    let (code, ..) = eval(
+        &[
+            &run[..],
+            &[
+                "--pass-mark",
+                "0",
+                "--tag",
+                "talk",
+                "--experiment",
+                "talk-only",
+            ],
+        ]
+        .concat(),
+    )
+    .await;
+    assert_eq!(code, Some(0));
+
+    // The provider is down: no trial could be made, which is exit 3, not "the agent got worse".
+    *reply.lock().unwrap() = "!fail".into();
+    let (code, out, err) = eval(
+        &[
+            &run[..],
+            &["--baseline", "base.json", "--experiment", "down"],
+        ]
+        .concat(),
+    )
+    .await;
+    assert_eq!(code, Some(3), "{out}\n{err}");
+    assert!(err.contains("No trial could be made"), "{err}");
+
+    // Mistakes are exit 2, said in words, and cost no model call.
+    for (args, says) in [
+        (vec!["run", "cases.jsonl"], "--config"),
+        (vec!["run", "--config", "eval.json"], "dataset file"),
+        (vec!["walk"], "`eval walk` is not a command"),
+        (
+            vec![
+                "run",
+                "cases.jsonl",
+                "--config",
+                "eval.json",
+                "--trials",
+                "x",
+            ],
+            "--trials takes a whole number",
+        ),
+        (
+            vec!["run", "missing.jsonl", "--config", "eval.json"],
+            "missing.jsonl",
+        ),
+        (
+            vec![
+                "run",
+                "cases.jsonl",
+                "--config",
+                "eval.json",
+                "--baseline",
+                "cases.jsonl",
+            ],
+            "not a saved report",
+        ),
+        (
+            vec![
+                "run",
+                "cases.jsonl",
+                "--config",
+                "eval.json",
+                "--case",
+                "nope",
+            ],
+            "nope",
+        ),
+    ] {
+        let (code, out, err) = eval(&args).await;
+        assert_eq!(code, Some(2), "{args:?}\n{out}\n{err}");
+        assert!(err.contains(says), "{args:?}: {err}");
+    }
+    std::fs::write(
+        root.join("ask.json"),
+        config("always", "OW_EVAL_CLI_TEST_KEY"),
+    )
+    .unwrap();
+    let (code, _, err) = eval(&["run", "cases.jsonl", "--config", "ask.json"]).await;
+    assert_eq!(code, Some(2));
+    assert!(err.contains("nobody is there to approve"), "{err}");
+    std::fs::write(
+        root.join("nokey.json"),
+        config("never", "OW_EVAL_CLI_NO_SUCH_KEY"),
+    )
+    .unwrap();
+    let (code, _, err) = eval(&["run", "cases.jsonl", "--config", "nokey.json"]).await;
+    assert_eq!(code, Some(2));
+    assert!(
+        err.contains("OW_EVAL_CLI_NO_SUCH_KEY holds no API key"),
+        "{err}"
+    );
+    assert!(!err.contains("synthetic-fixture-key"));
+    let (code, out, _) = eval(&["--help"]).await;
+    assert_eq!(code, Some(0));
+    assert!(out.contains("Usage: openworker-harness eval run"));
+    server.abort();
 }

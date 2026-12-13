@@ -10,7 +10,7 @@ import { caseScorers, checkNames, comparisonFromWire, linkIn, reportFromWire, re
 import { FILE_CHECKS, snapshotFiles } from "./scorers.js";
 import { engineItem } from "./evaluate.js";
 import { dirname, extname, join, resolve } from "node:path";
-import { DatasetError, datasetFromWire, type Dataset } from "./dataset.js";
+import { DatasetError, datasetFromWire, type Dataset, type EvalCase } from "./dataset.js";
 /** Snapshots up to this size, as JSON text, travel inside the scoring call; larger ones go first, in pieces of this size. */
 const FILES_PIECE_BYTES=256*1024;
 export interface TraceQuery { sessionId:string; turnId:string; after?:number; through?:number; limit?:number }
@@ -68,6 +68,22 @@ export interface RunSummary {since_ms:number|null;until_ms:number|null;turns_rea
   summary:{all:RunSummaryTotals;trials:number;sub_runs:number;agents:Record<string,RunSummaryTotals>;models:Record<string,RunSummaryTotals>;
     tools:Record<string,{calls:number;errors:number;denied:number;not_run:number;duration:RunSummaryDurations}>}}
 /** An answer that says the request was wrong becomes an error with the engine's words. */
+/** Sends a case to a session: its input, or each of its messages once the agent has answered the one before. */
+async function converse(testCase:EvalCase,session:Parameters<EvalTrial["converse"]>[0],signal:AbortSignal):Promise<EvalRan> {
+  if (session===null||typeof session!=="object"||typeof session.send!=="function"||typeof session.id!=="string") throw new HarnessError("InvalidInput","converse needs the session to send the case to");
+  const messages=testCase.messages??[testCase.input];
+  let first:string|undefined,last:string|undefined;
+  for (const message of messages) {
+    if (signal.aborted) break;
+    const result=await (await session.send(message)).result();
+    if (typeof result.turnId!=="string") throw new Error("The engine did not say which turn ran; update the engine");
+    first??=result.turnId; last=result.turnId;
+    // A turn that did not complete ends the conversation: the next message would answer nothing.
+    if (result.status!==undefined&&result.status!=="completed") break;
+  }
+  if (last===undefined) throw new Error("No message was sent: the trial's time was up");
+  return {sessionId:session.id,turnId:last,...(messages.length>1?{fromTurnId:first!}:{})};
+}
 function refusedInWords(answer:unknown):unknown {
   const invalid=(answer as {invalid?:unknown}|null)?.invalid;
   if(typeof invalid==="string")throw new HarnessError("InvalidInput",invalid);
@@ -191,8 +207,10 @@ export class Observability implements ObservabilityAdapter {
    * record has names, order, outcomes and cost only. With recording on, recorded steps are
    * written in the background: call `flush()` first when the turn has just ended. The record is frozen.
    */
-  async runRecord(q:{sessionId:string;turnId:string}):Promise<RunRecord> {
+  /** A turn's run record; with `fromTurnId`, the turns from that one to `turnId` read as one conversation. */
+  async runRecord(q:{sessionId:string;turnId:string;fromTurnId?:string}):Promise<RunRecord> {
     checked({sessionId:q.sessionId,turnId:q.turnId});
+    if (q.fromTurnId!==undefined) checked({sessionId:q.sessionId,turnId:q.fromTurnId});
     // A turn that is still running can change between two reads of a large record. The
     // engine says so instead of mixing them, and the read starts again.
     for (let attempt=0;attempt<3;attempt++) {
@@ -225,7 +243,7 @@ export class Observability implements ObservabilityAdapter {
     const items=await scoreItems(run,list,options);
     checked({sessionId:run.record.sessionId,turnId:run.record.turnId});
     const files=run.files===undefined?{}:await this.sendFiles(run.files);
-    const answer=await this.request("observability/score",{session_id:run.record.sessionId,turn_id:run.record.turnId,items,record_digest:run.record.digest,...files}) as Record<string,unknown>|null;
+    const answer=await this.request("observability/score",{session_id:run.record.sessionId,turn_id:run.record.turnId,items,record_digest:run.record.digest,...files,...(run.record.fromTurnId!==undefined?{from_turn_id:run.record.fromTurnId}:{})}) as Record<string,unknown>|null;
     if (typeof answer?.invalid==="string") throw new HarnessError("InvalidInput",answer.invalid);
     if (answer?.changed===true) throw new HarnessError("Remote","The run record is not the turn's current record: the turn went on after it was read, or the record was not read from this engine. Read it again with runRecord() and score that.");
     const verdict=verdictFromWire(answer?.verdict);
@@ -319,9 +337,11 @@ export class Observability implements ObservabilityAdapter {
    * Runs every case of a dataset `options.trials` times and returns the report.
    *
    * `run` is your code: it is given one trial (the case, and a new folder that holds the
-   * case's starting files), runs your agent there on `trial.case.input`, and answers with
-   * the turn. Cases and trials run one after the other. Each trial is scored with the
-   * case's checks, then `options.scorers`.
+   * case's starting files), runs your agent there, and answers with the turn:
+   * `trial.converse(session)` sends the case's `input`, or each of its `messages` in order,
+   * and answers for you. A case of several messages is scored as one conversation, from its
+   * first turn to its last. Cases and trials run one after the other. Each trial is scored
+   * with the case's checks, then `options.scorers`.
    *
    * A trial is scored from the run record of its turn, which comes from the working journal,
    * so recording is not needed. `saveScores` and `maxDuration` checks need it.
@@ -390,16 +410,20 @@ export class Observability implements ObservabilityAdapter {
           let timer:ReturnType<typeof setTimeout>|undefined;
           const late=new Promise<never>((_,reject)=>{timer=setTimeout(()=>{stop.abort();reject(new Error(`The app's code did not answer within ${limit/1000} seconds, the time one trial may take`));},limit);});
           let ran:EvalRan;
-          const running=stage("The app's code failed",()=>run({case:testCase,dir:folder,trial,signal:stop.signal}));
+          const running=stage("The app's code failed",()=>run({case:testCase,dir:folder,trial,signal:stop.signal,converse:session=>converse(testCase,session,stop.signal)}));
           // A function that fails after its time is up has nobody waiting for it.
           running.catch(()=>{});
           try { ran=await Promise.race([running,late]); }
           finally { clearTimeout(timer); }
           if (typeof ran?.sessionId!=="string"||typeof ran?.turnId!=="string") throw new Error("The app's code failed: it must answer with { sessionId, turnId }");
+          if (ran.fromTurnId!==undefined&&typeof ran.fromTurnId!=="string") throw new Error("The app's code failed: `fromTurnId` must be a turn ID");
+          // A conversation is scored from its first turn, so the runner must know it.
+          if (testCase.messages!==undefined&&ran.fromTurnId===undefined) throw new Error("The case is a conversation (`messages`), so it is scored from its first turn: answer with { sessionId, turnId, fromTurnId }, or with trial.converse(session)");
           result.session_id=ran.sessionId; result.turn_id=ran.turnId;
+          if (ran.fromTurnId!==undefined&&ran.fromTurnId!==ran.turnId) result.from_turn_id=ran.fromTurnId;
           // Recorded steps are written in the background; the record is read after them.
           await stage("The recording could not be flushed",()=>this.flush(5000));
-          const record=await stage("The run record could not be read",()=>this.runRecord(ran));
+          const record=await stage("The run record could not be read",()=>this.runRecord({sessionId:ran.sessionId,turnId:ran.turnId,...(typeof result.from_turn_id==="string"?{fromTurnId:result.from_turn_id}:{})}));
           result.record_digest=record.digest;
           const after=await stage("The trial's folder could not be listed",()=>snapshotFiles(folder,options.snapshot));
           result.usage=usageWire(record.usage);
@@ -510,10 +534,11 @@ export class Observability implements ObservabilityAdapter {
     try { return JSON.parse(answer); } catch { throw new HarnessError("Remote","The engine returned a dataset answer that is not valid JSON"); }
   }
   /** A record larger than one message arrives in pieces; offsets are the engine's, in bytes. */
-  private async readRunRecord(q:{sessionId:string;turnId:string}):Promise<unknown> {
+  private async readRunRecord(q:{sessionId:string;turnId:string;fromTurnId?:string}):Promise<unknown> {
     let text="",offset=0,digest:string|null=null;
     for (;;) {
-      const part=await this.request("observability/run-record",{session_id:q.sessionId,turn_id:q.turnId,offset,digest}) as Record<string,unknown>;
+      const part=await this.request("observability/run-record",{session_id:q.sessionId,turn_id:q.turnId,offset,digest,...(q.fromTurnId!==undefined?{from_turn_id:q.fromTurnId}:{})}) as Record<string,unknown>;
+      if (typeof part?.invalid==="string") throw new HarnessError("InvalidInput",part.invalid);
       if (part?.changed===true) return CHANGED;
       if (typeof part?.chunk!=="string"||typeof part.digest!=="string") throw new HarnessError("Remote","The engine returned a malformed run record answer");
       text+=part.chunk; digest=part.digest;

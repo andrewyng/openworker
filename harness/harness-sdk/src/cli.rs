@@ -56,6 +56,11 @@ pub fn main_with_registry(registry: ToolRegistry) {
 /// Entry point for a managed harness executable with additional trusted crates.
 pub fn main_with_integrations(registry: ToolRegistry, integrations: crate::integrations::Registry) {
     let args = std::env::args().collect::<Vec<_>>();
+    // `eval run`: runs a dataset against an agent from a config file, for CI.
+    #[cfg(feature = "evaluations")]
+    if args.get(1).map(String::as_str) == Some("eval") {
+        std::process::exit(crate::eval_cli::main(&args[2..]));
+    }
     if args.get(1).map(String::as_str) != Some("harness-stdio") {
         return openworker_runtime::cli::main_with_registry(registry);
     }

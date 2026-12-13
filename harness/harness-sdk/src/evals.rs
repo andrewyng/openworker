@@ -21,8 +21,8 @@
 //! let options = Options { experiment: "baseline".into(), trials: 3, checks, ..Options::default() };
 //! let report = harness.observability().run_evals(&loaded, &options, |trial| async move {
 //!     let session = agent.new_session(/* workspace: */ &trial.dir).await?;
-//!     let result = session.send(&trial.case.input).await?.result().await?;
-//!     Ok::<_, openworker_sdk::Error>(Ran { session_id: session.id(), turn_id: result.turn_id })
+//!     // Sends the case's input, or each of its messages in order for a conversation.
+//!     trial.converse(&session).await
 //! }).await?;
 //! println!("{}", evals::summary(&report));
 //! ```
@@ -207,6 +207,38 @@ pub struct Trial {
     /// Counted from 1.
     pub trial: u32,
 }
+impl Trial {
+    /// Sends the case to the session and answers what the runner needs: its `input`, or
+    /// each of its `messages` in order, each once the agent has answered the one before. A
+    /// turn that does not complete ends the conversation there; it is scored as far as it
+    /// went.
+    pub async fn converse(&self, session: &crate::agents::Session) -> Result<Ran> {
+        let one = [self.case.input.clone()];
+        let messages: &[String] = if self.case.messages.is_empty() {
+            &one
+        } else {
+            &self.case.messages
+        };
+        let (mut first, mut last) = (None, None);
+        for message in messages {
+            let result = session.send(message.as_str()).await?.result().await?;
+            let turn = result.turn_id.clone().ok_or_else(|| {
+                Error::Remote("The engine did not say which turn ran; update the engine".into())
+            })?;
+            first.get_or_insert_with(|| turn.clone());
+            last = Some(turn);
+            if !matches!(result.status, crate::agents::RunStatus::Completed) {
+                break;
+            }
+        }
+        let last = last.expect("a case has a message");
+        Ok(Ran {
+            session_id: session.id().to_owned(),
+            from_turn_id: (messages.len() > 1).then(|| first.expect("a first turn")),
+            turn_id: last,
+        })
+    }
+}
 /// What the runner says after every trial, when the options ask for it.
 #[derive(Clone, Debug)]
 pub struct Progress {
@@ -227,6 +259,9 @@ pub struct Progress {
 pub struct Ran {
     pub session_id: String,
     pub turn_id: String,
+    /// For a conversation: its first turn; `turn_id` is its last. The turns between them are
+    /// scored as one conversation.
+    pub from_turn_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -752,19 +787,32 @@ impl crate::recording::Observability {
             )
         })?
         .map_err(|e| format!("The app's code failed: {e}"))?;
+        // A conversation is scored from its first turn, so the runner must know it.
+        if !case.messages.is_empty() && ran.from_turn_id.is_none() {
+            return Err("The case is a conversation (`messages`), so it is scored from its first turn: answer with `from_turn_id` set, or with trial.converse(&session)".into());
+        }
+        let from = ran.from_turn_id.clone().filter(|f| *f != ran.turn_id);
         result.session_id = Some(ran.session_id.clone());
         result.turn_id = Some(ran.turn_id.clone());
+        result.from_turn_id = from.clone();
         // Recorded steps are written in the background; the record is read after them.
         self.flush(5000)
             .await
             .map_err(|e| format!("The recording could not be flushed: {e}"))?;
-        let record = self
-            .run_record(crate::recording::TraceQuery::turn(
-                ran.session_id,
-                ran.turn_id,
-            ))
-            .await
-            .map_err(|e| format!("The run record could not be read: {e}"))?;
+        let record = match &from {
+            None => {
+                self.run_record(crate::recording::TraceQuery::turn(
+                    ran.session_id,
+                    ran.turn_id,
+                ))
+                .await
+            }
+            Some(from) => {
+                self.conversation_record(&ran.session_id, from, &ran.turn_id)
+                    .await
+            }
+        }
+        .map_err(|e| format!("The run record could not be read: {e}"))?;
         result.record_digest = Some(record.digest.clone());
         result.usage = Some(record.usage.clone());
         result.setup = record.config.as_ref().map(Setup::from);
