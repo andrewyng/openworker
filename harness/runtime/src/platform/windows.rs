@@ -16,6 +16,14 @@ use windows_sys::Win32::{
 pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(Some(0)).collect()
 }
+/// Atomically publish a staged file on the same volume. An existing destination
+/// makes the move fail. AppContainer workspaces can grant rename without linking.
+pub(crate) fn rename_new_file(from: &Path, to: &Path) -> Result<()> {
+    let from = wide(from);
+    let to = wide(to);
+    check(unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) })
+}
+
 pub fn check(ok: i32) -> Result<()> {
     if ok == 0 {
         Err(std::io::Error::last_os_error().into())
