@@ -1,14 +1,22 @@
 {
-  "name": "@openworkerai/bots",
-  "version": "0.1.0-beta.6",
-  "description": "Interactive OpenWorker coding agent for the terminal, built on the Harness SDK",
+  "name": "@openworkerai/agent-teams-cli",
+  "version": "0.1.0-beta.7",
+  "description": "OpenWorker Agent Teams CLI for running a coding team from your terminal",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/andrewyng/openworker.git",
+    "directory": "workerbots"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "beta"
+  },
   "private": true,
   "bin": {
-    "bots": "dist/main.js",
-    "workerbots": "dist/main.js",
-    "openworker-rust": "dist/main.js"
+    "owteams-cli": "dist/main.js",
+    "owteams": "dist/main.js"
   },
   "engines": {
     "node": ">=20"

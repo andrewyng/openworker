@@ -2202,7 +2202,7 @@ function setWindow(result:{expiresAt?:number;url?:string}) {
   find("invite-listen").textContent = open?"Stop listening":"Start listening";
   find("invite-address-row").hidden=!open;
   pairingAddress = open ? result.url ?? "" : "";
-  inviteInput("invite-address").value=open?"bots worker pair "+result.url+" NAME":"";
+  inviteInput("invite-address").value=open?"owteams-cli worker pair "+result.url+" NAME":"";
   showWorkerTunnel();
   if (!open) { inspectedCode="";find("invite-candidate").hidden=true; }
   if (open) inviteExpiry=setTimeout(()=>setWindow({}),listeningUntil-Date.now());

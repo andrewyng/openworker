@@ -7,16 +7,21 @@ export const page = `<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Mailroom · OpenWorker</title>
+  <title>OpenWorker Agent Teams CLI</title>
   <link rel="stylesheet" href="app.css">
   <script type="module" src="app.js"></script>
 </head>
 <body>
   <div class="shell">
     <aside class="sidebar">
-      <div class="brand">
-        <span class="brand-bot" aria-hidden="true"><span class="brand-visor"></span></span>
-        <span class="brand-name"><strong>WorkerBots</strong><small>by OpenWorker</small></span>
+      <div class="brand" role="img" aria-label="OpenWorker Agent Teams CLI">
+        <span>OpenWorker</span>
+        <svg class="brand-icon rail-icon" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M8 2v2M2 8H1m14 0h-1"/>
+          <rect x="2.5" y="4.5" width="11" height="8.5" rx="2.4"/>
+          <path d="M5.7 8v1m4.6-1v1"/>
+        </svg>
+        <span>Teams CLI</span>
       </div>
       <nav aria-label="Workspace">
         <div class="nav-group">
@@ -935,21 +940,7 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
  #room-navigation { margin-top:0; }
  #settings-link { grid-area:1 / 2; margin:0; }
 }
-.brand { gap:11px; font-size:19px; font-weight:680; letter-spacing:-.7px; padding:2px 8px 17px; border-bottom:1px solid var(--line); margin:0 8px 13px 0 }
-.brand-name { display:grid; gap:3px }
-.brand-name strong { font-weight:inherit; line-height:1.1 }
-.brand-name small { color:var(--muted); font-size:11px; line-height:13px; letter-spacing:0; font-weight:450 }
-.brand-bot {
-  position:relative; flex:none; width:36px; height:25px; border-radius:7px;
-  background:#b8a3df; box-shadow:inset 0 -2px #9d87c5;
-}
-.brand-bot::before { content:""; position:absolute; left:16px; top:-5px; width:4px; height:7px; background:#ad94d3; border-radius:2px }
-.brand-bot::after { content:""; position:absolute; inset:9px -2px 8px; background:inherit; border-radius:2px }
-.brand-visor {
-  position:absolute; z-index:1; inset:5px 4px; display:flex; align-items:center; justify-content:center;
-  gap:5px; background:#514560; border-radius:4px;
-}
-.brand-visor::before,.brand-visor::after { content:""; width:6px; height:4px; border:1.7px solid white; border-bottom:0; border-radius:6px 6px 0 0 }
+.brand { gap:5px; font-size:13px; font-weight:680; letter-spacing:-.35px; padding:2px 0 17px; border-bottom:1px solid var(--line); margin:0 0 13px; white-space:nowrap }
 .nav-group { margin-top:21px }.nav-group:first-child { margin-top:0 }
 .nav-group h2 { font-size:11px; color:var(--muted); margin:0 9px 7px }
 .nav-item { min-height:36px; margin:1px 0; padding:8px 10px; gap:10px; color:var(--text); font-size:13px; font-weight:450 }

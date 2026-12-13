@@ -53,13 +53,34 @@ adds the exact-version platform dependencies. This also keeps `npm ci` usable be
 the first platform packages exist in the registry. No package uses a postinstall
 hook or fetches an executable during startup.
 
-## WorkerBots candidate installs
+## Agent Teams CLI candidate
 
-The scoped implementation is `@openworkerai/bots`. The unscoped `workerbots` package depends on the same exact version and invokes its CLI entry point. Both install `bots` and `workerbots`. The scoped package also retains the preview command for existing launchers.
+The scoped package is `@openworkerai/agent-teams-cli`. It installs `owteams-cli`
+and `owteams`. Both start the project team by default and accept `solo` for a
+single-agent session.
 
-Run `node harness/release/smoke-bots.mjs /absolute/new-candidate/archives` on the matching platform. It installs each name alone into a separate global prefix using a temporary loopback registry for candidate packages. Third-party dependencies install from public npm with their normal native install scripts. Both commands must print help and version and start or resume a local Git Board with three workers and a loadable avatar. Pass `--keep` to inspect the isolated installations. No model request or OpenShell gateway is needed. The existing manual CI matrix runs this check on Linux, macOS and Windows. Windows qualifies local mode only; MXC integration is separate.
+After building `workerbots`, prepare and test the CLI tarball on its own:
 
-For a public release, use a fresh compatible SDK and native runtime version. Previously published runtime tarballs with the same development version may lack local worktree registration. Publish the verified runtime/SDK dependencies first, then the scoped implementation, then the pinned wrapper. Use public access and the beta dist-tag for a public beta.
+```sh
+node harness/release/prepare-agent-teams.mjs /absolute/new-cli-candidate
+node harness/release/smoke-bots.mjs /absolute/new-cli-candidate/openworkerai-agent-teams-cli-0.1.0-beta.7.tgz
+```
+
+This builds the npm tarball from the compiled CLI and pins the exact SDK version
+in `manifest.json`. The install resolves the SDK and the platform runtime from
+npm. It installs into a clean global prefix and exercises help, version, solo
+launch, team startup and resume, and the Board's bundled assets. Pass `--keep`
+to inspect the isolated installation.
+
+Full SDK preparation also stages the older `workerbots` compatibility wrapper
+with its existing command names. Pass the full candidate's `archives` directory
+to the same smoke script to exercise both packages using its loopback registry.
+The manual SDK release workflow runs that check on Linux, macOS, and Windows.
+Windows qualifies local mode. MXC integration is separate.
+
+The CLI tarball is configured for public access and the `beta` dist-tag.
+Complete the smoke checks against the intended dependency versions before
+promoting it.
 
 ## Rust archives
 

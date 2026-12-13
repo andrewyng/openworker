@@ -1818,7 +1818,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-artifacts"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1843,7 +1843,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-compliance"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyhow",
  "serde",
@@ -1869,7 +1869,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-guardrails"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -1882,7 +1882,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-observability"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyhow",
  "native-tls",
@@ -1903,7 +1903,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-runtime"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1939,7 +1939,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-sdk"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1966,7 +1966,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-security-adapters"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyhow",
  "openworker-guardrails",
@@ -2034,7 +2034,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-store-postgres"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyhow",
  "native-tls",
@@ -2056,7 +2056,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-telemetry"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2079,7 +2079,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-tools"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 dependencies = [
  "anyhow",
  "serde",
