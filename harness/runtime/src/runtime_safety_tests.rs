@@ -950,3 +950,172 @@ async fn explicit_harness_default_and_live_policy_survive_a_runtime_restart() {
     assert!(rt.check_user_input(&fresh, "seven").await.is_ok());
     assert!(rt.check_user_input(&sid, "eight").await.is_ok());
 }
+
+/// Records observer passes, full metadata scans and per-session lookups.
+struct LookupCountingStore {
+    inner: Store,
+    passes: Arc<AtomicUsize>,
+    scans: Arc<AtomicUsize>,
+    lookups: Arc<Mutex<Vec<String>>>,
+}
+#[rustfmt::skip]
+impl StateStore for LookupCountingStore {
+    fn observer_sessions(&self) -> Result<Vec<Session>> {
+        self.passes.fetch_add(1, Ordering::SeqCst);
+        self.inner.observer_sessions()
+    }
+    fn pending_observers(&self, sid: &str) -> Result<Vec<Value>> {
+        self.lookups.lock().unwrap().push(sid.to_owned());
+        self.inner.pending_observers(sid)
+    }
+    fn settle_observer(&mut self, sid: &str, receipt: &Value, success: bool) -> Result<()> { self.inner.settle_observer(sid, receipt, success) }
+    fn get(&self, id: &str) -> Result<Session> { self.inner.get(id) }
+    fn metadata(&self, id: &str) -> Result<Session> { self.inner.metadata(id) }
+    fn list(&self) -> Result<Vec<Session>> { self.inner.list() }
+    fn list_metadata(&self) -> Result<Vec<Session>> {
+        self.scans.fetch_add(1, Ordering::SeqCst);
+        self.inner.list_metadata()
+    }
+    fn recent_messages(&self, sid: &str) -> Result<(Vec<Value>, bool)> { self.inner.recent_messages(sid) }
+    fn save(&mut self, s: &Session, kind: &str, data: Value) -> Result<Event> { self.inner.save(s, kind, data) }
+    fn append_event(&mut self, sid: &str, kind: &str, data: Value) -> Result<Event> { self.inner.append_event(sid, kind, data) }
+    fn start_attempt(&mut self, sid: &str, id: &str, number: u32) -> Result<Event> { self.inner.start_attempt(sid, id, number) }
+    fn attempt_delta(&mut self, sid: &str, id: &str, text: &str) -> Result<Event> { self.inner.attempt_delta(sid, id, text) }
+    fn finish_attempt(&mut self, sid: &str, id: &str, status: &str, kind: Option<crate::provider::Failure>) -> Result<Event> { self.inner.finish_attempt(sid, id, status, kind) }
+    fn interrupt_attempts(&mut self, sid: &str) -> Result<()> { self.inner.interrupt_attempts(sid) }
+    fn attempts(&self, sid: &str) -> Result<Vec<Value>> { self.inner.attempts(sid) }
+    fn history_page(&self, sid: &str, after: usize) -> Result<Value> { self.inner.history_page(sid, after) }
+    fn transcript_excerpt(&self, sid: &str, after: usize, offset: usize) -> Result<Value> { self.inner.transcript_excerpt(sid, after, offset) }
+    fn accept(&mut self, sid: &str, key: &str, text: &str) -> Result<(Session, bool, Option<Event>)> { StateStore::accept(&mut self.inner, sid, key, text) }
+    fn cursor(&self, sid: &str) -> Result<i64> { self.inner.cursor(sid) }
+    fn has_submission(&self, sid: &str, key: &str) -> Result<bool> { self.inner.has_submission(sid, key) }
+    fn events(&self, sid: &str, after: i64) -> Result<Vec<Event>> { self.inner.events(sid, after) }
+    fn recover(&mut self) -> Result<()> { self.inner.recover() }
+}
+
+fn observer_hook_config(reference: &crate::safety::HandlerRef) -> Config {
+    use crate::safety::{Hook, HookPhase};
+    Config {
+        hooks: vec![Hook {
+            name: "activity".into(),
+            version: "1".into(),
+            when: HookPhase::OnEvent,
+            tools: vec![],
+            handler: reference.clone(),
+            timeout_ms: 100,
+        }],
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn observer_sessions_lists_only_sessions_with_pending_receipts() {
+    let reference = crate::safety::HandlerRef {
+        name: "activity".into(),
+        version: "1".into(),
+    };
+    // No handler is registered, so the hooked session's receipts stay pending.
+    let (tmp, rt, hooked) = fixture(
+        observer_hook_config(&reference),
+        Model::new("test".into(), true),
+    )
+    .await;
+    let work = tmp.path().join("work");
+    let idle = rt.dispatch("session/create",json!({"name":"Idle","coworker":"assistant-example","workspace":work,"compaction":{"enabled":false},"permissions":{"mode":"bypass"}})).await.unwrap()["session"]["id"].as_str().unwrap().to_owned();
+    let db = rt.store.lock().unwrap();
+    assert!(!db.pending_observers(&hooked).unwrap().is_empty());
+    assert!(db.pending_observers(&idle).unwrap().is_empty());
+    let pending = db.observer_sessions().unwrap();
+    assert_eq!(pending.iter().map(|s| &s.id).collect::<Vec<_>>(), [&hooked]);
+}
+
+#[tokio::test]
+async fn idle_observer_pass_does_not_scan_sessions_without_pending_receipts() {
+    use crate::safety::{CheckFuture, Context, Decision, Handler, HandlerRef};
+    struct Observe(Arc<Mutex<Vec<Value>>>);
+    impl Handler for Observe {
+        fn call(&self, c: Context, _: CancellationToken) -> CheckFuture<'_> {
+            Box::pin(async move {
+                self.0.lock().unwrap().push(c.context);
+                Ok(Decision::Allow)
+            })
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let runner = tmp.path().join("runner");
+    std::fs::write(&runner, b"\x7fELF-not-executed").unwrap();
+    let bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/assistant");
+    let state = tmp.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let (passes, scans) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let lookups = Arc::new(Mutex::new(vec![]));
+    let store = LookupCountingStore {
+        inner: Store::open(&state).unwrap(),
+        passes: passes.clone(),
+        scans: scans.clone(),
+        lookups: lookups.clone(),
+    };
+    let rt = Runtime::open_with_store(
+        &state,
+        &bundle,
+        &runner,
+        Model::new("test".into(), true),
+        Backend::Openshell,
+        None,
+        None,
+        openworker_tools::ToolRegistry::default(),
+        Some(Box::new(store)),
+    )
+    .unwrap();
+    let reference = HandlerRef {
+        name: "activity".into(),
+        version: "1".into(),
+    };
+    let received = Arc::new(Mutex::new(vec![]));
+    rt.safety_handlers
+        .register(reference.clone(), Arc::new(Observe(received.clone())))
+        .unwrap();
+    let mut idle = vec![];
+    for i in 0..20 {
+        idle.push(rt.dispatch("session/create",json!({"name":format!("Idle {i}"),"coworker":"assistant-example","workspace":work,"compaction":{"enabled":false},"permissions":{"mode":"bypass"}})).await.unwrap()["session"]["id"].as_str().unwrap().to_owned());
+    }
+    let hooked = rt.dispatch("session/create",json!({"name":"Hooked","coworker":"assistant-example","workspace":work,"safety":observer_hook_config(&reference),"compaction":{"enabled":false},"permissions":{"mode":"bypass"}})).await.unwrap()["session"]["id"].as_str().unwrap().to_owned();
+    rt.progress(&hooked, "safety_test", json!({"code":"DEMO"}))
+        .unwrap();
+    // Pending receipts are still delivered.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !received
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|v| v["event"]["kind"] == "safety_test")
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // Let at least two idle passes run, then inspect who was looked up.
+    lookups.lock().unwrap().clear();
+    let (passes_before, scans_before) =
+        (passes.load(Ordering::SeqCst), scans.load(Ordering::SeqCst));
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    let seen = lookups.lock().unwrap().clone();
+    assert!(
+        seen.iter().all(|sid| !idle.contains(sid)),
+        "idle sessions were scanned: {} lookups",
+        seen.len()
+    );
+    assert_eq!(
+        scans.load(Ordering::SeqCst),
+        scans_before,
+        "full metadata scan while idle"
+    );
+    assert!(
+        passes.load(Ordering::SeqCst) >= passes_before + 2,
+        "observer loop stopped polling"
+    );
+    rt.shutdown().await.unwrap();
+}

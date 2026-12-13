@@ -54,6 +54,16 @@ impl StateStore for ScopedStore {
         self.inner.lock().unwrap().compliance_delivery_health(sid)
     }
 
+    fn observer_sessions(&self) -> Result<Vec<Session>> {
+        Ok(self
+            .inner
+            .lock()
+            .unwrap()
+            .observer_sessions()?
+            .into_iter()
+            .filter(|s| s.coworker == self.coworker)
+            .collect())
+    }
     fn pending_observers(&self, sid: &str) -> Result<Vec<Value>> {
         self.metadata(sid)?;
         self.inner.lock().unwrap().pending_observers(sid)
