@@ -11,7 +11,7 @@ export * from "./service.js";
 export * from "./coding.js";
 export * from "./attempt-output.js";
 import { randomUUID } from "node:crypto";
-import { isAbsolute } from "node:path";
+import { isAbsolute, parse, toNamespacedPath } from "node:path";
 import { Transport } from "./transport.js";
 import { agentWire, validateCompactionTokenCount } from "./config.js";
 import {sandboxWire} from "./team-placement.js";
@@ -809,11 +809,12 @@ export class Session {
   async registerLocalWorktree(projectRoot: string): Promise<void> {
     if (this.harness.capabilities.local_worktree_registration !== true)
       throw new HarnessError("Setup", "Update the host to register local Git worktrees");
-    if (!isAbsolute(projectRoot))
+    if (!isAbsolute(projectRoot) || (process.platform === "win32" && parse(projectRoot).root.length === 1))
       throw new HarnessError("InvalidInput", "The Git project root must be an absolute directory");
     await this.harness.request("session/worktree/register", {
       session_id: this.id,
-      project_root: projectRoot,
+      // Match the drive/UNC namespace used by the runtime's canonical session path.
+      project_root: toNamespacedPath(projectRoot),
     });
   }
   /** Queue a collaborator update for the next model step of this exact active submission. */
