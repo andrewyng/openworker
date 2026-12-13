@@ -2954,6 +2954,38 @@ function localProviderSetup(id:"vllm"|"ollama"){
 function providerSetup(p?:ProviderRow){
   dialogStep(p?.label ?? "Add provider","API keys");
   const name=element("input"),address=element("input"),key=element("input"),protocol=element("select");
+  const bedrock = p?.cloud === "bedrock", azure = p?.cloud === "azure";
+  if (p && (bedrock || azure)) {
+    address.value = p.address ?? "";
+    address.placeholder = bedrock ? "us-west-2" : "https://my-resource.openai.azure.com";
+    providerField(bedrock ? "AWS region" : "Azure resource URL", address);
+    const model = element("input");
+    model.value = bedrock ? "" : p.models[0] ?? "";
+    model.placeholder = bedrock ? "us.amazon.ergo-1.0" : "Your deployment name in Foundry";
+    if (bedrock) {
+      const profiles = element("datalist");
+      profiles.id = "bedrock-inference-profiles";
+      profiles.append(...p.models.map(id => new Option(id)));
+      model.setAttribute("list", profiles.id);
+      providerBody.append(profiles);
+    }
+    providerField(bedrock ? "Inference profile ID" : "Deployment name", model);
+    key.type = "password";
+    key.autocomplete = "new-password";
+    providerField(bedrock ? "Bedrock API key" : "Azure API key", key);
+    providerBody.append(element("small","Credential storage · " + data.modelSettings!.storage));
+    commitButton("Test & save", async () => {
+      if (!key.value.trim()) throw Error("Enter an API key.");
+      await updateModels({
+        action: "configure", provider: p.id, endpoint: address.value.trim() || (bedrock ? address.placeholder : ""),
+        model: model.value.trim(), key: key.value.trim(),
+      });
+      key.value = "";
+      providerDialog.close();
+      renderModelSettings();
+    });
+    return;
+  }
   if(!p){providerField("Provider ID",name);name.placeholder="my-provider";providerField("API base URL",address);address.placeholder="https://provider.example/v1";}
   else providerBody.append(element("p",p.endpoint));
   for(const [id,title] of [["chat-completions","Chat Completions"],["responses","Responses API"],["anthropic","Anthropic Messages"],["gemini","Gemini · generateContent API"]])protocol.add(new Option(title,id));

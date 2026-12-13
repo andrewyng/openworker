@@ -1,6 +1,6 @@
 import { UsageError } from "./config.js";
 import type { BoardModelSettings } from "./board-models.js";
-import { protocols,geminiEndpoint, type ProviderProtocol } from "./providers.js";
+import { defaultBedrockRegion, geminiEndpoint, modelId, protocols, type ProviderProtocol } from "./providers.js";
 import type { Prompter } from "./prompter.js";
 
 export async function connectLocalProvider(id:"ollama"|"vllm", settings:BoardModelSettings, prompt:Prompter, say:(s:string)=>void) {
@@ -11,7 +11,7 @@ export async function connectLocalProvider(id:"ollama"|"vllm", settings:BoardMod
   return id;
 }
 
-export async function providerPicker(settings:BoardModelSettings,prompt:Prompter,say:(s:string)=>void,keysOnly=false){
+export async function providerPicker(settings:BoardModelSettings,prompt:Prompter,say:(s:string)=>void,keysOnly=false): Promise<{ id: string; model?: string } | undefined>{
   async function choose(title:string,options:string[],initial=0){
     say(title);
     const index=await prompt.choose(options,initial);
@@ -29,16 +29,35 @@ export async function providerPicker(settings:BoardModelSettings,prompt:Prompter
   if(index<0)return;
   if(index>providers.length+1){
     const id=index===providers.length+2?"ollama":"vllm";
-    return connectLocalProvider(id,settings,prompt,say);
+    const connected = await connectLocalProvider(id,settings,prompt,say);
+    if (connected) return { id: connected };
+    return;
   }
   if(index===providers.length+1){
     await settings.connectOpenRouter(say);
     say("OpenRouter connected. Usage is billed to your OpenRouter credits.");
-    return "openrouter-account";
+    return { id: "openrouter-account" };
   }
   const provider=providers[index];
   const id=provider?.id ?? await prompt.ask("Provider ID › ");
   if(typeof id!=="string" || !id.trim())return;
+  if (provider?.cloud) {
+    const cloud = provider.cloud;
+    const current = provider.address || (cloud === "bedrock" ? defaultBedrockRegion : "");
+    const label = cloud === "bedrock" ? "AWS region" : "Azure resource URL";
+    const address = await prompt.ask(label + (current ? ` (Enter for ${current})` : "") + " › ");
+    if (typeof address !== "string") return;
+    const endpoint = address.trim() || current;
+    const key = await prompt.ask(cloud === "bedrock" ? "Bedrock API key (hidden) › " : "Azure API key (hidden) › ", { secret: true });
+    if (typeof key !== "string" || !key.trim()) return;
+    say(cloud === "bedrock" ? "Choose a Bedrock inference profile" : "Choose an Azure deployment");
+    const model = await pickProviderModel(cloud, provider.models, prompt);
+    if (!model) return;
+    say("Testing " + provider.label + "…");
+    await settings.change({ action: "configure", provider: cloud, endpoint, key: key.trim(), model });
+    say("Saved " + provider.label + " · " + settings.read().storage);
+    return { id: cloud, model };
+  }
   const key=await prompt.ask("API key (hidden) › ",{secret:true});if(typeof key!=="string" || !key.trim())return;
   let protocol: ProviderProtocol;
   if(provider?.fixedProtocol) {
@@ -55,12 +74,12 @@ export async function providerPicker(settings:BoardModelSettings,prompt:Prompter
   say("Testing "+id+"…");
   await settings.change({action:"configure",provider:id.trim(),protocol,endpoint:endpoint || (!provider && protocol==="gemini"?geminiEndpoint:""),key:key.trim()});
   say("Saved "+id+" · "+protocol+" · "+settings.read().storage);
-  return id.trim();
+  return { id: id.trim() };
 }
 
 /** Show the provider's catalog and keep manual entry reachable even for large catalogs. */
 export async function pickProviderModel(provider: string, catalog: readonly string[], prompt: Prompter): Promise<string | undefined> {
-  const models = [...new Set(catalog.filter(id => /^[^\s\x00-\x1f\x7f-\x9f]{1,200}$/u.test(id)))];
+  const models = [...new Set(catalog.filter(modelId))];
   const alias = /^gpt-(\d+(?:\.\d+)?)(?:-([a-z]+))?$/;
   if (provider === "openai") {
     models.sort((a,b) => Number(alias.test(b)) - Number(alias.test(a)) || b.localeCompare(a,"en",{numeric:true}));
@@ -73,13 +92,13 @@ export async function pickProviderModel(provider: string, catalog: readonly stri
     return name + "  ·  " + id;
   });
   const custom = Math.min(6, labels.length);
-  labels.splice(custom, 0, "Type a model name…");
+  labels.splice(custom, 0, provider === "azure" ? "Type a deployment name…" : provider === "bedrock" ? "Type an inference profile ID…" : "Type a model name…");
   const index = await prompt.choose(labels,0);
   if (index === undefined || index < 0) return;
   if (index !== custom) return models[index > custom ? index - 1 : index];
-  const value = await prompt.ask("Model ID › ");
+  const value = await prompt.ask(provider === "azure" ? "Deployment name › " : provider === "bedrock" ? "Inference profile ID › " : "Model ID › ");
   if (typeof value !== "string" || !value.trim()) return;
   const id = value.trim();
-  if (!/^[^\s\x00-\x1f\x7f-\x9f]{1,200}$/u.test(id)) throw new UsageError("Enter a model ID of up to 200 characters without spaces or control characters.");
+  if (!modelId(id)) throw new UsageError("Enter up to 200 characters without spaces or control characters.");
   return id;
 }
