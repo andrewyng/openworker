@@ -44,7 +44,7 @@ export function cloudEndpoint(id: CloudProvider, address: string): string {
   const url = URL.canParse(input) ? new URL(input) : undefined;
   if (!url || url.protocol !== "https:" || url.username || url.password || url.port || url.hash || url.search ||
     !/^[a-z0-9-]+\.(?:openai|services\.ai)\.azure\.com$/.test(url.hostname) ||
-    !["/", "/openai/v1", "/openai/v1/"].includes(url.pathname))
+    !/^\/(?:openai\/v1(?:\/chat\/completions|\/responses)?\/?)?$/.test(url.pathname))
     throw new UsageError("Enter the Azure OpenAI or Foundry resource URL, such as https://my-resource.openai.azure.com.");
   return url.origin + "/openai/v1";
 }
@@ -68,7 +68,8 @@ const BUILT_IN: ProviderSpec[] = [
   { id: "nvidia", label: "NVIDIA Nemotron", api: "chat-completions", baseUrl: nvidiaEndpoint, keyEnv: "NVIDIA_API_KEY" },
   { id: "huggingface", label: "Hugging Face", api: "chat-completions", baseUrl: huggingFaceEndpoint, keyEnv: "HF_TOKEN" },
   { id: "bedrock", cloud: "bedrock", label: "Amazon Bedrock", api: "responses", keyEnv: "AWS_BEARER_TOKEN_BEDROCK" },
-  { id: "azure", cloud: "azure", label: "Azure / Microsoft Foundry", api: "responses", keyEnv: "AZURE_OPENAI_API_KEY" },
+  { id: "azure", cloud: "azure", label: "Azure / Microsoft Foundry · Responses", api: "responses", keyEnv: "AZURE_OPENAI_API_KEY" },
+  { id: "azure-chat", cloud: "azure", label: "Azure / Microsoft Foundry · Chat Completions", api: "chat-completions", keyEnv: "AZURE_OPENAI_API_KEY" },
   {id:"openrouter-account",label:"OpenRouter account",api:"chat-completions",baseUrl:"https://openrouter.ai/api/v1",keyEnv:"OPENWORKER_OPENROUTER_ACCOUNT_KEY"},
 ];
 
@@ -235,7 +236,7 @@ export async function listModels(spec: ProviderSpec, env: NodeJS.ProcessEnv): Pr
   if (spec.plan) return spec.plan.models();
   requireEndpoint(spec);
   if (spec.cloud === "bedrock") return [...ergoProfiles];
-  if (spec.cloud === "azure") throw new UsageError("Use your Azure deployment name with -m azure/DEPLOYMENT. You can find it in Foundry.");
+  if (spec.cloud === "azure") throw new UsageError(`Use your Azure deployment name with -m ${spec.id}/DEPLOYMENT. You can find it in Foundry.`);
   const publicCatalog = hasPublicChatCatalog(spec);
   const key = publicCatalog ? undefined : environmentKey(spec, env);
   if (!publicCatalog && spec.keyEnv && !key) throw new UsageError(`No key for ${spec.label}. Set ${spec.keyEnv}.`);
@@ -292,25 +293,29 @@ export function loadProjectEndpoints(directory:string,specs:ProviderSpec[]){
 export async function probeCloudModel(spec: ProviderSpec, model: string, key: string): Promise<void> {
   const cloud = spec.cloud;
   if (!cloud || !spec.baseUrl) throw new UsageError("Set the cloud provider endpoint first.");
-  const response = await fetch(cloudEndpoint(cloud, spec.baseUrl) + "/responses", {
+  const chat = spec.api === "chat-completions";
+  const prompt = "Reply with OK.";
+  const response = await fetch(cloudEndpoint(cloud, spec.baseUrl) + (chat ? "/chat/completions" : "/responses"), {
     method: "POST",
     headers: { authorization: "Bearer " + key, "content-type": "application/json" },
-    body: JSON.stringify({
-      model,
-      input: "Reply with OK.",
-      store: false,
-      max_output_tokens: 8192,
-    }),
+    body: JSON.stringify(chat
+      ? { model, messages: [{ role: "user", content: prompt }], max_tokens: 8192 }
+      : { model, input: prompt, store: false, max_output_tokens: 8192 }),
     signal: AbortSignal.timeout(45_000),
     redirect: "error",
   });
   if (!response.ok) throw new UsageError(`${spec.label} returned HTTP ${response.status}. Check the key and selected model.`);
   const body = await response.json() as {
+    choices?: { finish_reason?: string; message?: { content?: string } }[];
     status?: string;
     output?: { type?: string; content?: { type?: string; text?: string }[] }[];
   };
-  if (body.status !== "completed" || !body.output?.some(item =>
-    item.type === "message" && item.content?.some(part => part.type === "output_text" && typeof part.text === "string" && part.text.trim()))) {
+  const choice = body.choices?.[0];
+  const completed = chat
+    ? choice?.finish_reason === "stop" && typeof choice.message?.content === "string" && choice.message.content.trim()
+    : body.status === "completed" && body.output?.some(item =>
+      item.type === "message" && item.content?.some(part => part.type === "output_text" && typeof part.text === "string" && part.text.trim()));
+  if (!completed) {
     throw new UsageError(`${spec.label} did not return a completed reply for this model.`);
   }
 }

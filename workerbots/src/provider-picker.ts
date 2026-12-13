@@ -24,8 +24,13 @@ export async function providerPicker(settings:BoardModelSettings,prompt:Prompter
       const n=Number(reply)-1;if(Number.isInteger(n)&&n>=0&&n<options.length)return n;
     }
   }
-  const providers=settings.read().providers.filter(p=>p.id!=="openrouter-account" && p.canSave);
-  const index=await choose("Model providers",[...providers.map(p=>p.label+(p.configured?" · configured":"")),...(keysOnly?[]:["Add custom provider","Sign in with OpenRouter account","Connect Ollama","Connect vLLM"])]);
+  const available=settings.read().providers.filter(p=>p.id!=="openrouter-account" && p.canSave);
+  const azureChoices=available.filter(p=>p.cloud==="azure");
+  const providers=available.filter(p=>p.cloud!=="azure" || p===azureChoices[0]);
+  const labels=providers.map(p=>p.cloud==="azure"
+    ? "Azure / Microsoft Foundry"+(azureChoices.some(choice=>choice.configured)?" · configured":"")
+    : p.label+(p.configured?" · configured":""));
+  const index=await choose("Model providers",[...labels,...(keysOnly?[]:["Add custom provider","Sign in with OpenRouter account","Connect Ollama","Connect vLLM"])]);
   if(index<0)return;
   if(index>providers.length+1){
     const id=index===providers.length+2?"ollama":"vllm";
@@ -38,7 +43,13 @@ export async function providerPicker(settings:BoardModelSettings,prompt:Prompter
     say("OpenRouter connected. Usage is billed to your OpenRouter credits.");
     return { id: "openrouter-account" };
   }
-  const provider=providers[index];
+  let provider=providers[index];
+  if (provider?.cloud === "azure" && azureChoices.length > 1) {
+    const selected = await choose("Azure API", azureChoices.map(choice =>
+      choice.protocol === "responses" ? "Responses API" : "Chat Completions"));
+    provider = azureChoices[selected];
+    if (!provider) return;
+  }
   const id=provider?.id ?? await prompt.ask("Provider ID › ");
   if(typeof id!=="string" || !id.trim())return;
   if (provider?.cloud) {
@@ -54,9 +65,9 @@ export async function providerPicker(settings:BoardModelSettings,prompt:Prompter
     const model = await pickProviderModel(cloud, provider.models, prompt);
     if (!model) return;
     say("Testing " + provider.label + "…");
-    await settings.change({ action: "configure", provider: cloud, endpoint, key: key.trim(), model });
+    await settings.change({ action: "configure", provider: provider.id, endpoint, key: key.trim(), model });
     say("Saved " + provider.label + " · " + settings.read().storage);
-    return { id: cloud, model };
+    return { id: provider.id, model };
   }
   const key=await prompt.ask("API key (hidden) › ",{secret:true});if(typeof key!=="string" || !key.trim())return;
   let protocol: ProviderProtocol;

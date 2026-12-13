@@ -37,7 +37,7 @@ export class BoardModelSettings {
     const model=this.conversation?.entry?.leadModel ?? (leadRuntime==="codex"?env.OPENWORKER_CODEX_MODEL:undefined) ?? this.conversation?.entry?.vendorModel ?? (leadRuntime?"":this.conversation?.entry?.model ?? "");
     return {providers:specs.map(s=>{
       const cloud = s.cloud;
-      return {id:s.id,label:s.label,configured:usable(s,env),fixedProtocol:cloud?"responses":builtInProtocol(s),protocol:s.protocol ?? s.api,
+      return {id:s.id,label:s.label,configured:usable(s,env),fixedProtocol:cloud?s.api:builtInProtocol(s),protocol:s.protocol ?? s.api,
         endpoint:cloud ? s.baseUrl ?? "" : new URL(s.baseUrl ?? (s.api==="anthropic"?"https://api.anthropic.com":s.api==="gemini"?geminiEndpoint:"https://api.openai.com")).origin,
         ...(cloud ? { cloud, address: cloudAddress(cloud, s.baseUrl) } : {}),
         ...(hasPublicChatCatalog(s) ? { publicCatalog: true } : {}),
@@ -160,7 +160,7 @@ export class BoardModelSettings {
       const key = args.key;
       if (!existing.keyEnv || typeof key !== "string" || !key || /[\s\x00-\x1f]/.test(key) || key.length > 4096)
         throw new UsageError("Enter a valid provider credential.");
-      const spec: ProviderSpec = { ...existing, api: "responses", baseUrl, savedKey: true };
+      const spec: ProviderSpec = { ...existing, baseUrl, savedKey: true };
       try { await probeCloudModel(spec, model, key); }
       catch (error) {
         if (error instanceof UsageError) throw error;
@@ -169,7 +169,7 @@ export class BoardModelSettings {
       await this.storeCredential(spec, key);
       storeEndpoint(this.engine.options.paths.dir, spec);
       Object.assign(existing, spec);
-      this.catalogs[cloud] = [...new Set([model, ...(this.catalogs[cloud] ?? [])])];
+      this.catalogs[spec.id] = [...new Set([model, ...(this.catalogs[spec.id] ?? [])])];
       writeJsonAtomic(this.catalogPath, this.catalogs);
       return;
     }

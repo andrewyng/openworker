@@ -358,10 +358,10 @@ export async function main(argv: string[]): Promise<number> {
     if (!wanted.length) throw new UsageError("Model listing requires a key from the environment or an env file. Use -m provider/model with a saved project key.");
     for (const spec of wanted) {
       const models = spec.cloud === "azure"
-        ? readJson<Record<string,string[]>>(join(dir,"model-catalogs.json"),{}).azure ?? []
+        ? readJson<Record<string,string[]>>(join(dir,"model-catalogs.json"),{})[spec.id] ?? []
         : await listModels(spec, env);
       if (spec.cloud === "azure" && words[0] && !models.length)
-        throw new UsageError("Use your Azure deployment name with -m azure/DEPLOYMENT, or run providers setup.");
+        throw new UsageError(`Use your Azure deployment name with -m ${spec.id}/DEPLOYMENT, or run providers setup.`);
       for (const id of models) process.stdout.write(`${spec.id}/${id}\n`);
     }
     return EXIT.done;
