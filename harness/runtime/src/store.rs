@@ -295,6 +295,27 @@ pub trait StateStore: Send {
         bail!("Reading a turn's request is not offered by this store")
     }
 
+    /// Labels: a JSON object of names and values, checked by the caller. A session's labels
+    /// replace its earlier ones.
+    fn set_session_labels(&mut self, _sid: &str, _labels: &str) -> Result<()> {
+        bail!("Labels are not offered by this store")
+    }
+    fn session_labels(&self, _sid: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+    /// The labels of the turn a send starts, kept before the turn is accepted. A send made
+    /// again with the same submission keeps the first.
+    fn put_send_labels(&mut self, _sid: &str, _submission_id: &str, _labels: &str) -> Result<()> {
+        bail!("Labels are not offered by this store")
+    }
+    fn turn_labels(&self, _sid: &str, _tid: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+    /// Replaces a turn's labels. `false` when the journal has no request for the turn.
+    fn set_turn_labels(&mut self, _sid: &str, _tid: &str, _labels: &str) -> Result<bool> {
+        bail!("Labels are not offered by this store")
+    }
+
     /// Sessions whose last journal entry was saved before `cutoff_ms`, oldest first.
     /// Sessions with no time on their last entry are left out.
     fn sessions_idle_before(&self, _cutoff_ms: i64, _limit: usize) -> Result<Vec<String>> {
@@ -659,7 +680,9 @@ fn journal_times(db: &Connection) -> Result<()> {
             BEGIN UPDATE events SET created_ms={NOW_MS} WHERE id=NEW.id; END;
         CREATE INDEX IF NOT EXISTS turn_starts ON events(id) WHERE kind='turn_accepted';
         CREATE INDEX IF NOT EXISTS turn_ends ON events(session_id,turn_id) WHERE kind='turn_completed';
-        PRAGMA user_version=10;
+        CREATE TABLE IF NOT EXISTS session_labels(session_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS send_labels(session_id TEXT, submission_id TEXT, data TEXT NOT NULL, PRIMARY KEY(session_id,submission_id));
+        PRAGMA user_version=11;
         COMMIT;",
         if has_time { "" } else { "ALTER TABLE events ADD COLUMN created_ms INTEGER;" }
     ))?;
@@ -678,7 +701,7 @@ impl Store {
                 [],
                 |r| r.get(0),
             )?;
-            if !(matches!(version, 7..=10) || version == 0 && tables == 0) {
+            if !(matches!(version, 7..=11) || version == 0 && tables == 0) {
                 bail!("Incompatible runtime state schema {version}; use a fresh state directory. M1 migration is intentionally unsupported; existing data was not reset.");
             }
         }
@@ -1373,7 +1396,13 @@ impl StateStore for Store {
             return Ok(DeletedSession::refused("the session belongs to a team"));
         }
         let mut tables = vec!["events", "history", "attempts", "submissions"];
-        for optional in ["safety_observers", "team_cancels", "input_attachments"] {
+        for optional in [
+            "safety_observers",
+            "team_cancels",
+            "input_attachments",
+            "session_labels",
+            "send_labels",
+        ] {
             if table(optional)? {
                 tables.push(optional);
             }
@@ -1395,6 +1424,60 @@ impl StateStore for Store {
             entries,
             refused: None,
         })
+    }
+
+    fn set_session_labels(&mut self, sid: &str, labels: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO session_labels(session_id,data) VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET data=excluded.data",
+            params![sid, labels],
+        )?;
+        Ok(())
+    }
+    fn session_labels(&self, sid: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT data FROM session_labels WHERE session_id=?",
+                params![sid],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+    fn put_send_labels(&mut self, sid: &str, submission_id: &str, labels: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO send_labels(session_id,submission_id,data) VALUES(?,?,?)",
+            params![sid, submission_id, labels],
+        )?;
+        Ok(())
+    }
+    fn turn_labels(&self, sid: &str, tid: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT l.data FROM submissions s JOIN send_labels l ON l.session_id=s.session_id AND l.submission_id=s.submission_id
+                 WHERE s.session_id=? AND s.turn_id=? ORDER BY s.rowid LIMIT 1",
+                params![sid, tid],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+    fn set_turn_labels(&mut self, sid: &str, tid: &str, labels: &str) -> Result<bool> {
+        let submission: Option<String> = self
+            .db
+            .query_row(
+                "SELECT submission_id FROM submissions WHERE session_id=? AND turn_id=? ORDER BY rowid LIMIT 1",
+                params![sid, tid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(submission) = submission else {
+            return Ok(false);
+        };
+        self.db.execute(
+            "INSERT INTO send_labels(session_id,submission_id,data) VALUES(?,?,?) ON CONFLICT(session_id,submission_id) DO UPDATE SET data=excluded.data",
+            params![sid, submission, labels],
+        )?;
+        Ok(true)
     }
 
     fn turn_request(&self, sid: &str, tid: &str) -> Result<Option<String>> {

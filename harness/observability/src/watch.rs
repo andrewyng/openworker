@@ -30,6 +30,9 @@ pub struct Rule {
     /// a turn needs them. The engine then leaves the whole rule to the app.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub code: Vec<String>,
+    /// Which turns (or conversations) the rule covers; all, without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<When>,
     /// Checks on whole conversations of a session, and where a conversation ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<crate::conversation::Settings>,
@@ -43,6 +46,34 @@ pub struct Rule {
     /// Tell the app the verdict of a turn that failed: it has an `onFail`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub notify: bool,
+}
+
+/// Which turns a rule covers. Every part given must hold. A conversation is covered when
+/// one of its turns carries the labels, and when the tool was called in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct When {
+    /// Labels the turn carries, with these values.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub labels: std::collections::BTreeMap<String, String>,
+    /// A tool the agent called in the turn (or a sub-agent it started), by the name the
+    /// model called (`files__move_file`) or the registered name (`files.move_file`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_called: Option<String>,
+}
+impl When {
+    /// Whether a run called the tool.
+    pub fn calls(record: &crate::run_record::RunRecord, tool: &str) -> bool {
+        record
+            .steps
+            .iter()
+            .any(|s| s.tool.as_deref() == Some(tool) || s.qualified_tool.as_deref() == Some(tool))
+            || record.sub_runs.iter().any(|r| Self::calls(r, tool))
+    }
+    /// Whether labels hold every label asked for.
+    pub fn labelled(&self, labels: &std::collections::BTreeMap<String, String>) -> bool {
+        self.labels.iter().all(|(k, v)| labels.get(k) == Some(v))
+    }
 }
 
 fn name_ok(name: &str) -> bool {
@@ -74,6 +105,21 @@ pub fn validate(rules: &[Rule]) -> Result<(), Invalid> {
         need(rule.turn.len() + rule.code.len() <= MAX_ITEMS, || {
             format!("rule `{shown}` has more than {MAX_ITEMS} checks")
         })?;
+        if let Some(when) = &rule.when {
+            need(
+                !when.labels.is_empty() || when.tool_called.is_some(),
+                || format!("rule `{shown}`: `when` gives labels or a tool"),
+            )?;
+            need(when.labels.len() <= 16, || {
+                format!("rule `{shown}`: `when` takes at most 16 labels")
+            })?;
+            need(
+                when.tool_called
+                    .as_ref()
+                    .is_none_or(|t| (1..=128).contains(&t.len())),
+                || format!("rule `{shown}`: `when.tool_called` names a tool"),
+            )?;
+        }
         if let Some(share) = rule.sample {
             need(share.is_finite() && share > 0.0 && share <= 1.0, || {
                 format!("rule `{shown}`: `sample` is more than 0 and at most 1")

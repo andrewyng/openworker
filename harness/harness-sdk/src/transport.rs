@@ -10,6 +10,9 @@ fn provider_error(error: anyhow::Error) -> Error {
     if error.is::<openworker_runtime::runtime::SessionExecutionMismatch>() {
         return Error::SessionExecutionMismatch;
     }
+    if let Some(refused) = error.downcast_ref::<openworker_runtime::protocol::Refused>() {
+        return Error::InvalidInput(refused.0.clone());
+    }
     if let Some(diagnostic) = error.downcast_ref::<crate::AgentDefinitionConflict>() {
         return Error::AgentDefinitionConflict(diagnostic.clone());
     }
@@ -395,6 +398,9 @@ impl Backend {
                         if let Some(message) = v["error"]["message"].as_str() {
                             if v["error"]["session_execution_mismatch"] == true {
                                 return Err(Error::SessionExecutionMismatch);
+                            }
+                            if let Some(words) = v["error"]["refused"].as_str() {
+                                return Err(Error::InvalidInput(words.to_owned()));
                             }
                             if let Ok(diagnostic) =
                                 serde_json::from_value::<crate::AgentDefinitionConflict>(

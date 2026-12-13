@@ -74,6 +74,7 @@ pub(super) struct Counts {
     /// Not checked: fewer turns than `min_turns`, not in the sample, a trial, a sub-agent's,
     /// or the queue was full (tried again at the next sweep).
     pub too_short: u64,
+    pub not_matched: u64,
     pub not_sampled: u64,
     pub trials: u64,
     pub sub_runs: u64,
@@ -388,9 +389,20 @@ impl Host {
                         EndedBy::TurnCap => c.ended_by_turn_cap += 1,
                     }
                 });
+                let labelled = || {
+                    rule.when.as_ref().is_none_or(|w| {
+                        w.labels.is_empty()
+                            || stretch
+                                .turns
+                                .iter()
+                                .any(|t| w.labelled(&self.turn_labels(session_id, t)))
+                    })
+                };
                 let skipped: Option<fn(&mut Counts)> =
                     if stretch.turns.len() < settings.min_turns as usize {
                         Some(|c| c.too_short += 1)
+                    } else if !labelled() {
+                        Some(|c| c.not_matched += 1)
                     } else if sub_run {
                         Some(|c| c.sub_runs += 1)
                     } else if trial {
@@ -754,6 +766,21 @@ impl Host {
         job: Job,
     ) {
         let settings = rule.conversation.clone().unwrap_or_default();
+        if let Some(tool) = rule.when.as_ref().and_then(|w| w.tool_called.as_deref()) {
+            let mut called = false;
+            for turn in &job.turns {
+                if let Ok(record) = self.run_record(session_id, turn).await {
+                    if watch::When::calls(&record, tool) {
+                        called = true;
+                        break;
+                    }
+                }
+            }
+            if !called {
+                self.count_conversation(agent, &rule.name, |c| c.not_matched += 1);
+                return;
+            }
+        }
         let verdict = self
             .conversation_verdict(
                 session_id,

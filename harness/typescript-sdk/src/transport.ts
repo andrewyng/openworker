@@ -359,6 +359,11 @@ export class Transport {
               p.reject(new HarnessError("SessionExecutionMismatch", "Saved session execution identity differs from this runtime or agent configuration; reopen it with its original setup"));
               continue;
             }
+            if (typeof frame.error === "object" && "refused" in frame.error && typeof frame.error.refused === "string") {
+              // The engine's own words for a request written wrongly.
+              p.reject(new HarnessError("InvalidInput", frame.error.refused));
+              continue;
+            }
             const diagnostic = providerDiagnostic(
               typeof frame.error === "object" && "provider_error" in frame.error
                 ? frame.error.provider_error

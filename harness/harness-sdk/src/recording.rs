@@ -630,6 +630,9 @@ pub struct RunFilter {
     /// Also turns of agent-team members that another agent started. Left out by default.
     #[serde(default)]
     pub include_sub_runs: bool,
+    /// Only turns carrying every one of these labels.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub labels: std::collections::BTreeMap<String, String>,
 }
 impl RunFilter {
     /// The turns started in the last `hours` hours.
@@ -666,6 +669,9 @@ pub struct PastRun {
     pub ended_ms: Option<i64>,
     pub duration_ms: Option<i64>,
     pub kind: openworker_observability::run_summary::Kind,
+    /// The labels the turn carries.
+    #[serde(default)]
+    pub labels: std::collections::BTreeMap<String, String>,
 }
 #[cfg(feature = "evaluations")]
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -892,6 +892,105 @@ check, so a score is never saved twice.
 **Earlier turns' records.** A run record of any turn of a session now holds that turn's
 request and status, not only the latest turn's; conversation judges need this.
 
+## Label turns
+
+A label is a short name and value your code puts on turns, such as `feature: billing` or
+`channel: web`, so that you can pick and group them later: "list the billing turns",
+"score only refunds", "how did the web channel do this week". Many questions need no label,
+because the journal already knows the answer: which tools were called, the status, the
+agent. Use a label for what only your app knows, such as which screen or button started the
+turn.
+
+Labels are written at four levels; for the same name, the narrower one wins:
+
+| Level | How | Goes on | Example |
+|---|---|---|---|
+| Agent | `createAgent({ labels })` | Every turn of the agent | `channel: "web"` |
+| Session | `newSession({ labels })`, `session.setLabels()` | Every later turn of the session | `feature: "billing"` |
+| One send | `session.send(text, { labels })` | That turn | `action: "refund-button"` |
+| Afterwards | `observability.labelTurn(turn, labels)` | One past turn | `complaint: "yes"` |
+
+Label names are declared once on the agent (`labelKeys`). A label or a rule with a name
+that is not declared is refused, with the declared names in the message, so a typo cannot
+make a rule match nothing without a word.
+
+### TypeScript
+
+```ts
+const support = harness.createAgent({
+  name: "support", /* ... */
+  labelKeys: ["feature", "channel", "action", "complaint"],
+  labels: { channel: "web" },
+});
+const session = await support.newSession({ labels: { feature: "billing" } });
+await session.send("Refund my order", { labels: { action: "refund-button" } });
+
+// Rules can cover only some turns: by label, by a tool called, or both.
+await harness.evaluate("support", [
+  { name: "billing", when: { labels: { feature: "billing" } }, turn: [scorers.finished()] },
+  { name: "refunds", when: { toolCalled: "orders.refund" }, turn: [scorers.judge("The refund amount matches the order.")] },
+]);
+
+// Afterwards: label a turn, read labels, pick turns by label.
+await harness.observability.labelTurn({ sessionId, turnId }, { complaint: "yes" });
+const labels = await harness.observability.turnLabels({ sessionId, turnId });
+const page = await harness.observability.listRuns({ labels: { complaint: "yes" } });   // each run has .labels
+const sum = await harness.observability.runSummary({ since: Date.now() - 86_400_000, labels: { feature: "billing" } });
+const again = await harness.observability.scoreTurns({ labels: { complaint: "yes" } }, [scorers.finished()]);
+```
+
+### Rust
+
+```rust
+use openworker_sdk::{RunFilter, TurnOptions};
+
+// Declare the names before giving rules that pick turns by them.
+harness.declare_labels("support", ["feature", "channel", "action", "complaint"], [("channel", "web")]).await?;
+harness.evaluate("support", [
+    EvalRule::new("billing", [Scorer::check(Check::Finished {})]).when_labels([("feature", "billing")]),
+    EvalRule::new("refunds", [refund_judge]).when_tool_called("orders.refund"),
+]).await?;
+
+let session = harness.session("support", &workspace).await?;
+session.set_labels([("feature", "billing")]).await?;
+let options = TurnOptions { labels: Some([("action".into(), "refund-button".into())].into()), ..Default::default() };
+session.send_with_options("Refund my order", options).await?;
+
+let o = harness.observability();
+o.label_turn(&TraceQuery::turn(&session_id, &turn_id), [("complaint", "yes")]).await?;
+let filter = RunFilter { labels: [("complaint".into(), "yes".into())].into(), ..RunFilter::default() };
+let page = o.runs(&filter, None, 50).await?;            // each run has .labels
+let record = o.run_record(TraceQuery::turn(&session_id, &turn_id)).await?;   // record.labels
+```
+
+**Rules and `when`.** A rule with `when` covers only the turns that carry every label given
+and, with `toolCalled`, in which that tool was called (by the agent or a sub-agent it
+started; the registered name `orders.refund` or the name the model called
+`orders__refund`). A conversation is covered when one of its turns carries the labels and
+the tool was called in it. Turns not covered are counted as `not_matched` in
+`health().evals` (for conversations, under `counts.conversations`). A label added after a
+turn was scored does not run the rules again; `scoreTurns` with a label filter does that.
+
+**Where labels are kept.** In the journal, with the turn's request, written before the turn
+starts: a turn keeps the agent's and the session's labels as they were when it was sent, so
+changing the session's labels later does not change earlier turns. The run record carries
+them in `labels`; they describe the turn, not what it did, so the record's `digest` leaves
+them out, and labelling a turn later does not change its digest. A conversation's record
+carries every label of its turns, a later turn's value winning. Deleting a session deletes
+its labels. Labels are kept after a restart.
+
+**Cost and what leaves the machine.** Nothing: labels are not sent to the model, to a
+judge, to the recording or to Langfuse. A check written as code sees them in the run
+record, in your own process.
+
+**Written wrongly.** Names are 1 to 40 lowercase letters, digits or `_`, starting with a
+letter; at most 32 per agent. Values are text of 1 to 100 characters without control
+characters. A turn carries at most 16 labels. A value that looks like an email address or
+a secret is refused: labels must not hold personal data or secrets. A send with a wrong
+label is refused in words and runs no turn. A session created with wrong labels is closed
+and the error raised. Declaring an agent's names again replaces them, and is refused when
+it drops a name a current rule picks turns by.
+
 ## Look at past runs
 
 Every turn, live or a trial, leaves its entries in the harness's journal, each with the time
@@ -1178,6 +1277,11 @@ an `error` result for that check, and the other checks still run.
 - Conversation checks written as code, and conversations in dataset cases, are not offered
   yet. A judge with `about` inside a turn's checks gives `insufficient_evidence`.
 - Conversations are found in sessions of up to 10,000 turns, from the local journal only.
+- Labels are kept in the local journal: a harness that keeps its sessions in PostgreSQL
+  refuses them, in words. A turn the engine starts itself (an inbox or scheduled turn) and a
+  sub-agent's turn carry no labels; label them afterwards with `labelTurn`. A turn sent
+  before the agent's labels were declared carries only what was given then. Labels are not
+  exported to outside tools.
 - `sessionRetentionDays` goes by the time of a session's last journal entry. Sessions whose
   entries were saved before the journal kept times have none, so they are not deleted by age;
   delete them one by one with `deleteSession`. Saving cases, deleting sessions and retention

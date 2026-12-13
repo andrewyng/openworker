@@ -150,7 +150,7 @@ export class Harness {
    * a rule that cannot work: a file check, `save` without evaluation storage, a judge
    * without a model or without message text to read.
    */
-  async evaluate(agent:string,rules:EvalRule[]):Promise<void> { await this.live.register(agent,rules); }
+  async evaluate(agent:string,rules:EvalRule[]):Promise<void> { await this.agentHandles.get(agent)?.ready(); await this.live.register(agent,rules); }
   static connect(options: ServiceOptions): Promise<Service> {
     return Service.connect(options);
   }
@@ -576,7 +576,14 @@ export class Harness {
   /** Creates a reusable handle. Await ready() or newSession() to confirm registration. */
   createAgent(definition: AgentDefinition): AgentHandle {
     validateIntegrationOptions(definition.integrations);
-    return new AgentHandle(this, structuredClone(definition));
+    const handle = new AgentHandle(this, structuredClone(definition));
+    this.agentHandles.set(definition.name, handle);
+    return handle;
+  }
+  private readonly agentHandles = new Map<string, AgentHandle>();
+  /** @internal Kept for a managed engine's restart. */
+  rememberRegistration(key: string, wire: unknown, method: string): void {
+    this.transport.rememberSafetyRegistration(key, wire, method);
   }
   async listAgents(): Promise<string[]> {
     const result = record(await this.request("agent/list", {}));
@@ -673,7 +680,13 @@ export class Harness {
           : {}),
       }),
     );
-    return this.resume(v.session as SessionRef);
+    const session = await this.resume(v.session as SessionRef);
+    if (options.labels !== undefined) {
+      // A session whose labels are refused is closed, so no turn runs without them.
+      try { await session.setLabels(options.labels); }
+      catch (e) { await this.request("agent/close", { session_id: session.id }).catch(() => {}); throw e; }
+    }
+    return session;
   }
   async resume(reference: SessionRef): Promise<Session> {
     const session = new Session(this, structuredClone(reference));
@@ -744,7 +757,7 @@ export class AgentHandle {
       throw new HarnessError("Setup", "Update the host to configure per-call output limits");
     if (this.harness.capabilities.dynamic_agents !== true)
       throw new HarnessError("Setup", "Host does not support dynamic agents");
-    const { name, defaultModel, ...rest } = definition;
+    const { name, defaultModel, labelKeys, labels, ...rest } = definition;
     await this.harness.request("agent/register", {
       agent: agentWire({
         ...rest,
@@ -761,6 +774,13 @@ export class AgentHandle {
           : {}),
       }),
     });
+    if (labelKeys !== undefined || labels !== undefined) {
+      const wire = { agent: name, keys: labelKeys ?? [], labels: labels ?? {} };
+      const answer = await this.harness.request("observability/labels-agent", wire) as { invalid?: unknown } | null;
+      if (typeof answer?.invalid === "string") throw new HarnessError("InvalidInput", answer.invalid);
+      // Sent again when a managed engine is restarted.
+      this.harness.rememberRegistration(`labels:${name}`, wire, "observability/labels-agent");
+    }
   }
   ready(): Promise<void> {
     return this.registration;
@@ -825,6 +845,11 @@ export class Session {
   }
   snapshot(): Promise<unknown> {
     return this.harness.read("session/attach", { session_id: this.id });
+  }
+  /** Replaces the labels every later turn of this session carries. Names must be declared on the agent (`labelKeys`). */
+  async setLabels(labels: Record<string, string>): Promise<void> {
+    const answer = await this.harness.request("observability/labels-session", { session_id: this.id, labels }) as { invalid?: unknown } | null;
+    if (typeof answer?.invalid === "string") throw new HarnessError("InvalidInput", answer.invalid);
   }
   /**
    * Ends the session's conversation after its latest turn, for `evaluate`'s conversation checks: the next
@@ -973,6 +998,7 @@ export class Session {
         compaction: options.compaction === undefined ? undefined : { additional_instructions: options.compaction.additionalInstructions },
         output: options.output,
         safety: control?undefined:await this.harness.safetyOptions(options),
+        labels: options.labels,
       }),
     );
     if (control)
@@ -1100,6 +1126,7 @@ export class Session {
           compaction: options.compaction === undefined ? undefined : { additional_instructions: options.compaction.additionalInstructions },
           output:options.output,
           safety:await this.harness.safetyOptions(options),
+          labels:options.labels,
         }),
       );
     } catch (e) {

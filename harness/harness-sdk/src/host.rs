@@ -39,6 +39,8 @@ mod journal;
 #[cfg(feature = "evaluations")]
 #[path = "host_judge.rs"]
 mod judge;
+#[path = "host_labels.rs"]
+mod labels;
 #[path = "host_named_lifecycle.rs"]
 mod named_lifecycle;
 #[path = "host_named_types.rs"]
@@ -192,6 +194,8 @@ pub(crate) struct Host {
     #[cfg(feature = "evaluations")]
     conversations: std::sync::Mutex<conversations::Conversations>,
     journal: std::sync::Mutex<journal::Counts>,
+    /// Label names declared on each agent, and its agent-level labels.
+    labels: std::sync::Mutex<std::collections::BTreeMap<String, labels::AgentLabels>>,
     pub events: broadcast::Sender<openworker_runtime::store::Event>,
     pub gaps: broadcast::Sender<()>,
     pub failed: CancellationToken,
@@ -641,6 +645,7 @@ impl Host {
             #[cfg(feature = "evaluations")]
             conversations: Default::default(),
             journal: Default::default(),
+            labels: Default::default(),
             events,
             gaps,
             failed: CancellationToken::new(),

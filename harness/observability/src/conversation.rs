@@ -275,6 +275,7 @@ pub fn merged(turns: &[RunRecord]) -> RunRecord {
         wall_ms: Some(0),
         coverage: Default::default(),
         coverage_reasons: Default::default(),
+        labels: Default::default(),
         ..last
     };
     for (n, turn) in turns.iter().enumerate() {
@@ -295,6 +296,9 @@ pub fn merged(turns: &[RunRecord]) -> RunRecord {
                 a
             }));
         out.sub_runs.extend(turn.sub_runs.iter().cloned());
+        // Every label of the conversation's turns; a later turn's value wins.
+        out.labels
+            .extend(turn.labels.iter().map(|(k, v)| (k.clone(), v.clone())));
         add_tokens(&mut out.usage.agent, &turn.usage.agent);
         add_tokens(&mut out.usage.reviewer, &turn.usage.reviewer);
         add_tokens(&mut out.usage.other, &turn.usage.other);

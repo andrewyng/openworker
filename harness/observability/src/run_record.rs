@@ -259,6 +259,10 @@ pub struct RunRecord {
     pub coverage: BTreeMap<Part, Coverage>,
     /// For each part that is not complete, why, in plain words.
     pub coverage_reasons: BTreeMap<Part, Vec<String>>,
+    /// The labels the app's code gave the turn (on the agent, the session, the send, or
+    /// afterwards). They describe the turn, not what it did, so the digest leaves them out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
 }
 
 /// What happened to one tool call, from the body of its `tool_finished` entry. `None` is a
@@ -332,6 +336,7 @@ pub fn digest(record: &RunRecord) -> String {
     let mut value = serde_json::to_value(record).unwrap_or(Value::Null);
     if let Some(object) = value.as_object_mut() {
         object.remove("digest");
+        object.remove("labels");
     }
     let mut text = String::new();
     canonical(&value, &mut text);
@@ -1100,6 +1105,7 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
         config: turn.config,
         coverage: labels.coverage,
         coverage_reasons: labels.reasons,
+        labels: BTreeMap::new(),
     };
     record.digest = digest(&record);
     record

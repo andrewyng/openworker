@@ -229,6 +229,45 @@ impl Observability {
     }
 }
 
+impl Observability {
+    /// Adds labels to a past turn (a name given again gets the new value) and returns all
+    /// its labels. Rules that already scored the turn are not run again.
+    pub async fn label_turn(
+        &self,
+        turn: &TraceQuery,
+        labels: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    ) -> crate::Result<std::collections::BTreeMap<String, String>> {
+        let labels: std::collections::BTreeMap<String, String> = labels
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        let answer = refused_in_words(
+            self.client
+                .request(
+                    "observability/label-turn",
+                    json!({"session_id": turn.session_id, "turn_id": turn.turn_id, "labels": labels}),
+                )
+                .await?,
+        )?;
+        Ok(serde_json::from_value(answer["labels"].clone()).unwrap_or_default())
+    }
+    /// The labels a turn carries.
+    pub async fn turn_labels(
+        &self,
+        turn: &TraceQuery,
+    ) -> crate::Result<std::collections::BTreeMap<String, String>> {
+        let answer = refused_in_words(
+            self.client
+                .request(
+                    "observability/label-turn",
+                    json!({"session_id": turn.session_id, "turn_id": turn.turn_id}),
+                )
+                .await?,
+        )?;
+        Ok(serde_json::from_value(answer["labels"].clone()).unwrap_or_default())
+    }
+}
+
 /// Which turns [`Observability::score_turns`] scores.
 pub enum Turns<'a> {
     List(&'a [TraceQuery]),

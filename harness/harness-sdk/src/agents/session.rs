@@ -651,6 +651,9 @@ impl Session {
         if let Some(output) = options.output {
             parameters["output"] = json!(output);
         }
+        if let Some(labels) = options.labels {
+            parameters["labels"] = json!(labels);
+        }
         let started = self.client.request("session/send", parameters).await?;
         Ok(Run::new(
             self.clone(),
@@ -893,7 +896,7 @@ impl Session {
         let id = options
             .submission_id
             .unwrap_or_else(|| openworker_runtime::id("sub"));
-        let value=self.client.request("session/send",json!({"session_id":self.id(),"submission_id":id,"input":{"content":parts},"limits":options.limits,"safety":options.safety,"instruction_addendum":options.instruction_addendum,"auto_approver_context":options.auto_approver_context,"compaction":options.compaction,"output":options.output})).await?;
+        let value=self.client.request("session/send",json!({"session_id":self.id(),"submission_id":id,"input":{"content":parts},"limits":options.limits,"safety":options.safety,"instruction_addendum":options.instruction_addendum,"auto_approver_context":options.auto_approver_context,"compaction":options.compaction,"output":options.output,"labels":options.labels})).await?;
         Ok(Run::new(
             self.clone(),
             id,
@@ -1177,6 +1180,29 @@ impl Session {
             .request(
                 "observability/conversation-end",
                 json!({"session_id": self.id()}),
+            )
+            .await?;
+        match answer["invalid"].as_str() {
+            Some(message) => Err(Error::InvalidInput(message.to_owned())),
+            None => Ok(()),
+        }
+    }
+
+    /// Replaces the labels every later turn of this session carries. Names must be declared
+    /// on the agent ([`super::Harness::declare_labels`]).
+    pub async fn set_labels(
+        &self,
+        labels: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    ) -> Result<()> {
+        let labels: std::collections::BTreeMap<String, String> = labels
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        let answer = self
+            .client
+            .request(
+                "observability/labels-session",
+                json!({"session_id": self.id(), "labels": labels}),
             )
             .await?;
         match answer["invalid"].as_str() {

@@ -33,6 +33,9 @@ struct Filter {
     include_trials: bool,
     #[serde(default)]
     include_sub_runs: bool,
+    /// Only turns carrying every one of these labels.
+    #[serde(default)]
+    labels: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -52,6 +55,8 @@ struct List {
     include_trials: bool,
     #[serde(default)]
     include_sub_runs: bool,
+    #[serde(default)]
+    labels: BTreeMap<String, String>,
     #[serde(default)]
     before: Option<i64>,
     limit: usize,
@@ -94,6 +99,10 @@ impl Filter {
                 "Invalid agent name".into(),
             )?;
         }
+        check(
+            self.labels.len() <= super::labels::MAX_LABELS,
+            format!("At most {} labels", super::labels::MAX_LABELS),
+        )?;
         if let Some(id) = &self.session_id {
             check(
                 !id.is_empty() && id.len() <= 256,
@@ -170,6 +179,7 @@ impl Host {
             session_id: q.session_id,
             include_trials: q.include_trials,
             include_sub_runs: q.include_sub_runs,
+            labels: q.labels,
         };
         if let Err(message) = filter.validate() {
             return Ok(invalid(message));
@@ -201,13 +211,17 @@ impl Host {
                 if !filter.keeps(kind) {
                     continue;
                 }
+                let labels = self.turn_labels(&row.session_id, &row.turn_id);
+                if !filter.labels.iter().all(|(k, v)| labels.get(k) == Some(v)) {
+                    continue;
+                }
                 let duration = match (row.started_ms, row.ended_ms) {
                     (Some(s), Some(e)) if e >= s => Some(e - s),
                     _ => None,
                 };
                 runs.push(json!({"session_id":row.session_id,"turn_id":row.turn_id,"agent":row.agent,"model":row.model,
                     "status":row.status.as_deref().unwrap_or("running"),"started_ms":row.started_ms,
-                    "ended_ms":row.ended_ms,"duration_ms":duration,"kind":kind}));
+                    "ended_ms":row.ended_ms,"duration_ms":duration,"kind":kind,"labels":labels}));
             }
             if stopped_at.is_some() {
                 // The next page starts at the first turn not given: cursors are exclusive.
@@ -257,6 +271,12 @@ impl Host {
                 }
                 let kind = self.run_kind(row, &mut sub_runs);
                 read += 1;
+                if !filter.labels.is_empty() {
+                    let labels = self.turn_labels(&row.session_id, &row.turn_id);
+                    if !filter.labels.iter().all(|(k, v)| labels.get(k) == Some(v)) {
+                        continue;
+                    }
+                }
                 let entries = if counting.wants(kind) {
                     let found = self.store.lock().unwrap().turn_entries(
                         &row.session_id,

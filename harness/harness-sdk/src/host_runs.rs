@@ -95,6 +95,19 @@ impl Host {
         let submission = text(p, "submission_id")?;
         let mut context = openworker_runtime::turn_options::Context::from_request(p)?;
         let coworker = self.store.lock().unwrap().metadata(sid)?.coworker;
+        // Kept before the turn starts, so a rule at the turn's end always sees them. Sessions
+        // kept in PostgreSQL have no labels: a send that gives some is refused in words.
+        let given = p.get("labels").is_some_and(|l| !l.is_null());
+        if matches!(self.config.storage, super::Storage::Postgres { .. }) {
+            if given {
+                return Err(openworker_runtime::protocol::Refused(
+                    "Labels are kept in the local journal; this harness keeps its sessions in PostgreSQL".into(),
+                )
+                .into());
+            }
+        } else {
+            self.keep_send_labels(sid, submission, &coworker, p.get("labels"))?;
+        }
         let safety = p
             .get("safety")
             .filter(|v| !v.is_null())
@@ -305,7 +318,8 @@ impl Host {
                 "auto_approver_context",
                 "compaction",
                 "output",
-                "safety"
+                "safety",
+                "labels"
             ]
             .contains(&k.as_str()))),
             "Unknown send options"
@@ -349,8 +363,14 @@ impl Host {
             kind == "message" || p.get("safety").is_none_or(Value::is_null),
             "Safety overrides apply only to new turns"
         );
+        if kind != "message" && p.get("labels").is_some_and(|l| !l.is_null()) {
+            return Err(openworker_runtime::protocol::Refused(
+                "Labels apply only to new message turns".into(),
+            )
+            .into());
+        }
         if kind == "message" {
-            return Box::pin(self.run_start(&json!({"session_id":sid,"text":input["text"],"submission_id":text(p,"submission_id")?,"limits":p["limits"],"safety":p["safety"],"retained_context":p["retained_context"],"instruction_addendum":p["instruction_addendum"],"auto_approver_context":p["auto_approver_context"],"compaction":p["compaction"],"output":p["output"],"content":input["content"]}))).await;
+            return Box::pin(self.run_start(&json!({"session_id":sid,"text":input["text"],"submission_id":text(p,"submission_id")?,"limits":p["limits"],"safety":p["safety"],"retained_context":p["retained_context"],"instruction_addendum":p["instruction_addendum"],"auto_approver_context":p["auto_approver_context"],"compaction":p["compaction"],"output":p["output"],"content":input["content"],"labels":p["labels"]}))).await;
         }
         ensure!(
             p.get("auto_approver_context").is_none_or(Value::is_null)

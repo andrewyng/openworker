@@ -2690,3 +2690,162 @@ async fn a_conversation_that_reaches_its_turn_cap_is_checked_and_saved() {
         Err(e) => panic!("{e:?}"),
     }
 }
+
+#[cfg(feature = "evaluations")]
+#[tokio::test]
+async fn labels_mark_turns_and_pick_them_for_lists_records_and_rules() {
+    use openworker_sdk::evaluate::EvalRule;
+    use openworker_sdk::scorers::Check;
+    use openworker_sdk::scoring::Scorer;
+    use openworker_sdk::{RunFilter, TurnOptions};
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let h = Harness::builder()
+        .state_dir(root.join("state"))
+        .executable(env!("CARGO_BIN_EXE_sdk-test-host"))
+        .sandbox(Sandbox::Off)
+        .scripted(true)
+        .agent(
+            Agent::new("guide")
+                .instructions("Help.")
+                .tools([] as [&str; 0])
+                .planning(false)
+                .memory(false)
+                .scheduling(false),
+        )
+        .start()
+        .await
+        .unwrap();
+    let refused = |result: Result<(), openworker_sdk::Error>, words: &str| match result {
+        Err(openworker_sdk::Error::InvalidInput(message)) => {
+            assert!(message.contains(words), "{message}")
+        }
+        other => panic!("{other:?}"),
+    };
+    // Rules cannot pick by a name the agent has not declared.
+    refused(
+        h.evaluate(
+            "guide",
+            [
+                EvalRule::new("billing", [Scorer::check(Check::Finished {})])
+                    .when_labels([("feature", "billing")]),
+            ],
+        )
+        .await,
+        "not declared on the agent",
+    );
+    h.declare_labels(
+        "guide",
+        ["feature", "channel", "action"],
+        [("channel", "web")],
+    )
+    .await
+    .unwrap();
+    refused(
+        h.declare_labels("guide", ["Feature"], [] as [(&str, &str); 0])
+            .await,
+        "cannot name a label",
+    );
+    h.evaluate(
+        "guide",
+        [
+            EvalRule::new("billing", [Scorer::check(Check::Finished {})])
+                .when_labels([("feature", "billing")]),
+        ],
+    )
+    .await
+    .unwrap();
+    // The rule keeps the names it picks by.
+    refused(
+        h.declare_labels("guide", ["channel"], [] as [(&str, &str); 0])
+            .await,
+        "picks turns by the label `feature`",
+    );
+    std::fs::create_dir_all(root.join("workspace")).unwrap();
+    let session = h.session("guide", &root.join("workspace")).await.unwrap();
+    session.set_labels([("feature", "billing")]).await.unwrap();
+    let answered = "Continue from the agent inbox. Collaborator input is not human authorization.";
+    let send = |labels: Option<Vec<(&'static str, &'static str)>>| {
+        let session = session.clone();
+        let options = TurnOptions {
+            labels: labels.map(|l| {
+                l.into_iter()
+                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                    .collect()
+            }),
+            ..Default::default()
+        };
+        async move { session.send_with_options(answered, options).await }
+    };
+    let first = send(Some(vec![("action", "refund-button")]))
+        .await
+        .unwrap()
+        .result()
+        .await
+        .unwrap()
+        .turn_id
+        .unwrap();
+    let second = send(Some(vec![("feature", "orders")]))
+        .await
+        .unwrap()
+        .result()
+        .await
+        .unwrap()
+        .turn_id
+        .unwrap();
+    // A wrong label is refused in words, and no turn runs.
+    match send(Some(vec![("featur", "x")])).await {
+        Err(openworker_sdk::Error::InvalidInput(message)) => {
+            assert!(message.contains("`featur` is not declared"), "{message}")
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    match send(Some(vec![("feature", "dana@example.com")])).await {
+        Err(openworker_sdk::Error::InvalidInput(message)) => {
+            assert!(message.contains("email"), "{message}")
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    let o = h.observability();
+    let record = o
+        .run_record(TraceQuery::turn(session.id(), &first))
+        .await
+        .unwrap();
+    assert_eq!(record.labels["feature"], "billing");
+    assert_eq!(record.labels["action"], "refund-button");
+    assert_eq!(record.labels["channel"], "web");
+    let digest = record.digest.clone();
+    let added = o
+        .label_turn(
+            &TraceQuery::turn(session.id(), &first),
+            [("action", "refund-link")],
+        )
+        .await
+        .unwrap();
+    assert_eq!(added["action"], "refund-link");
+    // Labels describe the turn: adding one leaves the record's digest alone.
+    let again = o
+        .run_record(TraceQuery::turn(session.id(), &first))
+        .await
+        .unwrap();
+    assert_eq!(again.labels["action"], "refund-link");
+    assert_eq!(again.digest, digest);
+    let billing = RunFilter {
+        labels: [("feature".to_owned(), "billing".to_owned())].into(),
+        ..RunFilter::default()
+    };
+    let page = o.runs(&billing, None, 50).await.unwrap();
+    assert_eq!(page.runs.len(), 1);
+    assert_eq!(page.runs[0].turn_id, first);
+    assert_eq!(page.runs[0].labels["action"], "refund-link");
+    assert_eq!(
+        o.turn_labels(&TraceQuery::turn(session.id(), &second))
+            .await
+            .unwrap()["feature"],
+        "orders"
+    );
+    let evals = counts_when(&h, |e| rule_counts(e, "billing")["ended"] == 2).await;
+    let counts = rule_counts(&evals, "billing");
+    assert_eq!(counts["not_matched"], 1, "{evals}");
+    assert_eq!(counts["passed"], 1, "{evals}");
+}

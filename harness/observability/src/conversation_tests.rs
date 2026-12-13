@@ -153,6 +153,7 @@ fn record(n: usize, input: &str, reply: &str, tool: &str) -> RunRecord {
         config: None,
         coverage: parts.iter().map(|p| (*p, Coverage::Complete)).collect(),
         coverage_reasons: BTreeMap::new(),
+        labels: BTreeMap::new(),
     }
 }
 
@@ -391,4 +392,27 @@ fn settings_written_wrongly_are_refused() {
         crate::judge::rule_digest(&judge(None)),
         crate::judge::rule_digest(&judge(Some(About::Outcome)))
     );
+}
+
+#[test]
+fn labels_describe_a_turn_and_leave_its_digest_alone() {
+    let mut one = record(1, "Refund my order", "Done", "orders__refund");
+    let plain = crate::run_record::digest(&one);
+    one.labels.insert("feature".into(), "billing".into());
+    assert_eq!(crate::run_record::digest(&one), plain);
+    assert_eq!(
+        serde_json::to_value(&one).unwrap()["labels"]["feature"],
+        "billing"
+    );
+    // No labels: the field is left out, so older records read the same.
+    assert!(serde_json::to_value(record(1, "a", "b", "c"))
+        .unwrap()
+        .get("labels")
+        .is_none());
+    let mut two = record(2, "Where is it?", "Shipped", "orders__track");
+    two.labels.insert("feature".into(), "shipping".into());
+    two.labels.insert("complaint".into(), "yes".into());
+    let both = merged(&[one, two]);
+    assert_eq!(both.labels["feature"], "shipping");
+    assert_eq!(both.labels["complaint"], "yes");
 }

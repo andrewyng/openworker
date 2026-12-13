@@ -668,6 +668,6 @@ fn safety_schema_upgrade_preserves_existing_sessions_and_fences_old_readers() {
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 9); // Older runtimes accept only 7/8.
+    assert_eq!(version, 11); // Older runtimes accept only up to the version they knew.
     assert_eq!(store.events(&s.id, 0).unwrap().len(), 1);
 }

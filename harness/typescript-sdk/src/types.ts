@@ -208,6 +208,13 @@ export interface Agent extends ApplicationGuidance {
 export interface AgentDefinition extends Omit<Agent, "id" | "name" | "model"> {
   name: string;
   defaultModel?: Model;
+  /**
+   * The label names this agent's turns may carry (1 to 40 lowercase letters, digits or `_`). A label or a
+   * rule's `when` with a name not declared here is refused, so a typo cannot match nothing in silence.
+   */
+  labelKeys?: string[];
+  /** Labels every turn of this agent carries, such as `{ channel: "web" }`. */
+  labels?: Record<string, string>;
 }
 export interface Model {
   notifyOnSessionState?: boolean;
@@ -226,6 +233,8 @@ export interface SubagentOptions {
 }
 
 export interface SessionOptions extends SafetyOptions, ApplicationGuidance {
+  /** Labels every turn of this session carries, such as `{ feature: "billing" }`. Names must be declared on the agent. */
+  labels?: Record<string, string>;
   /** Token budget and automatic compaction threshold for this new session. */
   contextLimits?: { contextWindow: number; compactAtPercent: number };
   integrations?: Record<string, IntegrationOptions>;
@@ -374,6 +383,8 @@ export interface RunOptions extends SafetyOptions, ApplicationGuidance {
   limits?: TurnLimits;
   /** Persist before sending if the application must survive a crash. */
   submissionId?: string;
+  /** Labels this turn carries, over the session's and the agent's, such as `{ action: "refund-button" }`. */
+  labels?: Record<string, string>;
   /** Stops waiting only. Call session.cancel() to cancel agent execution. */
   signal?: AbortSignal;
 }

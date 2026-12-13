@@ -109,8 +109,28 @@ pub struct EvalRule {
     on_fail: Option<OnFail>,
     conversation: Option<ConversationChecks>,
     on_conversation_fail: Option<OnConversationFail>,
+    when_labels: BTreeMap<String, String>,
+    when_tool: Option<String>,
 }
 impl EvalRule {
+    /// Covers only turns carrying these labels (a conversation: one of its turns). Names
+    /// must be declared on the agent.
+    pub fn when_labels(
+        mut self,
+        labels: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    ) -> Self {
+        self.when_labels = labels
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        self
+    }
+    /// Covers only turns (or conversations) in which this tool was called, by the name the
+    /// model called or the registered name.
+    pub fn when_tool_called(mut self, tool: impl Into<String>) -> Self {
+        self.when_tool = Some(tool.into());
+        self
+    }
     /// A rule with these checks on each turn (none, for a rule with conversation checks
     /// only). Its name is used in counts and in saved scores: 1 to 64 letters, digits, `.`,
     /// `_` or `-`.
@@ -123,6 +143,8 @@ impl EvalRule {
             on_fail: None,
             conversation: None,
             on_conversation_fail: None,
+            when_labels: BTreeMap::new(),
+            when_tool: None,
         }
     }
     /// Checks on each conversation once it ends.
@@ -223,6 +245,16 @@ impl ClientWatch {
             let mut value = json!({"name": rule.name, "turn": turn});
             if let Some(conversation) = &rule.conversation {
                 value["conversation"] = conversation.wire()?;
+            }
+            if !rule.when_labels.is_empty() || rule.when_tool.is_some() {
+                let mut when = json!({});
+                if !rule.when_labels.is_empty() {
+                    when["labels"] = json!(rule.when_labels);
+                }
+                if let Some(tool) = &rule.when_tool {
+                    when["tool_called"] = json!(tool);
+                }
+                value["when"] = when;
             }
             if !code.is_empty() {
                 value["code"] = json!(code);

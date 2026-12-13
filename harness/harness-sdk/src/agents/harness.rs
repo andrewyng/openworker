@@ -432,6 +432,43 @@ impl Harness {
             .register(&self.client, agent, rules.into_iter().collect())
             .await
     }
+    /// Declares the label names an agent's turns may carry (1 to 40 lowercase letters,
+    /// digits or `_`), and the labels every one of its turns carries. A label or a rule's
+    /// `when` with a name not declared is refused, so a typo cannot match nothing in
+    /// silence. Replaces the agent's earlier declaration; sent again after a restart.
+    pub async fn declare_labels(
+        &self,
+        agent: &str,
+        keys: impl IntoIterator<Item = impl Into<String>>,
+        labels: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    ) -> crate::Result<()> {
+        let keys: Vec<String> = keys.into_iter().map(Into::into).collect();
+        let labels: std::collections::BTreeMap<String, String> = labels
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        let request = json!({"agent": agent, "keys": keys, "labels": labels});
+        let answer = self
+            .client
+            .request("observability/labels-agent", request.clone())
+            .await?;
+        if let Some(message) = answer["invalid"].as_str() {
+            return Err(Error::InvalidInput(message.to_owned()));
+        }
+        // Sent again when a managed engine is restarted, in its first place, so it stays
+        // ahead of the rules that pick turns by these labels.
+        let mut binding = request;
+        binding["_method"] = json!("observability/labels-agent");
+        let mut bindings = self.client.inner.registrations.lock().unwrap();
+        match bindings
+            .iter_mut()
+            .find(|v| v["_method"] == "observability/labels-agent" && v["agent"] == agent)
+        {
+            Some(kept) => *kept = binding,
+            None => bindings.push(binding),
+        }
+        Ok(())
+    }
     pub fn observability(&self) -> crate::recording::Observability {
         crate::recording::Observability::new(self.client.clone())
     }

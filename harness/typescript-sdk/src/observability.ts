@@ -55,8 +55,10 @@ export interface RunFilter {
   includeTrials?:boolean;
   /** Also turns of agent-team members that another agent started. Off by default. */
   includeSubRuns?:boolean;
+  /** Only turns carrying every one of these labels. */
+  labels?:Record<string,string>;
 }
-export interface PastRun {session_id:string;turn_id:string;agent:string|null;model:string|null;status:string;started_ms:number|null;ended_ms:number|null;duration_ms:number|null;kind:"real"|"trial"|"sub_run"}
+export interface PastRun {session_id:string;turn_id:string;agent:string|null;model:string|null;status:string;started_ms:number|null;ended_ms:number|null;duration_ms:number|null;kind:"real"|"trial"|"sub_run";labels:Record<string,string>}
 export interface RunPage {runs:PastRun[];next_before:number|null}
 export interface RunSummaryTokens {input:number|null;output:number|null;cache_read:number|null;reasoning:number|null}
 export interface RunSummaryDurations {measured:number;total_ms:number;p50_ms:number|null;p95_ms:number|null;max_ms:number|null}
@@ -77,7 +79,7 @@ function runFilterWire(f:RunFilter):Record<string,unknown> {
     if(!Number.isSafeInteger(ms)||ms<0)throw new HarnessError("InvalidInput",`\`${name}\` must be a date or milliseconds since 1970`);
     return ms;
   };
-  const wire:Record<string,unknown>={since_ms:time(f.since,"since"),until_ms:time(f.until,"until"),agent:f.agent,status:f.status,session_id:f.sessionId,include_trials:f.includeTrials??false,include_sub_runs:f.includeSubRuns??false};
+  const wire:Record<string,unknown>={since_ms:time(f.since,"since"),until_ms:time(f.until,"until"),agent:f.agent,status:f.status,session_id:f.sessionId,include_trials:f.includeTrials??false,include_sub_runs:f.includeSubRuns??false,labels:f.labels};
   for(const k of Object.keys(wire))if(wire[k]===undefined)delete wire[k];
   return wire;
 }
@@ -650,6 +652,17 @@ export class Observability implements ObservabilityAdapter {
     const answer=refusedInWords(await this.request("observability/conversations",{session_id:sessionId,
       ...(options.idleMinutes!==undefined?{idle_minutes:options.idleMinutes}:{}),...(options.maxTurns!==undefined?{max_turns:options.maxTurns}:{})})) as {conversations:{turns:string[];background:string[];ended_by:string|null;ended_ms:number|null;ready:boolean}[]};
     return answer.conversations.map(c=>({turns:c.turns,background:c.background,endedBy:c.ended_by as "app"|"idle"|"turn_cap"|null,endedMs:c.ended_ms,ready:c.ready}));
+  }
+  /**
+   * Adds labels to a past turn (a name given again gets the new value) and returns all its labels. Rules that
+   * already scored the turn are not run again; `scoreTurns` does that. Names must be declared on the agent.
+   */
+  async labelTurn(turn:{sessionId:string;turnId:string},labels:Record<string,string>):Promise<Record<string,string>> {
+    return (refusedInWords(await this.request("observability/label-turn",{session_id:turn.sessionId,turn_id:turn.turnId,labels})) as {labels:Record<string,string>}).labels;
+  }
+  /** The labels a turn carries: the agent's, the session's and its own as they were when it was sent, and any added since. */
+  async turnLabels(turn:{sessionId:string;turnId:string}):Promise<Record<string,string>> {
+    return (refusedInWords(await this.request("observability/label-turn",{session_id:turn.sessionId,turn_id:turn.turnId})) as {labels:Record<string,string>}).labels;
   }
   /** Past turns added up: runs, durations, tokens and failures, by agent, model and tool. */
   async runSummary(q:RunFilter={}):Promise<RunSummary> {

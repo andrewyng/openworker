@@ -544,7 +544,9 @@ impl Host {
             }
         }
         turn.sub_runs = sub;
-        Ok(run_record::build(turn, policy))
+        let mut record = run_record::build(turn, policy);
+        record.labels = self.turn_labels(sid, tid).into_iter().collect();
+        Ok(record)
     }
 
     /// One turn, as it will stay. The engine core reports a turn as finished first and closes

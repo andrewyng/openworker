@@ -56,6 +56,8 @@ pub(super) struct Watching {
 pub(super) struct Counts {
     /// Ended turns of the agent's sessions that this rule covers before sampling.
     pub ended: u64,
+    /// Not scored: the turn did not meet the rule's `when`.
+    pub not_matched: u64,
     /// Not scored: the session was not in the rule's sample.
     pub not_sampled: u64,
     /// Not scored: the session is a trial of the eval runner, which scores it itself.
@@ -179,6 +181,18 @@ impl Host {
             && matches!(self.config.storage, super::Storage::Postgres { .. })
         {
             return invalid("conversation checks read the local journal; this harness keeps its sessions in PostgreSQL");
+        }
+        let declared = self.label_keys(&q.agent);
+        for rule in &rules {
+            for key in rule.when.iter().flat_map(|w| w.labels.keys()) {
+                if !declared.contains(key) {
+                    return invalid(format!(
+                        "rule `{}`: the label `{}` is not declared on the agent (labelKeys)",
+                        rule.name,
+                        scorers::clean(key, 60)
+                    ));
+                }
+            }
         }
         if rules.iter().any(|r| r.save) {
             let ready = self
@@ -493,11 +507,23 @@ impl Host {
         let sub_run = self.is_sub_run(session_id, &session);
         let trial = !sub_run && self.is_trial(session_id, &session.workspace);
         self.conversation_turn_ended(&agent, session_id);
+        let labels = rules
+            .iter()
+            .any(|r| r.when.as_ref().is_some_and(|w| !w.labels.is_empty()))
+            .then(|| self.turn_labels(session_id, turn_id))
+            .unwrap_or_default();
         // Rules with conversation checks only have nothing to do per turn.
         for rule in rules
             .into_iter()
             .filter(|r| !r.turn.is_empty() || !r.code.is_empty())
         {
+            if rule.when.as_ref().is_some_and(|w| !w.labelled(&labels)) {
+                self.count(&agent, &rule.name, |c| {
+                    c.ended += 1;
+                    c.not_matched += 1
+                });
+                continue;
+            }
             self.count(&agent, &rule.name, |c| c.ended += 1);
             if sub_run {
                 self.count(&agent, &rule.name, |c| c.sub_runs += 1);
@@ -553,16 +579,26 @@ impl Host {
             }
             message
         };
+        let record = self
+            .run_record(&session_id, &turn_id)
+            .await
+            .map_err(|e| format!("The run record could not be read: {e}"));
+        if let (Some(tool), Ok(record)) = (
+            rule.when.as_ref().and_then(|w| w.tool_called.as_deref()),
+            &record,
+        ) {
+            if !watch::When::calls(record, tool) {
+                self.count(&agent, &rule.name, |c| c.not_matched += 1);
+                return;
+            }
+        }
         // Checks written as code run in the app: it is handed the whole rule.
         if !rule.code.is_empty() {
             self.tell_app(&agent, &rule.name, message(None));
             return;
         }
         let verdict = async {
-            let record = self
-                .run_record(&session_id, &turn_id)
-                .await
-                .map_err(|e| format!("The run record could not be read: {e}"))?;
+            let record = record?;
             let items = self.answer_judges(&record, rule.turn.clone()).await?;
             scorers::run(&record, &items, None, openworker_runtime::store::now_ms())
                 .map_err(|e| e.0)

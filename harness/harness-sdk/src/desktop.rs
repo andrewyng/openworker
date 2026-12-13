@@ -192,4 +192,7 @@ pub struct TurnOptions {
     pub auto_approver_context: Option<String>,
     pub compaction: Option<crate::CompactionOptions>,
     pub output: Option<crate::OutputOptions>,
+    /// Labels this turn carries, over the session's and the agent's. Names must be declared
+    /// on the agent.
+    pub labels: Option<std::collections::BTreeMap<String, String>>,
 }

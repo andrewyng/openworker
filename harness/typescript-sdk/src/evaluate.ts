@@ -39,6 +39,12 @@ export interface EvalRule {
   turn?: Scorer[];
   /** Checks made on each conversation once it ends: by `session.endConversation()`, idle time, or its turn cap. */
   conversation?: ConversationChecks;
+  /**
+   * Which turns the rule covers: those carrying these labels, and in which this tool was called (by its
+   * registered name, such as `orders.refund`). A conversation is covered when one of its turns carries the
+   * labels and the tool was called in it. Label names must be declared on the agent.
+   */
+  when?: { labels?: Record<string, string>; toolCalled?: string };
   /** Score only this share of sessions, from more than 0 to 1. A session is in or out for good: chosen from its ID. */
   sample?: number;
   /** Save every score in the recording's evaluation store (needs recording with `evaluations: true`). */
@@ -97,6 +103,7 @@ export class LiveChecks {
       return {
         name: rule.name, turn,
         ...(conversation ? { conversation } : {}),
+        ...(rule.when ? { when: { ...(rule.when.labels ? { labels: rule.when.labels } : {}), ...(rule.when.toolCalled !== undefined ? { tool_called: rule.when.toolCalled } : {}) } } : {}),
         ...(code.length ? { code } : {}),
         ...(rule.sample !== undefined ? { sample: rule.sample } : {}),
         ...(rule.save ? { save: true } : {}),

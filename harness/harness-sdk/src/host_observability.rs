@@ -177,6 +177,25 @@ impl Host {
         if method == "observability/journal-delete" {
             return self.journal_delete_dispatch(p);
         }
+        // Labels live in the journal, with or without recording.
+        if method == "observability/labels-agent" {
+            return self.labels_agent_dispatch(p);
+        }
+        if matches!(
+            method,
+            "observability/labels-session" | "observability/label-turn"
+        ) {
+            if matches!(self.config.storage, super::Storage::Postgres { .. }) {
+                return Ok(
+                    serde_json::json!({"version":1,"invalid":"Labels are kept in the local journal; this harness keeps its sessions in PostgreSQL"}),
+                );
+            }
+            return if method == "observability/labels-session" {
+                self.labels_session_dispatch(p)
+            } else {
+                self.label_turn_dispatch(p)
+            };
+        }
         #[cfg(feature = "evaluations")]
         if method == "observability/case-from-turn" {
             return self.case_from_turn_dispatch(p);

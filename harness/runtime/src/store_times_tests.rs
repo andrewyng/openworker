@@ -43,7 +43,7 @@ fn an_old_journal_gains_entry_times_and_keeps_its_entries() {
         .db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 10);
+    assert_eq!(version, 11);
     // The old turn is still listed, without times: they were never kept.
     let runs = store
         .list_runs(&RunQuery {
