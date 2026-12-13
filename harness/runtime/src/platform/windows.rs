@@ -85,34 +85,7 @@ pub fn configure_mxc_roots(roots: &[&Path]) -> Result<()> {
     );
     let mut checked = Vec::new();
     for root in roots {
-        super::validate_path(root)?;
-        anyhow::ensure!(
-            root.is_absolute()
-                && root.parent().is_some()
-                && root
-                    .components()
-                    .all(|c| !matches!(c, Component::ParentDir | Component::CurDir)),
-            "Expected an absolute MXC grant directory"
-        );
-        let metadata = root.symlink_metadata()?;
-        anyhow::ensure!(
-            metadata.is_dir() && !super::linked(&metadata),
-            "MXC grant must be a directory"
-        );
-        // Reject aliases through an inaccessible ancestor. canonicalize obtains
-        // the resolved path from the opened Windows file handle.
-        let canonical = root.canonicalize()?;
-        let verbatim = std::path::PathBuf::from(r"\\?\");
-        let ordinary = std::path::absolute(root)?;
-        let extended = match ordinary.components().next() {
-            Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)) => {
-                let mut raw = verbatim.into_os_string();
-                raw.push(ordinary.as_os_str());
-                std::path::PathBuf::from(raw)
-            }
-            _ => ordinary.clone(),
-        };
-        anyhow::ensure!(canonical == extended, "MXC grant resolves through an alias");
+        let (ordinary, canonical) = checked_mxc_root(root)?;
         checked.extend([ordinary, canonical]);
     }
     MXC_ROOTS
@@ -120,12 +93,46 @@ pub fn configure_mxc_roots(roots: &[&Path]) -> Result<()> {
         .map_err(|_| anyhow::anyhow!("MXC roots already configured"))
 }
 
-pub(crate) fn mxc_root(path: &Path) -> Option<&'static Path> {
-    MXC_ROOTS
-        .get()?
-        .iter()
-        .find(|root| path.starts_with(root))
-        .map(|p| p.as_path())
+fn checked_mxc_root(root: &Path) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
+    super::validate_path(root)?;
+    anyhow::ensure!(
+        root.is_absolute()
+            && root.parent().is_some()
+            && root
+                .components()
+                .all(|c| !matches!(c, Component::ParentDir | Component::CurDir)),
+        "Expected an absolute MXC grant directory"
+    );
+    let metadata = root.symlink_metadata()?;
+    anyhow::ensure!(
+        metadata.is_dir() && !super::linked(&metadata),
+        "MXC grant must be a directory"
+    );
+    // Reject aliases through an inaccessible ancestor. canonicalize obtains
+    // the resolved path from the opened Windows file handle.
+    let canonical = root.canonicalize()?;
+    let ordinary = std::path::absolute(root)?;
+    let extended = match ordinary.components().next() {
+        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)) => {
+            let mut raw = std::ffi::OsString::from(r"\\?\");
+            raw.push(ordinary.as_os_str());
+            std::path::PathBuf::from(raw)
+        }
+        _ => ordinary.clone(),
+    };
+    anyhow::ensure!(canonical == extended, "MXC grant resolves through an alias");
+    Ok((ordinary, canonical))
+}
+
+pub(crate) fn mxc_root(path: &Path) -> Result<Option<&'static Path>> {
+    let Some(root) = MXC_ROOTS
+        .get()
+        .and_then(|roots| roots.iter().find(|root| path.starts_with(root)))
+    else {
+        return Ok(None);
+    };
+    checked_mxc_root(root)?;
+    Ok(Some(root))
 }
 pub fn process(pid: u32) -> Result<Handle> {
     Handle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) })
