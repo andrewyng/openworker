@@ -93,9 +93,13 @@ model.
 ### TypeScript
 
 ```typescript
+import { access } from 'node:fs/promises';
 import { ToolFailure } from '@openworkerai/harness-sdk';
-// Inside execute():
-if (!(await exists(folder))) throw new ToolFailure(`Folder not found: ${args.path}`);
+
+// Call it inside execute(), with the resolved folder and the path the model gave.
+async function requireFolder(folder: string, path: string): Promise<void> {
+  try { await access(folder); } catch { throw new ToolFailure(`Folder not found: ${path}`); }
+}
 ```
 
 ### Rust
