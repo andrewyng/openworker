@@ -79,7 +79,7 @@ jobs:
           node -e 'const fs=require("fs"),path=require("path"),binary=path.resolve("harness/target",process.env.CARGO_BUILD_TARGET||"","release",process.env.OW_RELEASE_EXE);fs.appendFileSync(process.env.GITHUB_ENV,"OW_RELEASE_BINARY="+binary+"\n");'
       - name: Prepare immutable candidate artifacts
         run: node harness/release/prepare.mjs "$OW_RELEASE_BINARY" '${{ matrix.target }}' .sdk-release
-      - name: Install each WorkerBots name and start a local Board
+      - name: Install Agent Teams CLI and start a local Board
         run: node harness/release/smoke-bots.mjs .sdk-release/archives
       - name: Install tarballs and run the exact TypeScript guide
         run: node harness/release/smoke-npm.mjs .sdk-release/archives

@@ -1,10 +1,21 @@
-# WorkerBots by OpenWorker
+# OpenWorker Agent Teams CLI
 
 A coding agent in your terminal. You type a request, and it reads your project, edits files and runs commands. It asks before it changes anything.
 
-The CLI uses the [OpenWorker harness SDK for TypeScript](../harness/typescript-sdk/README.md). The terminal interface runs on your machine. The Rust runtime runs on your machine by default, or inside a local OpenShell sandbox on macOS and Linux.
+The CLI uses the [OpenWorker harness SDK for TypeScript](https://github.com/andrewyng/openworker/blob/main/harness/typescript-sdk/README.md). The terminal interface runs on your machine. The Rust runtime runs on your machine by default, or inside a local OpenShell sandbox on macOS and Linux.
 
-The npm package names are `@openworkerai/bots` and `workerbots`. Once the release is published, install either with `npm install -g @openworkerai/bots` or `npm install -g workerbots`. Both provide the commands `bots` and `workerbots`. Run `workerbots` in your project directory to start or resume its team Board. Chat and Board triage can start in an empty folder. For coding work the Lead calls `workspace.prepare`, which initializes Git when needed and seeds an unborn branch with an empty commit. Commit any existing project files you want agents to see in their worktrees. Run `workerbots solo` for a single-agent conversation in any directory. In local mode, commands run with your own permissions.
+## Install the beta
+
+Use Node.js 20 or newer. Install the beta and start it in your project folder.
+
+```sh
+npm install -g @openworkerai/agent-teams-cli@beta
+owteams-cli
+```
+
+Both `owteams-cli` and `owteams` start or resume the project team. Choose a token provider on first launch. Run `owteams solo` for a single-agent chat.
+
+Chat and Board triage can start in an empty folder. For coding work, the Lead initializes Git as needed. Commit any existing project files you want agents to see in their worktrees. In local mode, commands run with your permissions.
 
 ## Try it from a checkout
 
@@ -27,20 +38,20 @@ node /path/to/openworker/workerbots/dist/main.js
 ## Use it
 
 ```text
-workerbots [options] [message]       Start or resume the project team
-workerbots team                       Explicit team launch (also mode=team)
-workerbots solo [options] [message]  Start a single-agent chat without a Board
-bots run [options] [message]   Do one task and exit
-bots session list              List this folder's saved sessions
-bots models [provider]         List the models a provider offers
-bots providers                 Show which model providers have a key
+owteams-cli [options] [message]       Start or resume the project team
+owteams-cli team                      Explicit team launch (also mode=team)
+owteams-cli solo [options] [message]  Start a single-agent chat without a Board
+owteams-cli run [options] [message]   Do one task and exit
+owteams-cli session list              List this folder's saved sessions
+owteams-cli models [provider]         List the models a provider offers
+owteams-cli providers                 Show which model providers have a key
 ```
 
 ### A Lead working without other agents
 
 Use team mode when you want tickets and visible progress, including tasks handled by the Lead. A fresh managed local Git team normally seeds three implementer identities. Starting the Board does not start three model turns. The published operating procedure selects who builds, reviews, and closes each ticket. To have the Lead implement, select **Lead** as builder in that procedure. Use **Lead** for reviewer and closer as well if you want the whole ticket handled by one agent. A separate-verifier requirement still needs a verifier.
 
-Use `workerbots solo` for direct chat and coding without a Board. `workerbots solo -c` continues the latest solo session; `workerbots team` returns to the project's team. Explicit `-s ID` keeps the saved session's mode when no launch mode is specified.
+Use `owteams-cli solo` for direct chat and coding without a Board. `owteams-cli solo -c` continues the latest solo session; `owteams-cli team` returns to the project's team. Explicit `-s ID` keeps the saved session's mode when no launch mode is specified.
 
 ### In a session
 
@@ -73,7 +84,7 @@ What you type while the agent is working appears at the next prompt.
 
 Every session is saved. `-c` continues the last one in the folder, and `-s <id>` continues one by id. Any unique start of the id will do. `--fork` continues in a copy and keeps the original.
 
-A standalone session keeps the model and approval mode it started with. Use `--fork` to move a session from the earlier macOS or Windows CLI prototype onto the native coding tools. To change either, fork it: `bots -c --fork -m anthropic/claude-haiku-5-5`.
+A standalone session keeps the model and approval mode it started with. Use `--fork` to move a session from the earlier macOS or Windows CLI prototype onto the native coding tools. To change either, fork it: `owteams-cli -c --fork -m anthropic/claude-haiku-5-5`.
 
 When reopening a saved native session, the CLI asks a compatible SDK host to validate the saved agent, tools and execution policies. Sessions created with this support can continue across compatible runtime builds. Earlier sessions created with the published beta.3 and beta.5 binaries can migrate when their original configuration matches. A session created with an unrecognized older development binary may still require that exact binary. Live sessions keep checking the runner they started with.
 
@@ -93,16 +104,16 @@ The operator can change a native Board Lead’s mode between turns under **Setti
 
 In Lead chat and the Approvals inbox, a ticket read, comment, assignment or verification request can be allowed once or for 30 minutes, 1 hour, 2 hours or 4 hours. The permission defaults to this ticket. Select **All tickets on this Board** to cover the same action by the same Lead across tickets. Assignment targets and review roles stay scoped. Hover or focus the approval mode in the composer to see the scope and expiry. Open **Approvals → Active permissions** to revoke a grant. Changing the mode or restarting the Board clears these temporary permissions. Owner merge decisions still require individual approval.
 
-For a local managed Codex Lead, choose **Settings → Lead approval mode** from the operator Board, enter `/approvals auto-approve` in the TUI, or start with `bots mode=team --lead-runtime codex --approval-mode auto-approve`. The setting persists for this team. Codex supplies its built-in reviewer. OpenWorker accepts a matching review once for the same tool and arguments. Missing review evidence falls back to a human decision for writes. Explicit owner merge decisions still go through the Board. Settings shows the current mode in viewer sessions.
+For a local managed Codex Lead, choose **Settings → Lead approval mode** from the operator Board, enter `/approvals auto-approve` in the TUI, or start with `owteams-cli mode=team --lead-runtime codex --approval-mode auto-approve`. The setting persists for this team. Codex supplies its built-in reviewer. OpenWorker accepts a matching review once for the same tool and arguments. Missing review evidence falls back to a human decision for writes. Explicit owner merge decisions still go through the Board. Settings shows the current mode in viewer sessions.
 
 With LLM reviewer selected, new local Codex worker invocations request `--approve-for-me`. New local Claude Code worker invocations request `--permission-mode auto` and omit the wildcard MCP pre-allow. Existing assignments continue with their starting mode. Native OpenWorker sessions use the SDK approval modes above. The local managed Lead setting is independent of a registered native worker's approval policy.
 
 ### One task, then exit
 
 ```sh
-bots run "fix the failing test"
-bots run -c "now add a test for the empty case"
-git diff | bots run --prompt-file - --format json
+owteams-cli run "fix the failing test"
+owteams-cli run -c "now add a test for the empty case"
+git diff | owteams-cli run --prompt-file - --format json
 ```
 
 The agent's words go to standard output. Activity goes to standard error. `--format json` prints one event per line on standard output, ending with a `result` line.
@@ -111,7 +122,7 @@ When nobody is at the terminal:
 
 - An action that needs approval is refused, and the refusal is recorded.
 - A new session is told that nobody can answer questions, so the agent carries on without asking.
-- A session that a person started pauses on a question. `bots -c` opens it so you can answer.
+- A session that a person started pauses on a question. `owteams-cli -c` opens it so you can answer.
 
 `--auto-answer` gives the same question handling at a terminal.
 
@@ -127,7 +138,7 @@ Use repeatable `-f/--file` flags to attach images, PDFs, or UTF-8 text to a new
 `run` message. Paths are relative to the directory you ran the CLI from.
 
 ```sh
-bots run -f notes.md -f diagram.png "Review these"
+owteams-cli run -f notes.md -f diagram.png "Review these"
 ```
 
 ## MCP servers
@@ -135,10 +146,10 @@ bots run -f notes.md -f diagram.png "Review these"
 Configure MCP tools per project using stdio or loopback Streamable HTTP. List the tool names you want to expose.
 
 ```sh
-bots mcp add calendar http http://127.0.0.1:3000/mcp --tool list_events
-bots mcp add localfixture stdio /absolute/path/to/server --tool ping -- --server-argument
-bots mcp list
-bots mcp remove calendar
+owteams-cli mcp add calendar http http://127.0.0.1:3000/mcp --tool list_events
+owteams-cli mcp add localfixture stdio /absolute/path/to/server --tool ping -- --server-argument
+owteams-cli mcp list
+owteams-cli mcp remove calendar
 ```
 
 In ask mode, configured MCP tools require approval. After changing the set, use
@@ -147,13 +158,13 @@ server name when changing the endpoint for a previously registered MCP server.
 
 ## Models and keys
 
-Local first-run setup offers **Enter an API key**, **Continue with ChatGPT**, **Connect vLLM**, and **Connect Ollama**. For a local server, accept its default loopback URL or enter your own, then choose a model from its catalog for the default team. You can also run `workerbots providers chatgpt` on the same computer before launching a team. Open the printed link, sign in, and authorize eligible inference using your ChatGPT plan. WorkerBots selects a model from your account catalog. A local native Lead and its native Implementers can share this connection across worktrees. Use `workerbots models chatgpt` to see the account catalog, or choose a model with `-m chatgpt/MODEL`. Manage plan usage in [ChatGPT settings](https://chatgpt.com/settings/usage).
+Local first-run setup offers **Enter an API key**, **Continue with ChatGPT**, **Connect vLLM**, and **Connect Ollama**. For a local server, accept its default loopback URL or enter your own, then choose a model from its catalog for the default team. You can also run `owteams-cli providers chatgpt` on the same computer before launching a team. Open the printed link, sign in, and authorize eligible inference using your ChatGPT plan. WorkerBots selects a model from your account catalog. A local native Lead and its native Implementers can share this connection across worktrees. Use `owteams-cli models chatgpt` to see the account catalog, or choose a model with `-m chatgpt/MODEL`. Manage plan usage in [ChatGPT settings](https://chatgpt.com/settings/usage).
 
 WorkerBots keeps its renewable credential record in the CLI home as `chatgpt-plan.json` with owner-only file permissions on Unix. Token refresh is serialized across local WorkerBots processes. OpenShell workers require a separately configured sandbox provider.
 
-Run `OW_HOME=/tmp/my-workerbots-profile workerbots` to choose a WorkerBots profile. `OW_HOME` takes precedence over the older `OPENWORKER_CLI_HOME` setting. Use a fresh profile and Git project to try first-run setup. Provider variables such as `OPENAI_API_KEY` are also discovered from the calling shell, so launch with a clean environment when testing the picker. Reuse the same profile in another project to try the returning ChatGPT user experience. The normal profile is `~/.openworker/cli`.
+Run `OW_HOME=/tmp/my-workerbots-profile owteams-cli` to choose a WorkerBots profile. `OW_HOME` takes precedence over the older `OPENWORKER_CLI_HOME` setting. Use a fresh profile and Git project to try first-run setup. Provider variables such as `OPENAI_API_KEY` are also discovered from the calling shell, so launch with a clean environment when testing the picker. Reuse the same profile in another project to try the returning ChatGPT user experience. The normal profile is `~/.openworker/cli`.
 
-For additional providers, run `workerbots providers setup` in a project before starting the team, or open `/providers` in the TUI. OpenRouter account sign-in uses your OpenRouter credits. For Ollama or vLLM, start a tool-capable model server and choose **Connect Ollama** or **Connect vLLM**. WorkerBots reads the server’s model catalog from its loopback endpoint. The default URLs are `http://127.0.0.1:11434/v1` and `http://127.0.0.1:8000/v1` respectively. Supply `VLLM_API_KEY` for an authenticated vLLM server. The setup command lets you choose the default model for new teams in that project.
+For additional providers, run `owteams-cli providers setup` in a project before starting the team, or open `/providers` in the TUI. OpenRouter account sign-in uses your OpenRouter credits. For Ollama or vLLM, start a tool-capable model server and choose **Connect Ollama** or **Connect vLLM**. WorkerBots reads the server’s model catalog from its loopback endpoint. The default URLs are `http://127.0.0.1:11434/v1` and `http://127.0.0.1:8000/v1` respectively. Supply `VLLM_API_KEY` for an authenticated vLLM server. The setup command lets you choose the default model for new teams in that project.
 
 A model is written `provider/model`, for example `anthropic/claude-sonnet-5-5`.
 
@@ -165,7 +176,7 @@ A model is written `provider/model`, for example `anthropic/claude-sonnet-5-5`.
 | `local` | none; set `OPENWORKER_LOCAL_URL` to an OpenAI-compatible server, such as `http://localhost:11434/v1` |
 
 Keys are read from your environment, from `--env-file <path>`, or from `~/.openworker/cli/env`. They are passed to the runtime in memory and are not written to disk by the CLI. Commands the agent runs do not receive them. On macOS and Windows, use
-`bots providers add NAME` to save the key from the provider's
+`owteams-cli providers add NAME` to save the key from the provider's
 environment variable or from piped input. The runtime uses Keychain or DPAPI.
 The saved configuration is scoped to this project. Environment keys override
 saved keys for the current invocation. Use `providers remove NAME` to revoke
@@ -205,7 +216,7 @@ With Docker and a local OpenShell gateway running on macOS or Linux, start in
 your project folder.
 
 ```sh
-bots --sandbox openshell
+owteams-cli --sandbox openshell
 ```
 
 The CLI picks a project sandbox name and verifies the packaged Linux runtime
@@ -213,7 +224,7 @@ for Docker's architecture. Choose an existing compatible Anthropic or OpenAI
 provider, or add a key at the hidden prompt. OpenShell stores the credential
 on the local gateway and serves model requests through its proxy. On exit,
 the CLI stops the managed sandbox and keeps the workspace. Reopen it with
-`bots -c`.
+`owteams-cli -c`.
 
 For a non-interactive run, pass an existing `--openshell-provider NAME` and
 `-m provider/model`. You can supply `--openshell-install-runtime` when the
@@ -241,7 +252,7 @@ sandbox after replacing a runner that OpenShell has already pinned.
 
 ```sh
 openshell sandbox provider attach ow-dev YOUR_PROVIDER --wait
-bots --sandbox openshell --openshell-sandbox ow-dev \
+owteams-cli --sandbox openshell --openshell-sandbox ow-dev \
   --openshell-workspace /sandbox/work --openshell-runtime /sandbox/openworker-harness \
   -m openai/YOUR_MODEL
 ```
@@ -283,8 +294,8 @@ and **View task** to inspect a worker's trace. The **Mailroom** channel shows
 messages between agents and can be filtered by sender. The CLI serves the current conversation over loopback while it is open. It shows request and result text alongside timing and status metadata.
 Tool arguments, raw tool output and model reasoning stay out of the trace.
 
-Use `bots -c` to reopen the latest session in this folder, or
-`bots -s ID` to pick one from `bots session list`.
+Use `owteams-cli -c` to reopen the latest session in this folder, or
+`owteams-cli -s ID` to pick one from `owteams-cli session list`.
 The CLI restores the lead, worker roster, model settings, recent messages,
 tasks, and traces from the saved session. Interrupted tasks with an
 unconfirmed outcome show **Needs check**
@@ -299,8 +310,8 @@ parent workspace and sandbox. Keep the flag when continuing that session.
 
 ### Run a team with a Work board
 
-From a Git checkout, run `bots --board` for a local team or
-`bots --sandbox openshell --board` for a managed OpenShell team.
+From a Git checkout, run `owteams-cli --board` for a local team or
+`owteams-cli --sandbox openshell --board` for a managed OpenShell team.
 Each mode has its own lead instructions and workspace tools. The local team
 uses separate linked worktrees under `.openworker/worktrees/`. OpenShell
 uses independent sandbox checkouts and transfers Git bundles through the
@@ -315,7 +326,7 @@ sandboxes, name the workers and optionally give them role labels.
 Open **Team → Readiness** to see each agent’s runtime, configured model, latest connection or assignment evidence, and scheduling status. An invitation shows **Waiting to join** until the worker connects. A managed worker shows **Awaiting first run** until an assignment provides evidence.
 
 ```sh
-bots --sandbox openshell --openshell-sandbox ow-lead \
+owteams-cli --sandbox openshell --openshell-sandbox ow-lead \
   --openshell-worker ow-implementer --openshell-worker ow-verifier \
   --board --board-role ow-implementer=Implementer --board-role ow-verifier=Verifier
 ```
@@ -415,7 +426,7 @@ interaction, including its next assignment when the prior attempt has ended.
 
 #### Team mode
 
-Start a Lead with `workerbots` or `workerbots team`. In a new Git project, this creates a Board and Mailroom immediately. Restarting in the same environment resumes the latest team Lead. Use `/compact` for a long session and a fresh project folder for a new team.
+Start a Lead with `owteams-cli` or `owteams-cli team`. In a new Git project, this creates a Board and Mailroom immediately. Restarting in the same environment resumes the latest team Lead. Use `/compact` for a long session and a fresh project folder for a new team.
 
 A fresh local managed Git team starts with a Lead and three native Implementers. Workers launch when assigned. With the starter procedure the implementer records verification evidence on the ticket for the Lead. Open **Team → Add agent** in the operator Board to add a managed worker or invite an external agent. A custom type saves its instructions, capability summary, tags and installed skill names for reuse. Tiles, List and Canvas show the same roster. Queue counts include assigned tickets waiting to start and exclude current work.
 
@@ -446,7 +457,7 @@ On a running Git Board, run `/invite-token alex --role researcher --ttl 1h`. A j
 In a local Git project, enable the vendor CLIs you want this lead to launch:
 
 ```sh
-bots --board --worker-runtime claude --worker-runtime codex --worker-runtime opencode
+owteams-cli --board --worker-runtime claude --worker-runtime codex --worker-runtime opencode
 ```
 
 Ask the lead to “spawn a Claude Code implementer called builder and a Codex verifier called reviewer. Assign the fix to builder and have reviewer verify the submitted commit.” The lead can discover the enabled runtimes with `team.personas`. The optional `runtime` on `team.spawn` selects `claude`, `codex`, `opencode`, or the default `openworker`, independently of the preset or custom worker instructions. Enable the same vendor runtimes when continuing a saved team.
@@ -455,19 +466,19 @@ Install and sign in to each selected CLI on the host. OpenWorker launches the ex
 
 During the assignment the worker gets a temporary loopback MCP endpoint with tools for its card, brief Mailroom messages and, on implementation cards, Git submission. The endpoint expires when the run ends. Local workers share the host user's filesystem permissions. The Board displays runtime event types and records the worker's evidence or blocker. A successful process exit without a Board report blocks the card.
 
-To launch a local team with a managed Claude Code Lead, run `bots mode=team --lead-runtime claude --approval-mode ask` in a fresh Git project. The CLI uses the installed `claude` executable and its local authentication. Open `/board` to send the Lead a message, follow assignments or resolve an approval. Restart with `bots mode=team` in the same project to reopen that team. The native OpenWorker Lead is the default. Managed Leads accept text messages. Claude Code uses its native JSON stream. Select `--lead-runtime codex` for the Codex app server, which can send permission requests back to the Board. Local Codex reads and a denied write have been qualified. The full Codex implement/review/merge workflow is still under qualification. The selected CLI uses its own model account. Native OpenWorker workers require their own configured provider when assigned.
+To launch a local team with a managed Claude Code Lead, run `owteams-cli mode=team --lead-runtime claude --approval-mode ask` in a fresh Git project. The CLI uses the installed `claude` executable and its local authentication. Open `/board` to send the Lead a message, follow assignments or resolve an approval. Restart with `owteams-cli mode=team` in the same project to reopen that team. The native OpenWorker Lead is the default. Managed Leads accept text messages. Claude Code uses its native JSON stream. Select `--lead-runtime codex` for the Codex app server, which can send permission requests back to the Board. Local Codex reads and a denied write have been qualified. The full Codex implement/review/merge workflow is still under qualification. The selected CLI uses its own model account. Native OpenWorker workers require their own configured provider when assigned.
 
 After building the CLI, `node scripts/probe-local-team.mjs claude codex` runs a live, billable two-worker proof in a new temporary Git project, using the installed vendor CLIs. Its scripted lead calls the real team and Board tools, integrates the verified SHA, and checks the tests. The printed directory contains the resulting worktrees and Board journal.
 
 #### Invite a worker from a second CLI
 
-Start a local Git team with `bots --board` and open `/board` or send a first message. In the lead terminal, run:
+Start a local Git team with `owteams-cli --board` and open `/board` or send a first message. In the lead terminal, run:
 
 ```text
 /board invite qa-verifier --role verifier --ttl 3600
 ```
 
-In a second terminal on the same machine, run `bots worker join
+In a second terminal on the same machine, run `owteams-cli worker join
 --dir /path/to/project` and paste the invitation at the hidden prompt. The
 second CLI uses its own model settings and shows its own approval prompts.
 It waits for cards assigned to `qa-verifier` and runs them one at a time in
@@ -495,7 +506,7 @@ or reuse a project-owned sandbox. Use an image with `sh`, `sleep`, and
 `sha256sum`. Supply an existing OpenShell provider for hosted inference.
 
 ```sh
-bots --sandbox openshell --openshell-sandbox ow-dev \
+owteams-cli --sandbox openshell --openshell-sandbox ow-dev \
   --openshell-image node:24-bookworm-slim \
   --openshell-install-runtime /path/to/linux/openworker-harness \
   --openshell-provider YOUR_PROVIDER -m anthropic/claude-haiku-5-5
@@ -552,7 +563,7 @@ Mode 3 uses the project's GitHub origin and Git over HTTPS in OpenShell. Start t
 
 In Mode 3 the builder pushes the ticket branch and records its repository, branch and full commit SHA in a ticket comment. The reviewer comments with the same branch, tested SHA and evidence. The closer merges the reviewed revision into the repository's default branch and confirms that GitHub contains the commit before closing. Keep the ticket branch available through confirmation. A changed branch tip requires a new review. Local and OpenShell modes require their corresponding runtime when starting assignments.
 
-**Pair a local worker.** Open **Team → Invite agent** and start listening, or use `/pairing start`. On the same machine run `bots worker pair ADDRESS NAME --dir PROJECT` in the joining terminal. Enter the six-digit code on the Board, check the worker name and runtime, select the granted role and accept. The joining process redeems its private key and connects to Board MCP. Stop listening to clear outstanding requests; a window also closes after five minutes. Paired workers receive one-hour grants. For token-capable MCP clients use **Invite token** and copy the bearer into the client's credential settings. Revoke a joined worker from its Team details or with `/board revoke NAME`.
+**Pair a local worker.** Open **Team → Invite agent** and start listening, or use `/pairing start`. On the same machine run `owteams-cli worker pair ADDRESS NAME --dir PROJECT` in the joining terminal. Enter the six-digit code on the Board, check the worker name and runtime, select the granted role and accept. The joining process redeems its private key and connects to Board MCP. Stop listening to clear outstanding requests; a window also closes after five minutes. Paired workers receive one-hour grants. For token-capable MCP clients use **Invite token** and copy the bearer into the client's credential settings. Revoke a joined worker from its Team details or with `/board revoke NAME`.
 
 **Remote workers.** In **Team → Invite agent**, expand **Connect from another machine**. On the team host, run the displayed SSH command with the worker machine as its destination. This forwards the worker service to loopback on that machine. Give the worker the displayed MCP address or pairing command. Remote code assignments use the GitHub branches procedure and a separate repository credential on the worker. Closing the tunnel disconnects the worker. Revoke the invitation to withdraw access.
 
@@ -574,13 +585,13 @@ For a Claude Code worker using `--team-protocol acp`, select `--approval-mode au
 
 ### Native OpenWorker Lead over ACP
 
-For a Git team using OpenShell, add `--harness-protocol=acp` to the team's normal launch, for example `bots mode=team --sandbox=openshell --harness-protocol=acp --approval-mode=ask`. Use an image with Node.js 20+ and a matching Linux OpenWorker harness. Configure the model provider on the OpenShell gateway. Local teams use the native protocol by default. The separate `--team-protocol` option controls supported vendor agents.
+For a Git team using OpenShell, add `--harness-protocol=acp` to the team's normal launch, for example `owteams-cli mode=team --sandbox=openshell --harness-protocol=acp --approval-mode=ask`. Use an image with Node.js 20+ and a matching Linux OpenWorker harness. Configure the model provider on the OpenShell gateway. Local teams use the native protocol by default. The separate `--team-protocol` option controls supported vendor agents.
 
 The host starts the bundled ACP adapter in the Lead sandbox. The adapter creates or reloads a Rust harness session there. The host sends prompts over ACP and gives each turn a scoped Board MCP endpoint. The host applies Board policy to actual tool invocations. ACP activity notifications update the transcript. The first implementation supports text turns and Board tools. Resume the same project with `mode=team -c`. Pending integration approvals are scoped to a ticket revision and SHA and survive reconnecting.
 
 ### Board access, chat and models
 
-Run `bots serve` in the project directory to start or resume its team and keep the loopback Board running in the foreground. In the TUI, `/board` opens the private operator Board. Use `/board view-only` to open a read-only Board and print its address. Use `/board-links` (also `/board links`) to print them without opening a browser. In a Lead message, type `@` and part of a ticket ID or title, then use the arrow keys and Tab or Enter to insert a reference such as `@work-5`. When output is redirected the host prints the path of a private links file. The operator link enables messages and approval decisions. A viewer link always opens in View mode. After this browser opens the private CLI link, any tab for the same Board can explicitly select Operator mode. Each tab keeps its own mode. In `/worker`, choose **+ Add worker…** to pick a role, runtime, model and name. Press **D** on a managed worker to duplicate its configuration. Confirm the suggested name with Enter or edit it first. Copies start idle with a fresh conversation. For an invited worker, D creates a separate invitation. New native workers start with **LLM reviewer**, including duplicates of a Manual worker. Press Tab on a local native worker to cycle approvals or Enter to view activity. The worker composer offers the same control. The setting applies to future calls by that local native worker on this Board, including its next assignment.
+Run `owteams-cli serve` in the project directory to start or resume its team and keep the loopback Board running in the foreground. In the TUI, `/board` opens the private operator Board. Use `/board view-only` to open a read-only Board and print its address. Use `/board-links` (also `/board links`) to print them without opening a browser. In a Lead message, type `@` and part of a ticket ID or title, then use the arrow keys and Tab or Enter to insert a reference such as `@work-5`. When output is redirected the host prints the path of a private links file. The operator link enables messages and approval decisions. A viewer link always opens in View mode. After this browser opens the private CLI link, any tab for the same Board can explicitly select Operator mode. Each tab keeps its own mode. In `/worker`, choose **+ Add worker…** to pick a role, runtime, model and name. Press **D** on a managed worker to duplicate its configuration. Confirm the suggested name with Enter or edit it first. Copies start idle with a fresh conversation. For an invited worker, D creates a separate invitation. New native workers start with **LLM reviewer**, including duplicates of a Manual worker. Press Tab on a local native worker to cycle approvals or Enter to view activity. The worker composer offers the same control. The setting applies to future calls by that local native worker on this Board, including its next assignment.
 
 Operator chat supports one UTF-8 text file (64 KiB) or one PNG, JPEG or WebP image (1 MiB) per message on compatible agents. The composer checks the recipient's capabilities. The message links to the saved file and the receiving agent can use `work.read_attachment` with its message ID. Worker chat retains assignments and reports and provides the same activity filters as Lead chat.
 
@@ -590,7 +601,7 @@ In the TUI, press Ctrl+O to expand or collapse recent tool activity. Use `/activ
 
 ### Configure a provider from the terminal
 
-Built-in providers select their protocol automatically when you enter a key. OpenAI uses Responses, Anthropic uses Messages, Gemini uses native generateContent, and OpenRouter, Fireworks AI and Together AI use Chat Completions. Onboarding and `workerbots providers setup` show models from the provider catalog. Choose **Type a model name…** to enter an exact provider model ID, including one missing from the catalog. In `/providers`, **Add custom provider** also lets you choose the protocol. Custom connections accept a versioned HTTPS base URL or a loopback HTTP endpoint for development. Gemini uses the Google `models` catalog and `streamGenerateContent` transport. The Board and TUI use the same project connections. On Linux, re-enter credentials supplied through the picker after the host restarts or supply them through the configured environment.
+Built-in providers select their protocol automatically when you enter a key. OpenAI uses Responses, Anthropic uses Messages, Gemini uses native generateContent, and OpenRouter, Fireworks AI and Together AI use Chat Completions. Onboarding and `owteams-cli providers setup` show models from the provider catalog. Choose **Type a model name…** to enter an exact provider model ID, including one missing from the catalog. In `/providers`, **Add custom provider** also lets you choose the protocol. Custom connections accept a versioned HTTPS base URL or a loopback HTTP endpoint for development. Gemini uses the Google `models` catalog and `streamGenerateContent` transport. The Board and TUI use the same project connections. On Linux, re-enter credentials supplied through the picker after the host restarts or supply them through the configured environment.
 
 **OpenRouter account** starts OpenRouter’s PKCE authorization flow. In the TUI or Board Settings, open the authorization URL. The browser returns to a loopback callback after consent. This connection has its own provider ID, `openrouter-account`. A separately entered OpenRouter API key uses `openrouter`. Managed Claude Code and managed Codex agents use their respective CLI logins. Native local agents can independently use the ChatGPT plan connection described above.
 

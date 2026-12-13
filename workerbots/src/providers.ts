@@ -103,10 +103,10 @@ export function resolveModel(
     return { provider: withDefault[0]!.id, name: withDefault[0]!.defaultModel! };
   if (!ready.length)
     throw new UsageError(
-      "No model key found. Set ANTHROPIC_API_KEY or OPENAI_API_KEY, or set OPENWORKER_LOCAL_URL for a local server. Run `bots providers` to see what is set.",
+      "No model key found. Set ANTHROPIC_API_KEY or OPENAI_API_KEY, or set OPENWORKER_LOCAL_URL for a local server. Run `owteams-cli providers` to see what is set.",
     );
   throw new UsageError(
-    `Choose a model with -m provider/model. Providers with a key: ${ready.map((s) => s.id).join(", ")}. Run \`bots models <provider>\` to list models.`,
+    `Choose a model with -m provider/model. Providers with a key: ${ready.map((s) => s.id).join(", ")}. Run \`owteams-cli models <provider>\` to list models.`,
   );
 }
 

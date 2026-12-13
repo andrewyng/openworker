@@ -61,7 +61,7 @@ export class SessionIndex {
 export function findSession(all: SessionEntry[], idOrPrefix: string): SessionEntry {
   const entry = matchSession(all, idOrPrefix);
   if (entry) return entry;
-  throw new UsageError(`No session "${idOrPrefix.trim()}" in this project. Run \`bots session list\`.`);
+  throw new UsageError(`No session "${idOrPrefix.trim()}" in this project. Run \`owteams-cli session list\`.`);
 }
 
 export function matchSession(all: SessionEntry[], idOrPrefix: string): SessionEntry | undefined {

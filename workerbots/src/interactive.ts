@@ -560,7 +560,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       case "/model":
         if (!arg) {
           say(`Model: ${conversation.statusModel}`);
-          if (!engine.options.boardRoles) say(style.dim("  Change it with /model provider/name. `bots models <provider>` lists names."));
+          if (!engine.options.boardRoles) say(style.dim("  Change it with /model provider/name. `owteams-cli models <provider>` lists names."));
           break;
         }
         await reconfigure({ model: resolveModel(arg, options.config, options.specs, options.env) }, arg);
@@ -876,7 +876,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       await turn(() => conversation.runTurn(text, handlers, { reasoning: options.reasoning }),text);
     }
     if (conversation.id) {
-      const resume = `bots -s ${shortId(conversation.id)}`;
+      const resume = `owteams-cli -s ${shortId(conversation.id)}`;
       say(style.dim(engine.options.openshell
         ? `Session saved. To continue, run ${resume}.`
         : `Session saved. Continue it with: ${resume}`));
