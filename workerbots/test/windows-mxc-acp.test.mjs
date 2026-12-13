@@ -12,6 +12,11 @@ const sandbox = process.env.OW_TEST_MXC_SANDBOX;
 const executable = process.env.OW_TEST_MXC_HARNESS;
 const config = process.env.OW_TEST_MXC_LAUNCH;
 
+function assistantText(updates) {
+  return updates.filter(update => update.sessionUpdate === "agent_message_chunk" && update.content?.type === "text")
+    .map(update => update.content.text).join("");
+}
+
 async function connect(workspace, fn) {
   const child = spawn(process.env.OW_TEST_OPENSHELL || "openshell", [
     "sandbox", "exec", sandbox, "--no-tty", "--timeout", "90", "--workdir", workspace,
@@ -61,24 +66,29 @@ test("native ACP opens and reloads a session inside MXC", {
   const control = spawnSync(executable, ["acp", "--inside-mxc", config], { encoding: "utf8", timeout: 5000 });
   assert.equal(control.status, 1);
   assert.match(control.stderr, /requires an AppContainer/);
+  const prompt = process.env.OW_TEST_MXC_PROMPT;
+  let reply;
   const id = await connect(workspace, async request => {
     const foreign = await request("session/new", { cwd: state, mcpServers: [] });
     assert.equal(foreign.error?.code, -32602);
     const created = await request("session/new", { cwd: workspace, mcpServers: [] });
     assert.equal(typeof created.result?.sessionId, "string", JSON.stringify(created.error));
-    if (process.env.OW_TEST_MXC_PROMPT) {
+    if (prompt) {
       const turn = await request("session/prompt", {
-        sessionId: created.result.sessionId, prompt: [{ type: "text", text: process.env.OW_TEST_MXC_PROMPT }],
+        sessionId: created.result.sessionId, prompt: [{ type: "text", text: prompt }],
       });
       assert.equal(turn.result?.stopReason, "end_turn", JSON.stringify(turn.error));
-      assert.ok(turn.updates.some(update => update.sessionUpdate === "agent_message_chunk" && update.content?.text));
+      reply = assistantText(turn.updates);
+      assert.ok(reply.length > 0, "The turn must produce an assistant reply");
     }
     return created.result.sessionId;
   });
   await connect(workspace, async request => {
     const restored = await request("session/load", { sessionId: id, cwd: workspace, mcpServers: [] });
     assert.ok(restored.result, JSON.stringify(restored.error));
-    if (process.env.OW_TEST_MXC_PROMPT)
-      assert.ok(restored.updates.some(update => update.sessionUpdate === "user_message_chunk" && update.content?.text === process.env.OW_TEST_MXC_PROMPT));
+    if (prompt) {
+      assert.ok(restored.updates.some(update => update.sessionUpdate === "user_message_chunk" && update.content?.text === prompt));
+      assert.equal(assistantText(restored.updates), reply, "The restarted harness must replay the assistant reply");
+    }
   });
 });
