@@ -95,6 +95,7 @@ export interface EngineOptions {
   workerPersona?: WorkerPersona;
   git?: GitTeam;
   gitWorker?: boolean;
+  localPreview?: boolean;
   worktreeProject?: string;
   sandboxProviderSpecs?: ProviderSpec[];
   provisionWorker?: (name: string, ref: GitTeamRef, saved?: OpenShellSandboxRef, persona?: WorkerPersona) => Promise<{ openshell: OpenShellSession; paths: ProjectPaths }>;
@@ -157,6 +158,8 @@ function cliAgentDefinition(engine:Engine,choice:SessionChoice,hasGitTeam:boolea
   const { options }=engine;
   const extraTools = options.mcp?.flatMap(({ server, tools }) => tools.map((tool) => `${server.name}.${tool}`)) ?? [];
   if(options.invitedWorkerEvidence)extraTools.push("evidence.attach");
+  if(options.localPreview || (options.localWorkerPaths && options.boardRoles && options.git && !options.openshell && !options.leadRuntime))
+    extraTools.push("preview.start","preview.stop");
   const mailroomRole = options.workerRole ? "worker" : engine.team ? "lead" : undefined;
   return buildAgent({
     mode: choice.mode, reviewer: choice.reviewer, extraTools, mailroomRole, subagents: options.subagents,
@@ -230,6 +233,7 @@ export class Engine {
         ...options, paths, openshell, skillProject: options.paths.workspace,
         workers: undefined, openshellSettings: undefined, boardRoles: undefined, git: undefined,
         provisionWorker: undefined, localWorkerPaths: undefined,
+        localPreview: !openshell && !!options.localWorkerPaths && !!options.git,
         boardWorkerRole: persona?.role, workerPersona: persona, workerRole: true, harnessProtocol: undefined, leadRuntime: undefined, teamProtocol: undefined,
         gitWorker: !!options.git, worktreeProject: openshell ? undefined : options.worktreeProject ?? (options.git?.repository.head ? await options.git.localMetadataProject() : undefined),
         mcp: undefined, roleConnectorTools: !openshell && !!this.team?.connectors,
@@ -790,7 +794,7 @@ export class Conversation {
     if (!openshell && this.engine.harness.capabilities.review_context_provider===true) {
       if(board)await session.setReviewContextProvider(request=>{
         if(request.sessionId!==session.id)throw new UsageError("Lead session changed.");
-        return board.reviewEvidence(request.submissionId);
+        return [...board.reviewEvidence(request.submissionId),...this.engine.team?.previews.evidence(session.id,request.arguments)??[]];
       });
       else if(handlers.reviewContextProvider)await session.setReviewContextProvider(handlers.reviewContextProvider);
     }
@@ -800,6 +804,7 @@ export class Conversation {
       .filter(name => name !== "report_usage")
       .map(name => "work." + name);
     callbacks.push("mailroom.inbox", "mailroom.send");
+    if(this.engine.options.localPreview || this.engine.options.localWorkerPaths && !this.engine.options.leadRuntime)callbacks.push("preview.stop");
     if (boardRoles) callbacks.push("team.personas", "team.spawn", "mailroom.send_to",
       "workspace.prepare", "workspace.checkout", "workspace.lead_stage", "workspace.integrate");
     else callbacks.push("workspace.submit", "workspace.finish_merge");

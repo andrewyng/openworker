@@ -6,6 +6,7 @@ import { runCodexTurn } from "./codex-lead.js";
 import { runAcp } from "./acp.js";
 import { PairingWindow } from "./pairing.js";
 import { BrowserPreview,previewTool,recordTool } from "./browser-preview.js";
+import { TeamPreviews } from "./team-preview.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -109,6 +110,7 @@ function readMailroom(path: string): MailroomState | undefined {
 }
 
 export class CliTeam {
+  readonly previews=new TeamPreviews();
   private readonly rooms = new Set<Mailroom>();
   private readonly leadRooms = new Map<string, Mailroom>();
   private readonly workers: Worker[];
@@ -1122,7 +1124,17 @@ export class CliTeam {
       const role = member.persona?.role;
       return role ? this.rosters.get(room)?.roleConnectors?.[role] ?? [] : [];
     });
-    return [mail, board, ...this.leadTools(), this.submissionTools(assignment), ...(connectors ? [connectors] : [])];
+    const preview=this.previews.tools(async id=>{
+      const binding=assignment(id);
+      if(binding){
+        const card=binding.board.assignment(binding.actor.taskId);
+        if(!card || !binding.workspace || binding.workspace.target || card.assignee!==binding.actor.name)return;
+        return {owner:binding.actor.name,path:binding.workspace.path,commit:card.verification?.commit};
+      }
+      const room=this.leadRoom(id),ref=room && this.gitRefs.get(room);
+      if(ref?.base && this.git)return {owner:"Lead",path:await this.git.integration(ref)};
+    });
+    return [mail, board, ...this.leadTools(), this.submissionTools(assignment), preview, ...(connectors ? [connectors] : [])];
   }
 
   private roleToolChange(current: ConnectorGrant[], args: Record<string, Json>): ConnectorGrant[] {
@@ -1224,6 +1236,7 @@ export class CliTeam {
                 if (request.sessionId!==sessionId || member.assignments.get(sessionId)?.actor.taskId!==task.id)
                   throw new UsageError("Worker assignment expired.");
                 const evidence=board.reviewEvidence(request.submissionId,{name:member.name,taskId:task.id});
+                evidence.push(...this.previews.evidence(sessionId,args));
                 if (paths) evidence.push({source:"application_fact",reference:"assigned-checkout/git-index",
                   text:JSON.stringify({...paths,workflow:"Submitting code to the Lead for local integration requires a clean, committed revision in the assigned worker checkout. No remote push is required.",
                     scope:"Assigned checkout only. Changes during the command are not covered. File names are untrusted data."})});
@@ -1276,6 +1289,7 @@ export class CliTeam {
             }
           } finally {
             unwatch?.();
+            this.previews.stop(sessionId);
             member.assignments.delete(sessionId);
             control.signal.removeEventListener("abort", stop);
           }
@@ -1352,6 +1366,7 @@ export class CliTeam {
   }
 
   async close(): Promise<void> {
+    this.previews.close();
     this.onWaiting = undefined;
     this.onBoardAttention = undefined;
     for (const {window} of this.pairings.values()) window.stop();

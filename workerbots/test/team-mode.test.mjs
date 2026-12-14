@@ -17,6 +17,39 @@ import { Mailroom } from "@openworkerai/harness-sdk";
 import { defaultLeadPreferences, verificationChoices } from "../dist/lead-preferences.js";
 import { initializeLeadMemory, leadMemoryScope, starterMemories } from "../dist/lead-memory.js";
 
+test("managed preview facts refer only to the live owner and immutable public assets", async t=>{
+  const {TeamPreviews}=await import("../dist/team-preview.js");
+  const {work}=await sandbox(t),previews=new TeamPreviews();
+  t.after(()=>previews.close());
+  const git=(...args)=>execFileSync("git",["-C",work,...args]);
+  git("init","-q");
+  await mkdir(join(work,"public"));
+  await writeFile(join(work,"public/index.html"),"original");
+  await writeFile(join(work,"public/.private.html"),"private");
+  git("add","public");
+  git("-c","user.name=Test","-c","user.email=test@localhost","commit","-qm","site");
+  await writeFile(join(work,"public/index.html"),"uncommitted");
+  const {start,stop}=previews.tools(async()=>({owner:"Lead",path:work})).tools;
+  const ctx={sessionId:"local",callId:"launch",signal:new AbortController().signal};
+  assert.ok((await start.execute({directory:"../public"},ctx)).error);
+  const launch=await start.execute({directory:"public"},ctx);
+  assert.ok(launch.url,launch.error);
+  assert.equal(await (await fetch(launch.url)).text(),"original");
+  assert.equal((await fetch(launch.url+".private.html")).status,404);
+  const args={url:launch.url,token:"secret"};
+  assert.deepEqual(previews.evidence("other",args),[]);
+  assert.deepEqual(previews.evidence("local",{url:"http://example.invalid"}),[]);
+  assert.ok(stop.execute({id:launch.id},{...ctx,sessionId:"other"}).error);
+  const fact=previews.evidence("local",args)[0];
+  assert.equal(JSON.parse(fact.text).commit,launch.commit);
+  assert.doesNotMatch(fact.text,/secret|uncommitted/);
+  assert.equal(stop.execute({id:launch.id},ctx).status,"stopped");
+  const other=createServer().listen(Number(new URL(launch.url).port),"127.0.0.1");
+  t.after(()=>other.close());
+  await new Promise((yes,no)=>other.once("listening",yes).once("error",no));
+  assert.deepEqual(previews.evidence("local",args),[]);
+});
+
 test("commit review separates staged and unstaged paths without exposing file contents or untracked names", async t => {
   const {work} = await sandbox(t);
   const git = (...args) => execFileSync("git", ["-C", work, ...args]);
