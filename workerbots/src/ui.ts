@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { Json, Mailroom } from "@openworkerai/harness-sdk";
 import { css, page } from "./mailroom-page.js";
+import { changeLeadMemory } from "./lead-memory.js";
 import type { PendingApprovalView, SessionTrace, SessionViewSnapshot } from "./trace.js";
 import type { WorkBoard } from "./work-board.js";
 
@@ -47,6 +48,21 @@ export async function openMailroomView(
       response.writeHead(writeKey && request.headers["x-openworker-write"]===writeKey ? 204 : 403).end();
       return;
     }
+    if (path === "api/lead-memory" && request.method === "GET") {
+      response.setHeader("Content-Type", "application/json; charset=utf-8");
+      if (!writeKey || request.headers["x-openworker-write"] !== writeKey) {
+        response.writeHead(403).end(JSON.stringify({ error: "Open this Board in Operator mode." }));
+        return;
+      }
+      const memory = workBoard?.()?.leadMemory;
+      if (!memory || !activeSession?.()) {
+        response.writeHead(409).end(JSON.stringify({ error: "Resume this Board to use Lead memory." }));
+        return;
+      }
+      try { response.end(JSON.stringify(await memory.list())); }
+      catch { response.writeHead(500).end(JSON.stringify({ error: "Could not load Lead memory." })); }
+      return;
+    }
     if (path === "api/lead-preferences" && request.method === "GET") {
       response.setHeader("Content-Type", "application/json; charset=utf-8");
       if (!writeKey || request.headers["x-openworker-write"] !== writeKey) {
@@ -67,7 +83,7 @@ export async function openMailroomView(
     }
     const agentEndpoint = /^api\/agents\/(lead|worker:[a-z][a-z0-9-]{0,39})\/messages$/.exec(path);
     const denialEndpoint=/^api\/cards\/(work-[1-9]\d*)\/denial-watch$/.exec(path);
-    if (request.method === "POST" && writeKey && (agentEndpoint || denialEndpoint || path==="api/worker-access" || path==="api/model-settings" || path==="api/question-answer" || path==="api/approval-grants/revoke" || path==="api/approval-decisions" || path === "api/board-settings" || path === "api/lead-preferences" || path === "api/procedures" || path === "api/procedures/publish" || path === "api/procedures/dismiss" || path === "api/cards" || /^api\/cards\/work-[1-9]\d*\/assign$/.test(path))) {
+    if (request.method === "POST" && writeKey && (agentEndpoint || denialEndpoint || path==="api/worker-access" || path==="api/model-settings" || path==="api/question-answer" || path==="api/approval-grants/revoke" || path==="api/approval-decisions" || path === "api/board-settings" || path === "api/lead-memory" || path === "api/lead-preferences" || path === "api/procedures" || path === "api/procedures/publish" || path === "api/procedures/dismiss" || path === "api/cards" || /^api\/cards\/work-[1-9]\d*\/assign$/.test(path))) {
       response.setHeader("Content-Type", "application/json; charset=utf-8");
       if (request.headers.origin !== "http://" + expectedHost || request.headers["x-openworker-write"] !== writeKey) {
         response.writeHead(403).end(JSON.stringify({ error: "Open this session from the CLI to change the Board." }));
@@ -149,6 +165,12 @@ export async function openMailroomView(
         if (path === "api/procedures" || path === "api/procedures/publish" || path === "api/procedures/dismiss") {
           const result = path.endsWith("/dismiss") ? board.dismissProcedure(args.request) : path.endsWith("/publish") ? board.publishProcedure(args.mode,args.revision,args.request) : board.saveProcedure(args);
           response.writeHead(result.status).end(JSON.stringify(result.body)); return;
+        }
+        if (path === "api/lead-memory") {
+          if (!board.leadMemory) { response.writeHead(409).end(JSON.stringify({ error: "Lead memory unavailable." })); return; }
+          const result = await changeLeadMemory(board.leadMemory, args);
+          response.writeHead(result.status).end(JSON.stringify(result.body));
+          return;
         }
         if (path === "api/lead-preferences") {
           if (board.leadMemory) {
@@ -243,6 +265,7 @@ export async function openMailroomView(
       case "app.css": response.setHeader("Content-Type", "text/css; charset=utf-8"); response.end(css); break;
       case "avatar-themes.js": response.setHeader("Content-Type","text/javascript; charset=utf-8");response.end(readFileSync(new URL("./avatar-themes.js",import.meta.url)));break;
       case "procedures.js": response.setHeader("Content-Type","text/javascript; charset=utf-8"); response.end(readFileSync(new URL("./procedures.js",import.meta.url))); break;
+      case "lead-memory-client.js": response.setHeader("Content-Type", "text/javascript; charset=utf-8"); response.end(readFileSync(new URL("./lead-memory-client.js", import.meta.url))); break;
       case "lead-preferences.js": response.setHeader("Content-Type", "text/javascript; charset=utf-8"); response.end(readFileSync(new URL("./lead-preferences.js", import.meta.url))); break;
       case "app.js": response.setHeader("Content-Type", "text/javascript; charset=utf-8"); response.end(js); break;
       case "agent-portraits.webp": response.setHeader("Content-Type", "image/webp"); response.end(portraits); break;

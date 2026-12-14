@@ -202,6 +202,10 @@ The model is chosen from `-m`, then `OPENWORKER_MODEL`, then `model` in `~/.open
 
 If the project folder has an `AGENTS.md`, the agent is given its contents on every turn.
 
+With a compatible runtime, open **Settings → Lead memory** in Operator mode for a local native Lead. Working preferences and other memories belong to this project. Turn on **Always include** to supply an entry automatically from the next turn. The Lead can search the rest when needed.
+
+For example, say “Skip the mock for this task” for a one-time exception or “Remember to show mocks only for new screens” to update a preference. The Lead can edit content. The operator controls automatic inclusion. Clearing a working preference leaves its slot empty and switches off automatic inclusion. Existing saved preferences migrate once.
+
 ## What to know
 
 - **One window per folder.** The runtime locks its state, so a second `openworker` in the same folder is turned away. Different folders are fine.

@@ -1,4 +1,5 @@
 import { workshopRoles, machineRoles, avatarShade, portraitRole } from "./avatar-themes.js";
+import { leadMemoryPanel } from "./lead-memory-client.js";
 import type { TicketArtifact } from "./ticket-artifacts.js";
 import { modes,choices,stageOwners,stages,stepDescriptions,type Procedure } from "./procedures.js";
 import { leadPreferenceChoices, leadPreferenceFields, leadPreferenceMaxLength, leadPreferenceSections, type LeadPreferences, type SavedLeadPreferences } from "./lead-preferences.js";
@@ -2851,7 +2852,7 @@ async function checkBrowserAccess(){
   const route=link?.get("view") ?? "";
   if(link){
     const destination=["lead","work","approvals","settings","team"].includes(route) ||
-      /^(task\/work-[1-9]\d*|settings\/(procedure|lead|models|connections|approvals|appearance))$/.test(route) ? route : "work";
+      /^(task\/work-[1-9]\d*|settings\/(procedure|lead|memory|models|connections|approvals|appearance))$/.test(route) ? route : "work";
     history.replaceState(null,"",location.pathname+"?operator#"+destination);
   }
   let valid=false;
@@ -2891,6 +2892,7 @@ function invalidateWriteViews(): void {
   workRevision = "";
   backlogRevision = "";
   if (!writeKey) resetLeadPreferences();
+  if (!writeKey) memoryPanel.reset();
 }
 
 let editorMode: number | undefined;
@@ -3479,6 +3481,7 @@ function renderModelSettings(){
 find("add-connector").onclick = () => editConnection();
 find("refresh-connectors").onclick = () => void refreshConnectorSettings();
 
+const memoryPanel = leadMemoryPanel(() => writeKey);
 const leadPreferenceForm = find<HTMLFormElement>("lead-preferences-form");
 const leadPreferenceControls = find<HTMLFieldSetElement>("lead-preferences-fields");
 const leadPreferenceOptions = find("lead-preference-options");
@@ -3612,7 +3615,8 @@ leadPreferenceReload.onclick = () => void requestLeadPreferences();
 function renderBoardUpdateSettings(): void {
   const available = new Set<string>();
   if (data.workBoard?.templates) available.add("procedure");
-  if (data.workBoard && writeKey && !data.leadMemoryAvailable) available.add("lead");
+  if (data.workBoard && writeKey) available.add(data.leadMemoryAvailable ? "memory" : "lead");
+  if (requestedSettingsPane === "lead" && data.leadMemoryAvailable) requestedSettingsPane = "memory";
   if (data.workBoard && data.modelSettings) available.add("models");
   if (data.workBoard && data.modelSettings?.roleConnectors && writeKey) available.add("connections");
   if (data.approvalSettings || data.workBoard?.updateBatchSeconds !== undefined) available.add("approvals");
@@ -3629,6 +3633,7 @@ function renderBoardUpdateSettings(): void {
   if (changed) settings.scrollTop = 0;
   if (!available.has("connections")) find("connector-list").replaceChildren();
   if (pane === "connections" && changed) void refreshConnectorSettings();
+  if (pane === "memory" && changed) void memoryPanel.refresh();
   if (pane === "lead" && !savedLeadPreferences && leadPreferenceStatus.textContent === "") void requestLeadPreferences();
   if (pane === "models") renderModelSettings();
   if (pane === "procedure") renderProcedures();
@@ -4785,6 +4790,7 @@ async function refresh(scheduleNext=true): Promise<void> {
     const room=data.workBoard?.rooms?.find(r=>selected==="room/"+r.id);
     if(room) await showRoom(room);
     if(selected==="approvals")renderGrants();
+    if (selected === "settings" && activeSettingsPane === "memory") void memoryPanel.refresh();
     if(selected==="lead" && scopeControl.matches(":hover,:focus-within"))renderScopeTooltip();
     setConnection("live", "Live");
   } catch {

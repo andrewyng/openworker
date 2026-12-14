@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
-import { Mailroom } from "@openworkerai/harness-sdk";
+import { Harness, Mailroom } from "@openworkerai/harness-sdk";
 import { openMailroomView } from "../dist/ui.js";
 import { WorkBoard } from "../dist/work-board.js";
 import { formatLeadPreferences } from "../dist/lead-preferences.js";
@@ -67,6 +67,83 @@ test("procedure settings keep the saved template, workspace default and active p
   await viewer.getByText("Active on this Board", { exact: true }).waitFor();
   assert.equal(await viewer.getByRole("combobox", { name: "Review" }).isDisabled(), true);
   assert.equal(await viewer.getByRole("button", { name: "Use for new tickets" }).isDisabled(), true);
+});
+
+test("Lead memory syncs with the native agent, protects unsaved drafts and blocks viewers", {
+  skip: !process.env.OW_TS_TEST_HOST, timeout: 120000,
+}, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "ow-memory-board-"));
+  const workspace = join(dir, "workspace");
+  await mkdir(workspace);
+  const room = new Mailroom();
+  const board = new WorkBoard(join(dir, "board.json"), room, {}, () => false, () => {});
+  const harness = await Harness.start({ executable: process.env.OW_TS_TEST_HOST, stateDir: join(dir, "state"), sandbox: "off", scripted: true });
+  t.after(async () => {
+    await harness.shutdown();
+    board.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const session = await harness.createAgent({
+    name: "lead", instructions: "Help plan.", memoryScope: "test/lead", approvals: { mode: "never" },
+  }).newSession({ workspace });
+  await board.bindLeadMemory(session.memory);
+  const view = await openMailroomView(room, new SessionTrace(), () => board, undefined, () => session.id);
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(async () => { await browser.close(); await view.close(); });
+  const page = await browser.newPage({ viewport: { width: 1320, height: 1010 } });
+  page.setDefaultTimeout(12000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("dialog", dialog => dialog.accept());
+  await page.goto(view.url + "#write=" + view.writeKey + "&view=settings%2Fmemory");
+  const panel = page.locator("#lead-memory");
+  const edit = name => panel.getByRole("button", { name, exact: true }).click();
+  await panel.getByText("Requirements gathering").waitFor();
+  assert.equal(await panel.getByRole("switch").count(), 6);
+  assert.equal(await panel.getByRole("switch", { checked: true }).count(), 4);
+  await edit("Edit Planning");
+  const input = panel.getByRole("textbox", { name: "What should the Lead remember?" });
+  await input.fill("Keep this draft.");
+  const plan = (await session.memory.list()).entries.find(m => m.key === "planning");
+  const run = await session.send("TEST_RESOURCE_GRANTS " + JSON.stringify([{
+    name: "memory_update", arguments: { id: plan.id, expected_revision: plan.revision, summary: plan.summary, content: "Plan in chat." },
+  }]));
+  assert.equal((await run.result()).status, "completed");
+  await panel.getByText(/This memory changed elsewhere/).waitFor();
+  assert.equal(await input.inputValue(), "Keep this draft.");
+  await edit("Reload saved version");
+  await page.waitForFunction(() => document.querySelector("#memory-content").value === "Plan in chat.");
+  await input.fill("Share a short plan before large changes.");
+  await edit("Save memory");
+  await panel.getByText("Share a short plan before large changes.").waitFor();
+  assert.equal((await session.memory.read(plan.id)).content, "Share a short plan before large changes.");
+  await edit("＋ Add memory");
+  await panel.getByLabel("Start from an example").selectOption({ index: 1 });
+  await edit("Save memory");
+  const ordinary = panel.locator("#memory-list").getByText("Use pnpm for this project.");
+  await ordinary.waitFor();
+  const toggle = panel.getByRole("switch", { name: "Always include Package manager" });
+  await toggle.click();
+  await panel.getByRole("switch", { name: "Always include Package manager", checked: true }).waitFor();
+  await edit("Edit Package manager");
+  await edit("Delete");
+  await ordinary.waitFor({ state: "hidden" });
+  await edit("Edit Planning");
+  await edit("Clear");
+  await panel.getByRole("button", { name: "Add Planning" }).waitFor();
+  await page.reload();
+  await panel.getByRole("button", { name: "Add Planning" }).waitFor();
+  assert.equal((await session.memory.read(plan.id)).alwaysInclude, false);
+  await page.setViewportSize({ width: 430, height: 860 });
+  assert.ok(await page.locator("#settings-page").evaluate(node => node.scrollWidth <= node.clientWidth));
+  assert.equal((await page.request.get(view.url + "api/lead-memory")).status(), 403);
+  assert.equal((await page.request.post(view.url + "api/lead-memory", { data: {}, headers: { origin: new URL(view.url).origin } })).status(), 403);
+  assert.doesNotMatch(await (await page.request.get(view.url + "snapshot.json")).text(), /Ask when a decision would materially/);
+  await page.locator("#board-mode summary").click();
+  await page.locator("#mode-viewer").click();
+  assert.equal(await panel.isVisible(), false);
+  assert.equal(await panel.locator(".memory-row").count(), 0);
+  assert.deepEqual(errors, []);
 });
 
 test("Lead preferences preview and save workspace instructions with operator access", async t => {
@@ -223,7 +300,10 @@ test("operator can select a timed approval and a task receipt clears on navigati
   assert.equal(await page.getByLabel("Scope",{exact:true}).inputValue(),"ticket");
   await page.getByLabel("Scope",{exact:true}).selectOption("board");
   await page.getByLabel("Duration",{exact:true}).selectOption("30");
-  await page.getByRole("button",{name:"Allow for 30 minutes"}).click();
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith("/api/approval-decisions") && response.ok()),
+    page.getByRole("button",{name:"Allow for 30 minutes"}).click(),
+  ]);
   assert.deepEqual(decision,{key:"verify-5",action:"once",minutes:30,scope:"board"});
   await page.goto(view.url+"?operator#lead");
   await page.locator("#compose-auth").hover();

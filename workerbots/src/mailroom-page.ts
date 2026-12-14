@@ -174,7 +174,8 @@ export const page = `<!doctype html>
         <section id="settings-page" aria-label="Settings" hidden>
           <nav class="settings-nav" aria-label="Settings sections">
             <a href="#settings/procedure" data-settings-link="procedure">Operating procedure</a>
-            <a href="#settings/lead" data-settings-link="lead">How the Lead works</a>
+            <a href="#settings/lead" data-settings-link="lead">Lead preferences</a>
+            <a href="#settings/memory" data-settings-link="memory">Lead memory</a>
             <a href="#settings/models" data-settings-link="models">Models &amp; keys</a>
             <a href="#settings/connections" data-settings-link="connections">MCP connections</a>
             <a href="#settings/approvals" data-settings-link="approvals">Approvals &amp; updates</a>
@@ -182,8 +183,32 @@ export const page = `<!doctype html>
           </nav>
           <div class="settings-panel">
             <section id="procedure-editor" data-settings-pane="procedure" aria-label="Operating procedure" hidden></section>
+            <section data-settings-pane="memory" id="lead-memory" aria-labelledby="memory-title" hidden>
+              <header><h2 id="memory-title">Lead memory</h2>
+                <button type="button" id="memory-add" class="settings-button primary">＋ Add memory</button>
+              </header>
+              <p>These memories belong to this workspace. The Lead uses included memories on every turn and can search the others when needed.</p>
+              <div id="memory-list"></div>
+              <p role="status" id="memory-status"></p>
+              <dialog id="memory-dialog" aria-labelledby="memory-editor-title">
+                <form id="memory-form">
+                  <h2 id="memory-editor-title"></h2>
+                  <label id="memory-examples">Start from an example<select id="memory-example"></select></label>
+                  <label id="memory-label">Title<input id="memory-summary" maxlength="240" required></label>
+                  <label>What should the Lead remember?<textarea id="memory-content" rows="5" required></textarea></label>
+                  <label class="memory-include"><input type="checkbox" id="memory-include"> Always include in the Lead’s context</label>
+                  <p role="status" id="memory-feedback"></p>
+                  <footer>
+                    <button type="button" class="settings-button" id="memory-remove"></button>
+                    <button type="button" class="settings-button" id="memory-reload" hidden>Reload saved version</button>
+                    <button type="button" class="settings-button" id="memory-cancel">Cancel</button>
+                    <button type="submit" class="settings-button primary" id="memory-save">Save memory</button>
+                  </footer>
+                </form>
+              </dialog>
+            </section>
             <section data-settings-pane="lead" aria-labelledby="lead-preferences-title" hidden>
-              <h2 id="lead-preferences-title">How the Lead works</h2>
+              <h2 id="lead-preferences-title">Lead preferences</h2>
               <p class="lead-preferences-intro">Choose which preferences to include in the Lead’s workspace instructions.</p>
               <form id="lead-preferences-form" hidden>
                 <fieldset id="lead-preferences-fields">
@@ -979,6 +1004,38 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
 #settings-page .settings-button.primary,#procedure-question .settings-button.primary { border-color:var(--accent-edge); background:var(--accent-soft); color:var(--accent-ink) }
 #settings-page button:disabled,#procedure-question button:disabled { opacity:.55; cursor:default }
 .lead-preferences-intro,#lead-preferences-status { color:var(--muted); font-size:13px; margin:0 0 12px }
+#lead-memory { font-size:13px }
+#lead-memory header,#memory-form footer { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap }
+#lead-memory h2 { font-size:22px; margin:0; letter-spacing:-.025em }
+#lead-memory p { margin:8px 0; color:var(--muted); line-height:1.55; overflow-wrap:anywhere }
+#memory-list section { margin-top:25px }
+#memory-list h3 { margin:0; font-size:15px }
+#memory-list header { padding-bottom:9px; border-bottom:1px solid var(--line) }
+#memory-list header span { color:var(--muted); font-size:12px; margin-right:45px }
+.memory-row { display:grid; grid-template-columns:minmax(0,1fr) 88px 45px; align-items:center; padding:13px 0; gap:6px; border-bottom:1px solid var(--line) }
+.memory-row strong { display:block; overflow-wrap:anywhere; font-weight:600 }
+#memory-list .memory-row p { margin:3px 0 0; white-space:pre-wrap }
+.memory-row button { justify-self:end; border:0; padding:5px; border-radius:5px; background:transparent; color:var(--accent-ink); cursor:pointer; font:inherit; font-weight:550 }
+.memory-row button:hover { background:var(--accent-soft) }
+.memory-row input { appearance:none; margin:0; justify-self:center; width:32px; height:18px; border-radius:12px; background:var(--control-border); cursor:pointer; padding:3px }
+.memory-row input::before { content:""; display:block; width:12px; height:12px; border-radius:50%; background:white }
+.memory-row input:checked { background:var(--accent) }
+.memory-row input:checked::before { transform:translateX(14px) }
+.memory-row input:disabled { opacity:.45; cursor:default }
+#memory-dialog { box-sizing:border-box; width:min(490px,94vw); padding:22px; border:1px solid var(--line); border-radius:14px; background:var(--surface); color:var(--ink) }
+#memory-dialog::backdrop { background:#17132066 }
+#memory-dialog h2 { font-size:19px; margin-bottom:18px }
+#memory-form label { display:grid; gap:6px; margin-bottom:15px; font-weight:550 }
+#memory-form .memory-include { display:flex; align-items:center; accent-color:var(--accent); font-weight:450 }
+#memory-form :is(input:not([type=checkbox]),textarea,select) { box-sizing:border-box; width:100%; min-width:0; font:inherit; font-weight:400; line-height:1.5; border:1px solid var(--control-border); border-radius:7px; color:var(--ink); background:var(--surface-subtle); padding:8px 10px }
+#memory-form textarea { resize:vertical }
+#memory-form footer { margin-top:18px; justify-content:flex-end }
+#settings-page #memory-remove { margin-right:auto; color:var(--danger,light-dark(#a23232,#ff9999)) }
+@media(max-width:600px) {
+  #memory-list header span { margin:0 }
+  .memory-row { grid-template-columns:minmax(0,1fr) 40px 40px }
+  #memory-list header { gap:4px }
+}
 #lead-preferences-status { margin:8px 0 }
 #lead-preferences-status:empty { display:none }
 #lead-preferences-fields,.lead-preference-row fieldset { border:0; padding:0; margin:0; min-inline-size:0 }
