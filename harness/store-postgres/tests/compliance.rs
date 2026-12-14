@@ -274,6 +274,44 @@ fn export_backpressure_leaves_the_connection_available_for_delivery() {
 }
 
 #[test]
+#[ignore = "requires isolated OW_PG_TEST_URL"]
+fn idle_claim_does_not_rewrite_the_checkpoint() {
+    let mut c = Config::new(
+        std::env::var("OW_PG_TEST_URL").unwrap(),
+        format!("ow_cidle_{}", uuid::Uuid::new_v4().simple()),
+    );
+    c.tls = Tls::LoopbackPlaintext;
+    PostgresStore::migrate(&c).unwrap();
+    let mut store = PostgresStore::open(c.clone()).unwrap();
+    let s = session("idle");
+    store.save(&s, "session_created", json!({})).unwrap();
+    let first = store
+        .claim_compliance_export(&s.id, "sink", "binding", "first")
+        .unwrap()
+        .unwrap();
+    store
+        .settle_compliance_export(&s.id, "sink", &first.token, true)
+        .unwrap();
+    let mut db = postgres::Client::connect(&c.connection, postgres::NoTls).unwrap();
+    db.batch_execute(&format!("SET search_path={},pg_catalog; CREATE FUNCTION deny_checkpoint_write() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'idle checkpoint write'; END$$; CREATE TRIGGER deny_checkpoint_write BEFORE UPDATE ON compliance_delivery FOR EACH ROW EXECUTE FUNCTION deny_checkpoint_write()", c.schema)).unwrap();
+    assert!(store
+        .claim_compliance_export(&s.id, "sink", "binding", "idle")
+        .unwrap()
+        .is_none());
+    db.batch_execute("DROP TRIGGER deny_checkpoint_write ON compliance_delivery")
+        .unwrap();
+    store
+        .append_event(&s.id, "tool_finished", json!({}))
+        .unwrap();
+    assert!(store
+        .claim_compliance_export(&s.id, "sink", "binding", "next")
+        .unwrap()
+        .is_some());
+    db.batch_execute(&format!("DROP SCHEMA {} CASCADE", c.schema))
+        .unwrap();
+}
+
+#[test]
 #[cfg(feature = "guardrails")]
 #[ignore = "requires isolated OW_PG_TEST_URL"]
 fn observer_receipts_survive_reconnect_and_reject_stale_owners() {
