@@ -259,6 +259,12 @@ export class GitTeam {
   }
 
   private basePath(ref:GitTeamRef) { return join(this.directory, "workspace-base-"+ref.scope+".json"); }
+  // A Lead created before Git keeps its original shell root even after preparation.
+  async prepareLocalLead(ref: GitTeamRef) {
+    const path = await this.prepareProject(ref);
+    return { path, shellCwd: ref.deferred ? this.coordinator(ref) : path };
+  }
+
   private preparing = new Map<string,Promise<string>>();
 
   prepareProject(ref:GitTeamRef):Promise<string> {

@@ -56,9 +56,13 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
       if(names.includes("work__assign")){
         if(leadStep===0){
           assert.match(JSON.stringify(payload.input),/Test the combined result with real components/);
+          assert.match(JSON.stringify(payload.input),/stop polling logs/);
           reply=call("workspace__prepare",{});
         }
-        else if(leadStep===1)reply=call("work__create",{title:"Add a welcome file",criteria:"hello.txt contains Hello",role:"implementer"});
+        else if(leadStep===1){
+          assert.ok(prior.shellCwd && prior.path && prior.path!==prior.shellCwd);
+          reply=call("work__create",{title:"Add a welcome file",criteria:"hello.txt contains Hello",role:"implementer"});
+        }
         else if(leadStep===2)reply=call("work__assign",{id:prior.item.id,revision:prior.item.revision,worker:"implementer-1"});
         else if(submitted && payload.input.some(i=>i.role==="user" && JSON.stringify(i).includes("work-1 is ready for review"))){
           assert.match(JSON.stringify(payload.input),/continue the user's existing request through completion/);
@@ -69,7 +73,10 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
         }else reply=say("Assigned.");
         leadStep++;
       }else {
-        if(workerStep===0)assert.match(JSON.stringify(payload.input),/Verify your own work against each acceptance criterion/);
+        if(workerStep===0){
+          assert.match(JSON.stringify(payload.input),/Verify your own work against each acceptance criterion/);
+          assert.match(JSON.stringify(payload.input),/Keep local Git commits separate/);
+        }
         const steps=[
           ()=>call("coding__write_file",{path:"hello.txt",content:"Hello\n"}),
           ()=>call("coding__run_shell",{command:"git add hello.txt && git -c user.name=Fixture -c user.email=fixture@localhost commit -qm Welcome && git show HEAD:hello.txt"}),

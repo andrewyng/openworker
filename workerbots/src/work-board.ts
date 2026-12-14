@@ -5,6 +5,7 @@ import { loadTemplates } from "./procedure-store.js";
 import { loadLeadPreferences, saveLeadPreferences } from "./lead-preferences-store.js";
 import { initializeLeadMemory } from "./lead-memory.js";
 import { verificationChoices } from "./lead-preferences.js";
+import { codingWorkflow } from "./operating-guide.js";
 import type { SessionMemory } from "@openworkerai/harness-sdk";
 import { describeProcedure, validProfile, type Procedure, type Templates } from "./procedures.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -1607,6 +1608,7 @@ export class WorkBoard {
       ...notes.map(m => "Message from the user: " + this.messageInput(m)),
       item.procedure ? describeProcedure(item.procedure) : "", item.description, `Acceptance criteria: ${item.criteria}`,
       item.dependencies.length ? `Accepted prerequisites: ${item.dependencies.join(", ")}. Use work.get to read their evidence.` : "",
+      this.git && !item.closes ? codingWorkflow : "",
       !item.verifies && !item.closes ? "Verify your own work against each acceptance criterion, even when another agent will review it. Record the checks, observed results and any missing coverage or mocks in work.report details. For code changes, test the exact revision you submit and include the full commit in the report. Submission alone does not complete the handoff." : "",
       item.procedure?.reviewer==="Implementer evidence" && !item.verifies ? "Post a ticket comment with your findings and attach supporting documents or images when useful." : "",
       item.reviewNote ? `Lead's previous review: ${item.reviewNote}` : "",

@@ -943,10 +943,10 @@ export class CliTeam {
         execute:action(async(board,room,_args,_id,turn,signal)=>{
           const ref=this.gitRefs.get(room);
           if(!ref)throw new UsageError("No local project is attached.");
-          const path=await this.git!.prepareProject(ref);
+          const paths=await this.git!.prepareLocalLead(ref);
           board.recordWorkspacePrepared(turn);
           await board.beforeCoding(signal);
-          return {path,base:ref.base,verification:board.verificationStrategy,reviewer:board.publishedProcedure?.reviewer};
+          return {...paths,base:ref.base,verification:board.verificationStrategy,reviewer:board.publishedProcedure?.reviewer};
         }),
       }} : {}),
       lead_stage:{
