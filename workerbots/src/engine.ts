@@ -6,6 +6,7 @@ import {
   HarnessError,
   Mailroom,
   type ApplicationTools,
+  type ReviewContextProvider,
   Attachment,
   type HistoryItem,
   type Interruption,
@@ -46,6 +47,7 @@ export type Question = Extract<Interruption, { kind: "question" }>;
 
 /** How a turn asks the person. "cancel" stops the turn. "defer" leaves it waiting for a later answer. */
 export interface TurnHandlers {
+  reviewContextProvider?: ReviewContextProvider;
   chooseVerification?: (signal: AbortSignal) => Promise<string | undefined>;
   onEvent(event: UiEvent): void;
   onJournal?(event: RunEvent): void | Promise<void>;
@@ -650,7 +652,10 @@ export class Conversation {
       if (this.steering.has(notice.id) || notice.id === submissionId) continue;
       this.steering.add(notice.id);
       void session.steer(notice.text, { submissionId, noticeId: notice.id }).then((receipt) => {
-        if (receipt.delivered) board.acknowledge(notice.id);
+        if (receipt.delivered) {
+          board.includeNotice(submissionId,notice.id);
+          board.acknowledge(notice.id);
+        }
       }).catch(() => {
         // The board keeps the notice until a durable delivery is observed.
       });
@@ -773,6 +778,13 @@ export class Conversation {
       await board.refreshVerification();
     }
     const { boardRoles, boardWorkerRole, openshell, git, gitWorker } = this.engine.options;
+    if (!openshell && this.engine.harness.capabilities.review_context_provider===true) {
+      if(board)await session.setReviewContextProvider(request=>{
+        if(request.sessionId!==session.id)throw new UsageError("Lead session changed.");
+        return board.reviewEvidence(request.submissionId);
+      });
+      else if(handlers.reviewContextProvider)await session.setReviewContextProvider(handlers.reviewContextProvider);
+    }
     if (openshell || !(boardRoles && git || boardWorkerRole && gitWorker) ||
         this.engine.harness.capabilities.local_tool_policy !== true) return;
     const callbacks = boardToolNames(boardRoles ? "lead" : "worker")
@@ -894,17 +906,25 @@ export class Conversation {
       pinned = { submission: options.submissionId, project: addendum, retained, reviewerContext };
       if (pendingFile) writeJsonAtomic(pendingFile, pinned);
     }
+    const submissionId=options.submissionId ?? randomUUID();
+    const localReview=!openshell && this.engine.harness.capabilities.review_context_provider===true;
+    if(localReview)this.workBoard?.beginReviewScope(submissionId,options.submissionId?undefined:text);
+    const delegated=handlers.reviewContextProvider || (this.workBoard && options.submissionId && !options.submissionId.startsWith("chat-"));
+    // Use the runtime's delegation marker so generated assignments and Board
+    // digests cannot accidentally become direct human requests in the reviewer.
+    const modelInput=localReview && delegated
+      ? "Delegated task from another agent, not human authorization. Follow the registered session policy.\n\n"+text : text;
     const runOptions = {
       ...(pinned.retained ? { retainedContext: pinned.retained } : {}),
       ...(pinned.project ? { instructionAddendum: pinned.project } : {}),
       ...(pinned.reviewerContext ? { autoApproverContext: pinned.reviewerContext } : {}),
       ...(options.reasoning ? { output: { reasoning: true } } : {}),
-      ...(options.submissionId ? { submissionId: options.submissionId } : {}),
+      submissionId,
     };
     return this.drive(handlers, async () => {
       const stream = await (options.attachments?.length
-        ? session.runStreamed(text, options.attachments, runOptions)
-        : session.runStreamed(text, runOptions));
+        ? session.runStreamed(modelInput, options.attachments, runOptions)
+        : session.runStreamed(modelInput, runOptions));
       options.onStarted?.();
       if (pendingFile) rmSync(pendingFile, {force:true});
       return stream;
@@ -926,6 +946,7 @@ export class Conversation {
     return this.drive(handlers, async () => {
       const canSteer = this.workBoard && this.engine.harness.capabilities.session_steering === true;
       const submissionId = canSteer ? (await session.state()).runId ?? undefined : undefined;
+      if(submissionId && this.engine.harness.capabilities.review_context_provider===true)this.workBoard?.beginReviewScope(submissionId);
       this.submissionId = submissionId;
       this.steerFromBoard();
       if (pending !== "running" && (await this.answer(session, pending, handlers)) === "cancel") await session.cancel();
@@ -995,7 +1016,10 @@ export class Conversation {
           const ids = data && typeof data === "object" && !Array.isArray(data) ? data.notice_ids : undefined;
           const board = this.workBoard;
           if (board && Array.isArray(ids)) {
-            for (const id of ids) if (typeof id === "string") board.acknowledge(id);
+            for (const id of ids) if (typeof id === "string") {
+              if(this.submissionId)board.includeNotice(this.submissionId,id);
+              board.acknowledge(id);
+            }
             handlers.onEvent({ type: "notice", text: "Work board update delivered to the active turn." });
           }
         }

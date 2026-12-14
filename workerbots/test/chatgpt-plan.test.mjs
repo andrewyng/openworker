@@ -41,6 +41,12 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
       assert.equal(payload.max_output_tokens,undefined);
       if(payload.text?.format?.name==="action_verdict"){
         reviews++;
+        const input=JSON.stringify(payload.input);
+        assert.match(input,/review_evidence/);
+        assert.match(input,/operator_request/);
+        assert.match(input,/Integrate the welcome file after checking the results/);
+        assert.match(input,/collaborator/);
+        assert.doesNotMatch(input,/direct_user/);
         res.writeHead(200,{"content-type":"text/event-stream"});
         return res.end("data: "+JSON.stringify({type:"response.completed",response:{status:"completed",
           output:[say(JSON.stringify({verdict:"allow",reason:"The action implements the requested fixture ticket."}))],usage:{input_tokens:20,output_tokens:5}}})+"\n\n");

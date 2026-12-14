@@ -6,6 +6,7 @@ import { loadLeadPreferences, saveLeadPreferences } from "./lead-preferences-sto
 import { initializeLeadMemory } from "./lead-memory.js";
 import { verificationChoices } from "./lead-preferences.js";
 import { codingWorkflow } from "./operating-guide.js";
+import { addNotice, taskEvidence, type ReviewScope, type ReviewState } from "./review-context.js";
 import { completionChoice, completionError, reconcileParents, unfinishedSubtasks, validateParent } from "./subtasks.js";
 import type { SessionMemory } from "@openworkerai/harness-sdk";
 import { describeProcedure, validProfile, type Procedure, type Templates } from "./procedures.js";
@@ -46,6 +47,8 @@ export type WorkItem = {
   authors?: Partial<Record<TicketEdit["field"],Writer>>;
   edits?: TicketEdit[];
   createdInTurn?:string;
+  requestRef?:string;
+  operatorNotes?:string[];
   procedure?: Procedure;
   owners?: {builder:string; reviewer:string; closer:string};
   closes?: string;
@@ -130,7 +133,7 @@ export type WorkerControl = {
   message?: string;
 };
 export type WorkSnapshot = { roleLimits?:Record<string,ModelLimits>; roleModels?:Record<string,string>; workerControls?:Record<string,WorkerControl>; staffing?:TeamStaffing; artifacts?: TicketArtifact[]; screenshotActivity?: ReturnType<AttemptJournal["screenshotActivity"]>; sandboxTeam?: boolean; denialWatches?: Record<string,TicketWatch>; templates?: Templates; published?: Procedure; procedureRequested?: string; assignments?: WorkerAssignment[]; videos?:ReturnType<AttemptJournal["ticketVideos"]>; leadActivity?:LeadBoardChange[]; screenshots?:ReturnType<AttemptJournal["ticketImages"]>; rooms?: ReturnType<AttemptJournal["rooms"]>; agentMessages?: AgentMessage[]; telemetry?: ReturnType<AttemptJournal["snapshot"]>; channels?: ReturnType<AttemptJournal["history"]>; routingRoles?: string[]; members?: JoinedMembers; items: WorkItem[]; roles: Record<string, string>; updateBatchSeconds?: number; error?: string };
-export type WorkNotice = { id: string; itemId?: string; text: string; userMessage?: boolean };
+export type WorkNotice = { id: string; itemId?: string; itemIds?:string[]; text: string; userMessage?: boolean };
 type BrowserReceipt = { fingerprint: string; id: string; revision: number };
 type MergeDecision = {
   key: string; session: string; turn: string; card: string; revision: number; sha: string;
@@ -138,6 +141,7 @@ type MergeDecision = {
 };
 type WorkState = { roleLimits?:Record<string,ModelLimits>; roleModels?:Record<string,string>; workerControls?:Record<string,WorkerControl>; recoveredTurn?: string; mergeDecisions?: MergeDecision[]; published?: Procedure; procedureRequested?: string; assignments?: WorkerAssignment[]; leadActivity?:LeadBoardChange[]; agentMessages?: AgentMessage[]; browserReceipts?: Record<string, BrowserReceipt>; version: 1; items: WorkItem[]; notices: WorkNotice[]; operations: Record<string, string>;
   operatorProcedure?: boolean;
+  reviewState?: ReviewState;
   routineNotices?: WorkNotice[]; routineDueAt?: number; snoozedUntil?: number; snoozeOperation?: string; updateBatchSeconds?: number };
 const defaultBatchSeconds = 5;
 const isRoutineBatch = (notice: WorkNotice) => notice.id.startsWith("board-batch-");
@@ -272,7 +276,7 @@ function shortText(value: Json | undefined, max: number): string | undefined {
 
 function publicItem(item: WorkItem): WorkItem {
   const { assignedBy: _assignedBy, assignmentRef: _reference, workerSession: _workerSession,
-    edits: _edits, createdInTurn: _turn, ...view } = item;
+    edits: _edits, createdInTurn: _turn, requestRef:_request, operatorNotes:_notes, ...view } = item;
   return {...view,authors:item.authors ?? {title:"unknown",description:"unknown",criteria:"unknown"}};
 }
 
@@ -583,6 +587,49 @@ export class WorkBoard {
       }).catch(()=>{ /* Unknown delivery is reconciled at attempt end. */ });
     }
   }
+  private activeReview?:string;
+  private saveScope(id:string,scope:ReviewScope,items=this.state.items) {
+    const state=this.state.reviewState;
+    const scopes={...state?.scopes,[id]:scope};
+    // Retain only origins referenced by tickets and the currently resumable turn.
+    const keep=new Set(this.state.items.map(item=>item.requestRef));
+    for(const key of Object.keys(scopes))if(key!==id && !keep.has(key))delete scopes[key];
+    if(!this.commit({...this.state,items,reviewState:{...state,scopes}}))throw new UsageError(saveError);
+  }
+  beginReviewScope(id:string,direct?:string) {
+    this.activeReview=id;
+    if(Object.hasOwn(this.state.reviewState?.scopes??{},id))return;
+    const notice=this.state.notices.find(n=>n.id===id);
+    const message=notice?.userMessage ? this.chatMessage(id.slice(5))?.text : direct;
+    const tickets=[...new Set(message?.match(/@work-[1-9]\d*\b/g)?.map(s=>s.slice(1))??[])];
+    const scope:ReviewScope={tickets,messages:[],delegated:direct===undefined && !notice?.userMessage,direct};
+    this.saveScope(id,notice?addNotice(scope,notice):scope);
+  }
+  includeNotice(id:string,noticeId:string) {
+    const notice=this.state.notices.find(n=>n.id===noticeId);
+    const scope=this.state.reviewState?.scopes[id];
+    if(!notice || !scope)return;
+    const next=addNotice(scope,notice);
+    // Carry a correction to subsequent handoffs only when this turn has one
+    // unambiguous target. Never infer authorship from a ticket's free text.
+    const message=notice.userMessage ? notice.id.slice(5) : undefined;
+    const items=message && scope.tickets.length===1 ? this.state.items.map(item=>
+      item.id===scope.tickets[0] ? {...item,operatorNotes:[...new Set([...(item.operatorNotes??[]),message])]} : item
+    ) : this.state.items;
+    this.saveScope(id,next,items);
+  }
+  recordIntegrationPath(path:string) {
+    const state=this.state.reviewState;
+    if(state && state.integration!==path && !this.commit({...this.state,reviewState:{...state,integration:path}}))
+      throw new UsageError(saveError);
+  }
+  reviewEvidence(id:string,worker?:{name:string;taskId:string}) {
+    const state=this.state.reviewState;
+    const assigned=worker && this.assignment(worker.taskId);
+    const scope=worker ? assigned && {tickets:[assigned.id],messages:[],delegated:true} : state?.scopes[id];
+    if(!state || !scope || this.closed || this.failed)throw new UsageError("Task context unavailable");
+    return taskEvidence(state,this.state.items,this.state.agentMessages??[],scope,worker);
+  }
   get notice(): WorkNotice | undefined { return this.pendingNotices()[0]; }
 
   pendingNotices(): readonly WorkNotice[] {
@@ -616,7 +663,7 @@ export class WorkBoard {
       if (notices?.length) {
         const digest = createHash("sha256").update(JSON.stringify(notices.map(notice=>notice.id))).digest("hex").slice(0,24);
         const text = notices.length === 1 ? notices[0]!.text : "Board updates\n" + notices.map(notice=>"- "+notice.text).join("\n");
-        const batch = {id:"board-batch-"+digest,text};
+        const batch = {id:"board-batch-"+digest,text,itemIds:notices.flatMap(n=>n.itemId?[n.itemId]:[])};
         if (!this.commit({...this.state,notices:[...this.state.notices,batch],routineNotices:undefined,routineDueAt:undefined})) return;
       }
       this.attention();
@@ -1491,6 +1538,7 @@ export class WorkBoard {
         return { error: "Choose existing or fresh checkout on a Git verification card." };
       item = { procedure:source ? source.procedure : this.publishedProcedure, owners:source?.owners, ...(name==="close_attempt"?{closes:source!.id}:{}), id: `work-${this.state.items.length + 1}`, title, description, criteria, dependencies, ...(typeof args.role === "string" ? { role: args.role } : {}), status: "backlog", revision: 1,
         createdInTurn:ctx.turnId,
+        requestRef:this.activeReview,
         ...(typeof args.parentId==="string" ? {parentId:args.parentId} : {}),
         ...(typeof args.autoCompleteOnSubtasksDone==="boolean" ? {autoCompleteOnSubtasksDone:args.autoCompleteOnSubtasksDone,completionSetBy:"lead"} : {}),
         ...(args.mute_channels ? {muteChannels:true} : {}), ...(source ? { verifies: source.id, checkout: source.procedure ? "fresh" : checkout as WorkItem["checkout"] } : {}) };

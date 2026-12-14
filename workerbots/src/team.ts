@@ -944,6 +944,7 @@ export class CliTeam {
           const ref=this.gitRefs.get(room);
           if(!ref)throw new UsageError("No local project is attached.");
           const paths=await this.git!.prepareLocalLead(ref);
+          board.recordIntegrationPath(paths.path);
           board.recordWorkspacePrepared(turn);
           await board.beforeCoding(signal);
           return {...paths,base:ref.base,verification:board.verificationStrategy,reviewer:board.publishedProcedure?.reviewer};
@@ -1215,6 +1216,11 @@ export class CliTeam {
           try {
             const trace = journalTrace(card?.execution?.model ?? formatModel(choice.model));
             const result = await active.runTurn(task.text, {
+              reviewContextProvider: board && card && !active.usesOpenShell ? request=>{
+                if (request.sessionId!==sessionId || member.assignments.get(sessionId)?.actor.taskId!==task.id)
+                  throw new UsageError("Worker assignment expired.");
+                return board.reviewEvidence(request.submissionId,{name:member.name,taskId:task.id});
+              } : undefined,
               onEvent: () => {},
               onJournal: (item) => {
                 if (board && refId && item.sessionId===sessionId) {
