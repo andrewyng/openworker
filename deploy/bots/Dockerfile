@@ -7,10 +7,15 @@ ENV PYTHONUNBUFFERED=1 \
     HOME=/state/home
 
 WORKDIR /opt/openworker
+# Playwright's bundled Node needs libatomic on arm64 before it can install Chromium.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml README.md ./
 COPY coworker ./coworker
-RUN pip install --no-cache-dir '.[browser,messaging]' \
-    && python -m playwright install --with-deps chromium \
+RUN pip install --no-cache-dir '.[browser,messaging]'
+RUN python -m playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 1000 --create-home bot \
     && mkdir -p /state/home \
     && chown -R bot:bot /state \
