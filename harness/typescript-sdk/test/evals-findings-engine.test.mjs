@@ -143,6 +143,8 @@ test('idle waits for live checks; saved scores read back by turn with kind, vers
   assert.ok((await readFile(file,'utf8')).includes('said please'));
 
   const deleted=await h.observability.deleteSession(bad.sessionId);
+  // No helpers: the session alone.
+  assert.deepEqual(deleted.sessions,[bad.sessionId]);
   assert.ok(deleted.entries>0);
   assert.equal(deleted.scores,3);
   assert.ok(deleted.recordedSteps>0);

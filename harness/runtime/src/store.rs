@@ -284,8 +284,9 @@ pub trait StateStore: Send {
     }
 
     /// Delete a session's journal: its entries, conversation, attempts, submissions and
-    /// attachments. Refused, in words, for a session that is running, part of an agent
-    /// team, or under compliance capture.
+    /// attachments, with those of the helpers (sub-agents) it started and its agent team's
+    /// record. Refused, in words, while it or a helper is running, for a helper alone, for
+    /// a member of a team, and under compliance capture.
     fn delete_session(&mut self, _sid: &str) -> Result<DeletedSession> {
         bail!("Deleting sessions is not offered by this store")
     }
@@ -605,17 +606,27 @@ pub struct RunRow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeletedSession {
     pub deleted: bool,
-    /// Journal entries deleted.
+    /// Journal entries deleted, of every session deleted.
     pub entries: usize,
     /// Why the session was kept, when it was.
     pub refused: Option<String>,
+    /// Every session deleted: the one asked for first, then the helpers (sub-agents) it
+    /// started, which go with it.
+    #[serde(default)]
+    pub sessions: Vec<String>,
+    /// For a helper's session, kept: the conversation that started it. Deleting that one
+    /// deletes the helper too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<String>,
 }
 impl DeletedSession {
-    fn refused(why: &str) -> Self {
+    fn refused(why: impl Into<String>) -> Self {
         Self {
             deleted: false,
             entries: 0,
-            refused: Some(why.to_owned()),
+            refused: Some(why.into()),
+            sessions: vec![],
+            part_of: None,
         }
     }
 }
@@ -1412,26 +1423,51 @@ impl StateStore for Store {
 
     fn delete_session(&mut self, sid: &str) -> Result<DeletedSession> {
         let s = self.metadata(sid)?;
-        if let Some(turn) = &s.turn {
-            if !terminal(&turn.status) {
-                return Ok(DeletedSession::refused(
-                    "the session has a turn that has not ended",
-                ));
+        // A conversation with helpers (sub-agents) is deleted with them: the helpers worked
+        // on what the user asked and were told about it, so nothing of it is left behind.
+        // The team record and its messages go too. A helper alone is not deleted: the team
+        // would point at a conversation that is gone.
+        let mut family = vec![(sid.to_owned(), None::<String>)];
+        let mut team = None;
+        if let Some(member) = &s.agent_team {
+            let raw: Option<String> = self
+                .db
+                .query_row(
+                    "SELECT data FROM agent_teams WHERE id=?",
+                    [&member.team_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let doc: crate::agent_team::Document =
+                serde_json::from_str(&raw.context("The session's agent team record is missing")?)?;
+            if member.agent_id != doc.lead {
+                let lead = doc.roster.instance(&doc.lead).map(|i| i.session_id.clone());
+                let mut kept = DeletedSession::refused(match &lead {
+                    Some(lead) => format!(
+                        "the session is a helper (sub-agent `{}`) of conversation `{lead}`; delete that conversation, and its helpers go with it",
+                        member.agent_id
+                    ),
+                    None => format!(
+                        "the session is a helper (sub-agent `{}`) of another conversation",
+                        member.agent_id
+                    ),
+                });
+                kept.part_of = lead;
+                return Ok(kept);
             }
-        }
-        if s.agent_team.is_some() {
-            return Ok(DeletedSession::refused(
-                "the session is a member of an agent team",
-            ));
-        }
-        let raw: String =
-            self.db
-                .query_row("SELECT data FROM sessions WHERE id=?", [sid], |r| r.get(0))?;
-        let raw: Value = serde_json::from_str(&raw)?;
-        if raw.get("compliance").is_some_and(Value::is_object) {
-            return Ok(DeletedSession::refused(
-                "the session is under compliance capture, whose records have their own retention",
-            ));
+            for helper in doc.roster.instances() {
+                if helper.agent_id == doc.lead {
+                    continue;
+                }
+                if helper.phase == crate::team_coordination::Phase::Reserved {
+                    return Ok(DeletedSession::refused(format!(
+                        "its helper `{}` is still starting",
+                        helper.agent_id
+                    )));
+                }
+                family.push((helper.session_id.clone(), Some(helper.agent_id.clone())));
+            }
+            team = Some(doc.id);
         }
         let table = |name: &str| -> Result<bool> {
             Ok(self.db.query_row(
@@ -1440,20 +1476,41 @@ impl StateStore for Store {
                 |r| r.get(0),
             )?)
         };
-        let in_team = (table("team_members")?
-            && self.db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM team_members WHERE session_id=?)",
-                [sid],
-                |r| r.get::<_, bool>(0),
-            )?)
-            || (table("agent_teams")?
+        let teams = table("team_members")?;
+        let mut present = vec![];
+        for (id, helper) in &family {
+            let whose = |why: &str| match helper {
+                Some(agent) => format!("its helper `{agent}` {why}"),
+                None => format!("the session {why}"),
+            };
+            // A helper whose session was never made has nothing to delete.
+            let Ok(member) = self.metadata(id) else {
+                continue;
+            };
+            if member.turn.as_ref().is_some_and(|t| !terminal(&t.status)) {
+                return Ok(DeletedSession::refused(whose(
+                    "has a turn that has not ended",
+                )));
+            }
+            let raw: String =
+                self.db
+                    .query_row("SELECT data FROM sessions WHERE id=?", [id], |r| r.get(0))?;
+            let raw: Value = serde_json::from_str(&raw)?;
+            if raw.get("compliance").is_some_and(Value::is_object) {
+                return Ok(DeletedSession::refused(whose(
+                    "is under compliance capture, whose records have their own retention",
+                )));
+            }
+            if teams
                 && self.db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM agent_teams WHERE instr(data,?)>0)",
-                    [json!(sid).to_string()],
+                    "SELECT EXISTS(SELECT 1 FROM team_members WHERE session_id=?)",
+                    [id],
                     |r| r.get::<_, bool>(0),
-                )?);
-        if in_team {
-            return Ok(DeletedSession::refused("the session belongs to a team"));
+                )?
+            {
+                return Ok(DeletedSession::refused(whose("belongs to a team")));
+            }
+            present.push(id.clone());
         }
         let mut tables = vec!["events", "history", "attempts", "submissions"];
         for optional in [
@@ -1467,22 +1524,33 @@ impl StateStore for Store {
                 tables.push(optional);
             }
         }
+        let messages = table("agent_team_messages")?;
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut entries = 0;
-        for name in tables {
-            let n = tx.execute(&format!("DELETE FROM {name} WHERE session_id=?"), [sid])?;
-            if name == "events" {
-                entries = n;
+        for id in &present {
+            for name in &tables {
+                let n = tx.execute(&format!("DELETE FROM {name} WHERE session_id=?"), [id])?;
+                if *name == "events" {
+                    entries += n;
+                }
+            }
+            tx.execute("DELETE FROM sessions WHERE id=?", [id])?;
+        }
+        if let Some(team) = &team {
+            tx.execute("DELETE FROM agent_teams WHERE id=?", [team])?;
+            if messages {
+                tx.execute("DELETE FROM agent_team_messages WHERE team=?", [team])?;
             }
         }
-        tx.execute("DELETE FROM sessions WHERE id=?", [sid])?;
         tx.commit()?;
         Ok(DeletedSession {
             deleted: true,
             entries,
             refused: None,
+            sessions: present,
+            part_of: None,
         })
     }
 

@@ -182,8 +182,9 @@ impl HarnessBuilder {
         self
     }
     /// Delete sessions whose last journal entry is older than `days`, once an hour: their
-    /// messages, replies and tool results. Sessions that are running, in an agent team, or
-    /// under compliance capture are kept. Local journal only.
+    /// messages, replies and tool results, with the helpers (sub-agents) each started.
+    /// Sessions that are running (or whose helper is), in a team, or under compliance
+    /// capture are kept. Local journal only.
     pub fn session_retention_days(mut self, days: u32) -> Self {
         self.session_retention_days = Some(days);
         self

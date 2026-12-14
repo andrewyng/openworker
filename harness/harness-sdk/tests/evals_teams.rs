@@ -15,7 +15,7 @@ use openworker_sdk::{
     scorers::{Agents as Who, Check},
     scoring::Scorer,
     trends::ScoreQuery,
-    Approvals, RecordingConfig, RunFilter, TraceQuery,
+    Approvals, RecordingConfig, RunFilter, Tool, TraceQuery,
 };
 use serde_json::{json, Value};
 use std::{path::Path, time::Duration};
@@ -48,10 +48,23 @@ async fn team(root: &Path) -> Harness {
         .start()
         .await
         .unwrap();
+    // A tool that takes a while, so a helper can still be working when the main turn ends.
+    h.register_tools(
+        "slow",
+        [Tool::new("wait")
+            .description("Wait a little.")
+            .input_schema(json!({"type":"object","properties":{},"additionalProperties":false}))
+            .handler(|_, _| async {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                Ok(json!({"waited":true}))
+            })],
+    )
+    .await
+    .unwrap();
     h.create_agent(
         Agent::new("desk")
             .instructions("Coordinate independently.")
-            .tools(["coding.read_file"])
+            .tools(["coding.read_file", "slow.wait"])
             .approvals(Approvals::Never)
             .subagent_options(SubagentOptions::enabled()),
     )
@@ -301,13 +314,213 @@ async fn a_helpers_work_is_part_of_the_main_turn_in_every_eval_feature() {
         report.text()
     );
 
-    // 6. Deleting a conversation of an agent that may start helpers is refused today, even
-    // one that started none: the engine keeps every agent-team session (spec 20.11). The
-    // refusal says so, and nothing is deleted.
-    for t in [&helped, &alone] {
-        let refused = o.delete_session(&t.session_id).await.unwrap_err();
-        assert!(refused.to_string().contains("agent team"), "{refused}");
-        assert!(!o.scores(&of(t)).await.unwrap().scores.is_empty());
+    h.shutdown().await.unwrap();
+}
+
+/// A temporary folder with `work/proof.txt` in it.
+fn folder() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let work = root.join("work");
+    std::fs::create_dir(&work).unwrap();
+    std::fs::write(work.join("proof.txt"), "CHILD_FILE_EVIDENCE").unwrap();
+    (dir, root, work)
+}
+
+fn everything() -> RunFilter {
+    RunFilter {
+        include_sub_runs: true,
+        ..RunFilter::default()
     }
+}
+
+#[tokio::test]
+async fn deleting_a_conversation_deletes_its_helpers_with_it() {
+    let (_dir, root, work) = folder();
+    let h = team(&root).await;
+    h.evaluate(
+        "desk",
+        [EvalRule::new("team", [read_by(Who::All).named("anyone_read")]).save()],
+    )
+    .await
+    .unwrap();
+    let helped = turn(&h, &work, Does::Helper).await;
+    let alone = turn(&h, &work, Does::Nothing).await;
+    assert!(h.evals().idle(Duration::from_secs(30)).await.unwrap().idle);
+    let o = h.observability();
+    let helper = o.run_record(helped.clone()).await.unwrap().sub_runs[0]
+        .session_id
+        .clone();
+
+    // A helper alone is kept: the refusal names the conversation to delete instead.
+    let refused = o.delete_session(&helper).await.unwrap_err().to_string();
+    assert!(
+        refused.contains("helper (sub-agent `reader`)") && refused.contains(&helped.session_id),
+        "{refused}"
+    );
+    assert_eq!(
+        o.runs(&everything(), None, 100).await.unwrap().runs.len(),
+        3
+    );
+
+    // The conversation goes, and its helper with it: journal, recorded steps, scores.
+    let deleted = o.delete_session(&helped.session_id).await.unwrap();
+    assert_eq!(
+        deleted.sessions,
+        [helped.session_id.clone(), helper.clone()]
+    );
+    assert!(deleted.entries > 0);
+    assert!(deleted.recorded_steps.unwrap() > 0, "{deleted:?}");
+    assert_eq!(deleted.scores, Some(1), "{deleted:?}");
+    assert!(deleted.recording_kept.is_none());
+    let left = o.runs(&everything(), None, 100).await.unwrap().runs;
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].session_id, alone.session_id);
+    assert!(o.run_record(helped.clone()).await.is_err());
+    for id in [&helped.session_id, &helper] {
+        let scores = o
+            .scores(&ScoreQuery {
+                session_id: Some(id.clone()),
+                ..ScoreQuery::default()
+            })
+            .await
+            .unwrap()
+            .scores;
+        assert!(scores.is_empty(), "{scores:?}");
+        assert!(o.delete_session(id).await.is_err(), "already gone");
+    }
+
+    // A conversation of the same agent that started no helper is deleted on its own.
+    let deleted = o.delete_session(&alone.session_id).await.unwrap();
+    assert_eq!(deleted.sessions, [alone.session_id.clone()]);
+    assert_eq!(deleted.scores, Some(1));
+    assert!(o
+        .runs(&everything(), None, 100)
+        .await
+        .unwrap()
+        .runs
+        .is_empty());
+    h.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_conversation_whose_helper_is_still_working_is_kept_until_it_is_done() {
+    use openworker_runtime::store::{StateStore, Store};
+    let (_dir, root, work) = folder();
+    let h = team(&root).await;
+    let helped = turn(&h, &work, Does::Helper).await;
+    let helper = h
+        .observability()
+        .run_record(helped.clone())
+        .await
+        .unwrap()
+        .sub_runs[0]
+        .session_id
+        .clone();
+    h.shutdown().await.unwrap();
+    // The helper is made to look as if it were still working after the main turn ended.
+    let journal = root.join("sessions").join("runtime.sqlite3");
+    let db = rusqlite::Connection::open(&journal).unwrap();
+    let status = |db: &rusqlite::Connection, id: &str| -> Option<String> {
+        db.query_row(
+            "SELECT json_extract(data,'$.turn.status') FROM sessions WHERE id=?",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        status(&db, &helped.session_id).as_deref(),
+        Some("completed")
+    );
+    assert_eq!(status(&db, &helper).as_deref(), Some("completed"));
+    let set = |db: &rusqlite::Connection, value: &str| {
+        db.execute(
+            "UPDATE sessions SET data=json_set(data,'$.turn.status',?) WHERE id=?",
+            [value, helper.as_str()],
+        )
+        .unwrap()
+    };
+    set(&db, "running");
+    let mut store = Store::open(&root.join("sessions")).unwrap();
+    let kept = store.delete_session(&helped.session_id).unwrap();
+    assert!(!kept.deleted);
+    let why = kept.refused.unwrap();
+    assert!(
+        why.contains("helper `reader`") && why.contains("not ended"),
+        "{why}"
+    );
+    // Nothing went, of either.
+    for id in [&helped.session_id, &helper] {
+        assert!(store.metadata(id).is_ok(), "{id}");
+    }
+    // Once the helper is done, the conversation and the helper go together.
+    set(&db, "completed");
+    let deleted = store.delete_session(&helped.session_id).unwrap();
+    assert!(deleted.deleted, "{deleted:?}");
+    assert_eq!(
+        deleted.sessions,
+        [helped.session_id.clone(), helper.clone()]
+    );
+    assert!(store.metadata(&helper).is_err());
+    let left: i64 = db
+        .query_row(
+            "SELECT count(*) FROM events WHERE session_id IN (?,?)",
+            [helped.session_id.as_str(), helper.as_str()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+    let teams: i64 = db
+        .query_row("SELECT count(*) FROM agent_teams", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(teams, 0, "the team's record goes too");
+}
+
+#[tokio::test]
+async fn retention_deletes_old_team_conversations_whole_and_does_not_count_helpers_as_kept() {
+    let (_dir, root, work) = folder();
+    let h = team(&root).await;
+    let helped = turn(&h, &work, Does::Helper).await;
+    turn(&h, &work, Does::Nothing).await;
+    h.shutdown().await.unwrap();
+    // Every conversation's last entry is made a year old.
+    let db = rusqlite::Connection::open(root.join("sessions").join("runtime.sqlite3")).unwrap();
+    db.execute("UPDATE events SET created_ms=1000", []).unwrap();
+    drop(db);
+    let h = Harness::builder()
+        .state_dir(root.join("state"))
+        .executable(HOST)
+        .session_dir(root.join("sessions"))
+        .scratch_dir(root.join("scratch"))
+        .sandbox(Sandbox::Off)
+        .scripted(true)
+        .session_retention_days(1)
+        .start()
+        .await
+        .unwrap();
+    // The first round runs at the start; its count goes up as it deletes.
+    let retention = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let health = h.observability().health().await.unwrap();
+            let retention = health["journal"]["retention"].clone();
+            if retention["deleted"].as_u64().unwrap_or(0) >= 3 {
+                break retention;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // Three sessions: the conversation with a helper, its helper, and the one without.
+    assert_eq!(retention["deleted"], 3, "{retention}");
+    assert_eq!(retention["kept"], 0, "{retention}");
+    let left = h
+        .observability()
+        .runs(&everything(), None, 10)
+        .await
+        .unwrap();
+    assert!(left.runs.is_empty(), "{:?}", left.runs);
+    assert!(h.observability().run_record(helped).await.is_err());
     h.shutdown().await.unwrap();
 }

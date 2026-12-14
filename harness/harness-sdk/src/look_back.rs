@@ -11,7 +11,10 @@ use std::path::Path;
 /// What `delete_session` deleted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Deleted {
-    /// Journal entries: messages, replies, tool results and attachments.
+    /// Every session deleted: the one asked for first, then the helpers (sub-agents) it
+    /// started, which go with it.
+    pub sessions: Vec<String>,
+    /// Journal entries: messages, replies, tool results and attachments, of them all.
     pub entries: u64,
     /// Recorded steps and saved scores, with recording on; `None` with it off.
     pub recorded_steps: Option<u64>,
@@ -202,8 +205,11 @@ impl Observability {
 
     /// Deletes one session's journal: its messages, replies, tool results and attachments,
     /// and, with recording on, its recorded steps and saved scores (a score's reason can
-    /// quote the conversation). A session that is running, in an agent team or under
-    /// compliance capture is kept, and the error says why. Not undone.
+    /// quote the conversation). The helpers (sub-agents) the session started go with it,
+    /// with their team's record: [`Deleted::sessions`] lists every session deleted. Kept,
+    /// and the error says why: while the session or a helper is running, a helper alone
+    /// (delete the conversation that started it), a member of a team, and under compliance
+    /// capture. Not undone.
     pub async fn delete_session(&self, session_id: &str) -> crate::Result<Deleted> {
         let answer = self
             .client
@@ -214,6 +220,14 @@ impl Observability {
             .await?;
         let answer = refused_in_words(answer)?;
         Ok(Deleted {
+            sessions: answer["sessions"]
+                .as_array()
+                .map(|ids| {
+                    ids.iter()
+                        .filter_map(|id| id.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_else(|| vec![session_id.to_owned()]),
             entries: answer["entries"].as_u64().unwrap_or(0),
             recorded_steps: answer["recorded_steps"].as_u64(),
             scores: answer["scores"].as_u64(),

@@ -18,7 +18,8 @@ pub(super) struct Counts {
     pub rounds: u64,
     pub deleted: u64,
     /// Idle sessions kept because they could not be deleted (running, in a team, or under
-    /// compliance capture), and why the last one was.
+    /// compliance capture), and why the last one was. A helper (sub-agent) is not counted:
+    /// it goes with the conversation that started it.
     pub kept: u64,
     pub last_kept_reason: Option<String>,
     pub last_error: Option<String>,
@@ -59,18 +60,25 @@ impl Host {
         match done.refused {
             Some(why) => Ok(invalid(format!("The session was kept: {why}"))),
             None => {
-                self.journal.lock().unwrap().deleted += 1;
-                let mut answer = json!({"version":1,"deleted":true,"entries":done.entries});
-                // What was recorded about the session goes with it: its steps and its saved
-                // scores. A store that cannot is named, and the journal stays deleted.
+                self.journal.lock().unwrap().deleted += done.sessions.len().max(1) as u64;
+                let mut answer = json!({"version":1,"deleted":true,"entries":done.entries,
+                    "sessions":done.sessions});
+                // What was recorded about the sessions goes with them: their steps and their
+                // saved scores. A store that cannot is named, and the journal stays deleted.
                 #[cfg(feature = "recording")]
                 if let Some(recording) = &self.recording {
-                    let hash = openworker_runtime::bundle::digest(q.session_id.as_bytes());
-                    match recording
-                        .options
-                        .open()
-                        .and_then(|mut s| s.forget_session(&recording.options.deployment, &hash))
-                    {
+                    let forgotten = recording.options.open().and_then(|mut store| {
+                        let (mut steps, mut scores) = (0, 0);
+                        for id in &done.sessions {
+                            let hash = openworker_runtime::bundle::digest(id.as_bytes());
+                            let (s, e) =
+                                store.forget_session(&recording.options.deployment, &hash)?;
+                            steps += s;
+                            scores += e;
+                        }
+                        Ok((steps, scores))
+                    });
+                    match forgotten {
                         Ok((steps, scores)) => {
                             answer["recorded_steps"] = json!(steps);
                             answer["scores"] = json!(scores);
@@ -114,10 +122,22 @@ impl Host {
             if self.journal.lock().unwrap().skipped.contains(&id) {
                 continue;
             }
-            let done = self.store.lock().unwrap().delete_session(&id);
+            let done = {
+                let mut store = self.store.lock().unwrap();
+                // Gone already: a helper deleted with its conversation earlier this round.
+                if store.metadata(&id).is_err() {
+                    continue;
+                }
+                store.delete_session(&id)
+            };
             let mut counts = self.journal.lock().unwrap();
             match done {
-                Ok(done) if done.deleted => counts.deleted += 1,
+                Ok(done) if done.deleted => counts.deleted += done.sessions.len().max(1) as u64,
+                // A helper goes with the conversation that started it, when that one is old
+                // enough: it is not kept for a reason of its own.
+                Ok(done) if done.part_of.is_some() => {
+                    counts.skipped.insert(id);
+                }
                 Ok(done) => {
                     counts.kept += 1;
                     counts.last_kept_reason = done.refused;

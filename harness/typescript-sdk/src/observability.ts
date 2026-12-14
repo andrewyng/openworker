@@ -854,13 +854,15 @@ export class Observability implements ObservabilityAdapter {
   }
   /**
    * Deletes one session's journal: its messages, replies, tool results and attachments, and, with recording on, its
-   * recorded steps and saved scores (a score's reason can quote the conversation). Not undone. A session that is running,
-   * in an agent team or under compliance capture is kept, and the error says why. `recordingKept` says why the
-   * recording's part could not be deleted, when it could not; the journal's part is gone either way.
+   * recorded steps and saved scores (a score's reason can quote the conversation). Not undone. The helpers (sub-agents)
+   * the session started go with it, with their team's record; `sessions` lists every session deleted. Kept, and the
+   * error says why: while the session or a helper is running, a helper alone (delete the conversation that started
+   * it), a member of a team, and under compliance capture. `recordingKept` says why the recording's part could not be
+   * deleted, when it could not; the journal's part is gone either way.
    */
-  async deleteSession(sessionId:string):Promise<{entries:number;recordedSteps?:number;scores?:number;recordingKept?:string}> {
-    const answer=refusedInWords(await this.request("observability/journal-delete",{session_id:sessionId})) as {entries:number;recorded_steps?:number;scores?:number;recording_kept?:string};
-    return {entries:answer.entries,...(answer.recorded_steps!==undefined?{recordedSteps:answer.recorded_steps}:{}),...(answer.scores!==undefined?{scores:answer.scores}:{}),...(answer.recording_kept!==undefined?{recordingKept:answer.recording_kept}:{})};
+  async deleteSession(sessionId:string):Promise<{sessions:string[];entries:number;recordedSteps?:number;scores?:number;recordingKept?:string}> {
+    const answer=refusedInWords(await this.request("observability/journal-delete",{session_id:sessionId})) as {sessions?:string[];entries:number;recorded_steps?:number;scores?:number;recording_kept?:string};
+    return {sessions:answer.sessions??[sessionId],entries:answer.entries,...(answer.recorded_steps!==undefined?{recordedSteps:answer.recorded_steps}:{}),...(answer.scores!==undefined?{scores:answer.scores}:{}),...(answer.recording_kept!==undefined?{recordingKept:answer.recording_kept}:{})};
   }
   /**
    * Adds an ended turn to a dataset file as a case: its request as `input`, the checks (default `finished`),

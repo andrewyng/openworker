@@ -148,7 +148,8 @@ Read saved results back with `harness.observability.scores({sessionId, turnId, n
 `fail`, `skipped`, `error`, `scored`), its reason, and what made it. The store keeps SHA-256
 hashes of the session and turn IDs; the engine hashes the IDs you ask with, and gives the IDs
 back while the journal holds the session. `deleteSession` deletes a session's recorded steps
-and saved results with its journal, delivered or not; a copy already sent to Langfuse is not
+and saved results with its journal, delivered or not, and those of the helpers (sub-agents)
+it started; a copy already sent to Langfuse is not
 recalled. See [Follow scores over time](evals.md#follow-scores-over-time).
 
 To deliver results automatically, configure `recording.evaluationSinks`:
