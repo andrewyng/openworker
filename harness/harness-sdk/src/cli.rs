@@ -120,7 +120,8 @@ pub fn main_with_integrations(registry: ToolRegistry, integrations: crate::integ
                             })
                             .await
                         }
-                        None => match error.downcast_ref::<openworker_runtime::store::StateInUse>() {
+                        None => match error.downcast_ref::<openworker_runtime::store::StateInUse>()
+                        {
                             Some(refusal) => {
                                 openworker_runtime::protocol::serve_endpoint(StartupInUse {
                                     refusal: refusal.clone(),

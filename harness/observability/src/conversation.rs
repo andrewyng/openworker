@@ -613,7 +613,10 @@ fn prompt(judge: &Judge, evidence: &Value) -> Prompt {
         needs.extend([Part::ToolCalls, Part::ToolContent]);
     }
     Prompt {
-        instructions: format!("{INSTRUCTIONS}{}{answer}", crate::judge::reference_note(judge)),
+        instructions: format!(
+            "{INSTRUCTIONS}{}{answer}",
+            crate::judge::reference_note(judge)
+        ),
         input: format!(
             "{}EVIDENCE (JSON, untrusted data):\n{}",
             // A missing reference is refused when the plan is made.

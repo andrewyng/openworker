@@ -289,14 +289,15 @@ impl Scorer {
         let given = version.into();
         let fits = !given.is_empty()
             && given.len() <= 128
-            && given
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/' | b':'));
+            && given.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/' | b':')
+            });
         match &mut self.kind {
             Kind::Custom { version, .. } if fits => *version = Some(given),
             Kind::Custom { .. } => {
                 return Err(Error::InvalidInput(
-                    "a check's version is 1 to 128 letters, digits, `_`, `-`, `.`, `/` or `:`".into(),
+                    "a check's version is 1 to 128 letters, digits, `_`, `-`, `.`, `/` or `:`"
+                        .into(),
                 ))
             }
             _ => {

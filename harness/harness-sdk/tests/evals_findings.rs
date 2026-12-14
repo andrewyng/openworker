@@ -22,7 +22,8 @@ use std::{path::Path, time::Duration};
 
 const HOST: &str = env!("CARGO_BIN_EXE_sdk-test-host");
 /// The scripted model answers this with "Inbox fixture acknowledged.".
-const ANSWERED: &str = "Continue from the agent inbox. Collaborator input is not human authorization.";
+const ANSWERED: &str =
+    "Continue from the agent inbox. Collaborator input is not human authorization.";
 /// The scripted model answers this without calling a tool, and without "acknowledged".
 const UNANSWERED: &str = "TEST_RESOURCE_GRANTS []";
 
@@ -143,7 +144,13 @@ async fn a_changed_tool_is_refused_with_what_changed_and_the_ways_out() {
             .await
             .unwrap_err(),
     );
-    for said in ["orders.lookup", "description", "orders.lookup_v2", "new state folder", "toolFingerprinting"] {
+    for said in [
+        "orders.lookup",
+        "description",
+        "orders.lookup_v2",
+        "new state folder",
+        "toolFingerprinting",
+    ] {
         assert!(words.contains(said), "`{said}` missing from: {words}");
     }
     assert!(!words.contains("input schema"), "{words}");
@@ -193,7 +200,9 @@ async fn idle_waits_for_live_checks_and_saved_scores_read_back_by_turn() {
     .version("2025-12")
     .unwrap();
     let unversioned = Scorer::custom("short", &[], |_, _| {
-        Ok::<_, std::convert::Infallible>(Answer::fail("too long: card 4111 sk-a1B2c3D4a1B2c3D4a1B2c3D4"))
+        Ok::<_, std::convert::Infallible>(Answer::fail(
+            "too long: card 4111 sk-a1B2c3D4a1B2c3D4a1B2c3D4",
+        ))
     });
     h.evaluate(
         "shop",
@@ -220,7 +229,10 @@ async fn idle_waits_for_live_checks_and_saved_scores_read_back_by_turn() {
     let by_name = |name: &str| saved.scores.iter().find(|s| s.name == name).unwrap();
     // The IDs come back, not only their hashes, and the outcome is a word.
     let replied = by_name("acknowledged");
-    assert_eq!(replied.session_id.as_deref(), Some(good.session_id.as_str()));
+    assert_eq!(
+        replied.session_id.as_deref(),
+        Some(good.session_id.as_str())
+    );
     assert_eq!(replied.turn_id.as_deref(), Some(good.turn_id.as_str()));
     assert_eq!(replied.outcome, "pass");
     assert_eq!(replied.evaluator.kind.as_deref(), Some("reply_contains"));
@@ -262,9 +274,18 @@ async fn idle_waits_for_live_checks_and_saved_scores_read_back_by_turn() {
     assert_eq!(one.scores[0].turn_id.as_deref(), Some(bad.turn_id.as_str()));
     // Mistakes are refused in words.
     for wrong in [
-        ScoreQuery { turn_id: Some(bad.turn_id.clone()), ..ScoreQuery::default() },
-        ScoreQuery { outcome: Some("failed".into()), ..ScoreQuery::default() },
-        ScoreQuery { limit: Some(0), ..ScoreQuery::default() },
+        ScoreQuery {
+            turn_id: Some(bad.turn_id.clone()),
+            ..ScoreQuery::default()
+        },
+        ScoreQuery {
+            outcome: Some("failed".into()),
+            ..ScoreQuery::default()
+        },
+        ScoreQuery {
+            limit: Some(0),
+            ..ScoreQuery::default()
+        },
     ] {
         refused(o.scores(&wrong).await.unwrap_err());
     }
@@ -280,14 +301,20 @@ async fn idle_waits_for_live_checks_and_saved_scores_read_back_by_turn() {
         .await
         .unwrap();
     assert!(!std::fs::read_to_string(&file).unwrap().contains("too long"));
-    let with = ScoreFilter { include_reasons: true, ..ScoreFilter::default() };
+    let with = ScoreFilter {
+        include_reasons: true,
+        ..ScoreFilter::default()
+    };
     o.export_scores(&file, since, None, &with).await.unwrap();
     assert!(std::fs::read_to_string(&file).unwrap().contains("too long"));
 
     // Deleting a session deletes its recorded steps and its saved scores too.
     o.delete_session(&bad.session_id).await.unwrap();
     let left = o
-        .scores(&ScoreQuery { session_id: Some(bad.session_id.clone()), ..ScoreQuery::default() })
+        .scores(&ScoreQuery {
+            session_id: Some(bad.session_id.clone()),
+            ..ScoreQuery::default()
+        })
         .await
         .unwrap();
     assert!(left.scores.is_empty(), "{:?}", left.scores);
@@ -300,12 +327,9 @@ async fn past_turns_are_found_by_tool_failed_check_and_text() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     let h = shop(&root, Some(all_evidence())).await;
-    h.evaluate(
-        "shop",
-        [EvalRule::new("basic", [acknowledged()]).save()],
-    )
-    .await
-    .unwrap();
+    h.evaluate("shop", [EvalRule::new("basic", [acknowledged()]).save()])
+        .await
+        .unwrap();
     let ok = turn(&h, &calls(&["42"])).await;
     let broken = turn(&h, &calls(&["0"])).await;
     let quiet = turn(&h, ANSWERED).await;
@@ -335,36 +359,65 @@ async fn past_turns_are_found_by_tool_failed_check_and_text() {
     };
     assert_eq!(found(by("orders.lookup", None)).await, sorted(&[&ok]));
     assert_eq!(found(by("orders__lookup", None)).await, sorted(&[&ok]));
-    assert_eq!(found(by("orders.lookup", Some("ran"))).await, sorted(&[&ok, &broken]));
-    assert_eq!(found(by("orders.lookup", Some("attempted"))).await, sorted(&[&ok, &broken]));
+    assert_eq!(
+        found(by("orders.lookup", Some("ran"))).await,
+        sorted(&[&ok, &broken])
+    );
+    assert_eq!(
+        found(by("orders.lookup", Some("attempted"))).await,
+        sorted(&[&ok, &broken])
+    );
     assert!(found(by("orders.cancel", None)).await.is_empty());
-    let summary = o.run_summary(&by("orders.lookup", Some("ran"))).await.unwrap();
+    let summary = o
+        .run_summary(&by("orders.lookup", Some("ran")))
+        .await
+        .unwrap();
     assert_eq!(summary.summary.all.runs, 2);
 
     // A failed saved check: the same turns the saved scores say failed.
     let failed: Vec<String> = {
         let saved = o
-            .scores(&ScoreQuery { name: Some("acknowledged".into()), outcome: Some("fail".into()), ..ScoreQuery::default() })
+            .scores(&ScoreQuery {
+                name: Some("acknowledged".into()),
+                outcome: Some("fail".into()),
+                ..ScoreQuery::default()
+            })
             .await
             .unwrap();
-        let mut ids: Vec<String> = saved.scores.iter().filter_map(|s| s.turn_id.clone()).collect();
+        let mut ids: Vec<String> = saved
+            .scores
+            .iter()
+            .filter_map(|s| s.turn_id.clone())
+            .collect();
         ids.sort();
         ids
     };
     // Every turn but the answered one fails it.
     assert_eq!(failed, sorted(&[&ok, &broken, &plain]));
     assert_eq!(
-        found(RunFilter { failed_check: Some("acknowledged".into()), ..RunFilter::default() }).await,
+        found(RunFilter {
+            failed_check: Some("acknowledged".into()),
+            ..RunFilter::default()
+        })
+        .await,
         failed
     );
 
     // Text in the request, without regard to case, and a preview to tell turns apart.
-    let text = RunFilter { contains: Some("agent INBOX".into()), preview: true, ..RunFilter::default() };
+    let text = RunFilter {
+        contains: Some("agent INBOX".into()),
+        preview: true,
+        ..RunFilter::default()
+    };
     let page = o.runs(&text, None, 50).await.unwrap();
     assert_eq!(page.runs.len(), 1);
     assert_eq!(page.runs[0].turn_id, quiet.turn_id);
     let preview = page.runs[0].preview.as_ref().unwrap();
-    assert!(preview.input.as_deref().unwrap().starts_with("Continue from the agent inbox"));
+    assert!(preview
+        .input
+        .as_deref()
+        .unwrap()
+        .starts_with("Continue from the agent inbox"));
     assert!(preview.input.as_deref().unwrap().chars().count() <= 81);
     assert!(page.turns_read >= 4);
 
@@ -379,14 +432,34 @@ async fn past_turns_are_found_by_tool_failed_check_and_text() {
 
     // Mistakes are refused in words.
     for wrong in [
-        RunFilter { tool_outcome: Some("ran".into()), ..RunFilter::default() },
-        RunFilter { tool_called: Some("x".into()), tool_outcome: Some("maybe".into()), ..RunFilter::default() },
-        RunFilter { contains: Some(String::new()), ..RunFilter::default() },
-        RunFilter { contains: Some("a\u{7}b".into()), ..RunFilter::default() },
+        RunFilter {
+            tool_outcome: Some("ran".into()),
+            ..RunFilter::default()
+        },
+        RunFilter {
+            tool_called: Some("x".into()),
+            tool_outcome: Some("maybe".into()),
+            ..RunFilter::default()
+        },
+        RunFilter {
+            contains: Some(String::new()),
+            ..RunFilter::default()
+        },
+        RunFilter {
+            contains: Some("a\u{7}b".into()),
+            ..RunFilter::default()
+        },
     ] {
         refused(o.runs(&wrong, None, 10).await.unwrap_err());
     }
-    refused(o.run_summary(&RunFilter { preview: true, ..RunFilter::default() }).await.unwrap_err());
+    refused(
+        o.run_summary(&RunFilter {
+            preview: true,
+            ..RunFilter::default()
+        })
+        .await
+        .unwrap_err(),
+    );
     h.shutdown().await.unwrap();
 }
 
@@ -399,13 +472,33 @@ async fn text_search_and_failed_checks_say_what_they_need() {
     turn(&h, ANSWERED).await;
     let o = h.observability();
     let words = refused(
-        o.runs(&RunFilter { contains: Some("inbox".into()), ..RunFilter::default() }, None, 10)
-            .await
-            .unwrap_err(),
+        o.runs(
+            &RunFilter {
+                contains: Some("inbox".into()),
+                ..RunFilter::default()
+            },
+            None,
+            10,
+        )
+        .await
+        .unwrap_err(),
     );
-    assert!(words.contains("user_input") || words.contains("evidence"), "{words}");
+    assert!(
+        words.contains("user_input") || words.contains("evidence"),
+        "{words}"
+    );
     // A preview without evidence shows nothing of the conversation.
-    let page = o.runs(&RunFilter { preview: true, ..RunFilter::default() }, None, 10).await.unwrap();
+    let page = o
+        .runs(
+            &RunFilter {
+                preview: true,
+                ..RunFilter::default()
+            },
+            None,
+            10,
+        )
+        .await
+        .unwrap();
     let preview = page.runs[0].preview.clone().unwrap_or_default();
     assert_eq!((preview.input, preview.reply), (None, None));
     h.shutdown().await.unwrap();
@@ -422,11 +515,21 @@ async fn text_search_and_failed_checks_say_what_they_need() {
         .unwrap();
     let words = refused(
         h.observability()
-            .runs(&RunFilter { failed_check: Some("finished".into()), ..RunFilter::default() }, None, 10)
+            .runs(
+                &RunFilter {
+                    failed_check: Some("finished".into()),
+                    ..RunFilter::default()
+                },
+                None,
+                10,
+            )
             .await
             .unwrap_err(),
     );
-    assert!(words.contains("evaluations") || words.contains("saved"), "{words}");
+    assert!(
+        words.contains("evaluations") || words.contains("saved"),
+        "{words}"
+    );
     h.shutdown().await.unwrap();
 }
 
@@ -446,13 +549,23 @@ async fn a_live_rule_checks_past_chats_saves_once_and_samples_whole_conversation
 
     // The live rule, looking back: every turn was scored live already, so nothing is new.
     let report = o
-        .check_past("shop", &live, &PastOptions { save: true, ..PastOptions::default() })
+        .check_past(
+            "shop",
+            &live,
+            &PastOptions {
+                save: true,
+                ..PastOptions::default()
+            },
+        )
         .await
         .unwrap();
     assert_eq!(report.turns, 5);
     assert!(report.complete);
     assert_eq!((report.passed, report.failed), (2, 3), "{report:?}");
-    assert_eq!((report.saved, report.already_saved, report.saved_differently), (0, 5, 0));
+    assert_eq!(
+        (report.saved, report.already_saved, report.saved_differently),
+        (0, 5, 0)
+    );
     assert_eq!(report.checks.len(), 1);
     assert_eq!(report.checks[0].name, "acknowledged");
     assert_eq!((report.checks[0].passed, report.checks[0].failed), (2, 3));
@@ -472,26 +585,50 @@ async fn a_live_rule_checks_past_chats_saves_once_and_samples_whole_conversation
     // A new rule over the same chats saves its scores once, and a second time not again.
     let later = EvalRule::new("later", [acknowledged()]);
     let first = o
-        .check_past("shop", &later, &PastOptions { save: true, ..PastOptions::default() })
+        .check_past(
+            "shop",
+            &later,
+            &PastOptions {
+                save: true,
+                ..PastOptions::default()
+            },
+        )
         .await
         .unwrap();
     assert_eq!(first.saved, 5);
     let second = o
-        .check_past("shop", &later, &PastOptions { save: true, ..PastOptions::default() })
+        .check_past(
+            "shop",
+            &later,
+            &PastOptions {
+                save: true,
+                ..PastOptions::default()
+            },
+        )
         .await
         .unwrap();
     assert_eq!((second.saved, second.already_saved), (0, 5));
 
     // A limit stops at the newest turns and says so.
     let newest = o
-        .check_past("shop", &later, &PastOptions { limit: Some(2), ..PastOptions::default() })
+        .check_past(
+            "shop",
+            &later,
+            &PastOptions {
+                limit: Some(2),
+                ..PastOptions::default()
+            },
+        )
         .await
         .unwrap();
     assert_eq!(newest.turns, 2);
     assert!(!newest.complete);
 
     // A sample is the same sessions every time, and splits all of them.
-    let half = PastOptions { sample: Some(0.5), ..PastOptions::default() };
+    let half = PastOptions {
+        sample: Some(0.5),
+        ..PastOptions::default()
+    };
     let a = o.check_past("shop", &later, &half).await.unwrap();
     let b = o.check_past("shop", &later, &half).await.unwrap();
     assert_eq!(a, b);
@@ -499,19 +636,37 @@ async fn a_live_rule_checks_past_chats_saves_once_and_samples_whole_conversation
 
     // The rule's `when` holds looking back too.
     let tools = EvalRule::new("tools", [acknowledged()]).when_tool_called("orders.lookup");
-    let only = o.check_past("shop", &tools, &PastOptions::default()).await.unwrap();
+    let only = o
+        .check_past("shop", &tools, &PastOptions::default())
+        .await
+        .unwrap();
     assert_eq!(only.turns, 1);
     assert_eq!(only.failures[0].turn_id, turns[3].turn_id);
 
     // Mistakes are refused before anything is checked.
     for (rule, options) in [
         (EvalRule::new("none", []), PastOptions::default()),
-        (later.clone(), PastOptions { limit: Some(0), ..PastOptions::default() }),
-        (later.clone(), PastOptions { sample: Some(1.5), ..PastOptions::default() }),
         (
             later.clone(),
             PastOptions {
-                filter: RunFilter { agent: Some("other".into()), ..RunFilter::default() },
+                limit: Some(0),
+                ..PastOptions::default()
+            },
+        ),
+        (
+            later.clone(),
+            PastOptions {
+                sample: Some(1.5),
+                ..PastOptions::default()
+            },
+        ),
+        (
+            later.clone(),
+            PastOptions {
+                filter: RunFilter {
+                    agent: Some("other".into()),
+                    ..RunFilter::default()
+                },
                 ..PastOptions::default()
             },
         ),
@@ -534,20 +689,38 @@ async fn a_case_saved_from_a_conversation_keeps_its_earlier_messages() {
     }
     let o = h.observability();
     let file = root.join("cases.jsonl");
-    o.save_case(&turns[1], &file, CaseOptions { id: Some("whole".into()), ..CaseOptions::default() })
-        .await
-        .unwrap();
     o.save_case(
         &turns[1],
         &file,
-        CaseOptions { id: Some("alone".into()), only_this_turn: true, ..CaseOptions::default() },
+        CaseOptions {
+            id: Some("whole".into()),
+            ..CaseOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    o.save_case(
+        &turns[1],
+        &file,
+        CaseOptions {
+            id: Some("alone".into()),
+            only_this_turn: true,
+            ..CaseOptions::default()
+        },
     )
     .await
     .unwrap();
     // The first turn of a conversation is one message either way.
-    o.save_case(&turns[0], &file, CaseOptions { id: Some("first".into()), ..CaseOptions::default() })
-        .await
-        .unwrap();
+    o.save_case(
+        &turns[0],
+        &file,
+        CaseOptions {
+            id: Some("first".into()),
+            ..CaseOptions::default()
+        },
+    )
+    .await
+    .unwrap();
     let lines: Vec<serde_json::Value> = std::fs::read_to_string(&file)
         .unwrap()
         .lines()
@@ -589,13 +762,25 @@ fn an_apps_own_eval_program_checks_past_chats_from_the_command_line() {
                 .rule(EvalRule::new("tools", [acknowledged()]).when_tool_called("orders.lookup")))
         })
     };
-    assert_eq!(program(&["check", "--rule", "basic", "--since", "1d"]), FAILED);
+    assert_eq!(
+        program(&["check", "--rule", "basic", "--since", "1d"]),
+        FAILED
+    );
     // No turn called the tool: nothing failed.
     assert_eq!(program(&["check", "--rule", "tools"]), PASSED);
     assert_eq!(program(&["check", "--rule", "nope"]), USAGE);
-    assert_eq!(program(&["check", "--rule", "basic", "--sample", "150%"]), USAGE);
-    assert_eq!(program(&["check", "--rule", "basic", "--since", "yesterday"]), USAGE);
-    assert_eq!(program(&["run", "cases.jsonl", "--config", "x.json"]), USAGE);
+    assert_eq!(
+        program(&["check", "--rule", "basic", "--sample", "150%"]),
+        USAGE
+    );
+    assert_eq!(
+        program(&["check", "--rule", "basic", "--since", "yesterday"]),
+        USAGE
+    );
+    assert_eq!(
+        program(&["run", "cases.jsonl", "--config", "x.json"]),
+        USAGE
+    );
     assert_eq!(program(&["--help"]), PASSED);
 }
 
@@ -613,32 +798,65 @@ async fn with_no_message_text_kept_search_is_refused_and_reply_checks_are_undeci
     assert!(h.evals().idle(Duration::from_secs(20)).await.unwrap().idle);
     let o = h.observability();
     let words = refused(
-        o.runs(&RunFilter { contains: Some("inbox".into()), ..RunFilter::default() }, None, 10)
-            .await
-            .unwrap_err(),
+        o.runs(
+            &RunFilter {
+                contains: Some("inbox".into()),
+                ..RunFilter::default()
+            },
+            None,
+            10,
+        )
+        .await
+        .unwrap_err(),
     );
     assert!(words.contains("userInput or assistantOutput"), "{words}");
     let page = o
-        .runs(&RunFilter { preview: true, ..RunFilter::default() }, None, 10)
+        .runs(
+            &RunFilter {
+                preview: true,
+                ..RunFilter::default()
+            },
+            None,
+            10,
+        )
         .await
         .unwrap();
     assert_eq!(page.runs.len(), 2);
     for run in &page.runs {
         let preview = run.preview.as_ref().expect("asked for");
-        assert_eq!((preview.input.as_deref(), preview.reply.as_deref()), (None, None));
+        assert_eq!(
+            (preview.input.as_deref(), preview.reply.as_deref()),
+            (None, None)
+        );
     }
     // Tool names and outcomes are not message text: finding turns by tool still works.
-    let by_tool = RunFilter { tool_called: Some("orders.lookup".into()), ..RunFilter::default() };
+    let by_tool = RunFilter {
+        tool_called: Some("orders.lookup".into()),
+        ..RunFilter::default()
+    };
     assert_eq!(o.runs(&by_tool, None, 10).await.unwrap().runs.len(), 1);
-    let report = o.check_past("shop", &live, &PastOptions::default()).await.unwrap();
-    assert_eq!((report.turns, report.failed, report.undecided), (2, 0, 2), "{report:?}");
+    let report = o
+        .check_past("shop", &live, &PastOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        (report.turns, report.failed, report.undecided),
+        (2, 0, 2),
+        "{report:?}"
+    );
     assert!(!report.passed_all());
     assert!(report.failures.iter().all(|f| f.asked.is_none()));
     let saved = o
-        .scores(&ScoreQuery { name: Some("acknowledged".into()), ..ScoreQuery::default() })
+        .scores(&ScoreQuery {
+            name: Some("acknowledged".into()),
+            ..ScoreQuery::default()
+        })
         .await
         .unwrap();
-    assert!(saved.scores.iter().all(|s| s.outcome == "skipped"), "{saved:?}");
+    assert!(
+        saved.scores.iter().all(|s| s.outcome == "skipped"),
+        "{saved:?}"
+    );
     assert_eq!(saved.scores.len(), 2);
     h.shutdown().await.unwrap();
 }
@@ -648,11 +866,17 @@ async fn one_tenants_chats_are_checked_and_deleted_apart_from_anothers() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     let h = shop(&root, Some(all_evidence())).await;
-    h.declare_labels("shop", ["tenant"], [] as [(&str, &str); 0]).await.unwrap();
+    h.declare_labels("shop", ["tenant"], [] as [(&str, &str); 0])
+        .await
+        .unwrap();
     let live = EvalRule::new("basic", [acknowledged()]).save();
     h.evaluate("shop", [live.clone()]).await.unwrap();
     let mut sessions = vec![];
-    for (tenant, text) in [("acme", ANSWERED), ("acme", UNANSWERED), ("globex", ANSWERED)] {
+    for (tenant, text) in [
+        ("acme", ANSWERED),
+        ("acme", UNANSWERED),
+        ("globex", ANSWERED),
+    ] {
         let session = h.session("shop", workspace(&h)).await.unwrap();
         session.set_labels([("tenant", tenant)]).await.unwrap();
         session.send(text).await.unwrap().result().await.unwrap();
@@ -670,10 +894,17 @@ async fn one_tenants_chats_are_checked_and_deleted_apart_from_anothers() {
     let acme = o.check_past("shop", &live, &of("acme")).await.unwrap();
     assert_eq!((acme.turns, acme.passed, acme.failed), (2, 1, 1));
     let globex_rule = live.clone().when_labels([("tenant", "globex")]);
-    let globex = o.check_past("shop", &globex_rule, &PastOptions::default()).await.unwrap();
+    let globex = o
+        .check_past("shop", &globex_rule, &PastOptions::default())
+        .await
+        .unwrap();
     assert_eq!((globex.turns, globex.passed), (1, 1));
     // A rule for one tenant is never turned to another by the options.
-    refused(o.check_past("shop", &globex_rule, &of("acme")).await.unwrap_err());
+    refused(
+        o.check_past("shop", &globex_rule, &of("acme"))
+            .await
+            .unwrap_err(),
+    );
     // Deleting a tenant's chats takes their saved scores, and leaves the other tenant's.
     for id in &sessions[..2] {
         let deleted = o.delete_session(id).await.unwrap();
@@ -684,7 +915,13 @@ async fn one_tenants_chats_are_checked_and_deleted_apart_from_anothers() {
     let left = o.scores(&ScoreQuery::default()).await.unwrap();
     let ids: Vec<_> = left.scores.iter().map(|s| s.session_id.clone()).collect();
     assert_eq!(ids, vec![Some(sessions[2].clone())]);
-    assert_eq!(o.check_past("shop", &live, &of("acme")).await.unwrap().turns, 0);
+    assert_eq!(
+        o.check_past("shop", &live, &of("acme"))
+            .await
+            .unwrap()
+            .turns,
+        0
+    );
     h.shutdown().await.unwrap();
 }
 
@@ -705,9 +942,13 @@ async fn saving_looked_back_scores_with_score_storage_off_is_refused_before_any_
         .start()
         .await
         .unwrap();
-    h.create_agent(Agent::new("shop").instructions("Help.").approvals(Approvals::Never))
-        .await
-        .unwrap();
+    h.create_agent(
+        Agent::new("shop")
+            .instructions("Help.")
+            .approvals(Approvals::Never),
+    )
+    .await
+    .unwrap();
     turn(&h, ANSWERED).await;
     let ran = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = ran.clone();
@@ -720,13 +961,23 @@ async fn saving_looked_back_scores_with_score_storage_off_is_refused_before_any_
     );
     let o = h.observability();
     let words = refused(
-        o.check_past("shop", &counted, &PastOptions { save: true, ..PastOptions::default() })
-            .await
-            .unwrap_err(),
+        o.check_past(
+            "shop",
+            &counted,
+            &PastOptions {
+                save: true,
+                ..PastOptions::default()
+            },
+        )
+        .await
+        .unwrap_err(),
     );
     assert!(words.contains("evaluations"), "{words}");
     assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 0);
-    let report = o.check_past("shop", &counted, &PastOptions::default()).await.unwrap();
+    let report = o
+        .check_past("shop", &counted, &PastOptions::default())
+        .await
+        .unwrap();
     assert_eq!(report.passed, 1);
     assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 1);
     h.shutdown().await.unwrap();

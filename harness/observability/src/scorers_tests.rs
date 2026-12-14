@@ -1693,13 +1693,31 @@ fn a_check_written_as_data_reads_back_the_same() {
 #[test]
 fn a_text_check_takes_one_text_or_a_list_and_writes_a_list() {
     let r = plain();
-    assert_eq!(outcome(&r, json!({"type":"reply_contains","text":"Organized"})), Pass);
-    assert_eq!(outcome(&r, json!({"type":"reply_contains","text":["Organized","text/"]})), Pass);
-    assert_eq!(outcome(&r, json!({"type":"reply_not_contains","text":"refund"})), Pass);
+    assert_eq!(
+        outcome(&r, json!({"type":"reply_contains","text":"Organized"})),
+        Pass
+    );
+    assert_eq!(
+        outcome(
+            &r,
+            json!({"type":"reply_contains","text":["Organized","text/"]})
+        ),
+        Pass
+    );
+    assert_eq!(
+        outcome(&r, json!({"type":"reply_not_contains","text":"refund"})),
+        Pass
+    );
     let check: Check = serde_json::from_value(json!({"type":"reply_contains","text":"x"})).unwrap();
-    assert_eq!(serde_json::to_value(&check).unwrap(), json!({"type":"reply_contains","text":["x"]}));
+    assert_eq!(
+        serde_json::to_value(&check).unwrap(),
+        json!({"type":"reply_contains","text":["x"]})
+    );
     // An empty list is still refused; a number is not a text.
-    assert!(refused(&r, json!([{"check":{"type":"reply_contains","text":[]}}])).contains("at least one text"));
+    assert!(
+        refused(&r, json!([{"check":{"type":"reply_contains","text":[]}}]))
+            .contains("at least one text")
+    );
     assert!(serde_json::from_value::<Check>(json!({"type":"reply_contains","text":5})).is_err());
 }
 
@@ -1713,17 +1731,26 @@ fn said(text: &str) -> RunRecord {
 #[test]
 fn matches_expected_compares_the_reply_with_a_reference_four_ways() {
     let exact = |text: &str, expected: &str| {
-        outcome(&said(text), json!({"type":"matches_expected","expected":expected}))
+        outcome(
+            &said(text),
+            json!({"type":"matches_expected","expected":expected}),
+        )
     };
     // Spaces between words and at the ends do not count; case does unless asked.
     assert_eq!(exact("  Refund   issued\n", "Refund issued"), Pass);
     assert_eq!(exact("refund issued", "Refund issued"), Fail);
     assert_eq!(
-        outcome(&said("refund issued"), json!({"type":"matches_expected","expected":"Refund issued","ignore_case":true})),
+        outcome(
+            &said("refund issued"),
+            json!({"type":"matches_expected","expected":"Refund issued","ignore_case":true})
+        ),
         Pass
     );
     let contains = json!({"type":"matches_expected","mode":"contains","expected":"order A-1001"});
-    assert_eq!(outcome(&said("I found order A-1001 for you."), contains.clone()), Pass);
+    assert_eq!(
+        outcome(&said("I found order A-1001 for you."), contains.clone()),
+        Pass
+    );
     assert_eq!(outcome(&said("I found order A-1002."), contains), Fail);
 
     // Numbers: thousands separators and currency signs do not get in the way; a tolerance
@@ -1748,23 +1775,59 @@ fn matches_expected_compares_the_reply_with_a_reference_four_ways() {
 
     // Fields: the reply is JSON with every field of the reference.
     let fields = json!({"type":"matches_expected","mode":"fields","expected":"{\"status\":\"refunded\",\"order\":\"A1\"}"});
-    assert_eq!(outcome(&said("```json\n{\"order\":\"A1\",\"status\":\"refunded\",\"extra\":1}\n```"), fields.clone()), Pass);
-    assert_eq!(outcome(&said("{\"order\":\"A1\",\"status\":\"open\"}"), fields.clone()), Fail);
+    assert_eq!(
+        outcome(
+            &said("```json\n{\"order\":\"A1\",\"status\":\"refunded\",\"extra\":1}\n```"),
+            fields.clone()
+        ),
+        Pass
+    );
+    assert_eq!(
+        outcome(
+            &said("{\"order\":\"A1\",\"status\":\"open\"}"),
+            fields.clone()
+        ),
+        Fail
+    );
     assert_eq!(outcome(&said("refunded A1"), fields), Fail);
 
     // No final reply: as for every reply check. No reference: an error, never a fail.
     let silent = record(json!({"replies":[],"final_output":null}), &[]);
-    assert_eq!(outcome(&silent, json!({"type":"matches_expected","expected":"x"})), Fail);
+    assert_eq!(
+        outcome(&silent, json!({"type":"matches_expected","expected":"x"})),
+        Fail
+    );
     assert_eq!(outcome(&plain(), json!({"type":"matches_expected"})), Error);
     // Settings that cannot work are refused before any run.
     for (bad, words) in [
-        (json!({"type":"matches_expected","mode":"number","expected":"about ten"}), "one number"),
-        (json!({"type":"matches_expected","mode":"number","expected":"1 or 2"}), "one number"),
-        (json!({"type":"matches_expected","mode":"fields","expected":"[1]"}), "JSON object"),
-        (json!({"type":"matches_expected","expected":"x","tolerance":1}), "only with `mode: number`"),
-        (json!({"type":"matches_expected","mode":"number","expected":"1","tolerance":-1}), "0 or more"),
-        (json!({"type":"matches_expected","expected":""}), "non-empty"),
-        (json!({"type":"matches_expected","mode":"close","expected":"x"}), "unknown variant"),
+        (
+            json!({"type":"matches_expected","mode":"number","expected":"about ten"}),
+            "one number",
+        ),
+        (
+            json!({"type":"matches_expected","mode":"number","expected":"1 or 2"}),
+            "one number",
+        ),
+        (
+            json!({"type":"matches_expected","mode":"fields","expected":"[1]"}),
+            "JSON object",
+        ),
+        (
+            json!({"type":"matches_expected","expected":"x","tolerance":1}),
+            "only with `mode: number`",
+        ),
+        (
+            json!({"type":"matches_expected","mode":"number","expected":"1","tolerance":-1}),
+            "0 or more",
+        ),
+        (
+            json!({"type":"matches_expected","expected":""}),
+            "non-empty",
+        ),
+        (
+            json!({"type":"matches_expected","mode":"close","expected":"x"}),
+            "unknown variant",
+        ),
     ] {
         let why = refused(&plain(), json!([{ "check": bad }]));
         assert!(why.contains(words), "{why}");
@@ -1786,15 +1849,29 @@ fn expected_overlap_scores_shared_words_as_f1() {
     let half = check("refund issued very quickly", "refund issued", None);
     assert_eq!(half.outcome, Pass);
     assert!((half.value.unwrap() - 2.0 / 3.0).abs() < 1e-9);
-    assert_eq!(check("refund issued very quickly", "refund issued", Some(0.8)).outcome, Fail);
+    assert_eq!(
+        check("refund issued very quickly", "refund issued", Some(0.8)).outcome,
+        Fail
+    );
     let none = check("Hello there", "refund issued", None);
     assert_eq!((none.outcome, none.value), (Fail, Some(0.0)));
     // A word counts as often as it appears in both, not more.
     let repeated = check("refund refund refund", "refund policy", None);
-    assert!((repeated.value.unwrap() - 0.4).abs() < 1e-9, "{:?}", repeated.value);
+    assert!(
+        (repeated.value.unwrap() - 0.4).abs() < 1e-9,
+        "{:?}",
+        repeated.value
+    );
     // Letters of any script are words.
-    assert_eq!(check("Rückerstattung erledigt", "rückerstattung erledigt", None).outcome, Pass);
-    assert!(refused(&plain(), json!([{"check":{"type":"expected_overlap","expected":"x","min":1.5}}])).contains("from 0 to 1"));
+    assert_eq!(
+        check("Rückerstattung erledigt", "rückerstattung erledigt", None).outcome,
+        Pass
+    );
+    assert!(refused(
+        &plain(),
+        json!([{"check":{"type":"expected_overlap","expected":"x","min":1.5}}])
+    )
+    .contains("from 0 to 1"));
 }
 
 #[test]
@@ -1807,7 +1884,10 @@ fn expected_facts_counts_the_facts_the_reply_states() {
         }
         one(&said(text), check)
     };
-    let all = check("Order A-1001: a REFUND of $40 arrives in 3 to  5 days.", None);
+    let all = check(
+        "Order A-1001: a REFUND of $40 arrives in 3 to  5 days.",
+        None,
+    );
     assert_eq!((all.outcome, all.value), (Pass, Some(1.0)));
     let two = check("Order A-1001: a refund of $40 is on its way.", None);
     assert_eq!(two.outcome, Fail);
@@ -1818,8 +1898,16 @@ fn expected_facts_counts_the_facts_the_reply_states() {
     assert!(enough.reason.contains("leaves out"), "{}", enough.reason);
     assert_eq!(outcome(&plain(), json!({"type":"expected_facts"})), Error);
     let many: Vec<String> = (0..=MAX_FACTS).map(|n| format!("f{n}")).collect();
-    assert!(refused(&plain(), json!([{"check":{"type":"expected_facts","facts":many}}])).contains("at most"));
-    assert!(refused(&plain(), json!([{"check":{"type":"expected_facts","facts":[""]}}])).contains("non-empty"));
+    assert!(refused(
+        &plain(),
+        json!([{"check":{"type":"expected_facts","facts":many}}])
+    )
+    .contains("at most"));
+    assert!(refused(
+        &plain(),
+        json!([{"check":{"type":"expected_facts","facts":[""]}}])
+    )
+    .contains("non-empty"));
 }
 
 #[test]
@@ -1851,7 +1939,10 @@ fn each_result_says_what_made_it_and_an_app_check_can_carry_its_version() {
     // A saved score's evaluator: a ready-made check's version is the engine's; an app's
     // check without one is `unversioned`.
     let code = crate::judge::evaluator("finished", None, Some("finished"), None);
-    assert_eq!((code.kind.as_deref(), code.version.as_str()), (Some("finished"), env!("CARGO_PKG_VERSION")));
+    assert_eq!(
+        (code.kind.as_deref(), code.version.as_str()),
+        (Some("finished"), env!("CARGO_PKG_VERSION"))
+    );
     let unversioned = crate::judge::evaluator("x", None, Some("custom"), None);
     assert_eq!(unversioned.version, "unversioned");
     let versioned = crate::judge::evaluator("x", None, Some("custom"), Some("3"));

@@ -357,7 +357,12 @@ impl CheckTally {
             ScoreOutcome::Error => self.errored += 1,
         }
         if let Some(value) = value.filter(|v| v.is_finite()) {
-            let one = Measured { count: 1, mean: value, min: value, max: value };
+            let one = Measured {
+                count: 1,
+                mean: value,
+                min: value,
+                max: value,
+            };
             self.values = Some(match self.values.take() {
                 Some(seen) => seen.with(&one),
                 None => one,
@@ -1997,7 +2002,15 @@ mod tests {
             2,
             vec![
                 trial("a", 1, vec![graded(Pass, 1.0, "all facts")]),
-                trial("a", 2, vec![graded(Fail, 0.5, "leaves out \"3 to 5 days\" key sk-abcdefghijklmnopqrstuvwx")]),
+                trial(
+                    "a",
+                    2,
+                    vec![graded(
+                        Fail,
+                        0.5,
+                        "leaves out \"3 to 5 days\" key sk-abcdefghijklmnopqrstuvwx",
+                    )],
+                ),
                 trial("b", 1, vec![graded(Pass, 1.0, "all facts")]),
                 // A value that is not a number is left out of the counts.
                 trial("b", 2, vec![graded(Pass, f64::NAN, "all facts")]),
@@ -2007,7 +2020,12 @@ mod tests {
         let a = &report.cases[0];
         assert_eq!(
             a.checks[0].values,
-            Some(Measured { count: 2, mean: 0.75, min: 0.5, max: 1.0 })
+            Some(Measured {
+                count: 2,
+                mean: 0.75,
+                min: 0.5,
+                max: 1.0
+            })
         );
         // Over the whole experiment: the same check across both cases.
         assert_eq!(report.checks.len(), 1);

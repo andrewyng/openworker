@@ -256,7 +256,9 @@ impl Host {
                 Err(e) => return Ok(json!({"version":1,"invalid":e.to_string()})),
             };
             return Ok(match past::report(checked) {
-                Ok(report) => json!({"version":1,"text":report.text(),"passed_all":report.passed_all(),"report":report}),
+                Ok(report) => {
+                    json!({"version":1,"text":report.text(),"passed_all":report.passed_all(),"report":report})
+                }
                 Err(message) => json!({"version":1,"invalid":message}),
             });
         }

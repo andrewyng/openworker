@@ -167,7 +167,9 @@ impl Filter {
         let text = |value: &Option<String>, max: usize, what: &str| {
             check(
                 value.as_deref().is_none_or(|v| {
-                    !v.trim().is_empty() && v.chars().count() <= max && !v.chars().any(char::is_control)
+                    !v.trim().is_empty()
+                        && v.chars().count() <= max
+                        && !v.chars().any(char::is_control)
                 }),
                 format!("`{what}` is 1 to {max} characters of text"),
             )
@@ -246,7 +248,9 @@ impl Host {
         };
         #[cfg(not(feature = "recording"))]
         if filter.failed_check.is_some() {
-            return Err(invalid("`failed_check` reads saved scores, and this harness does not save them"));
+            return Err(invalid(
+                "`failed_check` reads saved scores, and this harness does not save them",
+            ));
         }
         Ok(Reading {
             policy,
@@ -277,7 +281,9 @@ impl Host {
             }
         }
         #[cfg(feature = "recording")]
-        if let (Some(check), Some((store, deployment))) = (&filter.failed_check, &mut reading.scores) {
+        if let (Some(check), Some((store, deployment))) =
+            (&filter.failed_check, &mut reading.scores)
+        {
             if !failed(store.as_mut(), deployment, row, check)? {
                 return Ok(false);
             }
@@ -352,7 +358,11 @@ impl Host {
         let short = |text: &str| {
             let text = openworker_telemetry::redact(text);
             let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            let mut kept: String = flat.chars().filter(|c| !c.is_control()).take(PREVIEW_CHARS).collect();
+            let mut kept: String = flat
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(PREVIEW_CHARS)
+                .collect();
             if flat.chars().count() > PREVIEW_CHARS {
                 kept.push('…');
             }
@@ -455,7 +465,11 @@ impl Host {
                 if !filter.keeps(kind) {
                     continue;
                 }
-                if filter.sample.as_ref().is_some_and(|s| !s.keeps(&row.session_id)) {
+                if filter
+                    .sample
+                    .as_ref()
+                    .is_some_and(|s| !s.keeps(&row.session_id))
+                {
                     not_sampled += 1;
                     continue;
                 }
@@ -489,7 +503,9 @@ impl Host {
                 break before;
             }
         };
-        Ok(json!({"version":1,"runs":runs,"next_before":next,"turns_read":read,"not_sampled":not_sampled}))
+        Ok(
+            json!({"version":1,"runs":runs,"next_before":next,"turns_read":read,"not_sampled":not_sampled}),
+        )
     }
 
     /// `observability/run-summary`: turns of a time window added up, by agent, model and
@@ -530,7 +546,11 @@ impl Host {
                 }
                 let kind = self.run_kind(row, &mut sub_runs);
                 read += 1;
-                if filter.sample.as_ref().is_some_and(|s| !s.keeps(&row.session_id)) {
+                if filter
+                    .sample
+                    .as_ref()
+                    .is_some_and(|s| !s.keeps(&row.session_id))
+                {
                     continue;
                 }
                 if !filter.labels.is_empty() {

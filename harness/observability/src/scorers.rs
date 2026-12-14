@@ -395,7 +395,11 @@ pub(crate) fn overlap(reply: &str, reference: &str) -> f64 {
     };
     let (got, want) = (words(reply), words(reference));
     if got.is_empty() || want.is_empty() {
-        return if got.is_empty() && want.is_empty() { 1.0 } else { 0.0 };
+        return if got.is_empty() && want.is_empty() {
+            1.0
+        } else {
+            0.0
+        };
     }
     let mut left: BTreeMap<&str, usize> = BTreeMap::new();
     for w in &want {
@@ -1929,9 +1933,8 @@ pub const MAX_REFERENCE: usize = 100_000;
 /// `None` once it has what it needs, and for every other check.
 pub fn wants_reference(check: &Check) -> Option<&'static str> {
     match check {
-        Check::MatchesExpected { expected: None, .. } | Check::ExpectedOverlap { expected: None, .. } => {
-            Some("expected")
-        }
+        Check::MatchesExpected { expected: None, .. }
+        | Check::ExpectedOverlap { expected: None, .. } => Some("expected"),
         Check::ExpectedFacts { facts, .. } if facts.is_empty() => Some("facts"),
         _ => None,
     }
@@ -2135,15 +2138,26 @@ pub fn run(
 
     let mut results = Vec::with_capacity(items.len());
     for ((item, name), made) in items.iter().zip(names).zip(&on_files) {
-        let (kind, version) = match (&item.check, &item.file_check, made.as_ref().or(item.result.as_ref())) {
+        let (kind, version) = match (
+            &item.check,
+            &item.file_check,
+            made.as_ref().or(item.result.as_ref()),
+        ) {
             (Some(check), _, _) => (Some(kind_of(check)), None),
             (_, Some(check), _) => (
-                serde_json::to_value(check).ok().and_then(|v| v["type"].as_str().map(str::to_owned)),
+                serde_json::to_value(check)
+                    .ok()
+                    .and_then(|v| v["type"].as_str().map(str::to_owned)),
                 None,
             ),
             (_, _, Some(given)) => (
                 Some(given.kind.clone().unwrap_or_else(|| {
-                    if given.scored_by == ScoredBy::Model { "judge" } else { "custom" }.into()
+                    if given.scored_by == ScoredBy::Model {
+                        "judge"
+                    } else {
+                        "custom"
+                    }
+                    .into()
                 })),
                 given.version.clone(),
             ),

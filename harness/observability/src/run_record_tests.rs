@@ -1249,5 +1249,11 @@ fn a_tool_output_is_taken_out_of_its_envelope_and_left_out_of_the_digest() {
             ..Policy::ALL
         },
     );
-    assert_eq!((hidden.steps[0].result.clone(), hidden.steps[0].output.clone()), (None, None));
+    assert_eq!(
+        (
+            hidden.steps[0].result.clone(),
+            hidden.steps[0].output.clone()
+        ),
+        (None, None)
+    );
 }

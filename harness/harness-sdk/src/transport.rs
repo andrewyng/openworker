@@ -122,13 +122,12 @@ impl Backend {
         }
     }
     pub(crate) fn host(config: &HostConfig, registry: ToolRegistry) -> Result<Self> {
-        let host =
-            crate::host::Host::open(config, registry).map_err(|e| {
-                match e.downcast_ref::<openworker_runtime::store::StateInUse>() {
-                    Some(in_use) => Error::StateInUse(in_use.clone()),
-                    None => Error::Setup(e.to_string()),
-                }
-            })?;
+        let host = crate::host::Host::open(config, registry).map_err(|e| {
+            match e.downcast_ref::<openworker_runtime::store::StateInUse>() {
+                Some(in_use) => Error::StateInUse(in_use.clone()),
+                None => Error::Setup(e.to_string()),
+            }
+        })?;
         let events = host.events.subscribe();
         let gaps = host.gaps.subscribe();
         let application = host.callbacks.events.subscribe();

@@ -272,7 +272,9 @@ pub fn explanation(outcome: ScoreOutcome, reason: &str) -> Option<String> {
         match outcome {
             ScoreOutcome::Pass => "The check passed.",
             ScoreOutcome::Fail => "The check did not pass.",
-            ScoreOutcome::InsufficientEvidence => "The run record did not hold what the check needs.",
+            ScoreOutcome::InsufficientEvidence => {
+                "The run record did not hold what the check needs."
+            }
             ScoreOutcome::Error => "The check could not be made.",
         }
         .to_owned()

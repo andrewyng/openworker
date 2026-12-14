@@ -451,11 +451,13 @@ impl Host {
             .record_evaluations(recorder, session, turn, None, results, true)
             .await?;
         let count = |s: super::evaluations::Saved| done.iter().filter(|(_, x)| *x == s).count();
-        Ok(json!({"version":1,"saved":count(super::evaluations::Saved::New),
+        Ok(
+            json!({"version":1,"saved":count(super::evaluations::Saved::New),
             "already_saved":count(super::evaluations::Saved::Duplicate),
             "saved_differently":count(super::evaluations::Saved::Conflict),
             // Writing stops at a score saved differently; the turn's later ones are not saved.
-            "not_saved":wanted - done.len()}))
+            "not_saved":wanted - done.len()}),
+        )
     }
 
     pub(super) fn count(&self, agent: &str, rule: &str, change: impl FnOnce(&mut Counts)) {
@@ -513,7 +515,8 @@ impl Host {
     /// them; then it is counted.
     pub(super) fn tell_app(&self, agent: &str, rule: &str, message: Value) {
         // A turn to score, not a verdict to pass on: the app reports back when it is done.
-        let to_score = message["verdict"].is_null()
+        let to_score = message["verdict"]
+            .is_null()
             .then(|| message["invocation_id"].as_str().map(str::to_owned))
             .flatten();
         let sent = self.callbacks.events.len() < MAX_WAITING_MESSAGES
