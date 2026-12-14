@@ -21,6 +21,11 @@ pub struct Evaluator {
     pub name: String,
     pub version: String,
     pub source: Source,
+    /// What made the score: a ready-made check's `type`, a file check's `type`, `judge`, or
+    /// `custom` for a check written as code. Absent on scores saved before it was kept, and
+    /// on scores an app recorded itself without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -247,6 +252,7 @@ mod tests {
                 id: "e1".into(),
                 name: "correctness".into(),
                 evaluator: Evaluator {
+                    kind: None,
                     name: "fixture".into(),
                     version: "1".into(),
                     source: Source::Code,

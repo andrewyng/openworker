@@ -20,6 +20,7 @@ fn saved(id: &str, name: &str, at: u64, score: Option<Score>, status: Status) ->
                 id: id.into(),
                 name: name.into(),
                 evaluator: Evaluator {
+                    kind: None,
                     model: None,
                     usage: None,
                     name: name.into(),

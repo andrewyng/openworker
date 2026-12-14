@@ -29,6 +29,8 @@ pub const MAX_TRIALS: u32 = 100;
 pub const MAX_RUNS: usize = 100_000;
 const MAX_NAME: usize = 80;
 const MAX_ERROR: usize = 2000;
+/// The longest reason a report keeps for one result.
+const MAX_REASON: usize = 500;
 /// Check results in one experiment: every case's checks, times the trials.
 pub const MAX_CHECKS: u64 = 300_000;
 const MAX_LABELS: usize = 32;
@@ -132,7 +134,7 @@ pub struct SetupCount {
 }
 
 /// The result of one check on one trial, as the runner collected it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Checked {
     pub criterion: String,
@@ -143,6 +145,33 @@ pub struct Checked {
     /// says. A saved score names the judge model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub judge: Option<crate::judge::Made>,
+    /// The check's reason. Kept in the report's failures and in a saved score.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The number the check measured, for checks that measure one. The report gives its
+    /// mean, lowest and highest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+    /// What made the result, as on a [`crate::scorers::ScoreResult`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+impl Checked {
+    /// The runner's form of one result of a verdict.
+    pub fn of(result: &crate::scorers::ScoreResult) -> Self {
+        Self {
+            criterion: result.criterion.clone(),
+            outcome: result.outcome,
+            optional: result.optional,
+            judge: crate::watch::made_by(result),
+            reason: Some(result.reason.clone()).filter(|r| !r.is_empty()),
+            value: result.value.filter(|v| v.is_finite()),
+            kind: result.kind.clone(),
+            version: result.version.clone(),
+        }
+    }
 }
 
 /// One trial as the runner collected it: the results of its checks, or the reason there
@@ -231,17 +260,24 @@ pub struct Input {
     pub labels: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CheckedReport {
     pub criterion: String,
     pub outcome: ScoreOutcome,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    /// The number the check measured, when it measures one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+    /// Why a check did not pass, in the check's words, with keys and tokens masked. A pass
+    /// has none, so the report stays short.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// The same for the same experiment, case, trial and check, however often it is run.
     pub evaluation_id: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TrialReport {
     pub trial: u32,
     /// Over the checks that are not optional: `fail` if any failed, else `error` if any
@@ -275,8 +311,9 @@ pub struct TrialReport {
     pub resumed: bool,
 }
 
-/// How one check did over the trials of one case.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// How one check did over the trials of one case, or, in the report's `checks`, over every
+/// trial of every case.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CheckTally {
     pub criterion: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -286,6 +323,69 @@ pub struct CheckTally {
     /// `insufficient_evidence`: the record did not hold what the check needs.
     pub undecided: u32,
     pub errored: u32,
+    /// For a check that measures a number (a grade, a share of facts, tokens): over the
+    /// results that have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<Measured>,
+}
+impl CheckTally {
+    fn new(criterion: &str, optional: bool) -> Self {
+        Self {
+            criterion: criterion.to_owned(),
+            optional,
+            passed: 0,
+            failed: 0,
+            undecided: 0,
+            errored: 0,
+            values: None,
+        }
+    }
+    fn count(&mut self, outcome: ScoreOutcome, value: Option<f64>) {
+        match outcome {
+            ScoreOutcome::Pass => self.passed += 1,
+            ScoreOutcome::Fail => self.failed += 1,
+            ScoreOutcome::InsufficientEvidence => self.undecided += 1,
+            ScoreOutcome::Error => self.errored += 1,
+        }
+        if let Some(value) = value.filter(|v| v.is_finite()) {
+            let one = Measured { count: 1, mean: value, min: value, max: value };
+            self.values = Some(match self.values.take() {
+                Some(seen) => seen.with(&one),
+                None => one,
+            });
+        }
+    }
+    fn add(&mut self, other: &CheckTally) {
+        self.passed += other.passed;
+        self.failed += other.failed;
+        self.undecided += other.undecided;
+        self.errored += other.errored;
+        self.values = match (self.values.take(), &other.values) {
+            (Some(a), Some(b)) => Some(a.with(b)),
+            (a, b) => a.or_else(|| b.clone()),
+        };
+    }
+}
+
+/// The numbers a check measured.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Measured {
+    pub count: u32,
+    pub mean: f64,
+    pub min: f64,
+    pub max: f64,
+}
+impl Measured {
+    fn with(&self, other: &Measured) -> Measured {
+        let count = self.count + other.count;
+        Measured {
+            count,
+            mean: (self.mean * f64::from(self.count) + other.mean * f64::from(other.count))
+                / f64::from(count),
+            min: self.min.min(other.min),
+            max: self.max.max(other.max),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -366,6 +466,10 @@ pub struct Report {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cases_in_dataset: Option<usize>,
     pub totals: Totals,
+    /// Each check over every trial of every case, in the order first seen: how often it
+    /// passed, and for a check that measures a number, the mean, lowest and highest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<CheckTally>,
     pub cases: Vec<CaseReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_ms: Option<u64>,
@@ -773,25 +877,18 @@ pub fn report(input: Input) -> Result<Report, Invalid> {
                     let at = match tallies.iter().position(|t| t.criterion == result.criterion) {
                         Some(at) => at,
                         None => {
-                            tallies.push(CheckTally {
-                                criterion: result.criterion.clone(),
-                                optional: result.optional,
-                                passed: 0,
-                                failed: 0,
-                                undecided: 0,
-                                errored: 0,
-                            });
+                            tallies.push(CheckTally::new(&result.criterion, result.optional));
                             tallies.len() - 1
                         }
                     };
-                    let tally = &mut tallies[at];
-                    match result.outcome {
-                        ScoreOutcome::Pass => tally.passed += 1,
-                        ScoreOutcome::Fail => tally.failed += 1,
-                        ScoreOutcome::InsufficientEvidence => tally.undecided += 1,
-                        ScoreOutcome::Error => tally.errored += 1,
-                    }
+                    tallies[at].count(result.outcome, result.value);
+                    let reason = result
+                        .reason
+                        .filter(|_| result.outcome != ScoreOutcome::Pass)
+                        .map(|r| openworker_telemetry::redact(&clean(&r, MAX_REASON)));
                     CheckedReport {
+                        value: result.value.filter(|v| v.is_finite()),
+                        reason,
                         evaluation_id: evaluation_id(
                             &input.experiment,
                             id,
@@ -865,6 +962,14 @@ pub fn report(input: Input) -> Result<Report, Invalid> {
             duration_ms: case_ms,
         });
     }
+    // Each check over every case, in the order first seen.
+    let mut checks: Vec<CheckTally> = vec![];
+    for tally in cases.iter().flat_map(|c| &c.checks) {
+        match checks.iter_mut().find(|t| t.criterion == tally.criterion) {
+            Some(seen) => seen.add(tally),
+            None => checks.push(tally.clone()),
+        }
+    }
     let n = totals.trials as f64;
     totals.pass_rate = totals.trials_passed as f64 / n;
     totals.standard_error = (totals.pass_rate * (1.0 - totals.pass_rate) / n).sqrt();
@@ -888,6 +993,7 @@ pub fn report(input: Input) -> Result<Report, Invalid> {
         only: input.only,
         cases_in_dataset,
         totals,
+        checks,
         cases,
         started_ms: input.started_ms,
         finished_ms: input.finished_ms,
@@ -1081,20 +1187,14 @@ pub fn evaluations_of(
                 clean(&result.criterion, 200)
             )
         })?;
-        let (status, score, explanation) = match result.outcome {
-            ScoreOutcome::Pass => (Status::Completed, Some(Score::Boolean(true)), None),
-            ScoreOutcome::Fail => (Status::Completed, Some(Score::Boolean(false)), None),
-            ScoreOutcome::InsufficientEvidence => (
-                Status::Skipped,
-                None,
-                Some("The run record did not hold what the check needs.".to_owned()),
-            ),
-            ScoreOutcome::Error => (
-                Status::Error,
-                None,
-                Some("The check could not be made.".to_owned()),
-            ),
+        let (status, score) = match result.outcome {
+            ScoreOutcome::Pass => (Status::Completed, Some(Score::Boolean(true))),
+            ScoreOutcome::Fail => (Status::Completed, Some(Score::Boolean(false))),
+            ScoreOutcome::InsufficientEvidence => (Status::Skipped, None),
+            ScoreOutcome::Error => (Status::Error, None),
         };
+        let explanation =
+            crate::watch::explanation(result.outcome, result.reason.as_deref().unwrap_or_default());
         let explanation = match (result.optional, explanation) {
             (false, e) => e,
             (true, e) => Some(format!(
@@ -1105,7 +1205,12 @@ pub fn evaluations_of(
         saved.push(Saved {
             id: evaluation_id(experiment, &trial.case_id, trial.trial, &result.criterion),
             name: result.criterion.clone(),
-            evaluator: crate::judge::evaluator(&result.criterion, result.judge.as_ref()),
+            evaluator: crate::judge::evaluator(
+                &result.criterion,
+                result.judge.as_ref(),
+                result.kind.as_deref(),
+                result.version.as_deref(),
+            ),
             status,
             score,
             created_ms,
@@ -1145,6 +1250,61 @@ pub struct CaseChange {
     pub after_passed: u32,
     pub after_trials: u32,
     pub after_pass_rate: f64,
+}
+
+/// One check in both experiments: how often it passed, and the mean of what it measured.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CheckChange {
+    pub criterion: String,
+    pub change: Change,
+    pub before_passed: u32,
+    pub before_results: u32,
+    pub after_passed: u32,
+    pub after_results: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_mean: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_mean: Option<f64>,
+}
+impl CheckChange {
+    fn of(before: &CheckTally, after: &CheckTally) -> Self {
+        let total = |t: &CheckTally| t.passed + t.failed + t.undecided + t.errored;
+        let rate = |t: &CheckTally| f64::from(t.passed) / f64::from(total(t).max(1));
+        let (b, a) = (rate(before), rate(after));
+        CheckChange {
+            criterion: after.criterion.clone(),
+            change: if a < b - 1e-9 {
+                Change::Worse
+            } else if a > b + 1e-9 {
+                Change::Better
+            } else {
+                Change::Same
+            },
+            before_passed: before.passed,
+            before_results: total(before),
+            after_passed: after.passed,
+            after_results: total(after),
+            before_mean: before.values.as_ref().map(|v| v.mean),
+            after_mean: after.values.as_ref().map(|v| v.mean),
+        }
+    }
+}
+
+/// Each check of a report over the cases named, in the order first seen.
+fn shared_checks(report: &Report, cases: &BTreeSet<&str>) -> Vec<CheckTally> {
+    let mut checks: Vec<CheckTally> = vec![];
+    for tally in report
+        .cases
+        .iter()
+        .filter(|c| cases.contains(c.id.as_str()))
+        .flat_map(|c| &c.checks)
+    {
+        match checks.iter_mut().find(|t| t.criterion == tally.criterion) {
+            Some(seen) => seen.add(tally),
+            None => checks.push(tally.clone()),
+        }
+    }
+    checks
 }
 
 /// The totals of one side of a comparison.
@@ -1204,6 +1364,9 @@ pub struct Comparison {
     pub worse: usize,
     pub better: usize,
     pub same: usize,
+    /// Each check both reports have, over all their trials, in the order of the later one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<CheckChange>,
     /// Cases only one of the two ran. They are not compared.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub only_before: Vec<String>,
@@ -1385,6 +1548,16 @@ pub fn compare(before: &Report, after: &Report) -> Result<Comparison, Invalid> {
         .map(|c| clean(&c.id, MAX_NAME))
         .collect();
     let count = |change| cases.iter().filter(|c| c.change == change).count();
+    // Over the cases both ran, so a case only one of them ran cannot move a check.
+    let both: BTreeSet<&str> = cases.iter().map(|c| c.id.as_str()).collect();
+    let (b, a) = (shared_checks(before, &both), shared_checks(after, &both));
+    let checks = a
+        .iter()
+        .filter_map(|a| {
+            let b = b.iter().find(|b| b.criterion == a.criterion)?;
+            Some(CheckChange::of(b, a))
+        })
+        .collect();
     Ok(Comparison {
         schema_version: SCHEMA_VERSION,
         before: Side::of(before),
@@ -1395,6 +1568,7 @@ pub fn compare(before: &Report, after: &Report) -> Result<Comparison, Invalid> {
         setup_unknown: before.setups.is_empty() || after.setups.is_empty(),
         differences,
         cases,
+        checks,
         only_before,
         only_after,
     })
@@ -1466,6 +1640,32 @@ pub fn comparison_text(c: &Comparison) -> String {
             ));
         }
     }
+    let changed: Vec<&CheckChange> = c
+        .checks
+        .iter()
+        .filter(|x| x.change != Change::Same || x.before_mean != x.after_mean)
+        .collect();
+    if !changed.is_empty() {
+        text.push_str("\nChecks that changed:");
+        for check in changed {
+            let mean = match (check.before_mean, check.after_mean) {
+                (None, None) => String::new(),
+                (b, a) => format!(
+                    "; mean {} -> {}",
+                    b.map_or("?".into(), |v| format!("{v:.3}")),
+                    a.map_or("?".into(), |v| format!("{v:.3}"))
+                ),
+            };
+            text.push_str(&format!(
+                "\n  {}: passed {} of {} -> {} of {}{mean}",
+                clean(&check.criterion, MAX_NAME),
+                check.before_passed,
+                check.before_results,
+                check.after_passed,
+                check.after_results
+            ));
+        }
+    }
     if !c.only_before.is_empty() {
         text.push_str(&format!(
             "\nOnly in {}, not compared: {}.",
@@ -1515,6 +1715,10 @@ mod tests {
             outcome,
             optional: false,
             judge: None,
+            reason: None,
+            value: None,
+            kind: None,
+            version: None,
         }
     }
     fn trial(case: &str, n: u32, results: Vec<Checked>) -> Trial {
@@ -1762,6 +1966,67 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(report.cases[0].trials[0].results[0].evaluation_id, id);
+    }
+
+    #[test]
+    fn a_report_gives_each_checks_numbers_and_why_a_check_did_not_pass() {
+        use ScoreOutcome::*;
+        let graded = |outcome, value: f64, reason: &str| Checked {
+            value: Some(value),
+            reason: Some(reason.into()),
+            kind: Some("expected_facts".into()),
+            ..checked("facts", outcome)
+        };
+        let report = report(input(
+            2,
+            vec![
+                trial("a", 1, vec![graded(Pass, 1.0, "all facts")]),
+                trial("a", 2, vec![graded(Fail, 0.5, "leaves out \"3 to 5 days\" key sk-abcdefghijklmnopqrstuvwx")]),
+                trial("b", 1, vec![graded(Pass, 1.0, "all facts")]),
+                // A value that is not a number is left out of the counts.
+                trial("b", 2, vec![graded(Pass, f64::NAN, "all facts")]),
+            ],
+        ))
+        .unwrap();
+        let a = &report.cases[0];
+        assert_eq!(
+            a.checks[0].values,
+            Some(Measured { count: 2, mean: 0.75, min: 0.5, max: 1.0 })
+        );
+        // Over the whole experiment: the same check across both cases.
+        assert_eq!(report.checks.len(), 1);
+        assert_eq!((report.checks[0].passed, report.checks[0].failed), (3, 1));
+        let all = report.checks[0].values.as_ref().unwrap();
+        assert_eq!((all.count, all.min, all.max), (3, 0.5, 1.0));
+        assert!((all.mean - 2.5 / 3.0).abs() < 1e-12);
+        // A pass keeps no reason; a fail keeps its reason, with keys masked.
+        let first = &a.trials[0].results[0];
+        assert_eq!((first.value, first.reason.as_deref()), (Some(1.0), None));
+        let failed = &a.trials[1].results[0];
+        assert_eq!(
+            failed.reason.as_deref(),
+            Some("leaves out \"3 to 5 days\" key sk-[REDACTED]")
+        );
+        assert_eq!(report.cases[1].trials[1].results[0].value, None);
+        // Two runs compared: the check and its mean, over the cases both ran.
+        let mut later = input(
+            2,
+            vec![
+                trial("a", 1, vec![graded(Pass, 1.0, "")]),
+                trial("a", 2, vec![graded(Pass, 1.0, "")]),
+                trial("b", 1, vec![graded(Pass, 1.0, "")]),
+                trial("b", 2, vec![graded(Pass, 1.0, "")]),
+            ],
+        );
+        later.experiment = "fixed".into();
+        let after = super::report(later).unwrap();
+        let c = compare(&report, &after).unwrap();
+        assert_eq!(c.checks.len(), 1);
+        let change = &c.checks[0];
+        assert_eq!(change.change, Change::Better);
+        assert_eq!((change.before_passed, change.before_results), (3, 4));
+        assert_eq!(change.after_mean, Some(1.0));
+        assert!(comparison_text(&c).contains("facts: passed 3 of 4 -> 4 of 4; mean 0.833 -> 1.000"));
     }
 
     #[test]

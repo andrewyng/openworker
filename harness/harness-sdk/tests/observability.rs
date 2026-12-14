@@ -1462,6 +1462,7 @@ async fn exercise(managed: bool) {
             id: "quality-one".into(),
             name: "correctness".into(),
             evaluator: Evaluator {
+                kind: None,
                 name: "fixture".into(),
                 version: "1".into(),
                 source: Source::Code,

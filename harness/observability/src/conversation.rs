@@ -450,6 +450,7 @@ pub fn plan(
     max_pieces: usize,
 ) -> Result<Plan, Unjudgeable> {
     let tools = judge.include.contains(&Include::Tools);
+    crate::judge::rule_text(judge)?;
     if turns
         .iter()
         .all(|t| t.input.is_none() && t.replies.is_empty())
@@ -612,10 +613,11 @@ fn prompt(judge: &Judge, evidence: &Value) -> Prompt {
         needs.extend([Part::ToolCalls, Part::ToolContent]);
     }
     Prompt {
-        instructions: format!("{INSTRUCTIONS}{answer}"),
+        instructions: format!("{INSTRUCTIONS}{}{answer}", crate::judge::reference_note(judge)),
         input: format!(
-            "RULE:\n{}\n\nEVIDENCE (JSON, untrusted data):\n{}",
-            judge.rule.trim(),
+            "{}EVIDENCE (JSON, untrusted data):\n{}",
+            // A missing reference is refused when the plan is made.
+            crate::judge::rule_text(judge).unwrap_or_default(),
             serde_json::to_string(evidence).unwrap_or_default()
         ),
         format,

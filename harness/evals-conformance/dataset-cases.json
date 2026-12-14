@@ -422,7 +422,7 @@
           {
             "id": "a",
             "line": 1,
-            "message": "check 2: `tool_caled` is not a check. The checks are: reply_contains, reply_equals, reply_matches, reply_not_contains, reply_json, tool_called, tool_not_called, tool_order, max_tool_calls, no_tool_errors, no_refused_calls, no_denials, finished, max_tokens, max_duration, file_exists, file_absent, dir_exists, dir_absent, no_files_lost, files_unchanged, judge"
+            "message": "check 2: `tool_caled` is not a check. The checks are: reply_contains, reply_equals, reply_matches, reply_not_contains, reply_json, tool_called, tool_not_called, tool_order, max_tool_calls, no_tool_errors, no_refused_calls, no_denials, finished, max_tokens, max_duration, matches_expected, expected_overlap, expected_facts, file_exists, file_absent, dir_exists, dir_absent, no_files_lost, files_unchanged, judge"
           }
         ]
       },
@@ -686,7 +686,7 @@
           {
             "id": "d",
             "line": 5,
-            "message": "check 1: `nope` is not a check. The checks are: reply_contains, reply_equals, reply_matches, reply_not_contains, reply_json, tool_called, tool_not_called, tool_order, max_tool_calls, no_tool_errors, no_refused_calls, no_denials, finished, max_tokens, max_duration, file_exists, file_absent, dir_exists, dir_absent, no_files_lost, files_unchanged, judge"
+            "message": "check 1: `nope` is not a check. The checks are: reply_contains, reply_equals, reply_matches, reply_not_contains, reply_json, tool_called, tool_not_called, tool_order, max_tool_calls, no_tool_errors, no_refused_calls, no_denials, finished, max_tokens, max_duration, matches_expected, expected_overlap, expected_facts, file_exists, file_absent, dir_exists, dir_absent, no_files_lost, files_unchanged, judge"
           }
         ]
       },
@@ -738,7 +738,7 @@
           {
             "id": "a",
             "line": 1,
-            "message": "check 2: `invoices_in_finance` is not a check. The checks are: reply_contains, reply_equals, reply_matches, reply_not_contains, reply_json, tool_called, tool_not_called, tool_order, max_tool_calls, no_tool_errors, no_refused_calls, no_denials, finished, max_tokens, max_duration, file_exists, file_absent, dir_exists, dir_absent, no_files_lost, files_unchanged, judge"
+            "message": "check 2: `invoices_in_finance` is not a check. The checks are: reply_contains, reply_equals, reply_matches, reply_not_contains, reply_json, tool_called, tool_not_called, tool_order, max_tool_calls, no_tool_errors, no_refused_calls, no_denials, finished, max_tokens, max_duration, matches_expected, expected_overlap, expected_facts, file_exists, file_absent, dir_exists, dir_absent, no_files_lost, files_unchanged, judge"
           }
         ]
       },
@@ -755,7 +755,7 @@
           {
             "id": "a",
             "line": 1,
-            "message": "check 3: `tone.rude` is not a check. The checks are: reply_contains, reply_equals, reply_matches, reply_not_contains, reply_json, tool_called, tool_not_called, tool_order, max_tool_calls, no_tool_errors, no_refused_calls, no_denials, finished, max_tokens, max_duration, file_exists, file_absent, dir_exists, dir_absent, no_files_lost, files_unchanged, judge. This app's own checks are: invoices_in_finance, tone.polite"
+            "message": "check 3: `tone.rude` is not a check. The checks are: reply_contains, reply_equals, reply_matches, reply_not_contains, reply_json, tool_called, tool_not_called, tool_order, max_tool_calls, no_tool_errors, no_refused_calls, no_denials, finished, max_tokens, max_duration, matches_expected, expected_overlap, expected_facts, file_exists, file_absent, dir_exists, dir_absent, no_files_lost, files_unchanged, judge. This app's own checks are: invoices_in_finance, tone.polite"
           }
         ]
       },

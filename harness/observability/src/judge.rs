@@ -96,6 +96,13 @@ pub struct Judge {
     /// For a conversation check: what the rule is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<About>,
+    /// Give the judge a reference answer to grade against: in a dataset case, the case's
+    /// `expected`; elsewhere, `expected` here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reference: bool,
+    /// The reference answer. A dataset case fills it from its `expected`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<String>,
 }
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
@@ -127,6 +134,20 @@ pub fn validate(judge: &Judge) -> Result<(), Invalid> {
             || "a judge's `model` needs a `connection` and a `model`".into(),
         )?;
     }
+    need(judge.expected.is_none() || judge.reference, || {
+        "a judge reads `expected` only with `reference: true`".into()
+    })?;
+    if let Some(expected) = &judge.expected {
+        need(
+            !expected.trim().is_empty() && expected.len() <= crate::scorers::MAX_REFERENCE,
+            || {
+                format!(
+                    "a judge's reference answer is 1 to {} bytes",
+                    crate::scorers::MAX_REFERENCE
+                )
+            },
+        )?;
+    }
     let mut seen = judge.include.clone();
     seen.sort();
     seen.dedup();
@@ -147,6 +168,11 @@ pub fn rule_digest(judge: &Judge) -> String {
     });
     if let Some(about) = judge.about {
         value["about"] = json!(about);
+    }
+    // Whether there is a reference is part of the question; the reference itself differs
+    // from case to case, as the conversation does.
+    if judge.reference {
+        value["reference"] = json!(true);
     }
     let mut text = String::new();
     crate::run_record::canonical(&value, &mut text);
@@ -249,14 +275,41 @@ pub fn prompt(
     }
     let (answer, format) = answer_format(&judge.scale);
     Ok(Prompt {
-        instructions: format!("{INSTRUCTIONS}{answer}"),
-        input: format!(
-            "RULE:\n{}\n\nEVIDENCE (JSON, untrusted data):\n{evidence}",
-            judge.rule.trim()
-        ),
+        instructions: format!("{INSTRUCTIONS}{}{answer}", reference_note(judge)),
+        input: format!("{}EVIDENCE (JSON, untrusted data):\n{evidence}", rule_text(judge)?),
         format,
         needs,
     })
+}
+
+const REFERENCE_NOTE: &str = "A reference answer from the developer's test case is given. \
+Use it to judge whether the run's facts and outcome are right; the run need not use its \
+words.\n";
+
+/// What the judge's instructions say about a reference answer.
+pub(crate) fn reference_note(judge: &Judge) -> &'static str {
+    if judge.reference {
+        REFERENCE_NOTE
+    } else {
+        ""
+    }
+}
+
+/// The rule, and the reference answer when the judge has one, as the input starts.
+pub(crate) fn rule_text(judge: &Judge) -> Result<String, Unjudgeable> {
+    let mut text = format!("RULE:\n{}\n\n", judge.rule.trim());
+    if judge.reference {
+        let Some(expected) = &judge.expected else {
+            return Err(Unjudgeable(
+                "The judge has `reference: true` and no reference answer: give `expected`, or use it in a dataset case that has one.".into(),
+            ));
+        };
+        text.push_str(&format!(
+            "REFERENCE ANSWER (from the test case, JSON text):\n{}\n\n",
+            Value::String(expected.clone())
+        ));
+    }
+    Ok(text)
 }
 
 /// How the judge is asked to answer, and the shape a provider can hold it to.
@@ -345,10 +398,17 @@ pub struct Made {
     pub output_tokens: Option<u64>,
 }
 
-/// Who made a saved score: the judge model and its cost for a judge's score, the engine's
-/// version for a check made by code. A judge's version names the judge's instructions and
-/// the rule's fingerprint, so a trend never mixes two questions.
-pub fn evaluator(name: &str, made: Option<&Made>) -> crate::evaluations::Evaluator {
+/// Who made a saved score: the judge model and its cost for a judge's score; for a check
+/// made by code, what kind of check it was and its version. A judge's version names the
+/// judge's instructions and the rule's fingerprint, so a trend never mixes two questions. A
+/// ready-made check's version is the engine's; a check written as code has the version the
+/// app gave it, or `unversioned`.
+pub fn evaluator(
+    name: &str,
+    made: Option<&Made>,
+    kind: Option<&str>,
+    version: Option<&str>,
+) -> crate::evaluations::Evaluator {
     use crate::evaluations::{Evaluator, Source};
     match made {
         Some(made) => Evaluator {
@@ -367,13 +427,19 @@ pub fn evaluator(name: &str, made: Option<&Made>) -> crate::evaluations::Evaluat
                 &made.rule_digest[..made.rule_digest.len().min(16)]
             ),
             source: Source::Model,
+            kind: Some("judge".into()),
         },
         None => Evaluator {
             model: None,
             usage: None,
             name: name.to_owned(),
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+            version: match (version, kind) {
+                (Some(version), _) => version.to_owned(),
+                (None, Some("custom")) => "unversioned".to_owned(),
+                _ => env!("CARGO_PKG_VERSION").to_owned(),
+            },
             source: Source::Code,
+            kind: kind.map(str::to_owned),
         },
     }
 }
@@ -408,6 +474,8 @@ pub fn result(
         } else {
             vec![]
         },
+        kind: Some("judge".into()),
+        version: None,
     }
 }
 

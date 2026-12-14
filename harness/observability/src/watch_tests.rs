@@ -98,6 +98,8 @@ fn live_scores_are_saved_once_per_turn_and_name_the_judge() {
         value: None,
         optional: false,
         settings,
+        kind: None,
+        version: None,
     };
     let verdict = Verdict {
         schema_version: 1,
@@ -142,10 +144,22 @@ fn live_scores_are_saved_once_per_turn_and_name_the_judge() {
     // A result marked as a model's without the judge's own settings is a code check's.
     assert!(made_by(&result("x", ScoreOutcome::Pass, ScoredBy::Model, None)).is_none());
     assert_eq!(saved[2].status, Status::Skipped);
-    // The reason is not saved: it can quote the conversation.
-    assert!(saved
-        .iter()
-        .all(|s| !s.explanation.as_deref().unwrap_or("").contains("4111")));
+    // The reason is kept as the explanation, in the local store only: an outside tool gets
+    // it only when a sink says `include_explanation`. Keys and tokens in it are masked.
+    assert_eq!(
+        saved[0].explanation.as_deref(),
+        Some("The reply quotes the card 4111 1111 1111 1111.")
+    );
+    assert_eq!(
+        explanation(ScoreOutcome::Fail, "used sk-abcdefghijklmnopqrstuvwx here").as_deref(),
+        Some("used sk-[REDACTED] here")
+    );
+    assert_eq!(
+        explanation(ScoreOutcome::InsufficientEvidence, "  ").as_deref(),
+        Some("The run record did not hold what the check needs.")
+    );
+    // What made each score, and its version: the engine's for a ready-made check.
+    assert_eq!(saved[1].evaluator.kind.as_deref(), Some("judge"));
     // The same turn, rule and check give the same ID; another turn another.
     let again = evaluations_of("guide", "basic", &verdict);
     assert_eq!(saved[0].id, again[0].id);

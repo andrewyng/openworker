@@ -139,6 +139,16 @@
             "id": "c"
           }
         ],
+        "checks": [
+          {
+            "after_passed": 2,
+            "after_results": 3,
+            "before_passed": 2,
+            "before_results": 3,
+            "change": "same",
+            "criterion": "finished"
+          }
+        ],
         "differences": [],
         "same": 3,
         "schema_version": 1,
@@ -429,6 +439,16 @@
             "id": "c"
           }
         ],
+        "checks": [
+          {
+            "after_passed": 5,
+            "after_results": 6,
+            "before_passed": 4,
+            "before_results": 6,
+            "change": "better",
+            "criterion": "finished"
+          }
+        ],
         "differences": [
           {
             "after": "worker-2",
@@ -445,7 +465,7 @@
         "schema_version": 1,
         "worse": 1
       },
-      "text": "Comparing experiment worker-1 (before) with worker-2 (after).\nWhat differed:\n  model: worker-1 -> worker-2\n  label model: worker-1 -> worker-2\nPass rate: 67% -> 83% (4 of 6 -> 5 of 6 trials). Cases that passed every trial: 2 of 3 -> 2 of 3.\nOf the 3 case(s) both ran: 1 worse, 1 better, 1 the same.\n  WORSE a: 2 of 2 -> 1 of 2\n  BETTER b: 0 of 2 -> 2 of 2"
+      "text": "Comparing experiment worker-1 (before) with worker-2 (after).\nWhat differed:\n  model: worker-1 -> worker-2\n  label model: worker-1 -> worker-2\nPass rate: 67% -> 83% (4 of 6 -> 5 of 6 trials). Cases that passed every trial: 2 of 3 -> 2 of 3.\nOf the 3 case(s) both ran: 1 worse, 1 better, 1 the same.\n  WORSE a: 2 of 2 -> 1 of 2\n  BETTER b: 0 of 2 -> 2 of 2\nChecks that changed:\n  finished: passed 4 of 6 -> 5 of 6"
     },
     "name": "a new model: what differed comes first, then a case worse and a case better"
   },
@@ -570,6 +590,16 @@
             "before_trials": 1,
             "change": "same",
             "id": "a"
+          }
+        ],
+        "checks": [
+          {
+            "after_passed": 2,
+            "after_results": 2,
+            "before_passed": 1,
+            "before_results": 1,
+            "change": "same",
+            "criterion": "finished"
           }
         ],
         "differences": [
@@ -870,6 +900,16 @@
             "id": "c"
           }
         ],
+        "checks": [
+          {
+            "after_passed": 3,
+            "after_results": 3,
+            "before_passed": 2,
+            "before_results": 2,
+            "change": "same",
+            "criterion": "finished"
+          }
+        ],
         "differences": [],
         "same": 2,
         "schema_version": 1,
@@ -1054,6 +1094,16 @@
             "before_trials": 1,
             "change": "same",
             "id": "c"
+          }
+        ],
+        "checks": [
+          {
+            "after_passed": 3,
+            "after_results": 3,
+            "before_passed": 3,
+            "before_results": 3,
+            "change": "same",
+            "criterion": "finished"
           }
         ],
         "differences": [

@@ -14,6 +14,10 @@ fn trial(case: &str, n: u32, outcome: ScoreOutcome, ms: u64, model: &str) -> Tri
             outcome,
             optional: false,
             judge: None,
+            reason: None,
+            value: None,
+            kind: None,
+            version: None,
         }],
         duration_ms: Some(ms),
         usage: Some(UsageSplit {

@@ -39,6 +39,7 @@ fn record(input: Option<&str>, replies: &[&str]) -> RunRecord {
             qualified_tool: None,
             arguments: Some(json!({"from":"a","to":"b"})),
             result: None,
+            output: None,
             outcome: Outcome::Ok,
             code: None,
             executed: Some(true),
@@ -295,4 +296,31 @@ fn a_dataset_names_a_judge_like_any_check() {
     // Scoring it directly, without the engine, is refused in words.
     let error = crate::scorers::run(&record(Some("a"), &["b"]), &[item], None, 0).unwrap_err();
     assert!(error.0.contains("answered by a model"));
+}
+
+#[test]
+fn a_judge_with_a_reference_reads_it_and_names_it_in_its_fingerprint() {
+    let r = record(Some("Refund A1"), &["Refunded $40 for A1."]);
+    let mut with = judge("The refund is right.");
+    with.reference = true;
+    // No reference to read: the run cannot be judged, and nothing is sent.
+    assert!(prompt(&r, &with, DEFAULT_MAX_INPUT_BYTES).unwrap_err().0.contains("no reference answer"));
+    with.expected = Some("Refund of $40 for \"A1\".".into());
+    let p = prompt(&r, &with, DEFAULT_MAX_INPUT_BYTES).unwrap();
+    assert!(p.instructions.contains("reference answer from the developer's test case"));
+    // The reference sits between the rule and the evidence, as a JSON string.
+    let (head, _) = p.input.split_once("EVIDENCE").unwrap();
+    assert!(head.contains("REFERENCE ANSWER (from the test case, JSON text):\n\"Refund of $40 for \\\"A1\\\".\""), "{head}");
+    // A judge without a reference has no such part.
+    let plain_prompt = prompt(&r, &judge("The refund is right."), DEFAULT_MAX_INPUT_BYTES).unwrap();
+    assert!(!plain_prompt.input.contains("REFERENCE"));
+    // Having a reference changes the question; the reference's words do not.
+    let other = Judge { expected: Some("Something else.".into()), ..with.clone() };
+    assert_eq!(rule_digest(&with), rule_digest(&other));
+    assert_ne!(rule_digest(&with), rule_digest(&judge("The refund is right.")));
+    // `expected` without `reference` is refused, as is an empty reference.
+    let stray = Judge { reference: false, ..with.clone() };
+    assert!(validate(&stray).is_err());
+    let empty = Judge { expected: Some(" ".into()), ..with };
+    assert!(validate(&empty).is_err());
 }

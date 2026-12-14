@@ -14,6 +14,7 @@ fn sample(id: &str) -> Evaluation {
             id: id.into(),
             name: "correctness".into(),
             evaluator: Evaluator {
+                kind: None,
                 name: "fixture".into(),
                 version: "1".into(),
                 source: Source::Code,

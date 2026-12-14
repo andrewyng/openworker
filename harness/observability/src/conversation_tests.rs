@@ -131,6 +131,7 @@ fn record(n: usize, input: &str, reply: &str, tool: &str) -> RunRecord {
             qualified_tool: None,
             arguments: None,
             result: None,
+            output: None,
             outcome: Outcome::Ok,
             code: None,
             executed: Some(true),

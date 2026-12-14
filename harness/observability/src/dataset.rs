@@ -73,8 +73,8 @@ pub struct Case {
     /// conversation. Empty for a case of one message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub messages: Vec<String>,
-    /// A reference answer, for a check written as code or for a judge. No ready-made check
-    /// reads it.
+    /// A reference answer. `matches_expected` and `expected_overlap` compare the reply with
+    /// it; a judge given `reference: true` reads it; a check written as code gets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -505,6 +505,56 @@ fn workspace(written: Workspace) -> Result<Workspace, Invalid> {
     }
 }
 
+/// Gives a check that compares with a reference answer the case's own: `expected`, or the
+/// facts in `metadata.facts`. A reference written in the check itself is kept. A judge with
+/// `reference: true` needs the case's `expected`.
+fn fill_reference(
+    item: &mut Item,
+    expected: Option<&str>,
+    metadata: Option<&Map<String, Value>>,
+) -> Result<(), Invalid> {
+    if let Some(judge) = &item.judge {
+        need(!judge.reference || expected.is_some(), || {
+            "a judge with `reference: true` reads the case's `expected`, and this case has none"
+                .into()
+        })?;
+        return Ok(());
+    }
+    let Some(check) = item.check.as_mut() else {
+        return Ok(());
+    };
+    let Some(wanted) = scorers::wants_reference(check) else {
+        return Ok(());
+    };
+    let kind = scorers::kind_of(check);
+    match check {
+        Check::MatchesExpected { expected: slot, .. }
+        | Check::ExpectedOverlap { expected: slot, .. } => {
+            let Some(expected) = expected else {
+                return Err(Invalid(format!(
+                    "`{kind}` compares the reply with the case's `{wanted}`, and this case has none"
+                )));
+            };
+            *slot = Some(expected.to_owned());
+        }
+        Check::ExpectedFacts { facts, .. } => {
+            let given = metadata.and_then(|m| m.get("facts"));
+            let Some(list) = given.and_then(Value::as_array) else {
+                return Err(Invalid(format!(
+                    "`{kind}` needs its `facts`, or the case's `metadata.facts`: a list of short texts"
+                )));
+            };
+            *facts = list
+                .iter()
+                .map(|f| f.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| Invalid("`metadata.facts` is a list of texts".into()))?;
+        }
+        _ => {}
+    }
+    scorers::validate(check)
+}
+
 fn case(written: Written, custom: &[String]) -> Result<Case, Invalid> {
     if written.messages.is_empty() {
         need(!written.input.trim().is_empty(), || {
@@ -534,7 +584,9 @@ fn case(written: Written, custom: &[String]) -> Result<Case, Invalid> {
     let mut names = Vec::with_capacity(written.checks.len());
     for (n, check) in written.checks.into_iter().enumerate() {
         let at = |Invalid(message): Invalid| Invalid(format!("check {}: {message}", n + 1));
-        let item = check_item_with(check, custom).map_err(at)?;
+        let mut item = check_item_with(check, custom).map_err(at)?;
+        fill_reference(&mut item, written.expected.as_deref(), written.metadata.as_ref())
+            .map_err(at)?;
         claim(&mut names, result_name(&item)).map_err(at)?;
         checks.push(item);
     }
@@ -1115,5 +1167,39 @@ mod tests {
         let many: Vec<String> = (0..=MAX_CUSTOM).map(|n| format!("c{n}")).collect();
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
         assert!(refused(&many).contains("at most 200 checks"));
+    }
+
+    #[test]
+    fn a_case_gives_its_reference_answer_to_the_checks_that_compare_with_one() {
+        let text = concat!(
+            r#"{"id":"refund","input":"Refund A1.","expected":"Refund of $40 issued for A1.","metadata":{"facts":["A1","$40"]},"checks":[{"type":"matches_expected","mode":"contains"},{"type":"expected_overlap","min":0.3},{"type":"expected_facts"},{"type":"judge","rule":"Right refund.","reference":true}]}"#,
+            "\n",
+            r#"{"id":"own","input":"x","expected":"case text","checks":[{"type":"matches_expected","expected":"check text"},{"type":"expected_facts","facts":["kept"]}]}"#,
+            "\n"
+        );
+        let dataset = parse(text).unwrap();
+        let checks = &dataset.cases[0].checks;
+        let expected = Some("Refund of $40 issued for A1.".to_owned());
+        assert!(matches!(&checks[0].check, Some(Check::MatchesExpected { expected: e, .. }) if *e == expected));
+        assert!(matches!(&checks[1].check, Some(Check::ExpectedOverlap { expected: e, .. }) if *e == expected));
+        assert!(matches!(&checks[2].check, Some(Check::ExpectedFacts { facts, .. }) if *facts == ["A1", "$40"]));
+        assert_eq!(checks[3].judge.as_ref().map(|j| j.reference), Some(true));
+        // A reference written in the check is the check's own.
+        let own = &dataset.cases[1].checks;
+        assert!(matches!(&own[0].check, Some(Check::MatchesExpected { expected: Some(e), .. }) if e == "check text"));
+        assert!(matches!(&own[1].check, Some(Check::ExpectedFacts { facts, .. }) if *facts == ["kept"]));
+        // A case without what the check compares with is refused before anything runs.
+        for (line, words) in [
+            (r#"{"id":"a","input":"x","checks":[{"type":"matches_expected"}]}"#, "case's `expected`"),
+            (r#"{"id":"a","input":"x","checks":[{"type":"expected_overlap"}]}"#, "case's `expected`"),
+            (r#"{"id":"a","input":"x","checks":[{"type":"expected_facts"}]}"#, "metadata.facts"),
+            (r#"{"id":"a","input":"x","metadata":{"facts":[1]},"checks":[{"type":"expected_facts"}]}"#, "list of texts"),
+            (r#"{"id":"a","input":"x","metadata":{"facts":[""]},"checks":[{"type":"expected_facts"}]}"#, "non-empty"),
+            (r#"{"id":"a","input":"x","checks":[{"type":"judge","rule":"r","reference":true}]}"#, "reads the case's `expected`"),
+            (r#"{"id":"a","input":"x","expected":"1 or 2","checks":[{"type":"matches_expected","mode":"number"}]}"#, "one number"),
+        ] {
+            let found = problems(line);
+            assert!(found[0].message.contains(words), "{line}: {:?}", found);
+        }
     }
 }

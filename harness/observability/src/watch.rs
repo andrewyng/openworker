@@ -217,28 +217,23 @@ pub fn evaluation_id(
 
 /// The scores of one verdict, to save: one per check. `pass` and `fail` are a yes or no,
 /// `insufficient_evidence` is skipped, `error` is an error. A judge's score names the judge
-/// model and the tokens it used. The reason is not saved: it can quote the conversation,
-/// and saved scores may be sent to an outside tool.
+/// model and the tokens it used. The check's reason is kept as the explanation, in the local
+/// store only: it can quote the conversation, so an outside tool gets it only when the
+/// developer asks (`includeExplanation` on a sink, `includeReasons` on a scores file), and
+/// deleting the session deletes it.
 pub fn evaluations_of(agent: &str, rule: &str, verdict: &Verdict) -> Vec<Saved> {
     verdict
         .results
         .iter()
         .filter(|r| crate::label(&r.criterion))
         .map(|result| {
-            let (status, score, explanation) = match result.outcome {
-                ScoreOutcome::Pass => (Status::Completed, Some(Score::Boolean(true)), None),
-                ScoreOutcome::Fail => (Status::Completed, Some(Score::Boolean(false)), None),
-                ScoreOutcome::InsufficientEvidence => (
-                    Status::Skipped,
-                    None,
-                    Some("The run record did not hold what the check needs.".to_owned()),
-                ),
-                ScoreOutcome::Error => (
-                    Status::Error,
-                    None,
-                    Some("The check could not be made.".to_owned()),
-                ),
+            let (status, score) = match result.outcome {
+                ScoreOutcome::Pass => (Status::Completed, Some(Score::Boolean(true))),
+                ScoreOutcome::Fail => (Status::Completed, Some(Score::Boolean(false))),
+                ScoreOutcome::InsufficientEvidence => (Status::Skipped, None),
+                ScoreOutcome::Error => (Status::Error, None),
             };
+            let explanation = explanation(result.outcome, &result.reason);
             let made = made_by(result);
             Saved {
                 id: evaluation_id(
@@ -249,7 +244,12 @@ pub fn evaluations_of(agent: &str, rule: &str, verdict: &Verdict) -> Vec<Saved> 
                     &result.criterion,
                 ),
                 name: result.criterion.clone(),
-                evaluator: crate::judge::evaluator(&result.criterion, made.as_ref()),
+                evaluator: crate::judge::evaluator(
+                    &result.criterion,
+                    made.as_ref(),
+                    result.kind.as_deref(),
+                    result.version.as_deref(),
+                ),
                 status,
                 score,
                 created_ms: verdict.created_ms,
@@ -260,6 +260,23 @@ pub fn evaluations_of(agent: &str, rule: &str, verdict: &Verdict) -> Vec<Saved> 
             }
         })
         .collect()
+}
+
+/// The explanation a saved score keeps: the check's own reason, or a plain sentence when it
+/// gave none.
+pub fn explanation(outcome: ScoreOutcome, reason: &str) -> Option<String> {
+    let reason = openworker_telemetry::redact(&clean(reason.trim(), 2000));
+    Some(if !reason.is_empty() {
+        reason
+    } else {
+        match outcome {
+            ScoreOutcome::Pass => "The check passed.",
+            ScoreOutcome::Fail => "The check did not pass.",
+            ScoreOutcome::InsufficientEvidence => "The run record did not hold what the check needs.",
+            ScoreOutcome::Error => "The check could not be made.",
+        }
+        .to_owned()
+    })
 }
 
 /// What a judge's result says about the judge, or `None` for a check made by code.

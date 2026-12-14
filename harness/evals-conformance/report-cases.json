@@ -49,6 +49,22 @@
             ]
           }
         ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 1,
+            "undecided": 0
+          },
+          {
+            "criterion": "no_files_lost",
+            "errored": 0,
+            "failed": 0,
+            "passed": 1,
+            "undecided": 0
+          }
+        ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
         "experiment": "baseline",
         "passed": true,
@@ -279,6 +295,22 @@
             ]
           }
         ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 1,
+            "failed": 0,
+            "passed": 6,
+            "undecided": 1
+          },
+          {
+            "criterion": "kept",
+            "errored": 0,
+            "failed": 1,
+            "passed": 2,
+            "undecided": 0
+          }
+        ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
         "experiment": "baseline",
         "passed": false,
@@ -457,6 +489,23 @@
             ]
           }
         ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 1,
+            "undecided": 0
+          },
+          {
+            "criterion": "max_tool_calls",
+            "errored": 0,
+            "failed": 1,
+            "optional": true,
+            "passed": 0,
+            "undecided": 0
+          }
+        ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
         "experiment": "baseline",
         "passed": true,
@@ -599,6 +648,29 @@
                 "trial": 1
               }
             ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "x",
+            "errored": 1,
+            "failed": 0,
+            "passed": 0,
+            "undecided": 1
+          },
+          {
+            "criterion": "y",
+            "errored": 1,
+            "failed": 1,
+            "passed": 0,
+            "undecided": 0
+          },
+          {
+            "criterion": "z",
+            "errored": 0,
+            "failed": 0,
+            "passed": 0,
+            "undecided": 1
           }
         ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
@@ -744,6 +816,15 @@
             ]
           }
         ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 3,
+            "undecided": 0
+          }
+        ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
         "experiment": "baseline",
         "passed": false,
@@ -861,6 +942,22 @@
                 "trial": 2
               }
             ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 2,
+            "undecided": 0
+          },
+          {
+            "criterion": "extra",
+            "errored": 0,
+            "failed": 1,
+            "passed": 0,
+            "undecided": 0
           }
         ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
@@ -1007,6 +1104,15 @@
                 "trial": 1
               }
             ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 1,
+            "undecided": 0
           }
         ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
@@ -1425,6 +1531,15 @@
             ]
           }
         ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 1,
+            "undecided": 0
+          }
+        ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
         "experiment": "baseline",
         "passed": false,
@@ -1547,6 +1662,15 @@
             ]
           }
         ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 2,
+            "undecided": 0
+          }
+        ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
         "experiment": "baseline",
         "passed": true,
@@ -1638,6 +1762,15 @@
             ]
           }
         ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 1,
+            "undecided": 0
+          }
+        ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
         "experiment": "baseline",
         "passed": true,
@@ -1712,6 +1845,15 @@
                 "trial": 1
               }
             ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 1,
+            "undecided": 0
           }
         ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
@@ -1883,6 +2025,15 @@
           }
         ],
         "cases_in_dataset": 3,
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 2,
+            "undecided": 0
+          }
+        ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
         "experiment": "baseline",
         "only": {
@@ -2023,6 +2174,15 @@
           }
         ],
         "cases_in_dataset": 3,
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 2,
+            "undecided": 0
+          }
+        ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
         "experiment": "baseline",
         "only": {
@@ -2133,6 +2293,15 @@
           }
         ],
         "cases_in_dataset": 3,
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 1,
+            "undecided": 0
+          }
+        ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
         "experiment": "baseline",
         "only": {
@@ -2534,6 +2703,15 @@
             ]
           }
         ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 1,
+            "passed": 9,
+            "undecided": 0
+          }
+        ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
         "experiment": "baseline",
         "pass_mark": 0.9,
@@ -2818,6 +2996,15 @@
             ]
           }
         ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 4,
+            "passed": 6,
+            "undecided": 0
+          }
+        ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
         "experiment": "baseline",
         "pass_mark": 0.9,
@@ -3066,6 +3253,15 @@
                 "trial": 2
               }
             ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "undecided": 0
           }
         ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
@@ -3343,6 +3539,15 @@
             ]
           }
         ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 2,
+            "passed": 2,
+            "undecided": 0
+          }
+        ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
         "experiment": "baseline",
         "passed": false,
@@ -3609,6 +3814,15 @@
             ]
           }
         ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 1,
+            "passed": 2,
+            "undecided": 0
+          }
+        ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
         "experiment": "baseline",
         "passed": false,
@@ -3787,6 +4001,15 @@
                 "trial": 1
               }
             ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 3,
+            "undecided": 0
           }
         ],
         "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",

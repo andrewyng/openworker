@@ -173,8 +173,16 @@ pub struct RunStep {
     pub qualified_tool: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arguments: Option<Value>,
+    /// The engine's envelope around what the tool returned: `content` (the text the model
+    /// read), `isError`, and `structuredContent` when the tool gave a JSON value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
+    /// What the tool itself returned, out of the envelope: `structuredContent` when there is
+    /// one; otherwise the one text item, as JSON when it parses; otherwise the text, or the
+    /// content list as it is. Present exactly when `result` is. Derived from `result`, so the
+    /// record's `digest` leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<Value>,
     pub outcome: Outcome,
     /// Why the harness did not run the call, on a `NotRun` step, in the engine's own words:
     /// `tool_unbound`, `invalid_tool_arguments`, `turn_limit_exceeded`, or the code a
@@ -320,6 +328,39 @@ pub fn classify(finished: Option<&Value>) -> Outcome {
     }
 }
 
+/// What a tool returned, out of the engine's envelope. See [`RunStep::output`].
+pub fn output(result: &Value) -> Value {
+    if let Some(structured) = result.get("structuredContent").filter(|v| !v.is_null()) {
+        return structured.clone();
+    }
+    match result.get("content").and_then(Value::as_array) {
+        Some(items) if items.len() == 1 && items[0]["type"] == "text" => {
+            let text = items[0]["text"].as_str().unwrap_or_default();
+            serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()))
+        }
+        Some(items) => Value::Array(items.clone()),
+        // Not the envelope: what was recorded is the value.
+        None => result.clone(),
+    }
+}
+
+/// Removes what is derived from other fields (`output` of every step, in sub-runs too), so
+/// a digest is the same whether or not a version computed them.
+fn strip_derived(value: &mut Value) {
+    if let Some(steps) = value.get_mut("steps").and_then(Value::as_array_mut) {
+        for step in steps {
+            if let Some(step) = step.as_object_mut() {
+                step.remove("output");
+            }
+        }
+    }
+    if let Some(runs) = value.get_mut("sub_runs").and_then(Value::as_array_mut) {
+        for run in runs {
+            strip_derived(run);
+        }
+    }
+}
+
 /// A code the engine or a guardrail wrote for a call it did not run. Kept when it is a short
 /// label; dropped when it could be content.
 fn label(code: &Value) -> Option<String> {
@@ -341,6 +382,7 @@ pub fn digest(record: &RunRecord) -> String {
         object.remove("digest");
         object.remove("labels");
     }
+    strip_derived(&mut value);
     let mut text = String::new();
     canonical(&value, &mut text);
     Sha256::digest(text.as_bytes())
@@ -562,6 +604,7 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
                     qualified_tool: None,
                     arguments: None,
                     result: None,
+                    output: None,
                     outcome: span.map_or(Outcome::Unknown, |s| span_outcome(&s.outcome)),
                     code: None,
                     executed: span.map(|_| true),
@@ -593,7 +636,9 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
             if withheld {
                 blocked += 1;
             } else if policy.tool_results && !entry.data["result"].is_null() {
-                step.result = Some(redact(&entry.data["result"]));
+                let result = redact(&entry.data["result"]);
+                step.output = Some(output(&result));
+                step.result = Some(result);
             }
         }
     }
@@ -671,6 +716,7 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
                     qualified_tool: None,
                     arguments: None,
                     result: None,
+                    output: None,
                     outcome: if span.outcome == "waiting" && went_on(hash) {
                         Outcome::Ok
                     } else {

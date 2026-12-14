@@ -309,6 +309,9 @@ fn a_finished_run_gives_a_complete_record() {
         Some(json!({"from":"cat.txt","to":"text/cat.txt"}))
     );
     assert_eq!(step.span_id.as_deref(), Some("00000000000000c8"));
+    // What the tool returned, out of the envelope, next to the envelope itself.
+    assert_eq!(step.output, Some(json!({"moved":true})));
+    assert_eq!(step.result.as_ref().unwrap()["isError"], json!(false));
     assert_eq!(
         record.usage.agent,
         Tokens {
@@ -1189,4 +1192,62 @@ fn a_journal_that_was_not_read_to_the_end_is_partial() {
     ] {
         assert_eq!(record.coverage[&part], Coverage::Partial, "{part:?}");
     }
+}
+
+#[test]
+fn a_tool_output_is_taken_out_of_its_envelope_and_left_out_of_the_digest() {
+    // structuredContent wins over the text.
+    let both = json!({"content":[{"type":"text","text":"{\"a\":1}"}],"structuredContent":{"a":2},"isError":false});
+    assert_eq!(output(&both), json!({"a":2}));
+    // One text that is JSON: parsed. One text that is not: the text.
+    let json_text = json!({"content":[{"type":"text","text":"{\"refund_id\":\"R-9\",\"amount\":12.5}"}],"isError":false});
+    assert_eq!(output(&json_text), json!({"refund_id":"R-9","amount":12.5}));
+    let plain = json!({"content":[{"type":"text","text":"Refund R-9 issued"}],"isError":false});
+    assert_eq!(output(&plain), json!("Refund R-9 issued"));
+    // A number or `true` written as text is JSON too: the tool returned that value.
+    let number = json!({"content":[{"type":"text","text":"42"}]});
+    assert_eq!(output(&number), json!(42));
+    // Several items, an image among them: the list as it is.
+    let many = json!({"content":[{"type":"text","text":"a"},{"type":"image","data":"…","mimeType":"image/png"}]});
+    assert_eq!(output(&many), many["content"]);
+    // A null structuredContent is no structured content.
+    let null = json!({"content":[{"type":"text","text":"ok"}],"structuredContent":null});
+    assert_eq!(output(&null), json!("ok"));
+    // Something that is not the envelope is the value.
+    assert_eq!(output(&json!("bare")), json!("bare"));
+    // An error result has its output too: the tool's own error text.
+    let error = json!({"content":[{"type":"text","text":"order not found"}],"isError":true});
+    assert_eq!(output(&error), json!("order not found"));
+
+    // The digest does not change with `output`: records made before it existed keep theirs.
+    let data = turn(vec![
+        entry(1, "turn_accepted", json!({"context_digest":"d"})),
+        started(2, "call-0", "shop__refund", json!({"order":"A1"})),
+        ok(3, "call-0", "shop__refund", json!({"refund_id":"R-9"})),
+        reply(4, "Refunded."),
+        done(),
+    ]);
+    let record = build(data, Policy::ALL);
+    assert_eq!(record.steps[0].output, Some(json!({"refund_id":"R-9"})));
+    let mut older = record.clone();
+    for step in &mut older.steps {
+        step.output = None;
+    }
+    assert_eq!(digest(&older), digest(&record));
+    assert_eq!(record.digest, digest(&record));
+    // Without tool results in the record, there is no output either.
+    let data = turn(vec![
+        entry(1, "turn_accepted", json!({"context_digest":"d"})),
+        started(2, "call-0", "shop__refund", json!({"order":"A1"})),
+        ok(3, "call-0", "shop__refund", json!({"refund_id":"R-9"})),
+        done(),
+    ]);
+    let hidden = build(
+        data,
+        Policy {
+            tool_results: false,
+            ..Policy::ALL
+        },
+    );
+    assert_eq!((hidden.steps[0].result.clone(), hidden.steps[0].output.clone()), (None, None));
 }

@@ -722,6 +722,7 @@ impl PostgresStore {
                     id: format!("{id}-{ordinal}"),
                     name: "response-check".into(),
                     evaluator: Evaluator {
+                        kind: None,
                         name: evaluator.as_ref().map_or_else(|| "response-text".into(), |e| e.name.clone()),
                         version: evaluator.as_ref().map_or_else(|| "1".into(), |e| e.version.to_string()),
                         source: Source::Code,
