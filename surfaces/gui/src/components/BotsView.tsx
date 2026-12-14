@@ -20,6 +20,7 @@ export function BotsView({ onOpen, onConfigureMachines }: {
   const [runtimes, setRuntimes] = useState<Machine[]>([]);
   const [runtime, setRuntime] = useState("");
   const bot = bots.find(b => b.id === selected);
+  const runtimeUnavailable = runtime !== "" && !runtimes.some(m => m.id === runtime);
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
   useEffect(() => {
@@ -57,10 +58,10 @@ export function BotsView({ onOpen, onConfigureMachines }: {
       {error && <p role="alert" className="text-danger">{error}</p>}
       <p className="text-sm text-muted">{t("bots.host_notice")}</p>
       <div className="flex flex-wrap gap-2" aria-label={t("bots.title")}>
-        {bots.map(b => <button key={b.id} className={selected === b.id ? "btn-primary" : "btn-ghost"}
+        {bots.map(b => <button key={b.id} className={selected === b.id ? "btn-primary" : "btn"}
           onClick={() => { setSelected(b.id); setPrompt(""); setJobs([]); }}>
           {b.name} · {t(b.enabled ? "bots.active" : "bots.paused")}</button>)}
-        <button className="btn-ghost" onClick={() => { setSelected(null); setJobs([]); }}>{t("bots.new")}</button>
+        <button className="btn" onClick={() => { setSelected(null); setJobs([]); }}>{t("bots.new")}</button>
       </div>
       {loading ? <p>{t("bots.loading")}</p> : bot ? <>
         <section className="rounded-xl border border-line bg-panel p-5 space-y-3">
@@ -72,7 +73,7 @@ export function BotsView({ onOpen, onConfigureMachines }: {
           {bot.next_check && <p className="text-sm text-muted">{t("bots.next", { time: new Date(bot.next_check * 1000).toLocaleString() })}</p>}
           <div className="flex gap-3">
             <button className="btn-primary" onClick={() => onOpen(bot.session_id, bot.workspace, bot.agent)}>{t("bots.conversation")}</button>
-            <button className="btn-ghost" disabled={busy || bot.machine_offline} onClick={() => void act(async () => {
+            <button className="btn" disabled={busy || bot.machine_offline} onClick={() => void act(async () => {
               await setBotEnabled(bot.id, !bot.enabled); setBots(await getBots());
             })}>{t(bot.enabled ? "bots.pause" : "bots.resume")}</button>
           </div>
@@ -97,22 +98,23 @@ export function BotsView({ onOpen, onConfigureMachines }: {
         e.preventDefault(); void act(async () => {
           const body = { name, instructions, cron, timezone };
           const result = runtime ? await createBot(body, runtime) : await createBot(body);
-          setBots(await getBots()); setSelected(result.bot.id); setName(""); setInstructions(""); setCron("");
+          setBots(await getBots()); setSelected(result.bot.id); setName(""); setInstructions(""); setCron(""); setRuntime("");
         });
       }}>
         <label className="block">{t("bots.name")}<input className={field} value={name} onChange={e => setName(e.target.value)} maxLength={100} required /></label>
         <label className="block">{t("bots.location")}<select className={field} value={runtime} onChange={e => setRuntime(e.target.value)}>
           <option value="">{t("bots.local")}</option>
+          {runtimeUnavailable && <option value={runtime} disabled>{t("bots.unavailable")}</option>}
           {runtimes.map(m => <option key={m.id} value={m.id}>{m.name} · {t("bots.dedicated")}</option>)}
         </select></label>
         <p className="text-muted text-sm">{t("bots.cloud_help")}</p>
-        {onConfigureMachines && <button type="button" className="btn-ghost" onClick={onConfigureMachines}>{t("bots.configure_cloud")}</button>}
+        {onConfigureMachines && <button type="button" className="btn" onClick={onConfigureMachines}>{t("bots.configure_cloud")}</button>}
         <label className="block">{t("bots.instructions")}<textarea className={field} value={instructions}
           onChange={e => setInstructions(e.target.value)} rows={5} maxLength={20000} required /></label>
         <label className="block">{t("bots.schedule")}<input className={field} value={cron} onChange={e => setCron(e.target.value)} placeholder="0 9 * * 1-5" /></label>
         <p className="text-muted text-sm">{t("bots.schedule_help", { timezone })}</p>
         <p className="text-muted text-sm">{t("bots.permissions")}</p>
-        <button className="btn-primary" disabled={busy || !name.trim() || !instructions.trim()}>{t("bots.create")}</button>
+        <button className="btn-primary" disabled={busy || runtimeUnavailable || !name.trim() || !instructions.trim()}>{t("bots.create")}</button>
       </form>}
     </div>
   </main>;

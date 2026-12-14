@@ -4402,6 +4402,7 @@
     "location": "Where this bot runs",
     "offline": "This runtime is offline. Reconnect it to delegate work or change its state.",
     "cloud_help": "Choose an unused dedicated runtime deployed on your cloud host. Each runtime has its own state, browser profile and keys; it accepts one bot.",
+    "unavailable": "Selected runtime unavailable",
     "configure_cloud": "Connect a cloud runtime"
   }
 }

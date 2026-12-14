@@ -69,6 +69,24 @@ it("creates on the selected dedicated cloud runtime", async () => {
   await waitFor(() => expect(createBot).toHaveBeenCalledWith({ name: "Researcher", instructions: "Track research", cron: "",
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" }, "remote"));
   expect(await screen.findByText("Cloud VM · Dedicated runtime")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "New bot" }));
+  expect((await screen.findByLabelText("Where this bot runs") as HTMLSelectElement).value).toBe("");
+});
+
+it("blocks creation if the selected runtime disappears while editing", async () => {
+  vi.mocked(getBotRuntimes).mockResolvedValueOnce([{ id: "remote", name: "Cloud VM", connected: true,
+    fingerprint: "fingerprint", app_version: "0.3.4", created_at: 1, last_seen: 1 }]);
+  render(<BotsView onOpen={vi.fn()} />);
+  fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Editor" } });
+  fireEvent.change(screen.getByLabelText("Role, goals and standing instructions"), { target: { value: "Edit" } });
+  fireEvent.change(screen.getByLabelText("Where this bot runs"), { target: { value: "remote" } });
+  fireEvent.click(screen.getByRole("button", { name: "Researcher · Active" }));
+  fireEvent.click(screen.getByRole("button", { name: "New bot" }));
+  expect(await screen.findByRole("option", { name: "Selected runtime unavailable", selected: true })).toBeTruthy();
+  const submit = screen.getByRole("button", { name: "Create bot" }) as HTMLButtonElement;
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("Where this bot runs"), { target: { value: "" } });
+  expect(submit.disabled).toBe(false);
 });
 
 it("disables mutations for an offline cloud bot", async () => {

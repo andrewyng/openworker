@@ -25,12 +25,13 @@ test("create a persistent bot, delegate work and pause it", async ({ page }, tes
     }
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(response) });
   });
+  await page.setViewportSize({ width: 1280, height: 1060 });
   await page.goto("/");
   await page.getByTestId("nav-bots").click();
   await expect(page.getByRole("heading", { name: "Bots", exact: true })).toBeVisible();
-  await testInfo.attach("bots-create", { body: await page.screenshot(), contentType: "image/png" });
   await page.getByLabel("Name", { exact: true }).fill("Researcher");
   await page.getByLabel("Role, goals and standing instructions").fill("Track research and prepare useful briefs.");
+  await testInfo.attach("bots-create", { body: await page.screenshot(), contentType: "image/png" });
   await page.getByRole("button", { name: "Create bot", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Researcher", exact: true })).toBeVisible();
   await page.getByLabel("Delegate a task").fill("Review this week's research notes.");

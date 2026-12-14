@@ -6,6 +6,8 @@ the conversation does not stop the host from processing its queue. Files,
 conversation history and workspace memory remain available on later turns.
 Global memory remains shared according to the existing Memory settings.
 
+![Creating a bot with standing instructions and choosing its host](../../assets/bots-create.png)
+
 ## Delegate and follow up
 
 1. Create a bot, giving it a name, role and goals.
@@ -39,6 +41,8 @@ and queued delegations. Already completed external effects cannot be undone.
 Queued tasks stay on disk and resume when the bot is enabled again. Pending
 self-wake timers are cancelled by Pause; use the configured check-in or delegate
 a task to restart work after resuming.
+
+![A paused bot with a delegated task still in its queue](../../assets/bots-paused-queue.png)
 
 An interrupted in-flight delegation is marked **Interrupted** after host restart.
 It is never silently replayed: inspect the conversation before submitting a new
