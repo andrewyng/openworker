@@ -16,7 +16,7 @@ import { boardToolNames, workTools, type WorkBoard } from "./work-board.js";
 // Newly added capabilities take the approval path until deliberately classified.
 const routine = new Set([
   "work.read_attachment","workspace.read_file","workspace.git_diff","work.list", "work.get", "work.create", "work.assign", "work.verify", "work.review", "work.close_attempt",
-  "work.choose_procedure", "work.comment", "work.report", "work.list_conversations", "work.open_conversation", "work.read_channel",
+  "work.choose_procedure", "work.comment", "work.report", "work.recover_submission", "work.list_conversations", "work.open_conversation", "work.read_channel",
   "work.post_channel", "work.react", "work.snooze_updates", "work.resume_updates", "team.personas",
 ]);
 

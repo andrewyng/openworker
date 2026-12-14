@@ -174,6 +174,11 @@ export const workTools = {
     properties: { id: { type: "string" }, revision: { type: "integer" }, outcome: { type: "string", enum: ["accept", "reopen"] }, note: { type: "string" } },
     required: ["id", "revision", "outcome", "note"],
   },
+  recover_submission: {
+    roles: ["lead"], description: "Restore a blocked implementation to review after a missing report or a report-only retry. Inspect and test the exact retained commit first. Supply the checks and observed results. Normal review and integration rules still apply.",
+    properties: { id: { type: "string" }, revision: { type: "integer" }, commit: { type: "string" }, evidence: { type: "string", maxLength: 4000 } },
+    required: ["id", "revision", "commit", "evidence"],
+  },
   cancel: {
     roles: ["lead"], description: "Cancel a card whose worker is not running. Active workers can be stopped from the terminal.",
     properties: { id: { type: "string" }, revision: { type: "integer" } },
@@ -229,6 +234,25 @@ function shortText(value: Json | undefined, max: number): string | undefined {
 function publicItem(item: WorkItem): WorkItem {
   const { assignedBy: _assignedBy, assignmentRef: _reference, workerSession: _workerSession, ...view } = item;
   return view;
+}
+
+function missingReport(result?: string) {
+  return result === "The worker finished without a Board report." ||
+    /^(Claude Code|Codex|claude|codex|openworker) exited without a Board report\.$/.test(result ?? "");
+}
+
+function recoverableSubmission(item: WorkItem): CodeSubmission | undefined {
+  if (item.status !== "blocked" || item.verifies || item.closes || item.integrated || item.integrationUncertain ||
+      item.resolution || item.pushed || item.procedure?.mode === 2) return;
+  if (item.submission) return !item.report && missingReport(item.result) ? item.submission : undefined;
+  // A report-only retry has a new assignment. Only the immediately preceding
+  // failed handoff by the same builder can supply its missing commit.
+  const previous = item.decisions?.at(-1);
+  if (item.result === "Implementation ended without a submitted revision." &&
+      item.report?.verdict === "ready_for_review" && !item.report.commit &&
+      previous?.outcome === "reopen" && previous.from === "blocked" &&
+      previous.assignee === item.assignee && !previous.report && !previous.integrated && missingReport(previous.result))
+    return previous.submission;
 }
 
 function parseReportGit(value: Json | undefined): WorkItem["pushed"] {
@@ -1415,6 +1439,21 @@ export class WorkBoard {
           if (leadOwns) item.status = item.report.outcome;
           break;
         }
+        case "recover_submission": {
+          const submission = recoverableSubmission(found);
+          const evidence = shortText(args.evidence, 4000);
+          if (!this.git || !submission || submission.commit !== args.commit || !evidence)
+            return {error:"Recover only a missing handoff with the exact retained commit and your verification evidence."};
+          if (item.dependencies.some(id => !this.state.items.some(other => other.id === id && other.status === "done")))
+            return {error:"Resolve the ticket dependencies before recovering the handoff."};
+          const summary = "Lead verified retained commit " + submission.commit;
+          item.submission = submission;
+          item.report = { outcome:"review", verdict:"ready_for_review", summary, commit:submission.commit,
+            details:evidence, evidence:[summary, evidence, found.report?.evidence].filter(Boolean).join("\n\n") };
+          item.result = summary;
+          item.status = "review";
+          break;
+        }
         case "review": {
           const note = shortText(args.note, 4000);
           if (!note || (args.outcome !== "accept" && args.outcome !== "reopen")) return { error: "Provide a review note and choose accept or reopen." };
@@ -1444,7 +1483,8 @@ export class WorkBoard {
         }
       }
     }
-    const action=name==="assign" ? "Assigned to "+item.assignee : name==="review" ? (args.outcome==="reopen" ? "Reopened ticket" : item.verifies ? "Accepted review" : "Closed ticket")
+    const action=name==="recover_submission" ? "Recovered submission "+item.submission!.commit.slice(0,8)+" for review"
+      : name==="assign" ? "Assigned to "+item.assignee : name==="review" ? (args.outcome==="reopen" ? "Reopened ticket" : item.verifies ? "Accepted review" : "Closed ticket")
       : name==="verify" ? "Created review" : name==="create" ? "Created ticket" : name==="close_attempt" ? "Assigned merge and close" : name==="comment" ? "Commented on ticket" : "Cancelled ticket";
     const plainComment = name === "comment" && args.kind === undefined;
     const change = actor.role === "lead" && name !== "report"
@@ -1538,6 +1578,9 @@ export class WorkBoard {
       result: error ?? task?.result ?? (status === "needs_check" ? unconfirmed : undefined),
     };
     const label = item.report?.verdict === "implementation_changes_required" && status === "blocked" ? "requires implementation changes" : status === "review" ? "is ready for review" : status === "needs_check" ? "needs an outcome check" : "is blocked";
-    this.saveItem(next, undefined, `${item.id} ${label}. Read the card for details.`,undefined,undefined,undefined,true);
+    const retained = recoverableSubmission(next);
+    const recovery = retained ? " Inspect and test retained commit " + retained.commit +
+      " with workspace.checkout. If it passes, use work.recover_submission with evidence to restore review without reassigning." : "";
+    this.saveItem(next, undefined, `${item.id} ${label}. Read the card for details.` + recovery,undefined,undefined,undefined,true);
   }
 }

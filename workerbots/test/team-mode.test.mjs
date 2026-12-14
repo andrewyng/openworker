@@ -11,6 +11,7 @@ import { GitTeam, gitRepository, inspectLeadFile } from "../dist/git-team.js";
 import { loadConfig } from "../dist/config.js";
 import { TeamConnectors } from "../dist/team-connectors.js";
 import { openMailroomView } from "../dist/ui.js";
+import { WorkBoard } from "../dist/work-board.js";
 import { SessionTrace } from "../dist/trace.js";
 import { Mailroom } from "@openworkerai/harness-sdk";
 import { defaultLeadPreferences } from "../dist/lead-preferences.js";
@@ -398,6 +399,51 @@ test("the Lead can integrate a self-verified submission with a comment and forma
   const workspace=team.leadTools().find(ns=>ns.namespace==="workspace");
   const receipt=await workspace.tools.integrate.execute({id:submitted.id,revision:submitted.revision},{sessionId:"s_test",turnId:"turn",callId:randomUUID(),signal:new AbortController().signal});
   assert.equal(receipt.commit,submitted.submission.commit,receipt.error);
+});
+
+test("a missing report can be recovered with exact evidence and integrated after restart", async t => {
+  const {team,board,execute,startTeam,ref:teamRef} = await fixture(t,true,true);
+  const source = execute("create",{title:"Interrupted handoff",role:"implementer",criteria:"Check game.txt"}).item;
+  execute("assign",{id:source.id,revision:source.revision});
+  const interrupted = await until(()=>board.snapshot().items.find(c=>c.id===source.id && c.status==="blocked"));
+  assert.ok(interrupted.submission,interrupted.result);
+  const args = {id:source.id,revision:interrupted.revision,commit:interrupted.submission.commit,evidence:"Read game.txt in the submitted tree and verified the prompt."};
+  assert.ok(execute("recover_submission",{...args,revision:1}).error);
+  assert.ok(execute("recover_submission",{...args,commit:"b".repeat(40)}).error);
+  assert.ok(execute("recover_submission",{...args,evidence:" "}).error);
+  const recovered = execute("recover_submission",args);
+  assert.equal(recovered.item?.status,"review",recovered.error);
+  assert.equal(recovered.item.report.commit,args.commit);
+  await team.close();
+  const resumed = startTeam();
+  t.after(()=>resumed.close());
+  const room = resumed.createRoom({model:{provider:"local",name:"lead"},mode:"ask"});
+  resumed.bindLead("s_test",room,teamRef);
+  const workspace = resumed.leadTools().find(ns=>ns.namespace==="workspace");
+  const receipt = await workspace.tools.integrate.execute({id:args.id,revision:recovered.item.revision},
+    {sessionId:"s_test",turnId:"turn",callId:randomUUID(),signal:new AbortController().signal});
+  assert.equal(receipt.commit,args.commit,receipt.error);
+});
+
+test("report-only retries recover only the previous builder's submission and still require independent review", async t => {
+  const {home} = await sandbox(t);
+  const path = join(home,"board.json");
+  const commit = "a".repeat(40);
+  const previous = {from:"blocked",outcome:"reopen",assignee:"dev",result:"The worker finished without a Board report.",
+    submission:{id:"1".repeat(32),base:"b".repeat(40),commit}};
+  const card = {id:"work-1",revision:10,title:"Build",description:"",criteria:"Checks pass",dependencies:[],
+    assignee:"dev",status:"blocked",procedure:{mode:0,reviewer:"Fresh agent"},owners:{builder:"dev",reviewer:"qa",closer:"Lead"},
+    report:{verdict:"ready_for_review",outcome:"review",evidence:"Report only"},decisions:[previous],
+    result:"Implementation ended without a submitted revision."};
+  await writeFile(path,JSON.stringify({version:1,items:[card,{...card,id:"work-2",assignee:"other"}],notices:[],operations:{}}));
+  const board = new WorkBoard(path,new Mailroom(),{},()=>false,()=>{},true);
+  t.after(()=>board.close());
+  const recover = id=>board.execute({role:"lead"},"recover_submission",{id,revision:10,commit,evidence:"Inspected the submitted SHA and ran the checks."},
+    {sessionId:"s_test",turnId:"t",callId:id});
+  assert.ok(recover("work-2").error);
+  assert.equal(recover("work-1").item.submission.commit,commit);
+  assert.equal(recover("work-1").replayed,true);
+  assert.throws(()=>board.readyForIntegration("work-1",11),/passing review/);
 });
 
 test("invalid role configs fail at startup", async t => {
