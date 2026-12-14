@@ -49,6 +49,24 @@ pub(super) struct Watching {
     queue: Option<mpsc::Sender<Job>>,
     /// Turn endings the watcher may have missed: the engine's event stream overflowed.
     missed_streams: u64,
+    /// Jobs being scored now.
+    running: u64,
+    /// Turns and conversations handed to the app to score with its checks written as code,
+    /// by invocation ID, with when. Forgotten when the app reports, after
+    /// [`WITH_APP_KEPT`], or past [`MAX_WITH_APP`].
+    with_app: BTreeMap<String, std::time::Instant>,
+}
+
+/// How long a turn handed to the app counts as being scored there.
+const WITH_APP_KEPT: std::time::Duration = std::time::Duration::from_secs(300);
+const MAX_WITH_APP: usize = 1000;
+
+impl Watching {
+    fn forget_old(&mut self) {
+        let now = std::time::Instant::now();
+        self.with_app
+            .retain(|_, at| now.duration_since(*at) < WITH_APP_KEPT);
+    }
 }
 
 /// Per agent and rule, since the harness started.
@@ -363,6 +381,11 @@ impl Host {
                 scorers::clean(&q.rule, 80)
             ));
         };
+        self.watching
+            .lock()
+            .unwrap()
+            .with_app
+            .remove(&format!("{}/{}/{}", q.session_id, q.turn_id, q.rule));
         let verdict = match (q.verdict, q.error) {
             (Some(verdict), None) => verdict,
             (None, Some(error)) => {
@@ -444,8 +467,19 @@ impl Host {
     /// Sends a message to the app on the application channel, unless the app is not reading
     /// them; then it is counted.
     pub(super) fn tell_app(&self, agent: &str, rule: &str, message: Value) {
+        // A turn to score, not a verdict to pass on: the app reports back when it is done.
+        let to_score = message["verdict"].is_null()
+            .then(|| message["invocation_id"].as_str().map(str::to_owned))
+            .flatten();
         let sent = self.callbacks.events.len() < MAX_WAITING_MESSAGES
             && self.callbacks.events.send(message).is_ok();
+        if let (true, Some(id)) = (sent, to_score) {
+            let mut watching = self.watching.lock().unwrap();
+            watching.forget_old();
+            if watching.with_app.len() < MAX_WITH_APP {
+                watching.with_app.insert(id, std::time::Instant::now());
+            }
+        }
         self.count(agent, rule, |c| {
             if sent {
                 c.sent_to_app += 1
@@ -453,6 +487,18 @@ impl Host {
                 c.not_sent += 1
             }
         });
+    }
+
+    /// `observability/evals-status`: whether live checks have work left, right now: turns
+    /// waiting in the queue, a job being scored, or turns handed to the app that it has not
+    /// reported on. It never waits; the SDKs ask again until it is idle.
+    pub(super) fn evals_status(&self) -> Value {
+        let mut watching = self.watching.lock().unwrap();
+        watching.forget_old();
+        let waiting = watching.queue.as_ref().map_or(0, |q| QUEUE - q.capacity());
+        let (running, with_app) = (watching.running, watching.with_app.len());
+        json!({"version":1,"idle":waiting == 0 && running == 0 && with_app == 0,
+            "waiting":waiting,"running":running,"with_app":with_app})
     }
 
     /// For `observability/health`: per agent and rule, since the harness started.
@@ -470,7 +516,7 @@ impl Host {
             })
             .collect();
         let waiting = watching.queue.as_ref().map_or(0, |q| QUEUE - q.capacity());
-        let summary = json!({"rules":rules,"waiting":waiting,"missed_streams":watching.missed_streams,"trial_folders_open":watching.trial_roots.len()});
+        let summary = json!({"rules":rules,"waiting":waiting,"running":watching.running,"with_app":watching.with_app.len(),"missed_streams":watching.missed_streams,"trial_folders_open":watching.trial_roots.len()});
         drop(watching);
         let mut summary = summary;
         summary["conversations"] = self.conversation_health();
@@ -676,7 +722,9 @@ fn spawn_scorer(host: &Arc<Host>, mut rx: mpsc::Receiver<Job>) {
             };
             let Some(job) = job else { break };
             let Some(host) = weak.upgrade() else { break };
+            host.watching.lock().unwrap().running += 1;
             host.score_job(job).await;
+            host.watching.lock().unwrap().running -= 1;
         }
     });
 }

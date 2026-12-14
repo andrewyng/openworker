@@ -36,6 +36,17 @@ struct Filter {
     /// Only turns carrying every one of these labels.
     #[serde(default)]
     labels: BTreeMap<String, String>,
+    /// Only turns that called this tool, as `tool_outcome` asks (default: it succeeded).
+    #[serde(default)]
+    tool_called: Option<String>,
+    #[serde(default)]
+    tool_outcome: Option<run_summary::CallOutcome>,
+    /// Only turns with a saved score of this name that is a fail.
+    #[serde(default)]
+    failed_check: Option<String>,
+    /// Only turns whose request or replies contain this text, without regard to case.
+    #[serde(default)]
+    contains: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,10 +68,28 @@ struct List {
     include_sub_runs: bool,
     #[serde(default)]
     labels: BTreeMap<String, String>,
+    /// Only turns that called this tool, as `tool_outcome` asks (default: it succeeded).
+    #[serde(default)]
+    tool_called: Option<String>,
+    #[serde(default)]
+    tool_outcome: Option<run_summary::CallOutcome>,
+    /// Only turns with a saved score of this name that is a fail.
+    #[serde(default)]
+    failed_check: Option<String>,
+    /// Only turns whose request or replies contain this text, without regard to case.
+    #[serde(default)]
+    contains: Option<String>,
+    /// Give each turn the start of its request and of its last reply, so a person can tell
+    /// turns apart.
+    #[serde(default)]
+    preview: bool,
     #[serde(default)]
     before: Option<i64>,
     limit: usize,
 }
+
+/// How many characters a preview keeps of a request and of a reply.
+const PREVIEW_CHARS: usize = 80;
 
 const STATUSES: &[&str] = &[
     "running",
@@ -109,7 +138,27 @@ impl Filter {
                 "Invalid session ID".into(),
             )?;
         }
+        let text = |value: &Option<String>, max: usize, what: &str| {
+            check(
+                value.as_deref().is_none_or(|v| {
+                    !v.trim().is_empty() && v.chars().count() <= max && !v.chars().any(char::is_control)
+                }),
+                format!("`{what}` is 1 to {max} characters of text"),
+            )
+        };
+        text(&self.tool_called, 256, "tool_called")?;
+        text(&self.failed_check, 200, "failed_check")?;
+        text(&self.contains, 200, "contains")?;
+        check(
+            self.tool_outcome.is_none() || self.tool_called.is_some(),
+            "`tool_outcome` says how a call of `tool_called` went; give the tool too".into(),
+        )?;
         Ok(())
+    }
+    /// Whether a turn must be read to know if it is kept: the filters on its tools, scores
+    /// and text. A search with them reads at most [`MAX_SUMMARY_TURNS`] turns.
+    fn reads_turns(&self) -> bool {
+        self.tool_called.is_some() || self.failed_check.is_some() || self.contains.is_some()
     }
     fn query(&self, before: Option<i64>, limit: usize) -> RunQuery {
         RunQuery {
@@ -131,7 +180,151 @@ impl Filter {
     }
 }
 
+/// What reading turns for the filters needs: what checks may read, and the store of saved
+/// scores when `failed_check` is given.
+struct Reading {
+    policy: openworker_observability::run_record::Policy,
+    #[cfg(feature = "recording")]
+    scores: Option<(Box<dyn openworker_observability::Store>, String)>,
+}
+
 impl Host {
+    /// Opens what the filters read, or says in words why they cannot be used here.
+    fn reading(&self, filter: &Filter) -> std::result::Result<Reading, Value> {
+        let policy = self.evidence_policy();
+        if filter.contains.is_some() && !policy.user_input && !policy.assistant_output {
+            return Err(invalid("`contains` searches what checks may read, and they read no message text here: turn on the evidence switches userInput or assistantOutput"));
+        }
+        #[cfg(feature = "recording")]
+        let scores = match (&filter.failed_check, &self.recording) {
+            (None, _) => None,
+            (Some(_), Some(recording)) if recording.options.evaluations => {
+                match recording.options.open() {
+                    Ok(store) => Some((store, recording.options.deployment.clone())),
+                    Err(e) => return Err(invalid(format!("The saved scores could not be opened: {e}"))),
+                }
+            }
+            (Some(_), _) => {
+                return Err(invalid("`failed_check` reads saved scores, and this harness does not save them: turn on recording with evaluations, and `save` on the rules"))
+            }
+        };
+        #[cfg(not(feature = "recording"))]
+        if filter.failed_check.is_some() {
+            return Err(invalid("`failed_check` reads saved scores, and this harness does not save them"));
+        }
+        Ok(Reading {
+            policy,
+            #[cfg(feature = "recording")]
+            scores,
+        })
+    }
+
+    /// Whether a turn meets the filters that read it: its tools, its saved scores, its text.
+    fn turn_matches(&self, filter: &Filter, row: &RunRow, reading: &mut Reading) -> Result<bool> {
+        if let Some(tool) = &filter.tool_called {
+            let found = self.store.lock().unwrap().turn_entries(
+                &row.session_id,
+                &row.turn_id,
+                (row.cursor, row.end_cursor),
+                run_summary::CALL_KINDS,
+            )?;
+            let entries: Vec<run_summary::Entry> = found
+                .into_iter()
+                .map(|e| run_summary::Entry {
+                    kind: e.kind,
+                    data: e.data,
+                    at_ms: e.created_ms,
+                })
+                .collect();
+            if !run_summary::called(&entries, tool, filter.tool_outcome.unwrap_or_default()) {
+                return Ok(false);
+            }
+        }
+        #[cfg(feature = "recording")]
+        if let (Some(check), Some((store, deployment))) = (&filter.failed_check, &mut reading.scores) {
+            if !failed(store.as_mut(), deployment, row, check)? {
+                return Ok(false);
+            }
+        }
+        if let Some(text) = &filter.contains {
+            let (input, replies) = self.turn_texts(row, &reading.policy)?;
+            let needle = text.to_lowercase();
+            if !input
+                .iter()
+                .chain(replies.iter())
+                .any(|t| t.to_lowercase().contains(&needle))
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// A turn's request and replies, as far as checks may read them.
+    fn turn_texts(
+        &self,
+        row: &RunRow,
+        policy: &openworker_observability::run_record::Policy,
+    ) -> Result<(Option<String>, Vec<String>)> {
+        let store = self.store.lock().unwrap();
+        let input = if policy.user_input {
+            let current = store
+                .metadata(&row.session_id)?
+                .turn
+                .filter(|t| t.id == row.turn_id)
+                .map(|t| t.text);
+            match current {
+                Some(text) => Some(text),
+                None => store.turn_request(&row.session_id, &row.turn_id)?,
+            }
+        } else {
+            None
+        };
+        let replies = if policy.assistant_output {
+            store
+                .turn_entries(
+                    &row.session_id,
+                    &row.turn_id,
+                    (row.cursor, row.end_cursor),
+                    &["assistant_message"],
+                )?
+                .into_iter()
+                .map(|e| {
+                    let mut text = String::new();
+                    for message in e.data["messages"].as_array().into_iter().flatten() {
+                        for part in message["content"].as_array().into_iter().flatten() {
+                            // Reasoning parts are never read.
+                            if part["type"] == "output_text" {
+                                text.push_str(part["text"].as_str().unwrap_or(""));
+                            }
+                        }
+                    }
+                    text
+                })
+                .filter(|t| !t.is_empty())
+                .collect()
+        } else {
+            vec![]
+        };
+        Ok((input, replies))
+    }
+
+    /// The start of a turn's request and of its last reply, as far as checks may read
+    /// them, with keys and tokens masked.
+    fn preview(&self, row: &RunRow, reading: &Reading) -> Result<Value> {
+        let (input, replies) = self.turn_texts(row, &reading.policy)?;
+        let short = |text: &str| {
+            let text = openworker_telemetry::redact(text);
+            let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let mut kept: String = flat.chars().filter(|c| !c.is_control()).take(PREVIEW_CHARS).collect();
+            if flat.chars().count() > PREVIEW_CHARS {
+                kept.push('…');
+            }
+            kept
+        };
+        Ok(json!({"input":input.as_deref().map(short),"reply":replies.last().map(|r| short(r))}))
+    }
+
     /// Past runs are read from the local journal; a harness that keeps its sessions in
     /// PostgreSQL is told so in words.
     fn local_journal_only(&self) -> Option<Value> {
@@ -180,10 +373,23 @@ impl Host {
             include_trials: q.include_trials,
             include_sub_runs: q.include_sub_runs,
             labels: q.labels,
+            tool_called: q.tool_called,
+            tool_outcome: q.tool_outcome,
+            failed_check: q.failed_check,
+            contains: q.contains,
         };
         if let Err(message) = filter.validate() {
             return Ok(invalid(message));
         }
+        let mut reading = match self.reading(&filter) {
+            Ok(reading) => reading,
+            Err(refused) => return Ok(refused),
+        };
+        let max_read = if filter.reads_turns() {
+            MAX_SUMMARY_TURNS
+        } else {
+            q.limit * 10
+        };
         if !(1..=MAX_RUN_PAGE).contains(&q.limit) {
             return Ok(invalid(format!("`limit` is 1 to {MAX_RUN_PAGE}")));
         }
@@ -215,13 +421,20 @@ impl Host {
                 if !filter.labels.iter().all(|(k, v)| labels.get(k) == Some(v)) {
                     continue;
                 }
+                if !self.turn_matches(&filter, row, &mut reading)? {
+                    continue;
+                }
                 let duration = match (row.started_ms, row.ended_ms) {
                     (Some(s), Some(e)) if e >= s => Some(e - s),
                     _ => None,
                 };
-                runs.push(json!({"session_id":row.session_id,"turn_id":row.turn_id,"agent":row.agent,"model":row.model,
+                let mut run = json!({"session_id":row.session_id,"turn_id":row.turn_id,"agent":row.agent,"model":row.model,
                     "status":row.status.as_deref().unwrap_or("running"),"started_ms":row.started_ms,
-                    "ended_ms":row.ended_ms,"duration_ms":duration,"kind":kind,"labels":labels}));
+                    "ended_ms":row.ended_ms,"duration_ms":duration,"kind":kind,"labels":labels});
+                if q.preview {
+                    run["preview"] = self.preview(row, &reading)?;
+                }
+                runs.push(run);
             }
             if stopped_at.is_some() {
                 // The next page starts at the first turn not given: cursors are exclusive.
@@ -230,11 +443,11 @@ impl Host {
             if rows.len() < q.limit {
                 break None;
             }
-            if runs.len() == q.limit || read >= q.limit * 10 {
+            if runs.len() == q.limit || read >= max_read {
                 break before;
             }
         };
-        Ok(json!({"version":1,"runs":runs,"next_before":next}))
+        Ok(json!({"version":1,"runs":runs,"next_before":next,"turns_read":read}))
     }
 
     /// `observability/run-summary`: turns of a time window added up, by agent, model and
@@ -251,6 +464,10 @@ impl Host {
         if let Err(message) = filter.validate() {
             return Ok(invalid(message));
         }
+        let mut reading = match self.reading(&filter) {
+            Ok(reading) => reading,
+            Err(refused) => return Ok(refused),
+        };
         let mut counting =
             run_summary::Counting::new(filter.include_trials, filter.include_sub_runs);
         let mut read = 0usize;
@@ -276,6 +493,9 @@ impl Host {
                     if !filter.labels.iter().all(|(k, v)| labels.get(k) == Some(v)) {
                         continue;
                     }
+                }
+                if !self.turn_matches(&filter, row, &mut reading)? {
+                    continue;
                 }
                 let entries = if counting.wants(kind) {
                     let found = self.store.lock().unwrap().turn_entries(
@@ -316,4 +536,38 @@ impl Host {
             "turns_read":read,"complete":complete,"limit":MAX_SUMMARY_TURNS,"summary":summary}),
         )
     }
+}
+
+/// Whether a turn has a saved score of this name that is a fail.
+#[cfg(feature = "recording")]
+fn failed(
+    store: &mut dyn openworker_observability::Store,
+    deployment: &str,
+    row: &RunRow,
+    check: &str,
+) -> Result<bool> {
+    use openworker_observability::evaluations::{outcome, Query};
+    let mut after = 0;
+    // A turn has few scores; this reads at most 20 pages of them.
+    for _ in 0..20 {
+        let page = store.evaluations(&Query {
+            deployment: deployment.to_owned(),
+            session_hash: openworker_runtime::bundle::digest(row.session_id.as_bytes()),
+            turn_hash: openworker_runtime::bundle::digest(row.turn_id.as_bytes()),
+            after,
+            limit: 50,
+        })?;
+        if page
+            .results
+            .iter()
+            .any(|r| r.evaluation.result.name == check && outcome(&r.evaluation.result) == "fail")
+        {
+            return Ok(true);
+        }
+        match page.next {
+            Some(next) => after = next,
+            None => break,
+        }
+    }
+    Ok(false)
 }

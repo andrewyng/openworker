@@ -471,6 +471,27 @@ impl Store for Postgres {
         crate::query(deployment, session, after, limit)?;
         self.client.query("SELECT cursor,data FROM observation_steps WHERE deployment=$1 AND ($2::text IS NULL OR session_hash=$2) AND cursor>$3 ORDER BY cursor LIMIT $4",&[&deployment,&session,&(after as i64),&i64::from(limit)])?.into_iter().map(|r|Ok(StoredStep{cursor:r.get::<_,i64>(0) as u64,step:serde_json::from_value(r.get(1))?})).collect()
     }
+    fn forget_session(&mut self, deployment: &str, session_hash: &str) -> Result<(u64, u64)> {
+        crate::query(deployment, Some(session_hash), 0, 1)?;
+        let mut tx = self.client.transaction()?;
+        let steps = tx.execute(
+            "DELETE FROM observation_steps WHERE deployment=$1 AND session_hash=$2",
+            &[&deployment, &session_hash],
+        )?;
+        let has_scores: bool = tx
+            .query_one("SELECT to_regclass('observation_evaluations') IS NOT NULL", &[])?
+            .get(0);
+        let scores = if has_scores {
+            tx.execute(
+                "DELETE FROM observation_evaluations WHERE deployment=$1 AND session_hash=$2",
+                &[&deployment, &session_hash],
+            )?
+        } else {
+            0
+        };
+        tx.commit()?;
+        Ok((steps, scores))
+    }
     fn prune(&mut self, deployment: &str, cutoff: u64, limit: u16) -> Result<u64> {
         crate::query(deployment, None, 0, limit)?;
         ensure!(

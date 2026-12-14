@@ -593,6 +593,11 @@ impl crate::recording::Observability {
                                 outcome: r.outcome,
                                 optional: r.optional,
                                 judge: None,
+                                // The report keeps the reason only of what did not pass.
+                                reason: r.reason.clone(),
+                                value: r.value,
+                                kind: None,
+                                version: None,
                             })
                             .collect(),
                         ..TrialResult::default()
@@ -827,12 +832,7 @@ impl crate::recording::Observability {
         result.results = verdict
             .results
             .into_iter()
-            .map(|r| Checked {
-                judge: openworker_observability::watch::made_by(&r),
-                criterion: r.criterion,
-                outcome: r.outcome,
-                optional: r.optional,
-            })
+            .map(|r| Checked::of(&r))
             .collect();
         Ok(())
     }

@@ -556,11 +556,11 @@ impl Host {
         Ok(answer)
     }
 
-    pub(super) async fn run_record(&self, sid: &str, tid: &str) -> Result<RunRecord> {
-        // Without an evidence policy the app has not opted into content: names, order,
-        // outcomes and cost only. It is given in `evals` or, as before, in `recording`.
-        let policy = self
-            .config
+    /// What checks may read. Without an evidence policy the app has not opted into
+    /// content: names, order, outcomes and cost only. It is given in `evals` or, as before,
+    /// in `recording`.
+    pub(super) fn evidence_policy(&self) -> Policy {
+        self.config
             .evals
             .as_ref()
             .and_then(|e| e.evidence.as_ref())
@@ -575,7 +575,11 @@ impl Host {
                 assistant_output: e.assistant_output,
                 tool_arguments: e.tool_arguments,
                 tool_results: e.tool_results,
-            });
+            })
+    }
+
+    pub(super) async fn run_record(&self, sid: &str, tid: &str) -> Result<RunRecord> {
+        let policy = self.evidence_policy();
         let mut turn = self.load_turn(sid, tid, None).await?;
         // A store that cannot list sub-agent runs says so; the builder labels the gap.
         let links = self.store.lock().unwrap().observation_children(sid, tid);

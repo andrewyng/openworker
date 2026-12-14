@@ -689,6 +689,50 @@ fn journal_times(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Another program holds a state folder's lock: one harness at a time can use a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateInUse {
+    /// The state folder, as the app gave it.
+    pub dir: String,
+    /// The process that holds it, as that process wrote in `runtime.owner`, when it did.
+    pub pid: Option<u32>,
+}
+impl std::fmt::Display for StateInUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let by = self
+            .pid
+            .map(|pid| format!(" (process {pid})"))
+            .unwrap_or_default();
+        write!(
+            f,
+            "The state folder {} is in use by another program{by}: one harness at a time can use a state folder. Close that program, or start this one with another state folder.",
+            self.dir
+        )
+    }
+}
+impl std::error::Error for StateInUse {}
+
+/// Takes the lock of a state folder through its open `runtime.lock`, and notes this
+/// process in `runtime.owner` so a program refused later can say who holds it.
+pub fn lock_state(root: &Path, lock: &std::fs::File) -> Result<()> {
+    let owner = root.join("runtime.owner");
+    if lock.try_lock_exclusive().is_err() {
+        let pid = crate::bundle::read_limited(&owner, 64)
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+            .and_then(|v| v["pid"].as_u64())
+            .and_then(|pid| u32::try_from(pid).ok());
+        return Err(StateInUse {
+            dir: root.display().to_string(),
+            pid,
+        }
+        .into());
+    }
+    // Only a note: a folder whose owner cannot be written is still locked.
+    let _ = std::fs::write(&owner, json!({"pid": std::process::id()}).to_string());
+    Ok(())
+}
+
 impl Store {
     pub fn open(root: &Path) -> Result<Self> {
         let path = root.join("runtime.sqlite3");
@@ -712,8 +756,7 @@ impl Store {
             .create(true)
             .truncate(false)
             .open(root.join("runtime.lock"))?;
-        lock.try_lock_exclusive()
-            .context("Another runtime owns this state directory")?;
+        lock_state(root, &lock)?;
         let db = Connection::open(path)?;
         Self::initialize(db, Some(lock))
     }

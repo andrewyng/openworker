@@ -359,6 +359,15 @@ impl Observability {
             )
             .await
     }
+    /// Whether live checks have work left right now. See [`crate::easy_evals::Evals::idle`].
+    #[cfg(feature = "evaluations")]
+    pub async fn evals_status(&self) -> crate::Result<LiveChecks> {
+        let value = self
+            .client
+            .request("observability/evals-status", serde_json::json!({}))
+            .await?;
+        serde_json::from_value(value).map_err(|e| crate::Error::InvalidInput(e.to_string()))
+    }
     pub async fn health(&self) -> crate::Result<serde_json::Value> {
         self.client
             .request("observability/health", serde_json::json!({}))
@@ -385,6 +394,11 @@ impl Observability {
     /// Past turns added up: runs, durations, tokens and failures, by agent, model and tool.
     #[cfg(feature = "evaluations")]
     pub async fn run_summary(&self, filter: &RunFilter) -> crate::Result<RunSummary> {
+        if filter.preview {
+            return Err(crate::Error::InvalidInput(
+                "a summary adds turns up and shows none; `preview` is for runs".into(),
+            ));
+        }
         let wire =
             serde_json::to_value(filter).map_err(|e| crate::Error::InvalidInput(e.to_string()))?;
         let summary = refused_in_words(
@@ -637,6 +651,22 @@ pub struct TurnPage {
     pub next_cursor: Option<i64>,
     pub through: i64,
 }
+/// Where the live checks stand. See [`crate::easy_evals::Evals::idle`].
+#[cfg(feature = "evaluations")]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveChecks {
+    /// True when no turn waits to be scored, none is being scored, and the app has
+    /// reported on every turn it was handed.
+    pub idle: bool,
+    /// Turns and conversations waiting in the queue.
+    pub waiting: u64,
+    /// Being scored now.
+    pub running: u64,
+    /// Handed to the app to score with its checks written as code, and not reported on
+    /// yet. One the app never reports on is forgotten after five minutes.
+    pub with_app: u64,
+}
+
 /// Which past turns to list or add up. Every field narrows; the default is every turn of
 /// real use. Times are milliseconds since 1970: `since_ms` counts, `until_ms` does not.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -662,6 +692,30 @@ pub struct RunFilter {
     /// Only turns carrying every one of these labels.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub labels: std::collections::BTreeMap<String, String>,
+    /// Only turns that called this tool, by its name with a dot (`shop.refund`) or as the
+    /// model saw it (`shop__refund`). How the call must have gone is `tool_outcome`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_called: Option<String>,
+    /// With `tool_called`: `succeeded` (the default: the call ran and did not fail), `ran`
+    /// (it ran, failed or not), or `attempted` (the model asked for it, even if it was
+    /// refused, denied or never ran).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_outcome: Option<String>,
+    /// Only turns with a saved score of this check name that did not pass. Needs saved
+    /// scores (`evaluations` on in recording).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_check: Option<String>,
+    /// Only turns whose user message or replies contain this text, compared without
+    /// regard to case. It searches only what checks may read (the evidence switches
+    /// `user_input` and `assistant_output`). A page with `tool_called`, `failed_check` or
+    /// `contains` looks at most at 5000 turns; `next_before` goes on from there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contains: Option<String>,
+    /// For [`Observability::runs`]: give each turn the first 80 characters of its request
+    /// and of its last reply, as far as checks may read them, so a person can tell turns
+    /// apart. A summary does not take it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preview: bool,
 }
 impl RunFilter {
     /// The turns started in the last `hours` hours.
@@ -701,6 +755,17 @@ pub struct PastRun {
     /// The labels the turn carries.
     #[serde(default)]
     pub labels: std::collections::BTreeMap<String, String>,
+    /// With [`RunFilter::preview`]: the start of the request and of the last reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<Preview>,
+}
+/// The start of a turn's request and of its last reply, with keys and tokens masked. A part
+/// checks may not read is `None`.
+#[cfg(feature = "evaluations")]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Preview {
+    pub input: Option<String>,
+    pub reply: Option<String>,
 }
 #[cfg(feature = "evaluations")]
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -708,6 +773,9 @@ pub struct RunPage {
     pub runs: Vec<PastRun>,
     /// Pass as `before` for the next page; `None` on the last.
     pub next_before: Option<i64>,
+    /// How many turns the engine looked at for this page.
+    #[serde(default)]
+    pub turns_read: usize,
 }
 /// Past turns added up.
 #[cfg(feature = "evaluations")]

@@ -29,6 +29,60 @@ pub enum Kind {
     SubRun,
 }
 
+/// How a call must have gone for a turn to count as calling a tool.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallOutcome {
+    /// The call ran and did not fail.
+    #[default]
+    Succeeded,
+    /// The call ran, failed or not.
+    Ran,
+    /// The model asked for it, even if it was refused, denied or never ran.
+    Attempted,
+}
+
+/// The entry kinds [`called`] reads.
+pub const CALL_KINDS: &[&str] = &["tool_started", "tool_finished"];
+
+/// Whether a turn's tool entries hold a call of `tool` that went as `outcome` asks. The
+/// tool is named with a dot (`shop.refund`) or as the model saw it (`shop__refund`).
+pub fn called(entries: &[Entry], tool: &str, outcome: CallOutcome) -> bool {
+    let named = |data: &Value| {
+        let name = data["name"].as_str().unwrap_or_default();
+        name == tool
+            || data["remote_tool"].as_str() == Some(tool)
+            || name.replacen("__", ".", 1) == tool
+            || tool.replacen('.', "__", 1) == name
+    };
+    let mut started: BTreeMap<&str, bool> = BTreeMap::new();
+    for entry in entries {
+        let id = entry.data["call_id"].as_str().unwrap_or_default();
+        match entry.kind.as_str() {
+            "tool_started" => {
+                started.insert(id, named(&entry.data));
+            }
+            "tool_finished" => {
+                let is = started.remove(id).unwrap_or(false) || named(&entry.data);
+                if !is {
+                    continue;
+                }
+                let went = match classify(Some(&entry.data)) {
+                    Outcome::Ok => true,
+                    Outcome::Error => outcome != CallOutcome::Succeeded,
+                    _ => outcome == CallOutcome::Attempted,
+                };
+                if went {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    // A call with a start and no end: asked for, its outcome unknown.
+    outcome == CallOutcome::Attempted && started.values().any(|is| *is)
+}
+
 /// One entry of a turn, with the time it was saved when the journal kept one.
 #[derive(Clone, Debug)]
 pub struct Entry {

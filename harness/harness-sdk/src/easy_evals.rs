@@ -167,6 +167,28 @@ impl Evals<'_> {
     pub fn compare(&self, before: &Report, after: &Report) -> Result<Comparison> {
         crate::evals::compare(before, after)
     }
+    /// Waits until live checks have no work left, at most `timeout`: no turn waiting to be
+    /// scored, none being scored, and every turn handed to your checks written as code
+    /// reported on. Call it before shutting down, after the last turn and after ending the
+    /// last conversation: checks still running when the engine stops are lost.
+    ///
+    /// Returns where the checks stand; `idle` is false when the time ran out. Turns that
+    /// end while it waits are waited for too. Idle means the same answer twice, 100 ms
+    /// apart, so a turn that has just ended is seen first.
+    pub async fn idle(&self, timeout: Duration) -> Result<crate::recording::LiveChecks> {
+        let observability = self.harness.observability();
+        let until = tokio::time::Instant::now() + timeout;
+        let mut quiet = 0;
+        loop {
+            let status = observability.evals_status().await?;
+            quiet = if status.idle { quiet + 1 } else { 0 };
+            if quiet >= 2 || tokio::time::Instant::now() >= until {
+                return Ok(status);
+            }
+            tokio::time::sleep(Duration::from_millis(100).min(until - tokio::time::Instant::now()))
+                .await;
+        }
+    }
     /// Scores an agent's turns as they end, with the rules given. Same as `harness.evaluate`.
     pub async fn watch(
         &self,

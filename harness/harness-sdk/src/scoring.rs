@@ -69,6 +69,7 @@ enum Kind {
         criterion: String,
         needs: Vec<Part>,
         code: Arc<Code>,
+        version: Option<String>,
     },
 }
 /// One check in a list.
@@ -168,6 +169,7 @@ impl Scorer {
             criterion: criterion.into(),
             needs: needs.to_vec(),
             code: Arc::new(move |record, files| code(record, files).map_err(Into::into)),
+            version: None,
         })
     }
     /// The ready-made checks of one dataset case (see [`crate::dataset`]), to put in the
@@ -279,6 +281,39 @@ impl Scorer {
         self.optional = true;
         self
     }
+    /// The version of a check written as code, such as `"2"` or a commit. It is saved with
+    /// each of its scores, so a change of the code shows in them; without it they say
+    /// `unversioned`. 1 to 128 letters, digits, `_`, `-`, `.`, `/` or `:`. A ready-made
+    /// check's version is the engine's, so this is refused for one.
+    pub fn version(mut self, version: impl Into<String>) -> Result<Self> {
+        let given = version.into();
+        let fits = !given.is_empty()
+            && given.len() <= 128
+            && given
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/' | b':'));
+        match &mut self.kind {
+            Kind::Custom { version, .. } if fits => *version = Some(given),
+            Kind::Custom { .. } => {
+                return Err(Error::InvalidInput(
+                    "a check's version is 1 to 128 letters, digits, `_`, `-`, `.`, `/` or `:`".into(),
+                ))
+            }
+            _ => {
+                return Err(Error::InvalidInput(
+                    "only a check written as code has a version of its own".into(),
+                ))
+            }
+        }
+        Ok(self)
+    }
+    /// The version given to a check written as code.
+    pub(crate) fn custom_version(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::Custom { version, .. } => version.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 /// How long one check written as code may take before its result is `error`.
@@ -336,6 +371,7 @@ impl crate::recording::Observability {
                     criterion,
                     needs,
                     code,
+                    version,
                 } => {
                     let (record, files) = shared.clone().expect("copied above");
                     let code = code.clone();
@@ -363,6 +399,8 @@ impl crate::recording::Observability {
                             value: answer.value.filter(|v| v.is_finite()),
                             settings: None,
                             needs: needs.clone(),
+                            kind: Some("custom".into()),
+                            version: version.clone(),
                         }),
                         ..Item::default()
                     }

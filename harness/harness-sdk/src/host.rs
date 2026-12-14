@@ -386,7 +386,6 @@ impl Host {
             || session_dir != &config.state_dir
             || matches!(config.storage, Storage::Postgres { .. })
         {
-            use fs2::FileExt;
             let path = config.state_dir.join("runtime.lock");
             if let Ok(meta) = std::fs::symlink_metadata(&path) {
                 ensure!(
@@ -400,8 +399,7 @@ impl Host {
                 .create(true)
                 .truncate(false)
                 .open(path)?;
-            file.try_lock_exclusive()
-                .context("Another host owns this state directory")?;
+            openworker_runtime::store::lock_state(&config.state_dir, &file)?;
             Some(file)
         } else {
             None

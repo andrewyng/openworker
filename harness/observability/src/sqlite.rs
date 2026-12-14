@@ -509,6 +509,29 @@ impl Store for Sqlite {
         })
         .collect()
     }
+    fn forget_session(&mut self, deployment: &str, session_hash: &str) -> Result<(u64, u64)> {
+        crate::query(deployment, Some(session_hash), 0, 1)?;
+        let tx = self.db.transaction()?;
+        let steps = tx.execute(
+            "DELETE FROM ow_observation_steps WHERE deployment=? AND session_hash=?",
+            params![deployment, session_hash],
+        )? as u64;
+        let has_scores = tx.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='ow_observation_evaluations'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? > 0;
+        let scores = if has_scores {
+            tx.execute(
+                "DELETE FROM ow_observation_evaluations WHERE deployment=? AND session_hash=?",
+                params![deployment, session_hash],
+            )? as u64
+        } else {
+            0
+        };
+        tx.commit()?;
+        Ok((steps, scores))
+    }
     fn prune(&mut self, deployment: &str, cutoff: u64, limit: u16) -> Result<u64> {
         crate::query(deployment, None, 0, limit)?;
         ensure!(

@@ -60,7 +60,25 @@ impl Host {
             Some(why) => Ok(invalid(format!("The session was kept: {why}"))),
             None => {
                 self.journal.lock().unwrap().deleted += 1;
-                Ok(json!({"version":1,"deleted":true,"entries":done.entries}))
+                let mut answer = json!({"version":1,"deleted":true,"entries":done.entries});
+                // What was recorded about the session goes with it: its steps and its saved
+                // scores. A store that cannot is named, and the journal stays deleted.
+                #[cfg(feature = "recording")]
+                if let Some(recording) = &self.recording {
+                    let hash = openworker_runtime::bundle::digest(q.session_id.as_bytes());
+                    match recording
+                        .options
+                        .open()
+                        .and_then(|mut s| s.forget_session(&recording.options.deployment, &hash))
+                    {
+                        Ok((steps, scores)) => {
+                            answer["recorded_steps"] = json!(steps);
+                            answer["scores"] = json!(scores);
+                        }
+                        Err(e) => answer["recording_kept"] = json!(e.to_string()),
+                    }
+                }
+                Ok(answer)
             }
         }
     }

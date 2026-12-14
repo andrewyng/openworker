@@ -23,6 +23,68 @@ pub struct ScoreFilter {
     /// Who scored: code, a model, or a person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
+    /// For [`Observability::export_scores`] only: keep each score's explanation (the
+    /// check's reason). It can quote the conversation, so a file leaves it out unless asked.
+    #[serde(skip)]
+    pub include_reasons: bool,
+}
+
+/// Which saved scores to read with [`Observability::scores`]. Every field narrows.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ScoreQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Needs `session_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    /// One check's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `pass`, `fail`, `skipped`, `error`, or `scored` for a number, category or text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    /// Saved at or after, and before; milliseconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<u64>,
+    /// 1 to 500; 100 when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u16>,
+}
+
+/// One saved score, as [`Observability::scores`] gives it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedScore {
+    pub id: String,
+    pub name: String,
+    /// `pass`, `fail`, `skipped`, `error` or `scored`.
+    pub outcome: String,
+    pub score: Option<openworker_observability::evaluations::Score>,
+    /// The check's reason, with keys and tokens masked. Kept in the local store only.
+    pub explanation: Option<String>,
+    /// What made it: `kind` (`custom`, `judge`, a check's type), `version`, `source`, and a
+    /// judge's model and tokens.
+    pub evaluator: openworker_observability::evaluations::Evaluator,
+    pub created_ms: u64,
+    pub recorded_ms: u64,
+    /// The turn it is about, while the journal still holds that turn; else `None`, and the
+    /// hashes (SHA-256 of the IDs) remain.
+    pub session_id: Option<String>,
+    pub turn_id: Option<String>,
+    pub session_hash: String,
+    pub turn_hash: String,
+    pub dataset_case: Option<String>,
+    pub experiment: Option<String>,
+}
+
+/// See [`Observability::scores`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedScores {
+    /// Newest first.
+    pub scores: Vec<SavedScore>,
+    /// `false` when more than 20,000 scores were in the window: narrow it to read the rest.
+    pub complete: bool,
 }
 
 /// Counts per check and hour or day.
@@ -105,8 +167,20 @@ impl Observability {
             .map_err(|e| crate::Error::Remote(e.to_string()))
     }
 
+    /// Saved scores, newest first: each with its outcome in a word, its reason and what made
+    /// it, and the session and turn it is about while the journal holds them. Needs
+    /// recording with `evaluations`.
+    pub async fn scores(&self, query: &ScoreQuery) -> crate::Result<SavedScores> {
+        let wire =
+            serde_json::to_value(query).map_err(|e| crate::Error::InvalidInput(e.to_string()))?;
+        let answer = self.client.request("observability/scores", wire).await?;
+        serde_json::from_value(refused_in_words(answer)?)
+            .map_err(|e| crate::Error::Remote(e.to_string()))
+    }
+
     /// Writes the saved scores of a window to `path`, one JSON object per line, oldest
     /// first: `{"recorded_ms":…,"evaluation":{…}}`. Replaces the file. Returns how many.
+    /// Explanations are left out unless the filter says `include_reasons`.
     pub async fn export_scores(
         &self,
         path: &Path,
@@ -128,6 +202,9 @@ impl Observability {
                 }
                 if let Some(after) = &after {
                     wire["after"] = after.clone();
+                }
+                if filter.include_reasons {
+                    wire["include_reasons"] = true.into();
                 }
                 let answer = self
                     .client

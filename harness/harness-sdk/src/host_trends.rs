@@ -49,7 +49,36 @@ struct Options {
     live_only: bool,
     #[serde(default)]
     source: Option<openworker_observability::evaluations::Source>,
+    /// For an export: keep each score's explanation. It can quote the conversation, so it
+    /// leaves the local store only when asked.
+    #[serde(default)]
+    include_reasons: bool,
 }
+
+/// `observability/scores`: saved scores to read, newest first.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scores {
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    turn_id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    /// `pass`, `fail`, `skipped`, `error` or `scored`.
+    #[serde(default)]
+    outcome: Option<String>,
+    #[serde(default)]
+    since_ms: Option<u64>,
+    #[serde(default)]
+    until_ms: Option<u64>,
+    #[serde(default)]
+    limit: Option<u16>,
+}
+
+/// The most scores one `observability/scores` request gives, and reads.
+const MAX_SCORES: u16 = 500;
+const MAX_SCORES_READ: usize = 20_000;
 
 impl Options {
     fn filter(&self) -> Filter {
@@ -67,15 +96,15 @@ impl Options {
             || self.baseline_hours.is_some()
             || self.min_scored.is_some()
             || self.fall.is_some();
-        let export = self.after.is_some() || self.limit.is_some();
+        let export = self.after.is_some() || self.limit.is_some() || self.include_reasons;
         let window = self.since_ms.is_some() || self.until_ms.is_some();
         let wrong = match method {
             "observability/score-trend" => drop
                 .then_some("window_hours, baseline_hours, min_scored and fall")
-                .or(export.then_some("after and limit")),
+                .or(export.then_some("after, limit and include_reasons")),
             "observability/score-drops" => trend
                 .then_some("bucket")
-                .or(export.then_some("after and limit"))
+                .or(export.then_some("after, limit and include_reasons"))
                 .or(window.then_some(
                     "since_ms and until_ms: the windows come from window_hours and baseline_hours",
                 )),
@@ -110,6 +139,163 @@ fn window(since_ms: u64, until_ms: Option<u64>) -> std::result::Result<u64, Stri
 }
 
 impl Host {
+    /// `observability/scores`: saved scores, newest first, with their reasons and, where
+    /// the journal still holds the turn, its session and turn IDs. Reads at most
+    /// [`MAX_SCORES_READ`] scores; `complete` says whether that was all of them.
+    pub(super) async fn scores_dispatch(&self, p: Value) -> Result<Value> {
+        use openworker_observability::evaluations::{outcome, OUTCOMES};
+        let recorder = match self.score_store() {
+            Ok(r) => r,
+            Err(refused) => return Ok(refused),
+        };
+        let q: Scores = match serde_json::from_value(p) {
+            Ok(q) => q,
+            Err(e) => return Ok(invalid(e)),
+        };
+        let limit = q.limit.unwrap_or(100);
+        if !(1..=MAX_SCORES).contains(&limit) {
+            return Ok(invalid(format!("`limit` is 1 to {MAX_SCORES}")));
+        }
+        if q.turn_id.is_some() && q.session_id.is_none() {
+            return Ok(invalid("`turn_id` is read with its `session_id`"));
+        }
+        if let Some(o) = &q.outcome {
+            if !OUTCOMES.contains(&o.as_str()) {
+                return Ok(invalid(format!("`outcome` is one of {}", OUTCOMES.join(", "))));
+            }
+        }
+        for id in [&q.session_id, &q.turn_id].into_iter().flatten() {
+            if id.is_empty() || id.len() > 256 {
+                return Ok(invalid("Invalid session or turn ID"));
+            }
+        }
+        let since = q.since_ms.unwrap_or(0);
+        let until = q.until_ms.unwrap_or_else(|| now_ms() + 1);
+        if since >= until || until > i64::MAX as u64 {
+            return Ok(invalid("`since_ms` must be before `until_ms`, both in milliseconds since 1970"));
+        }
+        let hash = |id: &str| openworker_runtime::bundle::digest(id.as_bytes());
+        let session_hash = q.session_id.as_deref().map(hash);
+        let turn_hash = q.turn_id.as_deref().map(hash);
+        let (name, wanted) = (q.name.clone(), q.outcome.clone());
+        let permit = self
+            .recording_readers
+            .clone()
+            .try_acquire_owned()
+            .context("Recording readers busy")?;
+        let stop = self.stop.clone();
+        // Read oldest first, as the store pages, and keep the newest `limit`.
+        let (found, complete) = tokio::task::spawn_blocking(move || -> Result<(Vec<Saved>, bool)> {
+            let _permit = permit;
+            let mut store = recorder.options.open()?;
+            let deployment = &recorder.options.deployment;
+            let mut kept: std::collections::VecDeque<Saved> = Default::default();
+            let (mut after, mut read) = ((0, 0), 0usize);
+            loop {
+                anyhow::ensure!(!stop.is_cancelled(), "Host stopped");
+                let page = store.scores_between(deployment, since, until, after, PAGE)?;
+                let last = page.len() < PAGE as usize;
+                read += page.len();
+                for row in page {
+                    after = (row.recorded_ms, row.cursor);
+                    let (target, result) = (&row.evaluation.target, &row.evaluation.result);
+                    if session_hash.as_ref().is_some_and(|h| *h != target.session_hash)
+                        || turn_hash.as_ref().is_some_and(|h| *h != target.turn_hash)
+                        || name.as_ref().is_some_and(|n| *n != result.name)
+                        || wanted.as_deref().is_some_and(|o| o != outcome(result))
+                    {
+                        continue;
+                    }
+                    kept.push_back(row);
+                    if kept.len() > limit as usize {
+                        kept.pop_front();
+                    }
+                }
+                if last {
+                    return Ok((kept.into_iter().rev().collect(), true));
+                }
+                if read >= MAX_SCORES_READ {
+                    return Ok((kept.into_iter().rev().collect(), false));
+                }
+            }
+        })
+        .await??;
+        // Saved scores name turns by hash. The journal's turns give back the IDs.
+        let ids = self.ids_of(&found, q.session_id.as_deref(), since, until);
+        let scores: Vec<Value> = found
+            .into_iter()
+            .map(|row| {
+                let e = row.evaluation;
+                let session = ids.get(&e.target.session_hash).cloned();
+                let turn = ids.get(&e.target.turn_hash).cloned();
+                json!({"id":e.result.id,"name":e.result.name,"outcome":outcome(&e.result),
+                    "score":e.result.score,"explanation":e.result.explanation,
+                    "evaluator":e.result.evaluator,"created_ms":e.result.created_ms,
+                    "recorded_ms":row.recorded_ms,"session_id":session,"turn_id":turn,
+                    "session_hash":e.target.session_hash,"turn_hash":e.target.turn_hash,
+                    "dataset_case":e.result.dataset_case,"experiment":e.result.experiment})
+            })
+            .collect();
+        Ok(json!({"version":1,"scores":scores,"complete":complete}))
+    }
+
+    /// Session and turn IDs by their hashes, for the scores found, from the journal's turns
+    /// in the window. A turn the journal no longer holds stays a hash.
+    fn ids_of(
+        &self,
+        found: &[Saved],
+        session: Option<&str>,
+        since: u64,
+        until: u64,
+    ) -> std::collections::BTreeMap<String, String> {
+        let mut ids = std::collections::BTreeMap::new();
+        if found.is_empty() {
+            return ids;
+        }
+        let wanted: std::collections::BTreeSet<&str> = found
+            .iter()
+            .flat_map(|r| [r.evaluation.target.session_hash.as_str(), r.evaluation.target.turn_hash.as_str()])
+            .collect();
+        let hash = |id: &str| openworker_runtime::bundle::digest(id.as_bytes());
+        // A score is saved after its turn started; a turn of the window or a little before.
+        let from = found
+            .iter()
+            .map(|r| r.evaluation.result.created_ms)
+            .min()
+            .unwrap_or(since)
+            .saturating_sub(7 * 86_400_000);
+        let mut before = None;
+        let mut read = 0usize;
+        while read < super::past_runs::MAX_SUMMARY_TURNS {
+            let rows = self.store.lock().unwrap().list_runs(&openworker_runtime::store::RunQuery {
+                before,
+                since_ms: Some(from as i64),
+                until_ms: Some(until.min(i64::MAX as u64) as i64),
+                agent: None,
+                session_id: session.map(str::to_owned),
+                status: None,
+                limit: openworker_runtime::store::MAX_RUN_PAGE,
+            });
+            let Ok(rows) = rows else { break };
+            read += rows.len();
+            for row in &rows {
+                for id in [&row.session_id, &row.turn_id] {
+                    let h = hash(id);
+                    if wanted.contains(h.as_str()) {
+                        ids.insert(h, id.clone());
+                    }
+                }
+            }
+            if rows.len() < openworker_runtime::store::MAX_RUN_PAGE
+                || wanted.iter().all(|h| ids.contains_key(*h))
+            {
+                break;
+            }
+            before = rows.last().map(|r| r.cursor);
+        }
+        ids
+    }
+
     /// The recording that keeps scores, or why there is none, in words.
     fn score_store(
         &self,
@@ -236,6 +422,7 @@ impl Host {
                     .try_acquire_owned()
                     .context("Recording readers busy")?;
                 let mut after = q.after.unwrap_or((0, 0));
+                let reasons = q.include_reasons;
                 tokio::task::spawn_blocking(move || -> Result<Value> {
                     let _permit = permit;
                     let mut store = recorder.options.open()?;
@@ -252,7 +439,11 @@ impl Host {
                             }
                             after = (row.recorded_ms, row.cursor);
                             if filter.keeps(&row.evaluation) {
-                                kept.push(json!({"recorded_ms":row.recorded_ms,"evaluation":row.evaluation}));
+                                let mut evaluation = row.evaluation;
+                                if !reasons {
+                                    evaluation.result.explanation = None;
+                                }
+                                kept.push(json!({"recorded_ms":row.recorded_ms,"evaluation":evaluation}));
                             }
                         }
                         if last {

@@ -445,6 +445,12 @@ pub trait Store: Send + 'static {
         anyhow::bail!("Evaluation storage unsupported")
     }
 
+    /// Deletes everything recorded about one session: its steps and, with evaluations, its
+    /// saved scores. Returns how many steps and scores were deleted.
+    fn forget_session(&mut self, _deployment: &str, _session_hash: &str) -> Result<(u64, u64)> {
+        anyhow::bail!("Deleting one session's recording is not offered by this store")
+    }
+
     /// Read-only bounded session/turn projection; no authorization authority.
     fn timeline(&mut self, _query: &query::Query) -> Result<query::Page> {
         anyhow::bail!("Recording queries unsupported by this adapter")

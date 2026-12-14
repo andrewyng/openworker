@@ -249,8 +249,20 @@ impl Host {
             return self.trend_dispatch(method, p).await;
         }
         #[cfg(feature = "evaluations")]
+        if method == "observability/scores" {
+            return self.scores_dispatch(p).await;
+        }
+        #[cfg(feature = "evaluations")]
         if method == "observability/evals-report" {
             return self.report_dispatch(p).await;
+        }
+        #[cfg(feature = "evaluations")]
+        if method == "observability/evals-status" {
+            ensure!(
+                p.as_object().is_some_and(|o| o.is_empty()),
+                "The live-check status takes no parameters"
+            );
+            return Ok(self.evals_status());
         }
         // Conversations read the journal, so recording may be off; not a PostgreSQL one.
         #[cfg(feature = "evaluations")]
