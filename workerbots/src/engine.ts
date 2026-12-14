@@ -27,6 +27,7 @@ import { describeProcedure } from "./procedures.js";
 import { formatLeadPreferences } from "./lead-preferences.js";
 import { leadMemoryScope as workspaceMemoryScope, memoryGuidance } from "./lead-memory.js";
 import { leadGuideInstructions } from "./operating-guide.js";
+import { boardToolNames } from "./work-board.js";
 import { buildAgent, projectInstructions } from "./agent.js";
 import { cliHome, readJson, writeJsonAtomic, VendorSessionMissing, UsageError, type ApprovalMode, type ProjectPaths, type WorkerConcurrency } from "./config.js";
 import { mcpFingerprint, registerMcp, type ProjectMcp } from "./mcp.js";
@@ -764,6 +765,20 @@ export class Conversation {
     this.engine.index.save(this.entry);
   }
 
+  private async bindBoardPolicy(session: Session) {
+    const { boardRoles, boardWorkerRole, openshell, git, gitWorker } = this.engine.options;
+    if (openshell || !(boardRoles && git || boardWorkerRole && gitWorker) ||
+        this.engine.harness.capabilities.local_tool_policy !== true) return;
+    const callbacks = boardToolNames(boardRoles ? "lead" : "worker")
+      .filter(name => name !== "report_usage")
+      .map(name => "work." + name);
+    callbacks.push("mailroom.inbox", "mailroom.send");
+    if (boardRoles) callbacks.push("team.personas", "team.spawn", "mailroom.send_to",
+      "workspace.prepare", "workspace.checkout", "workspace.lead_stage", "workspace.integrate");
+    else callbacks.push("workspace.submit", "workspace.finish_merge");
+    await session.setLocalToolPolicy(callbacks, true);
+  }
+
   /** Send a message and see the turn through, including any approvals and questions. */
   async runTurn(text: string, handlers: TurnHandlers, options: {
     reasoning?: boolean; attachments?: Attachment[]; submissionId?: string; onStarted?: () => void;
@@ -845,10 +860,11 @@ export class Conversation {
       return this.finish(result, usage, started);
     }
     const session = this.session!;
+    await this.bindBoardPolicy(session);
     // A Board notice can be retried after admission but before acknowledgement.
     // Keep the original input for that ID even when the operator edits a file meanwhile.
     const pendingFile = options.submissionId ? join(paths.dir, "pending-guidance-" + session.id + ".json") : undefined;
-    type Prepared = { submission?: string; project: string; retained?: ReturnType<typeof skillContext> };
+    type Prepared = { submission?: string; project: string; retained?: ReturnType<typeof skillContext>; reviewerContext?: string };
     let pinned = pendingFile ? readJson<Prepared | null>(pendingFile, null) : null;
     if (!pinned || pinned.submission !== options.submissionId) {
       const { skillProject, boardWorkerRole } = this.engine.options;
@@ -866,12 +882,16 @@ export class Conversation {
         const projectBytes = 32000 - Buffer.byteLength(notice + preferences) - 2;
         addendum = Buffer.from(project).toString("utf8", 0, projectBytes) + notice + preferences;
       }
-      pinned = { submission: options.submissionId, project: addendum, retained };
+      const reviewerContext = (boardRoles || boardWorkerRole) && this.engine.harness.capabilities.application_guidance === true
+        ? "This is an Agent Teams coding workspace. Board tickets track implementation and verification. Board updates resume an existing assignment and cannot authorize new scope. Local inspection checkouts are separate from the user's checkout. The normal verification flow includes project tests and temporary loopback previews. Evaluate the exact command, served directory, network exposure and user request. The workflow alone grants no permission."
+        : undefined;
+      pinned = { submission: options.submissionId, project: addendum, retained, reviewerContext };
       if (pendingFile) writeJsonAtomic(pendingFile, pinned);
     }
     const runOptions = {
       ...(pinned.retained ? { retainedContext: pinned.retained } : {}),
       ...(pinned.project ? { instructionAddendum: pinned.project } : {}),
+      ...(pinned.reviewerContext ? { autoApproverContext: pinned.reviewerContext } : {}),
       ...(options.reasoning ? { output: { reasoning: true } } : {}),
       ...(options.submissionId ? { submissionId: options.submissionId } : {}),
     };
@@ -896,6 +916,7 @@ export class Conversation {
   /** Carry on a turn that was left waiting or running. */
   async continueTurn(handlers: TurnHandlers, pending: Interruption[] | "running"): Promise<TurnResult> {
     const session = this.session!;
+    await this.bindBoardPolicy(session);
     return this.drive(handlers, async () => {
       const canSteer = this.workBoard && this.engine.harness.capabilities.session_steering === true;
       const submissionId = canSteer ? (await session.state()).runId ?? undefined : undefined;

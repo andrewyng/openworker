@@ -100,7 +100,8 @@ export async function runManagedLead(input: LeadTurn, text: string, guide: strin
     const ownerOperation=qualified==="workspace.integrate" || qualified==="workspace.finish_merge";
     const autoAllowed=vendorPolicy && !ownerOperation && (mode==="bypass-approvals" || (match>=0 && mode==="auto-approve"));
     if (match>=0) permits!.splice(match,1);
-    if (!durableMerge && !autoAllowed && (codexWrite || !routine.has(qualified)) && (ownerOperation || !input.granted.has(qualified))) {
+    const localSetup = !input.target && ["team.spawn", "workspace.prepare", "workspace.checkout"].includes(qualified);
+    if (!durableMerge && !autoAllowed && (codexWrite || !(routine.has(qualified) || localSetup)) && (ownerOperation || !input.granted.has(qualified))) {
       if (decisionPending) return { error: "Another decision is pending. Wait for it before requesting another action." };
       decisionPending = true;
       const id = randomUUID();

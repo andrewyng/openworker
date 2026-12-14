@@ -764,6 +764,12 @@ export class AgentHandle {
 }
 
 export class Session {
+  /** Session-specific local application callbacks and cleanup of processes launched in this host. */
+  async setLocalToolPolicy(callbacks: string[], ownProcesses = false): Promise<void> {
+    if (this.harness.capabilities.local_tool_policy !== true)
+      throw new HarnessError("Setup", "Update the host to set a local tool policy");
+    await this.harness.request("session/local-tool-policy", { session_id: this.id, callbacks, own_processes: ownProcesses });
+  }
   /** One-time upgrade for idle local sessions created without persistent memory. */
   async enableLocalMemory(scope: string): Promise<void> {
     if (this.harness.capabilities.memory_management !== true)

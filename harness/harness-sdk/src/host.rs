@@ -1262,6 +1262,7 @@ impl Host {
                 c.insert("provider_probe".into(), json!(true));
                 c.insert("session_send".into(), json!(true));
                 c.insert("local_application_tool_revisions".into(), json!(true));
+                c.insert("local_tool_policy".into(), json!(true));
                 c.insert("session_state".into(), json!(true));
                 c.insert("session_validate_resume".into(), json!(true));
                 c.insert("session_approval_mode".into(), json!(true));
@@ -1508,6 +1509,19 @@ impl Host {
                 .context("No agent registered; create an agent first")?
         };
         let rt = self.runtime(&coworker)?;
+        if method == "session/local-tool-policy" {
+            let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
+            let names: Vec<String> = serde_json::from_value(p["callbacks"].clone())?;
+            let tools = self.catalog.tools()?;
+            ensure!(
+                names
+                    .iter()
+                    .all(|name| tools.iter().any(|t| t.qualified_name == *name)),
+                "Expected registered application callbacks"
+            );
+            rt.set_local_tool_policy(sid, names.into_iter().collect(), p["own_processes"] == true)?;
+            return Ok(json!({}));
+        }
         if method == "session/enable-local-memory" {
             let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
             let scope = openworker_runtime::runtime::text(&p, "scope", 128)?;
@@ -1521,7 +1535,9 @@ impl Host {
             let bank = rt.store.lock().unwrap().manage_memory(sid, command)?;
             let mut entries: Vec<_> = bank.entries.into_values().collect();
             entries.sort_by_key(|entry| entry.revision);
-            return Ok(json!({"initialized": bank.initialized, "revision": bank.revision, "entries": entries}));
+            return Ok(
+                json!({"initialized": bank.initialized, "revision": bank.revision, "entries": entries}),
+            );
         }
         if method == "session/approval-mode" {
             let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
