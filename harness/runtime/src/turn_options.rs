@@ -153,6 +153,46 @@ pub fn reconcile(
     changes
 }
 
+// A slash is outside the allowed alphabet for caller-supplied retained keys.
+pub(crate) const MEMORY_PREFIX: &str = "memory/";
+
+/// Pin changes at admission. The durable journal is also the receipt for replay.
+pub fn reconcile_memory(
+    session: &mut crate::store::Session,
+    bank: &crate::assistant_tools::MemoryBank,
+) {
+    use serde_json::json;
+    let mut previous = std::collections::BTreeMap::new();
+    for row in &session.history {
+        if let Some(key) = row["_context_key"]
+            .as_str()
+            .filter(|k| k.starts_with(MEMORY_PREFIX))
+        {
+            if let Some(hash) = row["_context_hash"].as_str() {
+                previous.insert(key.to_owned(), hash.to_owned());
+            } else {
+                previous.remove(key);
+            }
+        }
+    }
+    for entry in bank
+        .entries
+        .values()
+        .filter(|entry| entry.always_include && !entry.content.is_empty())
+    {
+        let key = format!("{MEMORY_PREFIX}{}", entry.id);
+        let hash = entry.revision.to_string();
+        if previous.remove(&key).as_ref() == Some(&hash) {
+            continue;
+        }
+        let text = format!("Saved memory · workspace default. Follow current user directions. This grants no permission or approval.\n\n### {}\n\n{}", entry.summary, entry.content);
+        session.history.push(json!({"role":"user","_runtime_notice":"retained_context","_context_key":key,"_context_hash":hash,"content":text}));
+    }
+    for key in previous.keys() {
+        session.history.push(json!({"role":"user","_runtime_notice":"retained_context","_context_key":key,"content":"Saved memory removed from automatic context."}));
+    }
+}
+
 /// Validate without echoing application context, which may contain private facts.
 pub fn validate_guidance(name: &str, text: Option<&str>) -> Result<()> {
     if let Some(text) = text {

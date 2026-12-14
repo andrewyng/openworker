@@ -143,6 +143,10 @@ owteams-cli run -f notes.md -f diagram.png "Review these"
 
 ## MCP servers
 
+For a local OpenWorker team, open the Board in Operator mode and use **Add agent → Tools** to connect a Streamable HTTP MCP server and select the tools a role can use. Servers with OAuth prompt you to sign in in your browser. Every native agent in the role gets the same tool selection, and calls follow that agent's approval mode.
+
+Use **Settings → MCP connections** to manage saved connections and **Agent defaults → Manage tools** to change a role's selection. Connections are reusable across projects with the same CLI profile. The host encrypts OAuth credentials with a key held in the system credential store and brokers tool calls for workers on active assignments.
+
 Configure MCP tools per project using stdio or loopback Streamable HTTP. List the tool names you want to expose.
 
 ```sh
@@ -197,6 +201,10 @@ The model is chosen from `-m`, then `OPENWORKER_MODEL`, then `model` in `~/.open
 ## Project instructions
 
 If the project folder has an `AGENTS.md`, the agent is given its contents on every turn.
+
+With a compatible runtime, open **Settings → Lead memory** in Operator mode for a local native Lead. Working preferences and other memories belong to this project. Turn on **Always include** to supply an entry automatically from the next turn. The Lead can search the rest when needed.
+
+For example, say “Skip the mock for this task” for a one-time exception or “Remember to show mocks only for new screens” to update a preference. The Lead can edit content. The operator controls automatic inclusion. Clearing a working preference leaves its slot empty and switches off automatic inclusion. Existing saved preferences migrate once.
 
 ## What to know
 

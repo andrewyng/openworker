@@ -1,13 +1,218 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
-import { Mailroom } from "@openworkerai/harness-sdk";
+import { Harness, Mailroom } from "@openworkerai/harness-sdk";
 import { openMailroomView } from "../dist/ui.js";
 import { WorkBoard } from "../dist/work-board.js";
+import { formatLeadPreferences } from "../dist/lead-preferences.js";
 import { SessionTrace } from "../dist/trace.js";
+
+test("procedure settings keep the saved template, workspace default and active procedure separate", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "ow-procedure-settings-"));
+  const room = new Mailroom();
+  const board = new WorkBoard(join(dir, "board.json"), room, { qa: "verifier" }, () => false, () => {}, true, undefined, undefined, [], true);
+  const view = await openMailroomView(room, new SessionTrace(), () => board, undefined, () => "s_test");
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(async () => {
+    await browser.close();
+    await view.close();
+    board.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const old = board.execute({ role: "lead" }, "create", { title: "Existing ticket", criteria: "Check it" },
+    { sessionId: "s_test", turnId: "test", callId: "existing" }).item;
+  const page = await browser.newPage();
+  await page.goto(view.url + "#write=" + view.writeKey + "&view=settings%2Fprocedure");
+  await page.waitForURL(/#settings\/procedure$/);
+  const editor = page.locator("#procedure-editor");
+  const active = editor.locator(".procedure-current");
+  await active.getByText("Local worktrees", { exact: true }).waitFor();
+  assert.deepEqual(await editor.locator("form .procedure-step .step-label strong").allTextContents(), ["Assign", "Implement", "Review", "Merge and close"]);
+  const templates = editor.getByRole("group", { name: "Procedure templates" });
+  const github = templates.getByRole("button", { name: /GitHub branches/ });
+  const publish = editor.getByRole("button", { name: "Use for new tickets" });
+  await github.click();
+  const notes = editor.getByLabel("Additional instructions");
+  await notes.fill("Attach the GitHub Actions run.");
+  assert.equal(await publish.isDisabled(), true);
+  await templates.getByRole("button", { name: /Local worktrees/ }).click();
+  await editor.getByLabel("Additional instructions").waitFor();
+  assert.equal(await notes.inputValue(), "");
+  await github.click();
+  assert.equal(await notes.inputValue(), "Attach the GitHub Actions run.");
+  await editor.getByRole("button", { name: "Save template" }).click();
+  await editor.getByText("Template saved.", { exact: true }).waitFor();
+  assert.equal(board.templates().profiles[2].extra, "Attach the GitHub Actions run.");
+  assert.equal(board.templates().defaultMode, 0);
+  assert.equal(board.publishedProcedure.mode, 0);
+  await editor.getByRole("button", { name: "Make workspace default" }).click();
+  await editor.getByText("Workspace default saved.", { exact: true }).waitFor();
+  assert.equal(board.templates().defaultMode, 2);
+  assert.equal(board.publishedProcedure.mode, 0);
+  await publish.click();
+  await active.getByText("GitHub branches", { exact: true }).waitFor();
+  assert.equal(board.publishedProcedure.mode, 2);
+  assert.equal(board.snapshot().items.find(item => item.id === old.id).procedure.mode, 0);
+
+  await page.getByRole("link", { name: "Appearance" }).click();
+  await page.getByRole("heading", { name: "Appearance" }).waitFor();
+  assert.equal(await editor.isVisible(), false);
+  await page.goBack();
+  await active.getByText("GitHub branches", { exact: true }).waitFor();
+  const viewer = await browser.newPage();
+  await viewer.goto(view.url + "#settings/procedure");
+  await viewer.getByText("Active on this Board", { exact: true }).waitFor();
+  assert.equal(await viewer.getByRole("combobox", { name: "Review" }).isDisabled(), true);
+  assert.equal(await viewer.getByRole("button", { name: "Use for new tickets" }).isDisabled(), true);
+});
+
+test("Lead memory syncs with the native agent, protects unsaved drafts and blocks viewers", {
+  skip: !process.env.OW_TS_TEST_HOST, timeout: 120000,
+}, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "ow-memory-board-"));
+  const workspace = join(dir, "workspace");
+  await mkdir(workspace);
+  const room = new Mailroom();
+  const board = new WorkBoard(join(dir, "board.json"), room, {}, () => false, () => {});
+  const harness = await Harness.start({ executable: process.env.OW_TS_TEST_HOST, stateDir: join(dir, "state"), sandbox: "off", scripted: true });
+  t.after(async () => {
+    await harness.shutdown();
+    board.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const session = await harness.createAgent({
+    name: "lead", instructions: "Help plan.", memoryScope: "test/lead", approvals: { mode: "never" },
+  }).newSession({ workspace });
+  await board.bindLeadMemory(session.memory);
+  const view = await openMailroomView(room, new SessionTrace(), () => board, undefined, () => session.id);
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(async () => { await browser.close(); await view.close(); });
+  const page = await browser.newPage({ viewport: { width: 1320, height: 1010 } });
+  page.setDefaultTimeout(12000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("dialog", dialog => dialog.accept());
+  await page.goto(view.url + "#write=" + view.writeKey + "&view=settings%2Fmemory");
+  const panel = page.locator("#lead-memory");
+  const edit = name => panel.getByRole("button", { name, exact: true }).click();
+  await panel.getByText("Requirements gathering").waitFor();
+  assert.equal(await panel.getByRole("switch").count(), 6);
+  assert.equal(await panel.getByRole("switch", { checked: true }).count(), 4);
+  await edit("Edit Planning");
+  const input = panel.getByRole("textbox", { name: "What should the Lead remember?" });
+  await input.fill("Keep this draft.");
+  const plan = (await session.memory.list()).entries.find(m => m.key === "planning");
+  const run = await session.send("TEST_RESOURCE_GRANTS " + JSON.stringify([{
+    name: "memory_update", arguments: { id: plan.id, expected_revision: plan.revision, summary: plan.summary, content: "Plan in chat." },
+  }]));
+  assert.equal((await run.result()).status, "completed");
+  await panel.getByText(/This memory changed elsewhere/).waitFor();
+  assert.equal(await input.inputValue(), "Keep this draft.");
+  await edit("Reload saved version");
+  await page.waitForFunction(() => document.querySelector("#memory-content").value === "Plan in chat.");
+  await input.fill("Share a short plan before large changes.");
+  await edit("Save memory");
+  await panel.getByText("Share a short plan before large changes.").waitFor();
+  assert.equal((await session.memory.read(plan.id)).content, "Share a short plan before large changes.");
+  await edit("＋ Add memory");
+  await panel.getByLabel("Start from an example").selectOption({ index: 1 });
+  await edit("Save memory");
+  const ordinary = panel.locator("#memory-list").getByText("Use pnpm for this project.");
+  await ordinary.waitFor();
+  const toggle = panel.getByRole("switch", { name: "Always include Package manager" });
+  await toggle.click();
+  await panel.getByRole("switch", { name: "Always include Package manager", checked: true }).waitFor();
+  await edit("Edit Package manager");
+  await edit("Delete");
+  await ordinary.waitFor({ state: "hidden" });
+  await edit("Edit Planning");
+  await edit("Clear");
+  await panel.getByRole("button", { name: "Add Planning" }).waitFor();
+  await page.reload();
+  await panel.getByRole("button", { name: "Add Planning" }).waitFor();
+  assert.equal((await session.memory.read(plan.id)).alwaysInclude, false);
+  await page.setViewportSize({ width: 430, height: 860 });
+  assert.ok(await page.locator("#settings-page").evaluate(node => node.scrollWidth <= node.clientWidth));
+  assert.equal((await page.request.get(view.url + "api/lead-memory")).status(), 403);
+  assert.equal((await page.request.post(view.url + "api/lead-memory", { data: {}, headers: { origin: new URL(view.url).origin } })).status(), 403);
+  assert.doesNotMatch(await (await page.request.get(view.url + "snapshot.json")).text(), /Ask when a decision would materially/);
+  await page.locator("#board-mode summary").click();
+  await page.locator("#mode-viewer").click();
+  assert.equal(await panel.isVisible(), false);
+  assert.equal(await panel.locator(".memory-row").count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("Lead preferences preview and save workspace instructions with operator access", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "ow-lead-preferences-"));
+  const room = new Mailroom();
+  const board = new WorkBoard(join(dir, "board.json"), room, {}, () => false, () => {});
+  const view = await openMailroomView(room, new SessionTrace(), () => board, undefined, () => "s_test");
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(async () => {
+    await browser.close();
+    await view.close();
+    board.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const operator = view.url + "#write=" + view.writeKey + "&view=settings%2Flead";
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto(operator);
+  const preview = page.locator("#lead-preferences-preview");
+  const save = page.getByRole("button", { name: "Save preferences" });
+  await preview.getByText("No preferences selected.").waitFor();
+  assert.equal(await page.locator("#lead-preference-options input:checked[type=checkbox]").count(), 0);
+  assert.equal(await save.isDisabled(), true);
+  const second = await browser.newPage();
+  await second.goto(operator);
+  await second.getByText("No preferences selected.").waitFor();
+
+  const plan = "Show me a plan for larger tasks and wait for my approval before starting.";
+  const mock = "Present the screen design in chat.\nInclude the empty state.";
+  await page.getByRole("checkbox", { name: "Include Plan" }).check();
+  await page.getByRole("radio", { name: plan }).check();
+  await page.getByRole("checkbox", { name: "Include UX and mocks" }).check();
+  await page.getByRole("group", { name: "UX and mocks instructions" }).getByRole("radio", { name: "Custom instruction" }).check();
+  await page.getByRole("textbox", { name: "UX and mocks custom instruction" }).fill(mock);
+  assert.deepEqual(await preview.locator("h4").allTextContents(), ["Plan", "UX and mocks"]);
+  assert.deepEqual(await preview.locator("p").allTextContents(), [plan, mock]);
+  assert.equal(formatLeadPreferences(board.leadPreferences().preferences), "");
+  await save.click();
+  await page.getByText("Saved for the Lead’s next turn.").waitFor();
+  assert.equal(formatLeadPreferences(board.leadPreferences().preferences), "### Plan\n\n" + plan + "\n\n### UX and mocks\n\n" + mock);
+
+  await second.getByRole("checkbox", { name: "Include Tests" }).check();
+  await second.getByRole("button", { name: "Save preferences" }).click();
+  await second.getByText("Lead preferences changed in another window.").waitFor();
+  assert.equal(await second.getByRole("checkbox", { name: "Include Tests" }).isChecked(), true);
+  await second.getByRole("button", { name: "Reload saved preferences" }).click();
+  await second.locator("#lead-preferences-preview").getByRole("heading", { name: "Plan" }).waitFor();
+
+  await page.getByRole("checkbox", { name: "Include UX and mocks" }).uncheck();
+  assert.deepEqual(await preview.locator("h4").allTextContents(), ["Plan"]);
+  await save.click();
+  await page.getByText("Saved for the Lead’s next turn.").waitFor();
+  assert.equal(formatLeadPreferences(board.leadPreferences().preferences), "### Plan\n\n" + plan);
+  await page.reload();
+  await page.getByRole("checkbox", { name: "Include UX and mocks" }).check();
+  assert.equal(await page.getByRole("textbox", { name: "UX and mocks custom instruction" }).inputValue(), mock);
+  assert.equal(await page.getByRole("radio", { name: plan }).isChecked(), true);
+
+  const viewer = await browser.newPage();
+  await viewer.goto(view.url + "#settings/lead");
+  await viewer.getByRole("heading", { name: "Operating procedure" }).waitFor();
+  assert.equal(await viewer.locator('[data-settings-link="lead"]').isVisible(), false);
+  assert.equal((await viewer.request.get(view.url + "api/lead-preferences")).status(), 403);
+  assert.equal((await viewer.request.post(view.url + "api/lead-preferences", {
+    headers: { origin: new URL(view.url).origin }, data: board.leadPreferences(),
+  })).status(), 403);
+  assert.deepEqual(errors, []);
+});
 
 test("approval cards describe the action and open the requesting agent's chat", async t => {
   const dir = await mkdtemp(join(tmpdir(),"ow-approval-view-"));
@@ -82,10 +287,10 @@ test("operator can select a timed approval and a task receipt clears on navigati
   t.after(()=>browser.close());
   const context=await browser.newContext();
   const page=await context.newPage();
-  await page.goto(view.url+"#settings");
+  await page.goto(view.url+"#settings/approvals");
   await page.locator("#lead-approval-mode").waitFor();
   assert.equal(await page.locator("#lead-approval-mode").isDisabled(),true);
-  await page.goto(view.url+"#write="+view.writeKey+"&view=settings");
+  await page.goto(view.url+"#write="+view.writeKey+"&view=settings%2Fapprovals");
   await page.locator("#lead-approval-mode").selectOption("ask");
   await page.locator("#lead-approval-settings button").click();
   await page.getByText("Saved for the next turn.").waitFor();
@@ -95,7 +300,10 @@ test("operator can select a timed approval and a task receipt clears on navigati
   assert.equal(await page.getByLabel("Scope",{exact:true}).inputValue(),"ticket");
   await page.getByLabel("Scope",{exact:true}).selectOption("board");
   await page.getByLabel("Duration",{exact:true}).selectOption("30");
-  await page.getByRole("button",{name:"Allow for 30 minutes"}).click();
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith("/api/approval-decisions") && response.ok()),
+    page.getByRole("button",{name:"Allow for 30 minutes"}).click(),
+  ]);
   assert.deepEqual(decision,{key:"verify-5",action:"once",minutes:30,scope:"board"});
   await page.goto(view.url+"?operator#lead");
   await page.locator("#compose-auth").hover();

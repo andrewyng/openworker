@@ -37,11 +37,14 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.12.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@napi-rs/keyring": "2.1.2",
     "@openworkerai/harness-sdk": "file:../harness/typescript-sdk",
     "better-sqlite3": "12.11.1",
     "jose": "^6.3.1",
     "playwright-core": "1.61.1",
     "proper-lockfile": "^4.1.2",
+    "undici": "6.29.2",
     "ws": "8.23.1",
     "yaml": "^2.9.1"
   },

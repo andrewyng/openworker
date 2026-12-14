@@ -15,6 +15,7 @@ export interface BoardModels {
   lead:{runtime:string;model:string;limits?:import("./model-limits.js").ModelLimits;editable:boolean};
   customLimits:string[];
   storage:string;
+  roleConnectors?: boolean;
 }
 
 /** Operator-only writes. Public snapshots contain connection metadata and model names. */
@@ -45,7 +46,8 @@ export class BoardModelSettings {
     }),
       vendorLogins:{...this.vendorLogins},vendors:{codex:[...new Set([...this.codex,...(runtime==="codex" && model?[model]:[])])],claude:["sonnet","opus","haiku"]},
       customLimits:[...(!openshell && this.engine.options.teamProtocol!=="acp"?["codex","claude"]:[]),...(!openshell && this.engine.harness?.capabilities?.session_context_limits?["openworker"]:[])],
-      lead:{runtime,model,limits:this.conversation?.entry?.leadLimits,editable:!!leadRuntime && !openshell},storage:process.platform==="linux"?"This process":"System credential store"};
+      lead:{runtime,model,limits:this.conversation?.entry?.leadLimits,editable:!!leadRuntime && !openshell},storage:process.platform==="linux"?"This process":"System credential store",
+      ...(this.engine.team?.connectors ? { roleConnectors: true } : {})};
   }
   async connectLocal(id: "ollama" | "vllm", address: string) {
     if (this.engine.options.openshell) throw new UsageError("Connect local models on the host.");
