@@ -2289,7 +2289,7 @@ mod tests {
     /// Runs the comparisons every SDK shares: `harness/evals-conformance/compare-cases.json`.
     #[test]
     fn a_change_from_few_trials_could_be_chance_a_large_one_is_not() {
-        // The shop bot's prompt change: one case 3 of 3 -> 2 of 3, overall 39 of 42 -> 38 of 42.
+        // A prompt change seen in a real run: one case 3 of 3 -> 2 of 3, overall 39 of 42 -> 38 of 42.
         assert!(could_be_chance((3, 3), (2, 3)));
         assert!(could_be_chance((39, 42), (38, 42)));
         // All to none in 3 trials stands out; so does 0 of 20 -> 20 of 20.
