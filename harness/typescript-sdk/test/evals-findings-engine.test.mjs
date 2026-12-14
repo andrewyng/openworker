@@ -93,6 +93,13 @@ test('a second program on a state folder is told which folder and process; a cha
   });
   // The tool as it was starts fine.
   const again=await shop(t,root,url);
+  // A session the app asked for wrongly is refused in words, not "rejected the request".
+  await assert.rejects(again.agent.newSession({scratch:false}),e=>{
+    assert.equal(e.code,'InvalidInput',e.message);
+    assert.match(e.message,/scratch: false needs a workspace/);
+    return true;
+  });
+  await assert.rejects(again.agent.newSession({scratch:true,workspace:root}),e=>e.code==='InvalidInput'&&/not both/.test(e.message));
   await again.h.shutdown();
 });
 
