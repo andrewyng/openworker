@@ -17,6 +17,7 @@ async function fixture(t) {
     const card=board.assignment(task.id);
     const report=board.execute({role:"worker",name,taskId:task.id},"report",{
       id:card.id,expected_ticket_revision:card.revision,
+      ...(card.verification?.commit ? {commit:card.verification.commit} : {}),
       outcome:card.verifies ? "verification_passed" : "ready_for_review",
       summary:"Checked",details:"Reviewed against acceptance criteria.",
     },{sessionId:name,turnId:"test",callId:randomUUID()});
@@ -49,6 +50,47 @@ async function fixture(t) {
   return {room,path,get board(){return board;},get wakes(){return wakes;},call,get,create,change,review,finish,
     restart(){board.close();board=open();}};
 }
+
+test("verification retries keep their ID and only an accepted exact replacement resolves a blocker", async t=>{
+  const f=await fixture(t);
+  const source=f.create(), check={source,title:"Browser",criteria:"Clicks"};
+  const original=f.call("verify",check).item.id;
+  const other=f.call("verify",{...check,criteria:"Reload"}).item.id;
+  f.board.close();
+  const state=JSON.parse(await readFile(f.path,"utf8"));
+  const commit="a".repeat(40);
+  Object.assign(state.items[0],{status:"review",submission:{id:"sub",base:"b".repeat(40),commit}});
+  for(const card of state.items.slice(1))Object.assign(card,{status:"blocked",verification:{source,commit},
+    report:{outcome:"blocked",verdict:"blocked",evidence:"Browser unavailable"}});
+  await writeFile(f.path,JSON.stringify(state));
+  f.restart();
+  assert.match(f.call("verify",check).error,/work.assign/);
+  assert.ok(f.call("verify",{...check,replaces:other}).error);
+  const replace=()=>f.call("verify",{...check,replaces:original}).item.id;
+  f.change(replace(),"cancel");
+  assert.equal(f.get(original).status,"blocked");
+  const replacement=replace();
+  assert.ok(f.change(replacement,"assign",{worker:"qa"}).item);
+  await until(()=>f.get(replacement).status==="review");
+  assert.equal(f.get(original).status,"blocked");
+  f.restart();
+  f.review(replacement,"accept","accept-replacement");
+  assert.ok(f.change(replacement,"review",{outcome:"accept",note:"Checked"},"accept-replacement").replayed);
+  f.restart();
+  assert.equal(f.get(original).status,"cancelled");
+  assert.equal(f.get(original).supersededBy,replacement);
+  assert.equal(f.get(original).report.evidence,"Browser unavailable");
+  assert.equal(f.get(other).status,"blocked");
+  f.board.close();
+  const changed=JSON.parse(await readFile(f.path,"utf8"));
+  changed.items[0].submission.commit="c".repeat(40);
+  await writeFile(f.path,JSON.stringify(changed));
+  f.restart();
+  assert.match(f.call("verify",{...check,criteria:"Reload",replaces:other}).error,/same submitted commit/);
+  assert.ok(f.change(other,"assign",{worker:"qa"}).item);
+  await until(()=>f.get(other).status==="review");
+  assert.equal(f.review(other).status,"done");
+});
 
 test("nested completion, replay, durable notification and recursive reopen", async t=>{
   const f=await fixture(t);

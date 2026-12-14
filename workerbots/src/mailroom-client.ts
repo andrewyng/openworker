@@ -4696,6 +4696,13 @@ function renderWork(): void {
   property("Runtime",card.execution?.runtime);
   property("Model",card.execution?.model);
   const linkedReviews = board.items.filter(ticket => ticket.verifies === card.id && !ticket.closes);
+  for (const [label,id] of [["Replaces",card.replaces?.id],["Superseded by",card.supersededBy]] as const) {
+    if (!id) continue;
+    const row=element("div"), value=element("dd");
+    value.append(routeLink(id,"task/"+id));
+    row.append(element("dt",label),value);
+    propertyList.append(row);
+  }
   const relatedTickets = card.verifies ? [card.verifies] : linkedReviews.map(ticket => ticket.id);
   if (relatedTickets.length) {
     const entry = element("div");
@@ -4706,7 +4713,7 @@ function renderWork(): void {
       if (ticket) link.title = ticket.title;
       const value = element("dd");
       value.append(link);
-      if (ticket) value.append(document.createTextNode(" · " + workLabels[ticket.status]));
+      if (ticket) value.append(document.createTextNode(" · " + (ticket.supersededBy ? "Superseded by "+ticket.supersededBy : workLabels[ticket.status])));
       entry.append(value);
     }
     propertyList.append(entry);

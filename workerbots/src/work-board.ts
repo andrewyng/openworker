@@ -70,6 +70,8 @@ export type WorkItem = {
   subtaskGroup?: boolean;
   subtasks?: { id:string; status:WorkStatus }[];
   verifies?: string;
+  replaces?: {id:string;revision:number;commit:string};
+  supersededBy?: string;
   checkout?: "existing" | "fresh";
   submission?: CodeSubmission;
   verification?: { source: string; sourceTaskId?: string; commit?: string; builder?: string; observed?: { head: string; dirty: boolean } };
@@ -189,8 +191,9 @@ export const workTools = {
   },
   close_attempt: {roles:["lead"],description:"Create a merge and close assignment for the closer named on a reviewed ticket.",properties:{source:{type:"string"},title:{type:"string"},criteria:{type:"string"}},required:["source","title","criteria"]},
   verify: {
-    roles: ["lead"], description: "Link a review attempt to a source card. Describe the review procedure in the instructions. A Git reviewer can use the existing workspace or request a fresh checkout.",
+    roles: ["lead"], description: "Link a review to a source. For a blocked check, retry with work.assign on its existing ID. Only if a separate replacement is needed, pass replaces and copy its exact criteria and description.",
     properties: { checkout: { type: "string", enum: ["existing", "fresh"], description: "Git workspace preparation. By default a returning builder reuses its workspace and other reviewers receive their own checkout." }, mute_channels: muteChoice, role: { type: "string" }, source: { type: "string" }, title: { type: "string" }, criteria: { type: "string" },
+      replaces: {type:"string",description:"Blocked verification ticket ID on this same submission."},
       description: { type: "string", description: "Markdown. Open with what the verifier should confirm in plain English. Under Technical details, put checkout and commit information, then list each check as a separate bullet." } },
     required: ["source", "title", "criteria"],
   },
@@ -1186,6 +1189,18 @@ export class WorkBoard {
       : [...this.state.items, item];
     const source=this.sourceFor(item);
     const stage=item.closes?"closer":"reviewer";
+    // Resolve the obsolete attempt atomically with Lead acceptance. Never
+    // manufacture a passing report or discard the original failure.
+    const link=item.replaces;
+    const obsolete=link && items.find(c=>c.id===link.id);
+    const supersede=obsolete && link && previous?.status==="review" && item.status==="done" &&
+      change?.tool==="work.review" && item.report?.verdict==="verification_passed" &&
+      item.report.commit===link.commit && item.verification?.commit===link.commit &&
+      (source?.pushed?.commit??source?.submission?.commit)===link.commit &&
+      obsolete.status==="blocked" && obsolete.revision===link.revision &&
+      obsolete.verifies===item.verifies && obsolete.verification?.commit===link.commit &&
+      obsolete.criteria===item.criteria && obsolete.description===item.description;
+    if(supersede) items=items.map(c=>c===obsolete ? {...c,status:"cancelled",revision:c.revision+1,supersededBy:item.id} : c);
     if (item.status==="assigned" && previous?.status!=="assigned" && source?.owners && item.owners &&
         item.procedure?.[stage]==="Fresh agent" && !this.acceptingWorker(source.owners[stage]) &&
         source.owners[stage]!==item.owners[stage]) {
@@ -1199,8 +1214,9 @@ export class WorkBoard {
       });
     }
     const operations = operation ? { ...this.state.operations, [operation]: item.id } : this.state.operations;
-    const notices = this.state.notices.filter((notice) => preserveNotices || notice.itemId !== item.id);
-    const routineNotices = (this.state.routineNotices ?? []).filter(notice=>preserveNotices || notice.itemId!==item.id);
+    const keep=(notice:WorkNotice)=> (preserveNotices || notice.itemId!==item.id) && (!supersede || notice.itemId!==obsolete.id);
+    const notices = this.state.notices.filter(keep);
+    const routineNotices = (this.state.routineNotices ?? []).filter(keep);
     if (alert) (routine ? routineNotices : notices).push({ id: `board-${item.id}-${item.revision}`, itemId: item.id, text: alert });
     const routineDueAt = routineNotices.length
       ? this.state.routineDueAt ?? Date.now() + (this.state.updateBatchSeconds ?? defaultBatchSeconds)*1000
@@ -1212,6 +1228,7 @@ export class WorkBoard {
     const assignmentRef = assignments !== this.state.assignments && assignment?.card === item.id &&
       assignment.time === time && item.status === "assigned" && change ? assignment.ref : undefined;
     const parentChanges = reconcileParents(this.state.items, items, item, notices);
+    if(supersede)parentChanges.push({card:obsolete.id,title:obsolete.title,action:"Superseded by "+item.id});
     const wakeForParent = notices.some(n=>n.id.startsWith("subtasks-") && !this.state.notices.includes(n));
     const leadActivity=change || parentChanges.length ? [...this.state.leadActivity ?? [],
       ...(change ? [{...change,time,card:item.id,title:item.title,assignmentRef}] : []),
@@ -1542,6 +1559,19 @@ export class WorkBoard {
         ...(typeof args.parentId==="string" ? {parentId:args.parentId} : {}),
         ...(typeof args.autoCompleteOnSubtasksDone==="boolean" ? {autoCompleteOnSubtasksDone:args.autoCompleteOnSubtasksDone,completionSetBy:"lead"} : {}),
         ...(args.mute_channels ? {muteChannels:true} : {}), ...(source ? { verifies: source.id, checkout: source.procedure ? "fresh" : checkout as WorkItem["checkout"] } : {}) };
+      if(name==="verify" && source){
+        const commit=source.pushed?.commit??source.submission?.commit;
+        const matching=this.state.items.filter(c=>c.verifies===source.id && !c.closes && c.status==="blocked" &&
+          c.report?.verdict==="blocked" && c.criteria===criteria && c.description===description &&
+          c.verification?.commit===commit && (commit || c.verification?.sourceTaskId===source.taskId));
+        if(args.replaces!==undefined){
+          const priorCheck=matching.find(c=>c.id===args.replaces);
+          if(!priorCheck || !commit)return {error:"Replace only a blocked verification with identical checks on the same submitted commit."};
+          item.replaces={id:priorCheck.id,revision:priorCheck.revision,commit};
+        }else if(matching.length){
+          return {error:"Retry the blocked verification with work.assign on "+matching[0]!.id+" at revision "+matching[0]!.revision};
+        }
+      }
     } else {
       if (!found) return { error: "Unknown card." };
       const plainComment = name === "comment" && args.kind === undefined;
@@ -1810,6 +1840,8 @@ export class WorkBoard {
     const followUp = retained ? "Inspect and test retained commit " + retained.commit +
       " with workspace.checkout. If it passes, use work.recover_submission with evidence to restore review without reassigning."
       : status === "needs_check" ? "Confirm the outcome before retrying."
+      : status==="blocked" && item.verifies && !item.closes && item.report?.verdict==="blocked"
+        ? "Resolve the blocker. Retry the same checks with work.assign on this ticket, preserving its history."
       : status === "blocked" ? "Resolve the blocker and continue other ready work."
       : item.closes ? "Check the merge receipt and finish closing " + item.closes + "."
       : item.verifies ? "Check the evidence and advance " + item.verifies + " if the review passes."

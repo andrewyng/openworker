@@ -179,7 +179,16 @@ async function registerTeamTools(harness: Harness, registration: ApplicationTool
     if (!(error instanceof HarnessError) || error.code !== "Remote") throw error;
     const tools = { ...registration.tools };
     if (registration.namespace === "work" && tools.verify) {
-      const { checkout: _checkout, ...properties } = workTools.verify.properties;
+      const { replaces: _replaces, ...original } = workTools.verify.properties;
+      try {
+        await harness.registerTools({...registration,tools:{...tools,verify:{...tools.verify,
+          description:"Link a review attempt to a source card. Describe the review procedure in the instructions. A Git reviewer can use the existing workspace or request a fresh checkout.",
+          inputSchema:{type:"object",properties:original,required:workTools.verify.required,additionalProperties:false}}}});
+        return;
+      } catch (previous) {
+        if (!(previous instanceof HarnessError) || previous.code !== "Remote") throw previous;
+      }
+      const { checkout: _checkout, ...properties } = original;
       tools.verify = { ...tools.verify,
         description: "Create a verification card for a source card. It can start once the exact commit is submitted and the source is in review.",
         inputSchema: { type: "object", properties:{...properties,description:{type:"string"}}, required: workTools.verify.required, additionalProperties: false } };
