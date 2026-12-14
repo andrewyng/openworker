@@ -387,6 +387,19 @@ conversation, with the target merge already in progress. Resolve the listed
 paths, run the focused checks, commit the merge and submit as usual. Linked
 verifiers receive the new revision. The ticket Activity records each handoff.
 
+To split work, keep the original card as a parent. Pass its ID as `parentId` to
+`work.create` for each part and assign the parts separately. Subtasks can have
+their own subtasks. Use `dependencies` for prerequisites and `work.verify` for
+verification. Neither counts as a subtask. Read `work.get` to see direct subtasks.
+
+An unassigned parent that groups work moves to review when its subtasks finish.
+The Lead receives a notification to check the combined result. Set
+`autoCompleteOnSubtasksDone` on creation or use `work.set_completion` with the
+current ticket revision to opt into automatic closure. Operator choices take
+precedence. Cancelled subtasks require Lead attention. Reopening a child reopens
+automatically closed parents and alerts the Lead for a manually closed parent.
+A parent with its own assignment still needs its normal handoff and integration.
+
 The Board records revision references and evidence. Use Mailroom for brief
 messages and questions. Accepted dependencies can start once their worker is
 free. Review and blocker deliveries wake an idle lead. A runtime with session

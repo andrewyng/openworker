@@ -61,15 +61,15 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
         }
         else if(leadStep===1){
           assert.ok(prior.shellCwd && prior.path && prior.path!==prior.shellCwd);
-          reply=call("work__create",{title:"Add a welcome file",criteria:"hello.txt contains Hello",role:"implementer"});
+          reply=call("work__create",{title:"Add a welcome file",criteria:"hello.txt contains Hello",role:"implementer",parentId:"work-1"});
         }
         else if(leadStep===2)reply=call("work__assign",{id:prior.item.id,revision:prior.item.revision,worker:"implementer-1"});
-        else if(submitted && payload.input.some(i=>i.role==="user" && JSON.stringify(i).includes("work-1 is ready for review"))){
+        else if(submitted && payload.input.some(i=>i.role==="user" && JSON.stringify(i).includes("work-2 is ready for review"))){
           assert.match(JSON.stringify(payload.input),/continue the user's existing request through completion/);
           if (prior?.item?.status === "done") reply=say("Integrated and accepted.");
-          else if (prior?.item?.integrated) reply=call("work__review",{id:"work-1", revision:prior.item.revision, outcome:"accept", note:"Verified the submitted welcome file."});
-          else if (prior?.item?.status === "review") reply=call("workspace__integrate",{id:"work-1",revision:prior.item.revision});
-          else reply=call("work__get",{id:"work-1"});
+          else if (prior?.item?.integrated) reply=call("work__review",{id:"work-2", revision:prior.item.revision, outcome:"accept", note:"Verified the submitted welcome file."});
+          else if (prior?.item?.status === "review") reply=call("workspace__integrate",{id:"work-2",revision:prior.item.revision});
+          else reply=call("work__get",{id:"work-2"});
         }else reply=say("Assigned.");
         leadStep++;
       }else {
@@ -81,7 +81,7 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
           ()=>call("coding__write_file",{path:"hello.txt",content:"Hello\n"}),
           ()=>call("coding__run_shell",{command:"git add hello.txt && git -c user.name=Fixture -c user.email=fixture@localhost commit -qm Welcome && git show HEAD:hello.txt"}),
           ()=>call("workspace__submit",{}),
-          ()=>{submitted=prior.submission.commit;return call("work__report",{id:"work-1",expected_ticket_revision:prior.item.revision,outcome:"ready_for_review",summary:"Added hello.txt.",commit:submitted,details:"Checked that hello.txt contains Hello."});},
+          ()=>{submitted=prior.submission.commit;return call("work__report",{id:"work-2",expected_ticket_revision:prior.item.revision,outcome:"ready_for_review",summary:"Added hello.txt.",commit:submitted,details:"Checked that hello.txt contains Hello."});},
           ()=>say("Completed the assignment."),
         ];
         reply=(steps[workerStep++] ?? steps.at(-1))();
@@ -120,16 +120,23 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
     body:JSON.stringify({action:"set-role-skills",role:"implementer",skills:["project:welcome-check"],previous:[]})});
   assert.equal((await setSkills("viewer")).status,403);
   assert.equal((await setSkills(board.key)).status,200);
-  team.child.stdin.write("Have implementer-1 add the welcome file and integrate it after checking the results.\n");
+  const parent=await fetch(new URL("api/cards",board.url),{method:"POST",
+    headers:{origin:new URL(board.url).origin,"Content-Type":"application/json","X-OpenWorker-Write":board.key},
+    body:JSON.stringify({requestId:randomUUID(),route:"lead",title:"Have implementer-1 add and test a welcome file.",
+      criteria:"Integrate the welcome file after checking the results.",autoCompleteOnSubtasksDone:true})});
+  assert.equal(parent.status,201);
   const item=await check(s=>{
     const task=s.tasks.find(t=>t.status==="failed");
     if(task)throw Error(task.result);
     if(s.approvals?.length)throw Error("Unexpected pending approval "+s.approvals[0].tool);
     if(s.sessionTrace.turns.at(-1)?.status==="failed")throw Error(s.sessionTrace.turns.at(-1).result);
-    return s.workBoard.items.find(i=>i.status==="done");
+    return s.workBoard.items.find(i=>i.id==="work-2" && i.status==="done");
   }).catch(async e=>{const s=await snapshot();throw Error(e.message+"; "+JSON.stringify({leadStep,workerStep,items:s.workBoard.items.map(i=>[i.id,i.status]),events:s.sessionTrace.turns.at(-1)?.events?.map(e=>[e.label,e.detail])}));});
   assert.ok((await snapshot()).workBoard.leadActivity.some(c=>c.action==="Prepared Git workspace"));
   const state = await snapshot();
+  assert.equal(item.parentId,"work-1");
+  assert.equal(state.workBoard.items[0].status,"done");
+  assert.equal(state.workBoard.items[0].autoCompleted,true);
   assert.ok(state.workBoard.telemetry.contexts.find(c=>c.agent==="implementer-1")?.skills.some(s=>s.name==="welcome-check" && s.source==="project"));
   assert.ok(state.tasks.some(t=>t.trace?.some(e=>e.label==="Loaded project skill · welcome-check")));
   assert.equal(item.assignee,"implementer-1");

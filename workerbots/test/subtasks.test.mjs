@@ -1,0 +1,245 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
+import { Mailroom } from "@openworkerai/harness-sdk";
+import { WorkBoard, boardToolNames } from "../dist/work-board.js";
+import { openMailroomView } from "../dist/ui.js";
+import { SessionTrace } from "../dist/trace.js";
+import { sandbox, until } from "./helpers.mjs";
+
+async function fixture(t) {
+  const {home} = await sandbox(t);
+  const path = join(home, "board.json");
+  const room = new Mailroom(["dev","qa"].map(name=>({name,run:async task=>{
+    await new Promise(resolve=>setImmediate(resolve));
+    const card=board.assignment(task.id);
+    const report=board.execute({role:"worker",name,taskId:task.id},"report",{
+      id:card.id,expected_ticket_revision:card.revision,
+      outcome:card.verifies ? "verification_passed" : "ready_for_review",
+      summary:"Checked",details:"Reviewed against acceptance criteria.",
+    },{sessionId:name,turnId:"test",callId:randomUUID()});
+    assert.ok(report.item,report.error);
+    return {status:"completed",text:"Checked"};
+  }})));
+  let wakes = 0;
+  const open = () => new WorkBoard(path, room, {dev:"implementer",qa:"verifier"}, ()=>true, ()=>wakes++);
+  let board = open();
+  t.after(()=>board.close());
+  const call = (name,args,callId=randomUUID()) => board.execute({role:"lead"},name,args,{sessionId:"s",turnId:"t",callId});
+  const get = id => call("get",{id}).item;
+  const create = (args={}) => {
+    const result=call("create",{title:"Card",criteria:"Check",...args});
+    assert.ok(result.item,result.error);
+    return result.item.id;
+  };
+  const change = (id,name,args={},key) => call(name,{id,revision:get(id).revision,...args},key);
+  const review = (id,outcome="accept",key) => {
+    const result=change(id,"review",{outcome,note:"Checked"},key);
+    assert.ok(result.item,result.error);
+    return result.item;
+  };
+  const finish = async (id,key) => {
+    const result=change(id,"assign",{worker:"dev"});
+    assert.ok(result.item,result.error);
+    await until(()=>get(id).status==="review");
+    return review(id,"accept",key);
+  };
+  return {room,path,get board(){return board;},get wakes(){return wakes;},call,get,create,change,review,finish,
+    restart(){board.close();board=open();}};
+}
+
+test("nested completion, replay, durable notification and recursive reopen", async t=>{
+  const f=await fixture(t);
+  const root=f.create(), middle=f.create({parentId:root,autoCompleteOnSubtasksDone:true});
+  const first=f.create({parentId:middle}), last=f.create({parentId:middle});
+  assert.equal(f.get(root).status,"running");
+  assert.equal(f.get(middle).subtasks.length,2);
+  assert.match(f.change(root,"review",{outcome:"accept",note:"Too soon"}).error,/review|subtasks/);
+  await f.finish(first);
+  assert.equal(f.wakes,0);
+  const key=randomUUID();
+  await f.finish(last,key);
+  assert.equal(f.get(middle).autoCompleted,true);
+  assert.equal(f.get(root).status,"review");
+  assert.equal(f.wakes,1);
+  const notice=f.board.notice;
+  assert.match(notice.text,/only subtask of work-1/);
+  assert.equal(f.call("review",{id:last},key).replayed,true);
+  f.change(root,"comment",{text:"Read the requirements."});
+  assert.equal(f.wakes,1);
+  f.restart();
+  assert.deepEqual(f.board.notice,notice);
+  f.board.acknowledge(notice.id);
+  f.restart();
+  assert.equal(f.board.notice,undefined);
+  f.review(last,"reopen");
+  assert.equal(f.get(middle).status,"running");
+  assert.equal(f.get(root).status,"running");
+  await f.finish(last);
+  assert.equal(f.wakes,2);
+  assert.notEqual(f.board.notice.id,notice.id);
+  f.review(root);
+  assert.equal(f.board.notice,undefined);
+  f.review(first,"reopen");
+  assert.equal(f.get(middle).status,"running");
+  assert.equal(f.get(root).status,"done");
+  assert.match(f.board.notice.text,/reopened.*manually completed/);
+});
+
+test("an automatic chain closes and reopens in one saved state, including after restart", async t=>{
+  const f=await fixture(t);
+  const auto={autoCompleteOnSubtasksDone:true};
+  const root=f.create(auto);
+  assert.equal(f.get(root).status,"backlog");
+  const mid=f.create({...auto,parentId:root});
+  const child=f.create({parentId:mid});
+  await f.finish(child);
+  const saved=JSON.parse(await readFile(f.path,"utf8"));
+  assert.ok(saved.items.every(item=>item.status==="done"));
+  assert.equal(f.wakes,0);
+  f.restart();
+  f.review(child,"reopen");
+  assert.deepEqual(f.board.snapshot().items.map(i=>i.status),["running","running","backlog"]);
+  await f.finish(child);
+  assert.ok(f.board.snapshot().items.every(item=>item.status==="done"));
+  assert.equal(f.wakes,0);
+});
+
+test("blocked work and cancellation never count as successful completion",async t=>{
+  const f=await fixture(t);
+  const root=f.create({autoCompleteOnSubtasksDone:true});
+  const child=f.create({parentId:root});
+  const cancelled=f.create({parentId:root});
+  f.change(cancelled,"cancel");
+  assert.match(f.board.notice.text,/was cancelled/);
+  f.board.acknowledge(f.board.notice.id);
+  f.board.close();
+  const state=JSON.parse(await readFile(f.path,"utf8"));
+  state.items.find(i=>i.id===child).status="blocked";
+  await writeFile(f.path,JSON.stringify(state));
+  f.restart();
+  assert.equal(f.get(root).status,"running");
+  await f.finish(child);
+  assert.equal(f.get(root).status,"review");
+  assert.match(f.board.notice.text,/cancellations/);
+});
+
+test("parent links reject invalid references and dependency cycles without widening worker visibility",async t=>{
+  const f=await fixture(t);
+  const root=f.create();
+  const dep=f.create({dependencies:[root]});
+  const mid=f.create({parentId:root});
+  const verify=f.call("verify",{source:mid,title:"QA",criteria:"Check"}).item;
+  const create=args=>f.call("create",{title:"Invalid",criteria:"Check",...args});
+  for(const parentId of ["work-99",verify.id,null,123])assert.ok(create({parentId}).error);
+  for(const dependencies of [[root],[dep],[mid]])assert.match(create({parentId:mid,dependencies}).error,/cannot depend/);
+  assert.ok(f.call("verify",{source:mid,parentId:root,title:"QA",criteria:"Check"}).error);
+  assert.equal(f.get(root).subtasks.length,1);
+  assert.equal(f.get(mid).subtasks,undefined);
+  assert.ok(!boardToolNames("worker").includes("set_completion"));
+  assert.ok(!boardToolNames("viewer").includes("set_completion"));
+  const child=f.create({parentId:mid});
+  await f.finish(child);
+  const worker={role:"worker",name:"dev",taskId:"finished"};
+  assert.ok(f.board.execute(worker,"get",{id:mid}).error);
+  assert.deepEqual(f.board.snapshot(worker).items.map(i=>i.id),[child]);
+  assert.match(f.change(mid,"review",{outcome:"accept",note:"Skip checks"}).error,/verification/);
+});
+
+test("an existing implementation can't skip its own handoff or integration when its children finish", async t=>{
+  const f=await fixture(t);
+  const root=f.create({autoCompleteOnSubtasksDone:true});
+  f.board.close();
+  const state=JSON.parse(await readFile(f.path,"utf8"));
+  Object.assign(state.items[0],{status:"review",assignee:"dev",submission:{commit:"a".repeat(40)}});
+  await writeFile(f.path,JSON.stringify(state));
+  f.restart();
+  const child=f.create({parentId:root});
+  assert.match(f.change(root,"review",{outcome:"accept",note:"Too soon"}).error,/subtasks/);
+  await f.finish(child);
+  assert.equal(f.get(root).status,"review");
+  assert.match(f.change(root,"review",{outcome:"accept",note:"Too soon"}).error,/Integrate/);
+  assert.equal(f.wakes,1);
+});
+
+test("operator completion choices survive Lead changes, stale writes and browser retries",async t=>{
+  const f=await fixture(t);
+  const view=await openMailroomView(f.room,new SessionTrace(),()=>f.board,undefined,()=>"s");
+  t.after(()=>view.close());
+  const send=async(path,body,key=view.writeKey)=>fetch(view.url+"api/cards"+path,{method:"POST",headers:{
+    Origin:new URL(view.url).origin,"Content-Type":"application/json","X-OpenWorker-Write":key
+  },body:JSON.stringify(body)});
+  const root=f.create();
+  assert.equal(f.change(root,"set_completion",{autoCompleteOnSubtasksDone:true}).item.autoCompleteOnSubtasksDone,true);
+  const request={requestId:randomUUID(),revision:f.get(root).revision,autoCompleteOnSubtasksDone:false};
+  const path="/"+root+"/completion";
+  assert.equal((await send(path,request,"viewer")).status,403);
+  assert.equal((await send(path,request)).status,200);
+  assert.equal((await (await send(path,request)).json()).replayed,true);
+  assert.equal((await send(path,{...request,requestId:randomUUID()})).status,409);
+  assert.match(f.change(root,"set_completion",{autoCompleteOnSubtasksDone:true}).error,/operator/);
+  const child={requestId:randomUUID(),title:"Child",parentId:root,autoCompleteOnSubtasksDone:false};
+  assert.equal((await send("",child)).status,201);
+  assert.equal((await send("",{...child,parentId:"work-99"})).status,409);
+  assert.match(f.change("work-2","set_completion",{autoCompleteOnSubtasksDone:true}).error,/operator/);
+  await f.finish("work-2");
+  assert.equal(f.get(root).status,"review");
+  assert.equal((await send(path,{requestId:randomUUID(),revision:f.get(root).revision,autoCompleteOnSubtasksDone:true})).status,200);
+  assert.equal(f.get(root).status,"done");
+  assert.equal(f.board.notice,undefined);
+});
+
+test("a grouping task waits for prerequisites and a requested independent review",async t=>{
+  const f=await fixture(t);
+  const prerequisite=f.create();
+  const parent=f.create({dependencies:[prerequisite],autoCompleteOnSubtasksDone:true});
+  const child=f.create({parentId:parent});
+  const check=f.call("verify",{source:parent,title:"Review combined outcome",criteria:"Check the final result"}).item;
+  assert.ok(check);
+  await f.finish(child);
+  assert.equal(f.get(parent).status,"running");
+  assert.equal(f.board.notice,undefined);
+  await f.finish(prerequisite);
+  assert.equal(f.get(parent).status,"review");
+  assert.match(f.change(parent,"review",{outcome:"accept",note:"Skip checks"}).error,/verification/);
+  assert.equal(f.get(parent).subtasks.length,1);
+  f.board.acknowledge(f.board.notice.id);
+  assert.ok(f.change(check.id,"assign",{worker:"qa"}).item);
+  await until(()=>f.get(check.id).status==="review");
+  assert.equal(f.get(parent).status,"review");
+  f.review(check.id);
+  assert.equal(f.get(parent).autoCompleted,true);
+  assert.equal(f.wakes,1);
+});
+
+test("setting the default explicitly keeps the existing notice and reopening withdraws it",async t=>{
+  const f=await fixture(t);
+  const parent=f.create();
+  const child=f.create({parentId:parent});
+  await f.finish(child);
+  const notice=f.board.notice;
+  assert.ok(f.change(parent,"set_completion",{autoCompleteOnSubtasksDone:false}).item);
+  assert.equal(f.wakes,1);
+  assert.equal(f.board.notice.id,notice.id);
+  f.review(child,"reopen");
+  assert.equal(f.board.notice,undefined);
+  assert.equal(f.get(parent).status,"running");
+  assert.ok(f.change(parent,"set_completion",{autoCompleteOnSubtasksDone:true}).item);
+  await f.finish(child);
+  assert.equal(f.get(parent).autoCompleted,true);
+});
+
+test("a corrupt parent cycle fails closed and preserves the saved Board",async t=>{
+  const f=await fixture(t);
+  const root=f.create();
+  const child=f.create({parentId:root});
+  f.board.close();
+  const state=JSON.parse(await readFile(f.path,"utf8"));
+  state.items[0].parentId=child;
+  const corrupt=JSON.stringify(state);
+  await writeFile(f.path,corrupt);
+  assert.throws(()=>f.restart(),/journal has been preserved/);
+  assert.equal(await readFile(f.path,"utf8"),corrupt);
+});
