@@ -190,4 +190,4 @@ The same features, under `harness.evals()` (`send_and_score`, `score`, `load`, `
 `benchmark`, `compare`, `watch`) and `harness.observability()`. Checks are
 `Scorer::check(Check::Finished {})`, `Scorer::file(...)`, `Scorer::parse(json!(...))`,
 `Scorer::custom(name, needs, fn)`; a trial sends with `trial.converse(&session).await`.
-Consult the matching SDK's API documentation for exact signatures.
+For exact signatures, follow "Where to look" in the main skill page.

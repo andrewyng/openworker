@@ -9,6 +9,7 @@ import {runtimeArch} from '../desktop-starters/templates/shared/scripts/runtime-
 import {prepare as prepareSkills} from '../../skills/prepare.mjs';
 import {stageAgentTeams} from './prepare-agent-teams.mjs';
 import {validateWindowsRuntime} from './windows-imports.mjs';
+import {copyGuides} from './guides.mjs';
 const here=dirname(fileURLToPath(import.meta.url)),root=resolve(here,'..');
 const manifest=JSON.parse(await readFile(join(here,'manifest.json'),'utf8'));
 const skillPackage=JSON.parse(await readFile(join(root,'../skills/package.json'),'utf8'));
@@ -51,6 +52,7 @@ for(const [source,directory,files] of [['typescript-sdk','typescript-sdk',['dist
  delete pkg.private;delete pkg.scripts;delete pkg.devDependencies;
  if(directory==='typescript-sdk')pkg.optionalDependencies=Object.fromEntries(manifest.targets.map(t=>[`@openworkerai/harness-runtime-${t.platform}-${t.arch}`,manifest.version]));
  for(const file of files)await cp(join(root,source,file),join(dest,file),{recursive:true});
+ if(directory==='typescript-sdk')await copyGuides(dest); // the guides of this version, for the developer's coding agent
  await cp(join(root,'..','LICENSE'),join(dest,'LICENSE'));
  await writeFile(join(dest,'package.json'),JSON.stringify(pkg,null,2)+'\n');
 }

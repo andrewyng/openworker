@@ -6,6 +6,10 @@ OpenWorker manages the agent loop.
 
 [SDK overview](../README.md) · [Desktop guide](../../docs/harness/guides/desktop.md) · [Web guide](../../docs/harness/guides/server.md) · [API declarations](src/index.ts)
 
+The installed package carries the guides of its own version in `docs/guides/` (start
+at `docs/guides/index.md`) and its declarations, with doc comments, in
+`dist/*.d.ts`.
+
 ## Install
 
 ```sh
