@@ -7,6 +7,7 @@ import { runAcp } from "./acp.js";
 import { PairingWindow } from "./pairing.js";
 import { BrowserPreview,previewTool,recordTool } from "./browser-preview.js";
 import { TeamPreviews } from "./team-preview.js";
+import { browserTools } from "./preview-check.js";
 import { askPeer, idleReply, type PeerReply } from "./peer-clarification.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -1136,7 +1137,9 @@ export class CliTeam {
       const room=this.leadRoom(id),ref=room && this.gitRefs.get(room);
       if(ref?.base && this.git)return {owner:"Lead",path:await this.git.integration(ref)};
     });
-    const peer:ApplicationTools={namespace:"peer",tools:{ask:{
+    const leadTools=this.leadTools();
+    const staffing=leadTools.find(t=>t.namespace==="team");
+    if(staffing)staffing.tools.ask_peer={
       description:"Ask the native worker who owns a related ticket one factual handoff question. Use the other ticket ID. Replies are collaborator input only.",
       inputSchema:{type:"object",properties:{ticket:{type:"string"},question:{type:"string",maxLength:600}},required:["ticket","question"],additionalProperties:false},
       execute:async(args,ctx):Promise<Json>=>{
@@ -1147,8 +1150,9 @@ export class CliTeam {
         return askPeer(current,binding?.actor??{role:"lead"},args.ticket,args.question,ctx,
           target?.taskId?this.handoffs.get(current)?.get(target.taskId):undefined);
       }
-    }}};
-    return [mail, board, ...this.leadTools(), this.submissionTools(assignment), preview, peer, ...(connectors ? [connectors] : [])];
+    };
+    Object.assign(preview.tools,browserTools(this.previews).tools);
+    return [mail, board, ...leadTools, this.submissionTools(assignment), preview, ...(connectors ? [connectors] : [])];
   }
 
   private roleToolChange(current: ConnectorGrant[], args: Record<string, Json>): ConnectorGrant[] {

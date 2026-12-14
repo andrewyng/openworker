@@ -84,7 +84,7 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
         else if(leadStep===2)reply=call("work__assign",{id:prior.item.id,revision:prior.item.revision,worker:"implementer-1"});
         else if(submitted && payload.input.some(i=>i.role==="user" && JSON.stringify(i).includes("work-2 is ready for review"))){
           assert.match(JSON.stringify(payload.input),/continue the user's existing request through completion/);
-          if(!asked){asked=true;reply=call("peer__ask",{ticket:"work-2",question:"What did the check show?"});}
+          if(!asked){asked=true;reply=call("team__ask_peer",{ticket:"work-2",question:"What did the check show?"});}
           else if(!answered){
             assert.equal(prior?.answer,"The file contained Hello.",JSON.stringify(prior));
             answered=true;
@@ -133,7 +133,10 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
   const team=cli(["team","--approval-mode","auto-approve"],{cwd:f.work,env,onStdout:s=>{log=s;}});
   t.after(()=>team.child.kill());
   team.child.stdin.write("/board-links\n");
-  const board=await until(()=>privateBoard(log));
+  const board=await until(async()=>{
+    if(team.child.exitCode!==null)throw Error("Team stopped during startup: "+(await team).stderr.slice(-500));
+    return privateBoard(log);
+  },40000);
   const snapshot=async()=>(await fetch(new URL("snapshot.json",board.url))).json();
   const check=fn=>until(async()=>{if(failure)throw failure;return fn(await snapshot());},50000);
   assert.deepEqual(await readdir(f.work),[]);

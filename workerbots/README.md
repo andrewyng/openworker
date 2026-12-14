@@ -141,6 +141,16 @@ Use repeatable `-f/--file` flags to attach images, PDFs, or UTF-8 text to a new
 owteams-cli run -f notes.md -f diagram.png "Review these"
 ```
 
+### Local team handoffs and previews
+
+If a verification is blocked, the Lead can use `work.assign` again on that ticket. An explicit replacement uses `work.verify` with `replaces` and matching checks on the same commit. Acceptance links the obsolete blocker to the passing check.
+
+Native teammates can ask `team.ask_peer` about a related ticket. Busy workers get a DM. An idle worker can answer from the saved handoff using a separate model call without tools. This requires the original team process and can consume model quota. A reply cannot grant permission.
+
+For a committed static site, ask the Lead to preview a folder such as `public` and test it in Chrome. The local native team uses `preview.start` to serve a snapshot on loopback. It needs an `index.html` and supports up to 128 static assets totaling 16 MiB. Keep private material outside that folder. The URL is accessible to other local processes until stopped. Start a new preview after changing the commit.
+
+`preview.check` opens that agent’s preview ID in fresh, installed Chrome. It can press keys, click visible text, reload and capture a final screenshot. Each call closes Chrome. Ask the Lead to stop the preview with `preview.stop` when finished. Run `npm run test:preview` in this directory to exercise the Chrome workflow.
+
 ## MCP servers
 
 For a local OpenWorker team, open the Board in Operator mode and use **Add agent → Tools** to connect a Streamable HTTP MCP server and select the tools a role can use. Servers with OAuth prompt you to sign in in your browser. Every native agent in the role gets the same tool selection, and calls follow that agent's approval mode.
