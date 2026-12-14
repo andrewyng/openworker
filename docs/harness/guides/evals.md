@@ -1654,7 +1654,8 @@ scores (a score's reason can quote the conversation); it cannot be undone. It an
 went: `entries`, `recordedSteps` and `scores` (Rust: a `Deleted`). When the recording's store
 could not be reached, `recordingKept` says why: the journal's part is deleted all the same,
 so delete again once the store is back. A session is kept, with the reason in
-the error, when a turn of it has not ended, when it belongs to an agent team, or when it is
+the error, when a turn of it has not ended, when it belongs to an agent team (any session of
+an agent with sub-agents on, and every helper's), or when it is
 under compliance capture, whose records have their own retention. `sessionRetentionDays`
 (1 to 3650) deletes, once an hour from the start, sessions whose last journal entry is
 older; `health().journal` counts what it deleted and kept, and why. Retention does not touch
@@ -1843,8 +1844,15 @@ while developing. A new `version` alone does not allow it.
 - The command line runs one agent, from a config file or your app's `--setup`, one trial
   at a time. `check` needs the app closed: one program at a time uses a state folder.
 - `toolCalled` looking back finds the calls the journal holds: your tools, MCP tools and the
-  engine's file and shell tools. The agent-team tools the engine runs itself (starting or
-  waiting for a sub-agent) are seen by a live rule's `when` but not by a look back.
+  engine's file and shell tools, in the turn and in the turns of helpers (sub-agents) it
+  started, as a live rule's `when` does. The agent-team tools the engine runs itself
+  (starting or waiting for a sub-agent) are seen by a live rule's `when` but not by a look
+  back.
+- Agent teams: a helper's work is part of the turn that started it. Its calls count for
+  `toolCalled` (`agents: "main"` counts the main agent's own only), its turn is never
+  scored or listed on its own (`includeSubRuns` lists it, as `sub_run`), and a helper's
+  helpers are not followed. A conversation of an agent that may start helpers cannot be
+  deleted with `deleteSession`, even one that started none.
 - `checkPast` checks at most 1,000 turns per call; a filter by tool, failed check or text
   looks at most at 5,000 turns per page. A report lists at most 200 failures and 50 turns that
   could not be checked; the counts cover them all.

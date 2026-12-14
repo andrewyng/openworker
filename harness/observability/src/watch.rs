@@ -62,12 +62,10 @@ pub struct When {
     pub tool_called: Option<String>,
 }
 impl When {
-    /// Whether a run called the tool.
+    /// Whether a run, or a helper it started, called the tool. The tool is matched as the
+    /// checks match it: `coding.read_file` also finds the engine's own `read_file`.
     pub fn calls(record: &crate::run_record::RunRecord, tool: &str) -> bool {
-        record
-            .steps
-            .iter()
-            .any(|s| s.tool.as_deref() == Some(tool) || s.qualified_tool.as_deref() == Some(tool))
+        record.steps.iter().any(|s| crate::scorers::named(s, tool))
             || record.sub_runs.iter().any(|r| Self::calls(r, tool))
     }
     /// Whether labels hold every label asked for.

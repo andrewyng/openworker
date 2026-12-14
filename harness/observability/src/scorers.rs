@@ -866,7 +866,9 @@ fn ids(found: &[Call]) -> Vec<String> {
 }
 /// `files.move_file` and `files__move_file` are the same tool; `move_file` matches it on
 /// any server.
-fn named(step: &RunStep, name: &str) -> bool {
+/// Whether a step is a call of `name`, written with a dot (`coding.read_file`), as the model
+/// called it (`coding__read_file`), or as the tool's server knows it (`read_file`).
+pub(crate) fn named(step: &RunStep, name: &str) -> bool {
     let want = name.replace('.', "__");
     [&step.tool, &step.qualified_tool]
         .into_iter()

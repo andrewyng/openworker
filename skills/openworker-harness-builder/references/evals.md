@@ -191,7 +191,10 @@ of conversations, the same ones every time), `limit` (default 100, at most 1,000
 (saved under the rule's name, never twice). The rule's `when` applies. Judges cost a call
 per turn: try with `limit` first. A check that found no turn passes; its report then says
 why (nothing matched, or the sample, which picks whole conversations, left every turn out). Looking back, `toolCalled` sees your
-tools, MCP tools and the file and shell tools, not the engine's own agent-team tools.
+tools, MCP tools and the file and shell tools, also when a helper (sub-agent) of the turn
+called them, but not the engine's own agent-team tools. A helper's work counts as part of the
+turn that started it and is never scored on its own. With sub-agents on, `deleteSession` keeps
+the agent's conversations (it refuses, saying so).
 From a terminal with the app closed:
 `npx openworker-eval check --setup evals/setup.mjs --rule refunds --since 7d`.
 

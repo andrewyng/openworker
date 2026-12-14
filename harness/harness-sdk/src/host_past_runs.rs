@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 /// The most turns one summary reads. A window with more says the summary is not complete.
+/// The most helpers' turns a tool filter reads for one turn.
+const MAX_HELPERS: usize = 50;
 pub(super) const MAX_SUMMARY_TURNS: usize = 5_000;
 
 /// Which turns to list or add up. Every filter narrows; none means every turn.
@@ -262,21 +264,37 @@ impl Host {
     /// Whether a turn meets the filters that read it: its tools, its saved scores, its text.
     fn turn_matches(&self, filter: &Filter, row: &RunRow, reading: &mut Reading) -> Result<bool> {
         if let Some(tool) = &filter.tool_called {
-            let found = self.store.lock().unwrap().turn_entries(
-                &row.session_id,
-                &row.turn_id,
-                (row.cursor, row.end_cursor),
-                run_summary::CALL_KINDS,
-            )?;
-            let entries: Vec<run_summary::Entry> = found
-                .into_iter()
-                .map(|e| run_summary::Entry {
-                    kind: e.kind,
-                    data: e.data,
-                    at_ms: e.created_ms,
-                })
-                .collect();
-            if !run_summary::called(&entries, tool, filter.tool_outcome.unwrap_or_default()) {
+            let outcome = filter.tool_outcome.unwrap_or_default();
+            let store = self.store.lock().unwrap();
+            let calls = |session: &str, turn: &str, span| -> Result<bool> {
+                let entries: Vec<run_summary::Entry> = store
+                    .turn_entries(session, turn, span, run_summary::CALL_KINDS)?
+                    .into_iter()
+                    .map(|e| run_summary::Entry {
+                        kind: e.kind,
+                        data: e.data,
+                        at_ms: e.created_ms,
+                    })
+                    .collect();
+                Ok(run_summary::called(&entries, tool, outcome))
+            };
+            let mut found = calls(&row.session_id, &row.turn_id, (row.cursor, row.end_cursor))?;
+            // A helper the turn started works in its own session: its calls are the turn's
+            // too, as a live rule's `when` counts them.
+            if !found {
+                let helpers = store
+                    .observation_children(&row.session_id, &row.turn_id)
+                    .unwrap_or_default();
+                for helper in helpers.into_iter().take(MAX_HELPERS) {
+                    if let Some(turn) = helper.child_turn_id {
+                        if calls(&helper.child_session_id, &turn, (0, None))? {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !found {
                 return Ok(false);
             }
         }
