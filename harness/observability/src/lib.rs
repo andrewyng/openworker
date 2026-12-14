@@ -461,8 +461,60 @@ pub trait Store: Send + 'static {
         anyhow::bail!("Evaluation storage unsupported")
     }
 
+    /// Saves an experiment's report under its name, in place of one saved before under the
+    /// same name (a stopped run started again gives the whole report again). `listed` is what
+    /// a list shows of it; `session_hashes` are the digests of the sessions its trials ran
+    /// in, so deleting one of them deletes the report.
+    #[cfg(feature = "evaluations")]
+    fn save_experiment(
+        &mut self,
+        _deployment: &str,
+        _listed: &experiment::Listed,
+        _session_hashes: &[String],
+        _report: &str,
+    ) -> Result<()> {
+        anyhow::bail!("Saving experiment reports is not offered by this store")
+    }
+    /// Saved experiments, newest first, saved before `(saved_ms, experiment)` of the last
+    /// one read (none: from the newest) and not before `since_ms`.
+    #[cfg(feature = "evaluations")]
+    fn experiments(
+        &mut self,
+        _deployment: &str,
+        _since_ms: u64,
+        _before: Option<(u64, String)>,
+        _limit: u16,
+    ) -> Result<Vec<experiment::Listed>> {
+        anyhow::bail!("Saving experiment reports is not offered by this store")
+    }
+    /// One saved report, as JSON text.
+    #[cfg(feature = "evaluations")]
+    fn experiment_report(
+        &mut self,
+        _deployment: &str,
+        _experiment: &str,
+    ) -> Result<Option<String>> {
+        anyhow::bail!("Saving experiment reports is not offered by this store")
+    }
+    /// Deletes one saved report (not its scores). True when there was one.
+    #[cfg(feature = "evaluations")]
+    fn forget_experiment(&mut self, _deployment: &str, _experiment: &str) -> Result<bool> {
+        anyhow::bail!("Saving experiment reports is not offered by this store")
+    }
+    /// Deletes saved reports saved before `before_ms`, at most `limit`.
+    #[cfg(feature = "evaluations")]
+    fn prune_experiments(
+        &mut self,
+        _deployment: &str,
+        _before_ms: u64,
+        _limit: u16,
+    ) -> Result<u64> {
+        Ok(0)
+    }
+
     /// Deletes everything recorded about one session: its steps and, with evaluations, its
-    /// saved scores. Returns how many steps and scores were deleted.
+    /// saved scores and the saved reports of experiments that ran a trial in it. Returns how
+    /// many steps and scores were deleted.
     fn forget_session(&mut self, _deployment: &str, _session_hash: &str) -> Result<(u64, u64)> {
         anyhow::bail!("Deleting one session's recording is not offered by this store")
     }

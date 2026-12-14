@@ -111,7 +111,7 @@ fn variants_are_set_side_by_side_with_time_tokens_and_cost() {
         .collect();
     assert_eq!(what, ["model"]);
     let text = text(&made);
-    assert!(text.contains("large against small: +50 points; 0 case(s) worse, 1 better. Not the same: model (m-small -> m-large)."), "{text}");
+    assert!(text.contains("large against small: +50 points; 0 case(s) worse, 1 better. Not the same: model: m-small -> m-large."), "{text}");
     assert!(
         text.contains("large: no cost, as no price was given for the model `m-large`."),
         "{text}"
@@ -141,6 +141,32 @@ fn a_small_difference_from_few_trials_could_be_chance() {
     })
     .unwrap();
     assert!(!made.rows[1].against_first.as_ref().unwrap().could_be_chance);
+}
+
+#[test]
+fn the_same_pass_rate_does_not_tell_two_variants_apart() {
+    // Both pass every trial: no change, and not a sign that the two are alike.
+    let a = run("a", "m-small", 6, [100; 6]);
+    let b = run("b", "m-large", 6, [100; 6]);
+    let made = benchmark(Input {
+        variants: vec![a, b],
+        prices: BTreeMap::new(),
+    })
+    .unwrap();
+    let against = made.rows[1].against_first.as_ref().unwrap();
+    assert_eq!(against.pass_rate_change, 0.0);
+    assert!(against.could_be_chance);
+    // 6 of 6 against 6 of 6: a change smaller than 38 points would not show.
+    assert!(
+        (against.visible_change - 0.382).abs() < 0.001,
+        "{}",
+        against.visible_change
+    );
+    let text = text(&made);
+    assert!(
+        text.contains("b against a: +0 points: the same pass rate. With these trials a change smaller than 38 points would not show: run more trials to tell them apart; 0 case(s) worse, 0 better."),
+        "{text}"
+    );
 }
 
 #[test]

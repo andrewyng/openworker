@@ -57,8 +57,13 @@ pub struct AgainstFirst {
     /// True when the change is less than twice the two pass rates' combined standard
     /// error, so it could come from chance alone. More trials make this smaller. The error
     /// is counted as if each side had one more passed and one more failed trial, so that
-    /// 0% or 100% from a few trials still counts as uncertain.
+    /// 0% or 100% from a few trials still counts as uncertain. No change is chance too:
+    /// these trials cannot tell the two apart.
     pub could_be_chance: bool,
+    /// The smallest change of pass rate, from 0 to 1, that these trials could tell from
+    /// chance.
+    #[serde(default)]
+    pub visible_change: f64,
     /// What else was not the same in how the two ran: the agent, the model, the tools,
     /// labels, trials per case, the pass mark.
     pub differences: Vec<Difference>,
@@ -293,14 +298,16 @@ pub fn benchmark(input: Input) -> Result<Benchmark, Invalid> {
             let a = &first.report.totals;
             let b = &variant.report.totals;
             let change = b.pass_rate - a.pass_rate;
-            let smoothed = |t: &experiment::Totals| {
-                let p = (t.trials_passed as f64 + 1.0) / (t.trials as f64 + 2.0);
-                p * (1.0 - p) / (t.trials as f64).max(1.0)
-            };
-            let combined = (smoothed(a) + smoothed(b)).sqrt();
             row.against_first = Some(AgainstFirst {
                 pass_rate_change: change,
-                could_be_chance: change != 0.0 && change.abs() < 2.0 * combined,
+                could_be_chance: experiment::could_be_chance(
+                    (a.trials_passed, a.trials),
+                    (b.trials_passed, b.trials),
+                ),
+                visible_change: experiment::visible_change(
+                    (a.trials_passed, a.trials),
+                    (b.trials_passed, b.trials),
+                ),
                 // The variant's own name label is expected to differ.
                 differences: comparison
                     .differences
@@ -383,16 +390,22 @@ pub fn text(benchmark: &Benchmark) -> String {
     for row in &benchmark.rows {
         if let Some(against) = &row.against_first {
             let points = against.pass_rate_change * 100.0;
+            let verdict = if against.pass_rate_change.abs() <= 1e-9 {
+                // The same pass rate does not show the two are alike.
+                format!(
+                    ": the same pass rate. With these trials a change smaller than {:.0} points would not show: run more trials to tell them apart",
+                    against.visible_change * 100.0
+                )
+            } else if against.could_be_chance {
+                ", which could be chance: run more trials to tell".to_owned()
+            } else {
+                String::new()
+            };
             let mut line = format!(
-                "{} against {first}: {}{:.0} points{}; {} case(s) worse, {} better.",
+                "{} against {first}: {}{:.0} points{verdict}; {} case(s) worse, {} better.",
                 row.name,
                 if points >= 0.0 { "+" } else { "" },
                 points,
-                if against.could_be_chance {
-                    ", which could be chance: run more trials to tell"
-                } else {
-                    ""
-                },
                 against.worse,
                 against.better
             );
@@ -402,7 +415,7 @@ pub fn text(benchmark: &Benchmark) -> String {
                     &against
                         .differences
                         .iter()
-                        .map(|d| format!("{} ({} -> {})", d.what, d.before, d.after))
+                        .map(experiment::difference_words)
                         .collect::<Vec<_>>()
                         .join("; "),
                 );

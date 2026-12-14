@@ -139,6 +139,7 @@
             "id": "c"
           }
         ],
+        "changes_could_be_chance": 0,
         "checks": [
           {
             "after_passed": 2,
@@ -150,6 +151,7 @@
           }
         ],
         "differences": [],
+        "pass_rate_could_be_chance": true,
         "same": 3,
         "schema_version": 1,
         "setup_unknown": true,
@@ -416,6 +418,7 @@
             "before_passed": 2,
             "before_trials": 2,
             "change": "worse",
+            "could_be_chance": true,
             "id": "a"
           },
           {
@@ -439,6 +442,7 @@
             "id": "c"
           }
         ],
+        "changes_could_be_chance": 1,
         "checks": [
           {
             "after_passed": 5,
@@ -446,6 +450,7 @@
             "before_passed": 4,
             "before_results": 6,
             "change": "better",
+            "could_be_chance": true,
             "criterion": "finished"
           }
         ],
@@ -461,11 +466,12 @@
             "what": "label model"
           }
         ],
+        "pass_rate_could_be_chance": true,
         "same": 1,
         "schema_version": 1,
         "worse": 1
       },
-      "text": "Comparing experiment worker-1 (before) with worker-2 (after).\nWhat differed:\n  model: worker-1 -> worker-2\n  label model: worker-1 -> worker-2\nPass rate: 67% -> 83% (4 of 6 -> 5 of 6 trials). Cases that passed every trial: 2 of 3 -> 2 of 3.\nOf the 3 case(s) both ran: 1 worse, 1 better, 1 the same.\n  WORSE a: 2 of 2 -> 1 of 2\n  BETTER b: 0 of 2 -> 2 of 2\nChecks that changed:\n  finished: passed 4 of 6 -> 5 of 6"
+      "text": "Comparing experiment worker-1 (before) with worker-2 (after).\nWhat differed:\n  model: worker-1 -> worker-2\n  label model: worker-1 -> worker-2\nPass rate: 67% -> 83% (4 of 6 -> 5 of 6 trials). Cases that passed every trial: 2 of 3 -> 2 of 3. The change in pass rate could be chance: run more trials to tell.\nOf the 3 case(s) both ran: 1 worse, 1 better, 1 the same. 1 of these changes could be chance: run more trials to tell.\n  WORSE a: 2 of 2 -> 1 of 2 (could be chance)\n  BETTER b: 0 of 2 -> 2 of 2\nChecks that changed:\n  finished: passed 4 of 6 -> 5 of 6 (could be chance)"
     },
     "name": "a new model: what differed comes first, then a case worse and a case better"
   },
@@ -592,6 +598,7 @@
             "id": "a"
           }
         ],
+        "changes_could_be_chance": 0,
         "checks": [
           {
             "after_passed": 2,
@@ -630,12 +637,13 @@
         "only_before": [
           "b"
         ],
+        "pass_rate_could_be_chance": true,
         "same": 1,
         "schema_version": 1,
         "setup_unknown": true,
         "worse": 0
       },
-      "text": "Comparing experiment smoke (before) with full (after).\nWhat differed:\n  dataset: 5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790 -> 7a1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790\n  trials per case: 1 -> 2\n  pass mark: every trial of every case -> 50%\n  cases picked: IDs a, b -> IDs a, c\nA report does not say what its trials ran with (agent, model, tools), so a change there would not show here.\nPass rate: 50% -> 75% (1 of 2 -> 3 of 4 trials). Cases that passed every trial: 1 of 2 -> 1 of 2.\nTrials that ended in an error: 1 -> 0.\nOf the 1 case(s) both ran: 0 worse, 0 better, 1 the same.\nOnly in smoke, not compared: b.\nOnly in full, not compared: c."
+      "text": "Comparing experiment smoke (before) with full (after).\nWhat differed:\n  dataset: 5d1d37fb339c… -> 7a1d37fb339c…\n  trials per case: 1 -> 2\n  pass mark: every trial of every case -> 50%\n  cases picked: IDs a, b -> IDs a, c\nA report does not say what its trials ran with (agent, model, tools), so a change there would not show here.\nPass rate: 50% -> 75% (1 of 2 -> 3 of 4 trials). Cases that passed every trial: 1 of 2 -> 1 of 2. The change in pass rate could be chance: run more trials to tell.\nTrials that ended in an error: 1 -> 0.\nOf the 1 case(s) both ran: 0 worse, 0 better, 1 the same.\nOnly in smoke, not compared: b.\nOnly in full, not compared: c."
     },
     "name": "different cases, trials, pass mark and dataset: each is named, and cases in one only are not compared"
   },
@@ -897,9 +905,11 @@
             "before_passed": 0,
             "before_trials": 1,
             "change": "better",
+            "could_be_chance": true,
             "id": "c"
           }
         ],
+        "changes_could_be_chance": 1,
         "checks": [
           {
             "after_passed": 3,
@@ -911,12 +921,13 @@
           }
         ],
         "differences": [],
+        "pass_rate_could_be_chance": true,
         "same": 2,
         "schema_version": 1,
         "setup_unknown": true,
         "worse": 0
       },
-      "text": "Comparing experiment before (before) with after (after).\nNothing the two reports record about how they ran differs: same dataset, labels, trials, pass mark and rules.\nA report does not say what its trials ran with (agent, model, tools), so a change there would not show here.\nPass rate: 67% -> 100% (2 of 3 -> 3 of 3 trials). Cases that passed every trial: 2 of 3 -> 3 of 3.\nTrials that ended in an error: 1 -> 0.\nOf the 3 case(s) both ran: 0 worse, 1 better, 2 the same.\n  BETTER c: 0 of 1 -> 1 of 1\nTokens: 180 in, 30 out -> 180 in, 37 out.\nTime over all trials: 2.4 s -> 2.5 s."
+      "text": "Comparing experiment before (before) with after (after).\nNothing the two reports record about how they ran differs: same dataset, labels, trials, pass mark and rules.\nA report does not say what its trials ran with (agent, model, tools), so a change there would not show here.\nPass rate: 67% -> 100% (2 of 3 -> 3 of 3 trials). Cases that passed every trial: 2 of 3 -> 3 of 3. The change in pass rate could be chance: run more trials to tell.\nTrials that ended in an error: 1 -> 0.\nOf the 3 case(s) both ran: 0 worse, 1 better, 2 the same. 1 of these changes could be chance: run more trials to tell.\n  BETTER c: 0 of 1 -> 1 of 1 (could be chance)\nTokens: 180 in, 30 out -> 180 in, 37 out.\nTime over all trials: 2.4 s -> 2.5 s."
     },
     "name": "tokens, time and errors are shown before and after"
   },
@@ -1096,6 +1107,7 @@
             "id": "c"
           }
         ],
+        "changes_could_be_chance": 0,
         "checks": [
           {
             "after_passed": 3,
@@ -1113,6 +1125,7 @@
             "what": "setup"
           }
         ],
+        "pass_rate_could_be_chance": true,
         "same": 3,
         "schema_version": 1,
         "worse": 0

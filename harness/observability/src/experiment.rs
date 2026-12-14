@@ -67,6 +67,98 @@ pub fn results_line(experiment: &str, dataset_digest: &str, trial: &Trial) -> St
     serde_json::to_string(&line).unwrap_or_default()
 }
 
+/// One experiment as a list of saved experiments shows it: enough to tell runs apart and
+/// pick two to compare. The whole report is read by its name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Listed {
+    pub experiment: String,
+    /// When the report was saved, in milliseconds since 1970.
+    pub saved_ms: u64,
+    pub dataset_digest: String,
+    pub passed: bool,
+    pub pass_rate: f64,
+    pub cases: usize,
+    pub trials: usize,
+    pub trials_passed: usize,
+    pub trials_errored: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
+    /// The agents and models the trials ran with, in the order first seen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ran_with: Vec<RanWith>,
+}
+/// An agent and the model it used.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RanWith {
+    pub agent: String,
+    pub model: String,
+}
+/// How a report is listed once saved at `saved_ms`.
+pub fn listed(report: &Report, saved_ms: u64) -> Listed {
+    let mut ran_with: Vec<RanWith> = vec![];
+    for s in &report.setups {
+        let one = RanWith {
+            agent: s.setup.agent.clone(),
+            model: s.setup.model.clone(),
+        };
+        if !ran_with.contains(&one) {
+            ran_with.push(one);
+        }
+    }
+    Listed {
+        experiment: report.experiment.clone(),
+        saved_ms,
+        dataset_digest: report.dataset_digest.clone(),
+        passed: report.passed,
+        pass_rate: report.totals.pass_rate,
+        cases: report.totals.cases,
+        trials: report.totals.trials,
+        trials_passed: report.totals.trials_passed,
+        trials_errored: report.totals.trials_errored,
+        started_ms: report.started_ms,
+        finished_ms: report.finished_ms,
+        labels: report.labels.clone(),
+        ran_with,
+    }
+}
+/// The sessions a report's trials ran in. A saved report names them and can quote them (a
+/// check's reason), so deleting one of these sessions deletes the saved report too.
+pub fn sessions(report: &Report) -> BTreeSet<String> {
+    report
+        .cases
+        .iter()
+        .flat_map(|c| c.trials.iter())
+        .filter_map(|t| t.session_id.clone())
+        .collect()
+}
+/// The most bytes a saved report may have, as JSON text: as much as the engine takes in one
+/// upload of results.
+pub const MAX_SAVED_REPORT_BYTES: usize = 128 * 1024 * 1024;
+
+/// A trial's run record as one line of a records file: the record the checks read, with the
+/// experiment, case and trial it belongs to. A runner writes it before the trial's line in the
+/// results file, so a run that stops in between runs the trial again and writes a second line
+/// for it: the last line of a case and trial is the run that was scored.
+pub fn records_line(experiment: &str, trial: &Trial, record: &serde_json::Value) -> String {
+    let mut line = json!({
+        "experiment": experiment,
+        "case_id": trial.case_id,
+        "trial": trial.trial,
+        "session_id": trial.session_id,
+        "turn_id": trial.turn_id,
+        "record_digest": trial.record_digest,
+        "record": record,
+    });
+    if let Some(from) = &trial.from_turn_id {
+        line["from_turn_id"] = json!(from);
+    }
+    line.to_string()
+}
+
 /// The tokens one trial used, from the `usage` of its run record: every model call of the
 /// run, the agent's, the reviewer's and any other. `None` for a count that a part with
 /// calls did not report.
@@ -145,7 +237,7 @@ pub struct Checked {
     /// says. A saved score names the judge model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub judge: Option<crate::judge::Made>,
-    /// The check's reason. Kept in the report's failures and in a saved score.
+    /// The check's reason. Kept in the report and in a saved score.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// The number the check measured, for checks that measure one. The report gives its
@@ -269,8 +361,9 @@ pub struct CheckedReport {
     /// The number the check measured, when it measures one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<f64>,
-    /// Why a check did not pass, in the check's words, with keys and tokens masked. A pass
-    /// has none, so the report stays short.
+    /// Why the check passed or did not, in the check's words, with keys and tokens masked and
+    /// at most 500 characters. The report's text prints only the reasons of results that did
+    /// not pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// What made the result: the check's type, `judge` or `custom`, as the result said.
@@ -896,9 +989,9 @@ pub fn report(input: Input) -> Result<Report, Invalid> {
                         }
                     };
                     tallies[at].count(result.outcome, result.value);
+                    // A pass keeps its reason too: "No amount above $56" says why it passed.
                     let reason = result
                         .reason
-                        .filter(|_| result.outcome != ScoreOutcome::Pass)
                         .map(|r| openworker_telemetry::redact(&clean(&r, MAX_REASON)));
                     CheckedReport {
                         value: result.value.filter(|v| v.is_finite()),
@@ -1244,6 +1337,44 @@ pub fn evaluations_of(
     Ok(saved)
 }
 
+/// Whether the change between two pass rates could come from chance alone, given
+/// `(passed, trials)` on each side. True when the change is less than twice the two rates'
+/// combined standard error. The error is counted as if each side had one more passed and one
+/// more failed trial, so 0% or 100% from a few trials still counts as uncertain. No change
+/// counts too: it does not show that the two are alike, only that these trials cannot tell
+/// them apart. More trials make this rarer: with 3 trials a side, only all to none stands out.
+pub fn could_be_chance(before: (usize, usize), after: (usize, usize)) -> bool {
+    let rate = |(passed, trials): (usize, usize)| passed as f64 / trials.max(1) as f64;
+    (rate(after) - rate(before)).abs() < visible_change(before, after)
+}
+/// The smallest change of pass rate, from 0 to 1, that these trials can tell from chance:
+/// twice the two rates' combined standard error, counted as in [`could_be_chance`].
+pub fn visible_change(before: (usize, usize), after: (usize, usize)) -> f64 {
+    let spread = |(passed, trials): (usize, usize)| {
+        let p = (passed as f64 + 1.0) / (trials as f64 + 2.0);
+        p * (1.0 - p) / (trials as f64).max(1.0)
+    };
+    2.0 * (spread(before) + spread(after)).sqrt()
+}
+
+/// One difference as a person reads it: a fingerprint cut to 12 digits, and the agent's
+/// bundle named for what it holds.
+pub fn difference_words(d: &Difference) -> String {
+    let short = |v: &str| {
+        if v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()) {
+            format!("{}…", &v[..12])
+        } else {
+            v.to_owned()
+        }
+    };
+    let what = match d.what.as_str() {
+        "agent bundle" => "agent definition (instructions and settings)",
+        "tools" => "tools (their names and schemas)",
+        other => other,
+    };
+    format!("{what}: {} -> {}", short(&d.before), short(&d.after))
+}
+
 /// One thing that was not the same in the two experiments.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Difference {
@@ -1271,6 +1402,9 @@ pub struct CaseChange {
     pub after_passed: u32,
     pub after_trials: u32,
     pub after_pass_rate: f64,
+    /// True when the change could come from chance alone (see [`could_be_chance`]).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub could_be_chance: bool,
 }
 
 /// One check in both experiments: how often it passed, and the mean of what it measured.
@@ -1286,6 +1420,9 @@ pub struct CheckChange {
     pub before_mean: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_mean: Option<f64>,
+    /// True when the change in how often it passed could come from chance alone.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub could_be_chance: bool,
 }
 impl CheckChange {
     fn of(before: &CheckTally, after: &CheckTally) -> Self {
@@ -1307,6 +1444,12 @@ impl CheckChange {
             after_results: total(after),
             before_mean: before.values.as_ref().map(|v| v.mean),
             after_mean: after.values.as_ref().map(|v| v.mean),
+            // Only a check that got worse or better is marked.
+            could_be_chance: (a - b).abs() > 1e-9
+                && could_be_chance(
+                    (before.passed as usize, total(before) as usize),
+                    (after.passed as usize, total(after) as usize),
+                ),
         }
     }
 }
@@ -1385,6 +1528,12 @@ pub struct Comparison {
     pub worse: usize,
     pub better: usize,
     pub same: usize,
+    /// True when the change in the overall pass rate could come from chance alone.
+    #[serde(default)]
+    pub pass_rate_could_be_chance: bool,
+    /// How many of the cases that got worse or better could have changed by chance alone.
+    #[serde(default)]
+    pub changes_could_be_chance: usize,
     /// Each check both reports have, over all their trials, in the order of the later one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<CheckChange>,
@@ -1560,6 +1709,12 @@ pub fn compare(before: &Report, after: &Report) -> Result<Comparison, Invalid> {
             after_passed: case.passed,
             after_trials: case.trials.len() as u32,
             after_pass_rate: b,
+            // Only a case that got worse or better is marked.
+            could_be_chance: (a - b).abs() > 1e-9
+                && could_be_chance(
+                    (old.passed as usize, old.trials.len()),
+                    (case.passed as usize, case.trials.len()),
+                ),
         });
     }
     let only_before = before
@@ -1579,10 +1734,16 @@ pub fn compare(before: &Report, after: &Report) -> Result<Comparison, Invalid> {
             Some(CheckChange::of(b, a))
         })
         .collect();
+    let (a, b) = (&before.totals, &after.totals);
     Ok(Comparison {
         schema_version: SCHEMA_VERSION,
         before: Side::of(before),
         after: Side::of(after),
+        pass_rate_could_be_chance: could_be_chance(
+            (a.trials_passed, a.trials),
+            (b.trials_passed, b.trials),
+        ),
+        changes_could_be_chance: cases.iter().filter(|c| c.could_be_chance).count(),
         worse: count(Change::Worse),
         better: count(Change::Better),
         same: count(Change::Same),
@@ -1611,7 +1772,7 @@ pub fn comparison_text(c: &Comparison) -> String {
     } else {
         text.push_str("\nWhat differed:");
         for d in &c.differences {
-            text.push_str(&format!("\n  {}: {} -> {}", d.what, d.before, d.after));
+            text.push_str(&format!("\n  {}", difference_words(d)));
         }
     }
     if c.setup_unknown {
@@ -1631,6 +1792,9 @@ pub fn comparison_text(c: &Comparison) -> String {
         b.cases_passed_every_trial,
         b.cases,
     ));
+    if c.pass_rate_could_be_chance && (a.pass_rate - b.pass_rate).abs() > 1e-9 {
+        text.push_str(" The change in pass rate could be chance: run more trials to tell.");
+    }
     if a.trials_errored + b.trials_errored > 0 {
         text.push_str(&format!(
             "\nTrials that ended in an error: {} -> {}.",
@@ -1644,10 +1808,16 @@ pub fn comparison_text(c: &Comparison) -> String {
         c.better,
         c.same
     ));
+    if c.changes_could_be_chance > 0 {
+        text.push_str(&format!(
+            " {} of these changes could be chance: run more trials to tell.",
+            c.changes_could_be_chance
+        ));
+    }
     for change in [Change::Worse, Change::Better] {
         for case in c.cases.iter().filter(|x| x.change == change) {
             text.push_str(&format!(
-                "\n  {} {}: {} of {} -> {} of {}",
+                "\n  {} {}: {} of {} -> {} of {}{}",
                 if change == Change::Worse {
                     "WORSE"
                 } else {
@@ -1657,7 +1827,12 @@ pub fn comparison_text(c: &Comparison) -> String {
                 case.before_passed,
                 case.before_trials,
                 case.after_passed,
-                case.after_trials
+                case.after_trials,
+                if case.could_be_chance {
+                    " (could be chance)"
+                } else {
+                    ""
+                }
             ));
         }
     }
@@ -1678,12 +1853,17 @@ pub fn comparison_text(c: &Comparison) -> String {
                 ),
             };
             text.push_str(&format!(
-                "\n  {}: passed {} of {} -> {} of {}{mean}",
+                "\n  {}: passed {} of {} -> {} of {}{mean}{}",
                 clean(&check.criterion, MAX_NAME),
                 check.before_passed,
                 check.before_results,
                 check.after_passed,
-                check.after_results
+                check.after_results,
+                if check.could_be_chance {
+                    " (could be chance)"
+                } else {
+                    ""
+                }
             ));
         }
     }
@@ -1990,7 +2170,7 @@ mod tests {
     }
 
     #[test]
-    fn a_report_gives_each_checks_numbers_and_why_a_check_did_not_pass() {
+    fn a_report_gives_each_checks_numbers_and_why_each_check_passed_or_not() {
         use ScoreOutcome::*;
         let graded = |outcome, value: f64, reason: &str| Checked {
             value: Some(value),
@@ -2033,9 +2213,13 @@ mod tests {
         let all = report.checks[0].values.as_ref().unwrap();
         assert_eq!((all.count, all.min, all.max), (3, 0.5, 1.0));
         assert!((all.mean - 2.5 / 3.0).abs() < 1e-12);
-        // A pass keeps no reason; a fail keeps its reason, with keys masked.
+        // A pass and a fail both keep their reasons, with keys masked; the text prints only the fail's.
         let first = &a.trials[0].results[0];
-        assert_eq!((first.value, first.reason.as_deref()), (Some(1.0), None));
+        assert_eq!(
+            (first.value, first.reason.as_deref()),
+            (Some(1.0), Some("all facts"))
+        );
+        assert!(!summary(&report).contains("all facts"));
         let failed = &a.trials[1].results[0];
         assert_eq!(
             failed.reason.as_deref(),
@@ -2103,6 +2287,31 @@ mod tests {
     }
 
     /// Runs the comparisons every SDK shares: `harness/evals-conformance/compare-cases.json`.
+    #[test]
+    fn a_change_from_few_trials_could_be_chance_a_large_one_is_not() {
+        // The shop bot's prompt change: one case 3 of 3 -> 2 of 3, overall 39 of 42 -> 38 of 42.
+        assert!(could_be_chance((3, 3), (2, 3)));
+        assert!(could_be_chance((39, 42), (38, 42)));
+        // All to none in 3 trials stands out; so does 0 of 20 -> 20 of 20.
+        assert!(!could_be_chance((3, 3), (0, 3)));
+        assert!(!could_be_chance((0, 20), (20, 20)));
+        // No change is never chance.
+        // No change cannot tell the two apart either.
+        assert!(could_be_chance((2, 3), (2, 3)));
+        assert!(could_be_chance((4, 4), (4, 4)));
+        assert!((visible_change((4, 4), (4, 4)) - 0.527).abs() < 0.001);
+        // The words a person reads: the bundle named for what it holds, fingerprints cut.
+        let d = Difference {
+            what: "agent bundle".into(),
+            before: "a".repeat(64),
+            after: "b".repeat(64),
+        };
+        assert_eq!(
+            difference_words(&d),
+            "agent definition (instructions and settings): aaaaaaaaaaaa… -> bbbbbbbbbbbb…"
+        );
+    }
+
     #[test]
     fn the_shared_comparisons_hold() {
         let cases: Vec<Value> =

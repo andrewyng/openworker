@@ -278,3 +278,145 @@ fn scores_are_read_by_time_in_pages_and_old_stores_gain_the_index() {
         .unwrap()
         .is_empty());
 }
+
+/// What every store does with saved experiment reports.
+fn saved_reports_contract(store: &mut dyn Store) {
+    use openworker_observability::experiment::{listed, Listed};
+    let listed_as = |name: &str, saved_ms: u64| -> Listed {
+        let mut l = listed(
+            &serde_json::from_value(serde_json::json!({
+                "schema_version": 1, "experiment": name, "dataset_digest": "d", "trials": 1,
+                "passed": true, "totals": {"cases": 1, "cases_passed_every_trial": 1, "trials": 1,
+                "trials_passed": 1, "trials_failed": 0, "trials_undecided": 0, "trials_errored": 0,
+                "pass_rate": 1.0, "standard_error": 0.0, "every_trial_rate": 1.0},
+                "checks": [], "cases": [], "labels": {"model": "m"}, "rules_version": "1",
+                "slowest": [], "setups": []
+            }))
+            .unwrap(),
+            saved_ms,
+        );
+        l.experiment = name.into();
+        l
+    };
+    let (one, two) = (format!("{:064x}", 7), format!("{:064x}", 8));
+    // Nothing saved yet: an empty list, and no report.
+    assert!(store.experiments("sdk", 0, None, 10).unwrap().is_empty());
+    assert_eq!(store.experiment_report("sdk", "baseline").unwrap(), None);
+    store
+        .save_experiment(
+            "sdk",
+            &listed_as("baseline", 100),
+            std::slice::from_ref(&one),
+            "{\"v\":1}",
+        )
+        .unwrap();
+    store
+        .save_experiment(
+            "sdk",
+            &listed_as("prompt-v3", 200),
+            std::slice::from_ref(&two),
+            "{\"v\":2}",
+        )
+        .unwrap();
+    store
+        .save_experiment("sdk", &listed_as("prompt-v4", 200), &[], "{\"v\":3}")
+        .unwrap();
+    // Another deployment's reports are its own.
+    store
+        .save_experiment("other", &listed_as("baseline", 300), &[], "{}")
+        .unwrap();
+    // Newest first; at the same time, by name from the last.
+    let names = |l: Vec<Listed>| l.into_iter().map(|l| l.experiment).collect::<Vec<_>>();
+    assert_eq!(
+        names(store.experiments("sdk", 0, None, 10).unwrap()),
+        ["prompt-v4", "prompt-v3", "baseline"]
+    );
+    // In pages: after the last one read.
+    let page = store.experiments("sdk", 0, None, 1).unwrap();
+    assert_eq!(names(page.clone()), ["prompt-v4"]);
+    let next = Some((page[0].saved_ms, page[0].experiment.clone()));
+    assert_eq!(
+        names(store.experiments("sdk", 0, next, 10).unwrap()),
+        ["prompt-v3", "baseline"]
+    );
+    // Since a time.
+    assert_eq!(
+        names(store.experiments("sdk", 150, None, 10).unwrap()),
+        ["prompt-v4", "prompt-v3"]
+    );
+    assert_eq!(
+        store.experiments("sdk", 0, None, 10).unwrap()[2].labels["model"],
+        "m"
+    );
+    assert_eq!(
+        store
+            .experiment_report("sdk", "baseline")
+            .unwrap()
+            .as_deref(),
+        Some("{\"v\":1}")
+    );
+    // Saved again under the same name: the later report takes its place.
+    store
+        .save_experiment(
+            "sdk",
+            &listed_as("baseline", 250),
+            std::slice::from_ref(&one),
+            "{\"v\":4}",
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .experiment_report("sdk", "baseline")
+            .unwrap()
+            .as_deref(),
+        Some("{\"v\":4}")
+    );
+    assert_eq!(store.experiments("sdk", 0, None, 10).unwrap().len(), 3);
+    // Deleting a session a report's trials ran in deletes the report.
+    store.forget_session("sdk", &two).unwrap();
+    assert_eq!(store.experiment_report("sdk", "prompt-v3").unwrap(), None);
+    assert!(store
+        .experiment_report("sdk", "baseline")
+        .unwrap()
+        .is_some());
+    // Deleted by name.
+    assert!(store.forget_experiment("sdk", "prompt-v4").unwrap());
+    assert!(!store.forget_experiment("sdk", "prompt-v4").unwrap());
+    // Kept for as long as scores are: older ones go.
+    assert_eq!(store.prune_experiments("sdk", 260, 100).unwrap(), 1);
+    assert!(store.experiments("sdk", 0, None, 10).unwrap().is_empty());
+    assert_eq!(store.experiments("other", 0, None, 10).unwrap().len(), 1);
+    // A name the store cannot keep is refused.
+    assert!(store.experiment_report("sdk", "").is_err());
+}
+
+#[test]
+fn experiment_reports_are_saved_listed_replaced_and_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Sqlite::open(&dir.path().join("traces.sqlite")).unwrap();
+    saved_reports_contract(&mut store);
+}
+
+#[test]
+#[ignore = "disposable loopback PostgreSQL fixture required"]
+fn postgres_experiment_reports_are_saved_listed_replaced_and_deleted() {
+    use openworker_observability::postgres::{Config, Postgres, Tls};
+    let url = std::env::var("OW_OBSERVABILITY_TEST_URL").unwrap();
+    let schema = format!(
+        "ow_exp_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let mut c = Config::new(url.clone(), schema.clone());
+    c.tls = Tls::LoopbackPlaintext;
+    Postgres::migrate(&c).unwrap();
+    let mut store = Postgres::open(&c).unwrap();
+    saved_reports_contract(&mut store);
+    drop(store);
+    let mut cleanup = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    cleanup
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}

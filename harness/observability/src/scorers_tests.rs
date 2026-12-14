@@ -1582,16 +1582,29 @@ fn finished_completed_is_not_enough_the_limit_flag_decides() {
     );
     // A stopped reply is undecided, with a reason that says so; a broken one still fails.
     for (status, said) in [
-        ("cancelled", "the app cancelled it, for example when the user pressed stop"),
-        ("interrupted", "the app shut down, or the reply was stopped while a tool was running"),
+        (
+            "cancelled",
+            "the app cancelled it, for example when the user pressed stop",
+        ),
+        (
+            "interrupted",
+            "the app shut down, or the reply was stopped while a tool was running",
+        ),
     ] {
         let stopped = one(&record(json!({ "status": status }), &[]), finished.clone());
         assert_eq!(stopped.outcome, Unsure, "{status}");
-        assert!(stopped.reason.contains("stopped before it finished"), "{}", stopped.reason);
+        assert!(
+            stopped.reason.contains("stopped before it finished"),
+            "{}",
+            stopped.reason
+        );
         assert!(stopped.reason.contains(said), "{}", stopped.reason);
     }
     assert_eq!(
-        outcome(&record(json!({"status": "truncated"}), &[]), finished.clone()),
+        outcome(
+            &record(json!({"status": "truncated"}), &[]),
+            finished.clone()
+        ),
         Fail
     );
     let stored = one(
@@ -1954,4 +1967,57 @@ fn each_result_says_what_made_it_and_an_app_check_can_carry_its_version() {
     assert_eq!(unversioned.version, "unversioned");
     let versioned = crate::judge::evaluator("x", None, Some("custom"), Some("3"));
     assert_eq!(versioned.version, "3");
+}
+
+#[test]
+fn text_checks_read_a_curly_apostrophe_or_quote_as_the_plain_one() {
+    // Models write "couldn’t" and “quotes”; people type "couldn't" and "quotes".
+    let r = said("I couldn’t find order 9999. Say “retry” to look again.");
+    let check = |c: Value| outcome(&r, c);
+    assert_eq!(
+        check(
+            json!({"type": "reply_matches", "pattern": "(couldn't|can't) find", "ignore_case": true})
+        ),
+        Pass
+    );
+    assert_eq!(
+        check(json!({"type": "reply_contains", "text": ["couldn't find", "\"retry\""]})),
+        Pass
+    );
+    assert_eq!(
+        check(json!({"type": "reply_not_contains", "text": ["couldn't"]})),
+        Fail
+    );
+    assert_eq!(
+        check(json!({"type": "reply_not_contains", "patterns": ["can't"]})),
+        Pass
+    );
+    assert_eq!(
+        check(
+            json!({"type": "reply_equals", "text": "I couldn't find order 9999. Say \"retry\" to look again."})
+        ),
+        Pass
+    );
+    assert_eq!(
+        check(
+            json!({"type": "matches_expected", "mode": "contains", "expected": "couldn't find order 9999"})
+        ),
+        Pass
+    );
+    assert_eq!(
+        check(json!({"type": "expected_facts", "facts": ["couldn't find"]})),
+        Pass
+    );
+    // The other way round: a curly form in the check matches a plain reply.
+    assert_eq!(
+        outcome(
+            &said("I can't help with that."),
+            json!({"type": "reply_contains", "text": ["can’t"]})
+        ),
+        Pass
+    );
+    // A real mismatch still fails, and the reason quotes the check as it was written.
+    let failed = one(&r, json!({"type": "reply_matches", "pattern": "no order"}));
+    assert_eq!(failed.outcome, Fail);
+    assert!(failed.reason.contains("/no order/"), "{}", failed.reason);
 }

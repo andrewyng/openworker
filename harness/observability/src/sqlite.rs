@@ -75,6 +75,28 @@ impl Sqlite {
         Ok(Self { db })
     }
 }
+/// Saved experiment reports, and the sessions each one's trials ran in.
+#[cfg(feature = "evaluations")]
+const EXPERIMENT_TABLES: &str = "CREATE TABLE IF NOT EXISTS ow_experiment_reports(deployment TEXT NOT NULL,experiment TEXT NOT NULL,saved_ms INTEGER NOT NULL,listed TEXT NOT NULL,report TEXT NOT NULL,PRIMARY KEY(deployment,experiment)); CREATE INDEX IF NOT EXISTS ow_experiment_time ON ow_experiment_reports(deployment,saved_ms,experiment); CREATE TABLE IF NOT EXISTS ow_experiment_sessions(deployment TEXT NOT NULL,experiment TEXT NOT NULL,session_hash TEXT NOT NULL,PRIMARY KEY(deployment,experiment,session_hash)); CREATE INDEX IF NOT EXISTS ow_experiment_session ON ow_experiment_sessions(deployment,session_hash)";
+/// An experiment's name as the store takes it. The runner checks the name's form first.
+#[cfg(feature = "evaluations")]
+pub(crate) fn experiment_ok(name: &str) -> Result<()> {
+    ensure!(
+        (1..=200).contains(&name.len()) && !name.chars().any(char::is_control),
+        "Invalid experiment name"
+    );
+    Ok(())
+}
+#[cfg(feature = "evaluations")]
+impl Sqlite {
+    fn has_table(&self, name: &str) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?",
+            params![name],
+            |r| r.get::<_, i64>(0),
+        )? > 0)
+    }
+}
 impl Store for Sqlite {
     #[cfg(feature = "evaluations")]
     fn register_evaluation_sink(
@@ -568,9 +590,171 @@ impl Store for Sqlite {
         })
         .collect()
     }
+    #[cfg(feature = "evaluations")]
+    fn save_experiment(
+        &mut self,
+        deployment: &str,
+        listed: &crate::experiment::Listed,
+        session_hashes: &[String],
+        report: &str,
+    ) -> Result<()> {
+        crate::query(deployment, None, 0, 1)?;
+        experiment_ok(&listed.experiment)?;
+        ensure!(
+            report.len() <= crate::experiment::MAX_SAVED_REPORT_BYTES
+                && listed.saved_ms <= i64::MAX as u64
+                && session_hashes.iter().all(|h| crate::hex_id(h, 64)),
+            "Invalid experiment report"
+        );
+        let tx = self.db.transaction()?;
+        tx.execute_batch(EXPERIMENT_TABLES)?;
+        tx.execute(
+            "DELETE FROM ow_experiment_sessions WHERE deployment=? AND experiment=?",
+            params![deployment, listed.experiment],
+        )?;
+        tx.execute(
+            "INSERT INTO ow_experiment_reports(deployment,experiment,saved_ms,listed,report) VALUES(?,?,?,?,?) ON CONFLICT(deployment,experiment) DO UPDATE SET saved_ms=excluded.saved_ms,listed=excluded.listed,report=excluded.report",
+            params![
+                deployment,
+                listed.experiment,
+                listed.saved_ms as i64,
+                serde_json::to_string(listed)?,
+                report
+            ],
+        )?;
+        for hash in session_hashes {
+            tx.execute(
+                "INSERT OR IGNORE INTO ow_experiment_sessions(deployment,experiment,session_hash) VALUES(?,?,?)",
+                params![deployment, listed.experiment, hash],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    #[cfg(feature = "evaluations")]
+    fn experiments(
+        &mut self,
+        deployment: &str,
+        since_ms: u64,
+        before: Option<(u64, String)>,
+        limit: u16,
+    ) -> Result<Vec<crate::experiment::Listed>> {
+        crate::query(deployment, None, 0, limit.max(1))?;
+        let (before_ms, before_name) = before.unwrap_or((i64::MAX as u64, String::new()));
+        ensure!(
+            since_ms <= i64::MAX as u64 && before_ms <= i64::MAX as u64,
+            "Invalid time window"
+        );
+        if !self.has_table("ow_experiment_reports")? {
+            return Ok(vec![]);
+        }
+        // Without a last one read, every experiment saved at the newest time is listed: an
+        // empty name sorts before every name, so it is read as "after the last name".
+        let first = before_name.is_empty();
+        let mut stmt = self.db.prepare(
+            "SELECT listed FROM ow_experiment_reports WHERE deployment=?1 AND saved_ms>=?2 AND (saved_ms<?3 OR (saved_ms=?3 AND (?5 OR experiment<?4))) ORDER BY saved_ms DESC,experiment DESC LIMIT ?6",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                deployment,
+                since_ms as i64,
+                before_ms as i64,
+                before_name,
+                first,
+                i64::from(limit)
+            ],
+            |r| r.get::<_, String>(0),
+        )?;
+        rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+    }
+    #[cfg(feature = "evaluations")]
+    fn experiment_report(&mut self, deployment: &str, experiment: &str) -> Result<Option<String>> {
+        crate::query(deployment, None, 0, 1)?;
+        experiment_ok(experiment)?;
+        if !self.has_table("ow_experiment_reports")? {
+            return Ok(None);
+        }
+        Ok(self
+            .db
+            .query_row(
+                "SELECT report FROM ow_experiment_reports WHERE deployment=? AND experiment=?",
+                params![deployment, experiment],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+    #[cfg(feature = "evaluations")]
+    fn forget_experiment(&mut self, deployment: &str, experiment: &str) -> Result<bool> {
+        crate::query(deployment, None, 0, 1)?;
+        experiment_ok(experiment)?;
+        if !self.has_table("ow_experiment_reports")? {
+            return Ok(false);
+        }
+        let tx = self.db.transaction()?;
+        tx.execute_batch(EXPERIMENT_TABLES)?;
+        tx.execute(
+            "DELETE FROM ow_experiment_sessions WHERE deployment=? AND experiment=?",
+            params![deployment, experiment],
+        )?;
+        let gone = tx.execute(
+            "DELETE FROM ow_experiment_reports WHERE deployment=? AND experiment=?",
+            params![deployment, experiment],
+        )? > 0;
+        tx.commit()?;
+        Ok(gone)
+    }
+    #[cfg(feature = "evaluations")]
+    fn prune_experiments(&mut self, deployment: &str, before_ms: u64, limit: u16) -> Result<u64> {
+        crate::query(deployment, None, 0, limit)?;
+        ensure!(before_ms <= i64::MAX as u64, "Invalid cutoff");
+        if !self.has_table("ow_experiment_reports")? {
+            return Ok(0);
+        }
+        let tx = self.db.transaction()?;
+        tx.execute_batch(EXPERIMENT_TABLES)?;
+        let names: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT experiment FROM ow_experiment_reports WHERE deployment=? AND saved_ms<? ORDER BY saved_ms LIMIT ?",
+            )?;
+            let rows = stmt.query_map(
+                params![deployment, before_ms as i64, i64::from(limit)],
+                |r| r.get::<_, String>(0),
+            )?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        for name in &names {
+            tx.execute(
+                "DELETE FROM ow_experiment_sessions WHERE deployment=? AND experiment=?",
+                params![deployment, name],
+            )?;
+            tx.execute(
+                "DELETE FROM ow_experiment_reports WHERE deployment=? AND experiment=?",
+                params![deployment, name],
+            )?;
+        }
+        tx.commit()?;
+        Ok(names.len() as u64)
+    }
     fn forget_session(&mut self, deployment: &str, session_hash: &str) -> Result<(u64, u64)> {
         crate::query(deployment, Some(session_hash), 0, 1)?;
         let tx = self.db.transaction()?;
+        // A saved report names the session and can quote it (a check's reason): it goes too.
+        #[cfg(feature = "evaluations")]
+        if tx.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='ow_experiment_sessions'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? > 0
+        {
+            tx.execute(
+                "DELETE FROM ow_experiment_reports WHERE deployment=?1 AND experiment IN (SELECT experiment FROM ow_experiment_sessions WHERE deployment=?1 AND session_hash=?2)",
+                params![deployment, session_hash],
+            )?;
+            tx.execute(
+                "DELETE FROM ow_experiment_sessions WHERE deployment=?1 AND experiment NOT IN (SELECT experiment FROM ow_experiment_reports WHERE deployment=?1)",
+                params![deployment],
+            )?;
+        }
         let steps = tx.execute(
             "DELETE FROM ow_observation_steps WHERE deployment=? AND session_hash=?",
             params![deployment, session_hash],

@@ -1053,6 +1053,24 @@ fn reply(record: &RunRecord, want: &str, want_not: &str, test: impl Fn(&str) -> 
         fail(format!("The final reply {want_not}."), evidence, None)
     }
 }
+/// Text with typographic quotes and apostrophes written as plain ones: ’ ‘ ‚ ‛ as `'` and
+/// “ ” „ ‟ as `"`. Models write "I couldn’t", people type "couldn't"; text checks compare the
+/// two forms as the same, on both the reply and the expected text or pattern.
+pub(crate) fn plain(text: &str) -> std::borrow::Cow<'_, str> {
+    let typographic = |c: char| matches!(c, '\u{2018}'..='\u{201F}');
+    if !text.contains(typographic) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    std::borrow::Cow::Owned(
+        text.chars()
+            .map(|c| match c {
+                '\u{2018}'..='\u{201B}' => '\'',
+                '\u{201C}'..='\u{201F}' => '"',
+                c => c,
+            })
+            .collect(),
+    )
+}
 fn quoted(text: &str) -> String {
     Value::String(clean(text, 200)).to_string()
 }
@@ -1210,10 +1228,11 @@ fn answer(record: &RunRecord, check: &Check) -> Answer {
     match check {
         Check::ReplyContains { text, ignore_case } => {
             let fold = |s: &str| {
+                let s = plain(s);
                 if *ignore_case {
                     s.to_lowercase()
                 } else {
-                    s.to_owned()
+                    s.into_owned()
                 }
             };
             let all = text
@@ -1232,19 +1251,19 @@ fn answer(record: &RunRecord, check: &Check) -> Answer {
             record,
             &format!("equals {}", quoted(text)),
             &format!("does not equal {}", quoted(text)),
-            |out| out.trim() == text.trim(),
+            |out| plain(out).trim() == plain(text).trim(),
         ),
         Check::ReplyMatches {
             pattern,
             ignore_case,
         } => {
             let shown = slashes(pattern, *ignore_case);
-            let compiled = compile(pattern, *ignore_case).ok();
+            let compiled = compile(&plain(pattern), *ignore_case).ok();
             reply(
                 record,
                 &format!("matches {shown}"),
                 &format!("does not match {shown}"),
-                |out| compiled.as_ref().is_some_and(|p| p.is_match(out)),
+                |out| compiled.as_ref().is_some_and(|p| p.is_match(&plain(out))),
             )
         }
         Check::ReplyNotContains {
@@ -1253,15 +1272,16 @@ fn answer(record: &RunRecord, check: &Check) -> Answer {
             ignore_case,
         } => {
             let fold = |s: &str| {
+                let s = plain(s);
                 if *ignore_case {
                     s.to_lowercase()
                 } else {
-                    s.to_owned()
+                    s.into_owned()
                 }
             };
             let compiled: Vec<(Regex, String)> = patterns
                 .iter()
-                .filter_map(|p| Some((compile(p, *ignore_case).ok()?, slashes(p, *ignore_case))))
+                .filter_map(|p| Some((compile(&plain(p), *ignore_case).ok()?, slashes(p, *ignore_case))))
                 .collect();
             let mut all: Vec<(String, &str)> = record
                 .replies
@@ -1280,7 +1300,7 @@ fn answer(record: &RunRecord, check: &Check) -> Answer {
                     .chain(
                         compiled
                             .iter()
-                            .filter(|(p, _)| p.is_match(out))
+                            .filter(|(p, _)| p.is_match(&plain(out)))
                             .map(|(_, shown)| shown.clone()),
                     )
                     .collect()
@@ -1700,7 +1720,7 @@ fn answer(record: &RunRecord, check: &Check) -> Answer {
                 return no_reference("matches_expected");
             };
             let fold = |s: &str| {
-                let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+                let s = plain(s).split_whitespace().collect::<Vec<_>>().join(" ");
                 if *ignore_case {
                     s.to_lowercase()
                 } else {
@@ -1819,7 +1839,7 @@ fn answer(record: &RunRecord, check: &Check) -> Answer {
             let Some(text) = &record.final_output else {
                 return no_reply(record);
             };
-            let fold = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+            let fold = |s: &str| plain(s).split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
             let reply = fold(text);
             let missing: Vec<&String> = facts.iter().filter(|f| !reply.contains(&fold(f))).collect();
             let share = (facts.len() - missing.len()) as f64 / facts.len() as f64;
