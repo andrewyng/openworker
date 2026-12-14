@@ -1430,10 +1430,11 @@ function renderAgent(): void {
   const questionForm=find<HTMLFormElement>("board-question");questionForm.hidden=!question;
   if(question && questionForm.dataset.id!==question.id){
     questionForm.dataset.id=question.id;find("board-question-label").textContent=question.text;
-    const field=find<HTMLInputElement>("board-answer");field.value="";field.hidden=question.options.length>0;
+    const field=find<HTMLInputElement>("board-answer");field.value="";field.hidden=question.options.length>0 && !question.custom;
+    field.placeholder = question.custom ? "Custom instructions" : "";
     const choices=find("board-answer-options");choices.replaceChildren();
     for(const option of question.options){const button=element("button",option);button.type="button";button.onclick=()=>{field.value=option;questionForm.requestSubmit();};choices.append(button);}
-    questionForm.querySelector<HTMLButtonElement>("button[type=submit]")!.hidden=question.options.length>0;
+    questionForm.querySelector<HTMLButtonElement>("button[type=submit]")!.hidden=field.hidden;
     questionForm.querySelector("small")!.textContent="";
   }
   for(const control of questionForm.querySelectorAll<HTMLInputElement|HTMLButtonElement>("input,button"))control.disabled=!writeKey;

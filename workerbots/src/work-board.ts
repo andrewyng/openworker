@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { loadTemplates } from "./procedure-store.js";
 import { loadLeadPreferences, saveLeadPreferences } from "./lead-preferences-store.js";
 import { initializeLeadMemory } from "./lead-memory.js";
+import { verificationChoices } from "./lead-preferences.js";
 import type { SessionMemory } from "@openworkerai/harness-sdk";
 import { describeProcedure, validProfile, type Procedure, type Templates } from "./procedures.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -119,6 +120,7 @@ type MergeDecision = {
   status: "pending" | "allowed" | "denied" | "consumed" | "uncertain";
 };
 type WorkState = { roleLimits?:Record<string,ModelLimits>; roleModels?:Record<string,string>; workerControls?:Record<string,WorkerControl>; recoveredTurn?: string; mergeDecisions?: MergeDecision[]; published?: Procedure; procedureRequested?: string; assignments?: WorkerAssignment[]; leadActivity?:LeadBoardChange[]; agentMessages?: AgentMessage[]; browserReceipts?: Record<string, BrowserReceipt>; version: 1; items: WorkItem[]; notices: WorkNotice[]; operations: Record<string, string>;
+  operatorProcedure?: boolean;
   routineNotices?: WorkNotice[]; routineDueAt?: number; snoozedUntil?: number; snoozeOperation?: string; updateBatchSeconds?: number };
 const defaultBatchSeconds = 5;
 const isRoutineBatch = (notice: WorkNotice) => notice.id.startsWith("board-batch-");
@@ -291,13 +293,14 @@ export class WorkBoard {
     private readonly procedureDirectory=dirname(path),
     private readonly leadSandbox?: WorkerAssignment["sandbox"],
     private readonly staffing?:()=>TeamStaffing,
-    starterEvidence = false,
+    private readonly starterEvidence = false,
   ) {
     const fresh=!existsSync(path);
     this.state = readState(path);
     if (fresh && initializeProcedure) {
       const templates=this.templates();
       const profile=templates.profiles[templates.defaultMode]!;
+      this.state.operatorProcedure = templates.revision > 0;
       this.state.published=starterEvidence && templates.revision===0 && profile.mode===0 ? {...profile,reviewer:"Implementer evidence"} : profile;
       writeJsonAtomic(this.path,this.state);
     }
@@ -325,9 +328,55 @@ export class WorkBoard {
   async bindLeadMemory(memory: SessionMemory) {
     await initializeLeadMemory(memory, this.leadPreferencesPath);
     this.memory = memory;
+    await this.refreshVerification();
   }
+
+  private verification?: string;
+  private asking?: Promise<void>;
+  askVerification?: (signal: AbortSignal) => Promise<string | undefined>;
+  provisionVerifier?: () => void;
+
+  private get usesStarterReview() {
+    return this.starterEvidence && this.state.published?.reviewer === "Implementer evidence" &&
+      this.state.published.mode === 0 && !(this.state.operatorProcedure ?? (this.templates().revision > 0));
+  }
+
+  async refreshVerification(): Promise<void> {
+    if (!this.memory || !this.usesStarterReview) return;
+    const entry = (await this.memory.list()).entries.find(item => item.key === "verification");
+    this.verification = entry ? (entry.alwaysInclude ? entry.content : "") : undefined;
+    if (this.verification === verificationChoices[1]) this.provisionVerifier?.();
+  }
+
+  async beforeCoding(signal: AbortSignal): Promise<void> {
+    if (!this.memory || !this.usesStarterReview) return;
+    if (this.asking) return this.asking;
+    const memory = this.memory;
+    const ask = this.askVerification;
+    this.asking = (async () => {
+      await this.refreshVerification();
+      if (!ask || this.verification !== undefined || signal.aborted) return;
+      const answer = await ask(signal);
+      if (!answer || signal.aborted) throw new UsageError("Verification choice cancelled. Wait for the user before assigning work.");
+      if (Buffer.byteLength(answer)>6000) throw new UsageError("Use a shorter verification instruction.");
+      try {
+        await memory.create({ key:"verification", summary:"Verification strategy", content:answer, alwaysInclude:true });
+      } catch (error) {
+        await this.refreshVerification();
+        if (this.verification === undefined) throw error;
+      }
+      await this.refreshVerification();
+    })();
+    try { await this.asking; } finally { this.asking = undefined; }
+  }
+
+  get verificationStrategy() { return this.usesStarterReview ? this.verification : undefined; }
   get pendingProcedureChoice(){return this.state.procedureRequested}
-  get publishedProcedure(){return this.state.published}
+  get publishedProcedure() {
+    const published = this.state.published;
+    return published && this.verificationStrategy === verificationChoices[1]
+      ? { ...published, reviewer:"Fresh agent" } : published;
+  }
   templates():Templates { return loadTemplates(this.templatesPath); }
   leadPreferences() { return loadLeadPreferences(this.leadPreferencesPath); }
   saveLeadPreferences(args: Record<string, unknown>) { return saveLeadPreferences(this.leadPreferencesPath, args); }
@@ -357,7 +406,7 @@ export class WorkBoard {
     const profile=typeof mode==="number" && templates.profiles[mode];
     if (!profile) return {status:400,body:{error:"Choose a procedure."}};
     const notice={id:"procedure-"+Date.now(),text:"The user published an operating procedure for new tickets. Existing tickets keep their assigned procedure."};
-    if (!this.commit({...this.state,published:profile,procedureRequested:undefined,notices:[...this.state.notices,notice]})) return {status:503,body:{error:saveError}};
+    if (!this.commit({...this.state,published:profile,operatorProcedure:true,procedureRequested:undefined,notices:[...this.state.notices,notice]})) return {status:503,body:{error:saveError}};
     this.attention();
     return {status:200,body:{mode}};
   }
@@ -443,7 +492,7 @@ export class WorkBoard {
       const receipt = message.assignment && tasks.get(message.assignment);
       return receipt ? {...message, delivery: "assignment" as const, receipt} : message;
     });
-    return { ...this.snapshot(), sandboxTeam:!!this.leadSandbox, denialWatches:this.watches.tickets, templates:this.templates(),published:this.state.published,procedureRequested:this.state.procedureRequested, assignments:this.state.assignments, leadActivity:this.state.leadActivity ?? [], agentMessages, telemetry:this.journal.snapshot(), channels:this.journal.history(), rooms:this.journal.rooms(),screenshots:this.journal.ticketImages(),artifacts:this.journal.ticketArtifacts(),screenshotActivity:this.journal.screenshotActivity(),videos:this.journal.ticketVideos(),updateBatchSeconds:this.state.updateBatchSeconds ?? defaultBatchSeconds };
+    return { ...this.snapshot(), sandboxTeam:!!this.leadSandbox, denialWatches:this.watches.tickets, templates:this.templates(),published:this.publishedProcedure,procedureRequested:this.state.procedureRequested, assignments:this.state.assignments, leadActivity:this.state.leadActivity ?? [], agentMessages, telemetry:this.journal.snapshot(), channels:this.journal.history(), rooms:this.journal.rooms(),screenshots:this.journal.ticketImages(),artifacts:this.journal.ticketArtifacts(),screenshotActivity:this.journal.screenshotActivity(),videos:this.journal.ticketVideos(),updateBatchSeconds:this.state.updateBatchSeconds ?? defaultBatchSeconds };
   }
 
   private postChannel(sender:string, channel:string, text:string, operation:string) {
@@ -1054,6 +1103,8 @@ export class WorkBoard {
       throw new UsageError("A required predecessor was cancelled.");
     if (typeof named==="string" && !this.acceptingWorker(named)) throw new UsageError(named+" is unavailable for new assignments.");
     const source=this.sourceFor(item);
+    if (!source && !item.owners && item.procedure?.reviewer === "Implementer evidence" &&
+        this.verificationStrategy === verificationChoices[1]) item = {...item, procedure:{...item.procedure, reviewer:"Fresh agent"}};
     let owners=item.owners ?? source?.owners ?? (item.procedure && this.resolveOwners?.(item,named as string|undefined));
     if (source && item.verifies && !item.closes && item.procedure?.reviewer==="Implementer evidence" && owners) {
       const reviewer = named ?? item.assignee ?? this.route?.({...item,role:item.role ?? "verifier"},undefined)?.assignee;
@@ -1125,7 +1176,7 @@ export class WorkBoard {
     if (!title || description === undefined || !criteria || (args.note && !handoff))
       return fail(400, "Enter a title up to 200 bytes, description up to 4000 bytes and criteria or note up to 2000 bytes.");
     let item: WorkItem = found ? { ...found, revision: found.revision + 1 } : {
-      id: `work-${this.state.items.length + 1}`, procedure:this.state.published, revision: 1, status: "backlog", title, description, criteria, dependencies: [],
+      id: `work-${this.state.items.length + 1}`, procedure:this.publishedProcedure, revision: 1, status: "backlog", title, description, criteria, dependencies: [],
     };
     if (args.muteChannels !== undefined) {
       if (typeof args.muteChannels !== "boolean") return fail(400,"Invalid channel mute preference.");
@@ -1329,7 +1380,7 @@ export class WorkBoard {
       const checkout = args.checkout ?? (source && /^Checkout: (existing|fresh)$/im.exec(description)?.[1]?.toLowerCase());
       if (checkout !== undefined && (name !== "verify" || !this.git || (checkout !== "existing" && checkout !== "fresh")))
         return { error: "Choose existing or fresh checkout on a Git verification card." };
-      item = { procedure:source ? source.procedure : this.state.published, owners:source?.owners, ...(name==="close_attempt"?{closes:source!.id}:{}), id: `work-${this.state.items.length + 1}`, title, description, criteria, dependencies, ...(typeof args.role === "string" ? { role: args.role } : {}), status: "backlog", revision: 1,
+      item = { procedure:source ? source.procedure : this.publishedProcedure, owners:source?.owners, ...(name==="close_attempt"?{closes:source!.id}:{}), id: `work-${this.state.items.length + 1}`, title, description, criteria, dependencies, ...(typeof args.role === "string" ? { role: args.role } : {}), status: "backlog", revision: 1,
         ...(args.mute_channels ? {muteChannels:true} : {}), ...(source ? { verifies: source.id, checkout: source.procedure ? "fresh" : checkout as WorkItem["checkout"] } : {}) };
     } else {
       if (!found) return { error: "Unknown card." };

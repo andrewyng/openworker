@@ -169,6 +169,7 @@ export async function openMailroomView(
         if (path === "api/lead-memory") {
           if (!board.leadMemory) { response.writeHead(409).end(JSON.stringify({ error: "Lead memory unavailable." })); return; }
           const result = await changeLeadMemory(board.leadMemory, args);
+          if (result.status === 200) await board.refreshVerification();
           response.writeHead(result.status).end(JSON.stringify(result.body));
           return;
         }

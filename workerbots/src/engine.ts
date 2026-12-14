@@ -46,6 +46,7 @@ export type Question = Extract<Interruption, { kind: "question" }>;
 
 /** How a turn asks the person. "cancel" stops the turn. "defer" leaves it waiting for a later answer. */
 export interface TurnHandlers {
+  chooseVerification?: (signal: AbortSignal) => Promise<string | undefined>;
   onEvent(event: UiEvent): void;
   onJournal?(event: RunEvent): void | Promise<void>;
   onApproval(approval: Approval, worker?: string, room?: Mailroom, options?: {signal?: AbortSignal; onceOnly?: boolean; localWorkspace?: string}): Promise<"once" | "session" | "deny" | "cancel" | { deny: string }>;
@@ -765,7 +766,12 @@ export class Conversation {
     this.engine.index.save(this.entry);
   }
 
-  private async bindBoardPolicy(session: Session) {
+  private async bindBoardPolicy(session: Session, handlers: TurnHandlers) {
+    const board = this.workBoard;
+    if (board?.leadMemory) {
+      board.askVerification = handlers.chooseVerification;
+      await board.refreshVerification();
+    }
     const { boardRoles, boardWorkerRole, openshell, git, gitWorker } = this.engine.options;
     if (openshell || !(boardRoles && git || boardWorkerRole && gitWorker) ||
         this.engine.harness.capabilities.local_tool_policy !== true) return;
@@ -860,7 +866,7 @@ export class Conversation {
       return this.finish(result, usage, started);
     }
     const session = this.session!;
-    await this.bindBoardPolicy(session);
+    await this.bindBoardPolicy(session, handlers);
     // A Board notice can be retried after admission but before acknowledgement.
     // Keep the original input for that ID even when the operator edits a file meanwhile.
     const pendingFile = options.submissionId ? join(paths.dir, "pending-guidance-" + session.id + ".json") : undefined;
@@ -916,7 +922,7 @@ export class Conversation {
   /** Carry on a turn that was left waiting or running. */
   async continueTurn(handlers: TurnHandlers, pending: Interruption[] | "running"): Promise<TurnResult> {
     const session = this.session!;
-    await this.bindBoardPolicy(session);
+    await this.bindBoardPolicy(session, handlers);
     return this.drive(handlers, async () => {
       const canSteer = this.workBoard && this.engine.harness.capabilities.session_steering === true;
       const submissionId = canSteer ? (await session.state()).runId ?? undefined : undefined;

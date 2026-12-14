@@ -14,7 +14,7 @@ import { openMailroomView } from "../dist/ui.js";
 import { WorkBoard } from "../dist/work-board.js";
 import { SessionTrace } from "../dist/trace.js";
 import { Mailroom } from "@openworkerai/harness-sdk";
-import { defaultLeadPreferences } from "../dist/lead-preferences.js";
+import { defaultLeadPreferences, verificationChoices } from "../dist/lead-preferences.js";
 import { initializeLeadMemory, leadMemoryScope, starterMemories } from "../dist/lead-memory.js";
 
 test("Lead memory seeds once, preserving explicit empty preferences and multilingual drafts", async t => {
@@ -48,7 +48,7 @@ test("Lead memory seeds once, preserving explicit empty preferences and multilin
   assert.equal(entries.find(m => m.key === "planning").content, "Updated in chat");
 });
 
-async function fixture(t, externalReview = false, seeded = false) {
+async function fixture(t, externalReview = false, seeded = false, concurrency = {}) {
   const f = await sandbox(t);
   const git = (...args) => execFileSync("git", ["-C", f.work, ...args]);
   git("init", "-q");
@@ -65,7 +65,7 @@ async function fixture(t, externalReview = false, seeded = false) {
     env = { PATH: f.root + ":" + process.env.PATH };
     routes.implementer = { runtime: "claude", model: "fixture" };
   }
-  const startTeam = () => new CliTeam([], f.home, {}, manager, () => { throw Error("unavailable"); }, true, {}, Object.values(routes).map(route => route.runtime), env, routes, "local/default", undefined, seeded, undefined, seeded);
+  const startTeam = () => new CliTeam([], f.home, {}, manager, () => { throw Error("unavailable"); }, true, concurrency, Object.values(routes).map(route => route.runtime), env, routes, "local/default", undefined, seeded, undefined, seeded);
   const team = startTeam();
   const room = team.createRoom({ model: { provider: "local", name: "lead" }, mode: "ask" });
   team.bindLead("s_test", room, ref);
@@ -291,6 +291,74 @@ test("a tagged and an untagged assignment resolve independently of the lead mode
     assert.deepEqual(assigned.execution, {runtime,model,source});
     assert.equal(assigned.role, role);
   }
+});
+
+test("verification choice is shared, staffs a persistent Verifier and affects prospective assignments", async t => {
+  const {team,board,execute,startTeam,ref} = await fixture(t,false,true);
+  const entries = [];
+  const memory = {
+    list: async () => ({ initialized:true, entries }),
+    create: async entry => { entries.push(entry); },
+  };
+  await board.bindLeadMemory(memory);
+  let questions = 0;
+  board.askVerification = async () => { questions++; return verificationChoices[1]; };
+  const gate = execute("create",{title:"Gate",criteria:"Ready"}).item;
+  const create = () => execute("create",{title:"Feature",role:"implementer",criteria:"Tests",dependencies:[gate.id]}).item;
+  const first = create();
+  assert.equal(questions,0);
+  const signal = new AbortController().signal;
+  await Promise.all([board.beforeCoding(signal), board.beforeCoding(signal)]);
+  assert.equal(questions,1);
+  assert.equal(entries[0].alwaysInclude,true);
+  const assigned = execute("assign",{id:first.id,revision:1}).item;
+  assert.equal(assigned.owners.reviewer,"verifier-1");
+  assert.notEqual(assigned.owners.builder,assigned.owners.reviewer);
+  assert.equal(board.snapshot().staffing.managed["verifier-1"].approvalMode,"auto-approve");
+  const spawn = team.leadTools().find(group => group.namespace === "team").tools.spawn;
+  const context = {sessionId:"s_test",turnId:"turn",callId:randomUUID(),signal};
+  assert.equal((await spawn.execute({name:"verifier-2",preset:"verifier"},context)).role,"verifier");
+  assert.equal(board.snapshot().staffing.managed["verifier-2"].approvalMode,"auto-approve");
+  entries[0].content = verificationChoices[2];
+  await board.beforeCoding(signal);
+  assert.equal(create().procedure.reviewer,"Implementer evidence");
+  assert.equal(board.snapshot().items.find(item=>item.id===first.id).owners.reviewer,"verifier-1");
+  await team.close();
+  const resumed = startTeam();
+  t.after(()=>resumed.close());
+  const room=resumed.createRoom({model:{provider:"local",name:"lead"},mode:"ask"});
+  resumed.bindLead("s_test",room,ref);
+  const restored = resumed.board(room);
+  await restored.bindLeadMemory(memory);
+  restored.askVerification = async () => { throw Error("duplicate question"); };
+  await restored.beforeCoding(signal);
+  assert.equal(restored.snapshot().roles["verifier-1"],"verifier");
+  assert.equal(restored.snapshot().roles["verifier-2"],"verifier");
+});
+
+test("custom verification instructions, capacity and published procedures are respected", async t => {
+  const {team,board,execute}=await fixture(t,false,true,{verifier:1});
+  const entries=[];
+  await board.bindLeadMemory({
+    list:async()=>({initialized:true,entries}),
+    create:async entry=>{entries.push(entry);},
+  });
+  const signal=new AbortController().signal;
+  board.askVerification=async()=>"Independently verify database changes.";
+  await board.beforeCoding(signal);
+  assert.equal(board.verificationStrategy,"Independently verify database changes.");
+  assert.equal(board.snapshot().roles["verifier-1"],undefined);
+  entries[0].content=verificationChoices[1];
+  await board.refreshVerification();
+  const spawn=team.leadTools().find(group=>group.namespace==="team").tools.spawn;
+  const result=await spawn.execute({name:"verifier-2",preset:"verifier"},{sessionId:"s_test",turnId:"turn",callId:randomUUID(),signal});
+  assert.match(result.error,/capacity/);
+  const templates=board.templates();
+  const profile={...templates.profiles[0],reviewer:"Lead"};
+  const save=board.saveProcedure({revision:templates.revision,profile,makeDefault:false});
+  assert.equal(board.publishedProcedure.reviewer,"Fresh agent");
+  assert.equal(board.publishProcedure(0,save.body.revision).status,200);
+  assert.equal(execute("create",{title:"Manual review",criteria:"Lead checks it"}).item.procedure.reviewer,"Lead");
 });
 
 test("a new local roster is lazy, supports custom types, and resumes without reseeding", async t => {

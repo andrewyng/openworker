@@ -10,6 +10,7 @@ import { join, sep } from "node:path";
 import type { HistoryItem, Interruption } from "@openworkerai/harness-sdk";
 import { APPROVAL_MODES, UsageError, type ApprovalMode, type CliConfig } from "./config.js";
 import type { Approval, Conversation, Engine, Question, SessionChoice, TurnHandlers, TurnResult } from "./engine.js";
+import { verificationChoices } from "./lead-preferences.js";
 import { shortTool } from "./events.js";
 import { INTERRUPTED, Prompter, type Io } from "./prompter.js";
 import { formatModel, resolveModel, type ProviderSpec } from "./providers.js";
@@ -179,7 +180,11 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         grants:()=>timedApprovals.get(room)?.list() ?? [],
         revoke:id=>timedApprovals.get(room)?.revoke(id) ?? false,
         question:()=>conversation.mailroom===room?activeQuestion:undefined,
-        answer:(id,text)=>!!activeQuestion && activeQuestion.id===id && !!pickAnswer(activeQuestion.options,text) && prompter.answerApproval(pickAnswer(activeQuestion.options,text)!),
+        answer:(id,text)=>{
+          if (!activeQuestion || activeQuestion.id !== id || Buffer.byteLength(text) > 4000) return false;
+          const answer = pickAnswer(activeQuestion.options,text) ?? (activeQuestion.custom && text.trim());
+          return !!answer && prompter.answerApproval(answer);
+        },
         read:()=>({mode:conversationForView.approvalMode,editable:conversationForView.canChangeLeadApprovalMode,busy:conversationForView.busy}),
         change:mode=>changeApprovalMode(conversationForView,mode),
       });
@@ -226,6 +231,21 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
 
   }
   const handlers: TurnHandlers = {
+    chooseVerification: io.isTTY ? async signal => {
+      const withdraw = () => prompter.withdrawApproval();
+      signal.addEventListener("abort", withdraw, { once:true });
+      try {
+        const choice = await handlers.onQuestion({
+          id:"verification-strategy", session_id:conversation.id!, agent:"lead", kind:"question",
+          question:"How should we verify implementation work in this workspace? I’ll remember your choice.",
+          options:[...verificationChoices],
+        });
+        if (typeof choice === "string") return choice;
+        if ("customAnswer" in choice) return choice.customAnswer;
+        await conversation.cancel();
+        return undefined;
+      } finally { signal.removeEventListener("abort", withdraw); }
+    } : undefined,
     onEvent: (event) => screen.event(event),
     onApproval: async (approval: Approval, worker, room, options) => {
       if (options?.signal?.aborted) return "cancel";
@@ -310,26 +330,27 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     onQuestion: async (question: Question, worker) => {
       screen.pauseWork();
       screen.settle();
-      const custom = !question.options.length || engine.harness.capabilities.custom_question_answers === true;
+      const verification = question.id === "verification-strategy";
+      const custom = verification || !question.options.length || engine.harness.capabilities.custom_question_answers === true;
       if (!rich) {
         say();
         if (worker) say(style.dim(`Worker · ${worker}`));
         say(`${style.yellow("The agent asks:")} ${question.question}`);
       }
-      activeQuestion={id:randomUUID(),agent:worker?"worker:"+worker:"lead",text:question.question,options:question.options};
+      activeQuestion={id:randomUUID(),agent:worker?"worker:"+worker:"lead",text:question.question,options:question.options,custom:verification};
       try {
       if(!rich){
         question.options.forEach((o, i) => say(`  ${i + 1}. ${o}`));
-        if (question.options.length) say(style.dim("  Type the number of your choice."));
+        if (question.options.length) say(style.dim(verification ? "  Choose a number or type custom instructions." : "  Type the number of your choice."));
       }
       for (;;) {
         const reply = await prompter.ask("  Answer: ",rich ? {
           status:"↑↓ navigate · Enter to answer · Esc to cancel",
-          choices:[...question.options, ...(custom ? [question.options.length ? "Type something else" : "Type your answer"] : [])],
+          choices:[...question.options, ...(custom ? [verification ? "Custom instructions" : question.options.length ? "Type something else" : "Type your answer"] : [])],
           approval:{title:worker ? "Ask · " + worker : "Ask · Next step",path:"",details:question.question.split("\n"),question:{custom}},
         } : {});
         if (reply === null || reply === INTERRUPTED) return { cancel: true };
-        const answer = rich ? reply.trim() || undefined : pickAnswer(question.options, reply);
+        const answer = rich ? reply.trim() || undefined : pickAnswer(question.options, reply) ?? (verification ? reply.trim() || undefined : undefined);
         if (answer === undefined) {
           if (reply.trim()) say(style.dim(`  Type a number from 1 to ${question.options.length}.`));
           continue;

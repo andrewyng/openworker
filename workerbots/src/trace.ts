@@ -21,7 +21,7 @@ export type TraceTurn = {
 };
 export type TraceSnapshot = { runtime?: string; turns: TraceTurn[]; error?: string };
 export type PendingApprovalView = { timedScope?:string; timedTicket?:string; agent: string; tool: string; taskId?: string; turnId?: string; requestKey?: string; summary?: string; arguments?: Json };
-export type BoardQuestion={id:string;agent:string;text:string;options:string[]};
+export type BoardQuestion={id:string;agent:string;text:string;options:string[];custom?:boolean};
 export type SessionViewSnapshot = MailroomSnapshot & { leadMemoryAvailable?: boolean; approvalGrants?:import("./timed-approvals.js").ApprovalGrant[]; question?:BoardQuestion;modelSettings?:import("./board-models.js").BoardModels; approvalSettings?:{mode:import("./config.js").ApprovalMode;editable:boolean;busy?:boolean}; approvals?: PendingApprovalView[]; sessionTrace: TraceSnapshot; workBoard?: WorkSnapshot };
 type TraceFile = { version: 1; cursor: number; turns: TraceTurn[] };
 

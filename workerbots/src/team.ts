@@ -210,6 +210,19 @@ export class CliTeam {
         () => Object.fromEntries([...(this.invitations.get(room) ?? [])].map(([name, {worker}]) =>
           [name, {online: worker.online, membership:worker.membership, ...worker.reported}])), ref && this.spawnWorker ? [...new Set([...Object.keys(this.workerRoles),...Object.keys(roleCatalog),...Object.keys(this.rosters.get(room)?.types ?? {})])] : [],this.initializeProcedure && !!ref, ref && canAssignOwners ? (item,named)=>this.allocateOwners(id,room,ref,item,named) : undefined, this.procedureDirectory, this.leadSandbox, () => this.staffing(room), !!this.rosters.get(room)?.seeded && !this.workerRoles.verifier);
       this.boards.set(room, board);
+      if (ref && this.sharedLocal && this.rosters.get(room)?.seeded) {
+        board.provisionVerifier = () => {
+          const roster = this.rosters.get(room)!;
+          if (Object.values(roster.names).some(persona => persona.role === "verifier")) return;
+          const persona = presetWorker("verifier");
+          const mapped = this.workerRoles.verifier;
+          if (mapped && mapped.runtime !== "openworker") persona.runtime = mapped.runtime;
+          persona.model = mapped?.model;
+          let number = 1;
+          while (Object.hasOwn(roster.names,"verifier-" + number)) number++;
+          this.registerMember(id, room, board, "verifier-" + number, persona);
+        };
+      }
       for(const name of this.rosters.get(room)?.operatorAdds ?? []) {
         const initial=this.rosters.get(room)?.initialControls?.[name];
         if(!board.workerControl(name).revision) board.changeWorker(name,"added",0,initial?.model,initial?.limits);
@@ -254,7 +267,14 @@ export class CliTeam {
     };
     if(named && ((p.builder==="Lead") !== (named==="Lead")))throw new UsageError("Choose an implementer consistent with the published procedure.");
     const builder=p.builder==="Lead"?"Lead":fresh(card.role??"implementer",named);
-    const reviewer=p.reviewer==="Lead"?"Lead":(p.reviewer==="Same as implementer" || p.reviewer==="Implementer evidence")?builder:fresh("verifier");
+    let reviewer = builder;
+    if (p.reviewer === "Lead") reviewer = "Lead";
+    if (p.reviewer === "Fresh agent") {
+      // A managed Verifier gets an independent checkout and session for each review.
+      const reusable = roster.seeded && this.sharedLocal && builder !== "Lead" &&
+        p.closer === "Lead" && roster.names[builder]?.role !== "verifier";
+      reviewer = reusable ? this.route(session,room,ref,{...card,role:"verifier"}).assignee! : fresh("verifier");
+    }
     const closer=p.closer==="Lead"?"Lead":p.closer==="Same as implementer"?builder:p.closer==="Same as reviewer"?reviewer:fresh("closer");
     return {builder,reviewer,closer};
   }
@@ -283,6 +303,15 @@ export class CliTeam {
         && !state.items.some(item => item.assignee === name && ["assigned", "running", "needs_check"].includes(item.status));
     });
     if (!name) {
+      if (role === "verifier" && this.sharedLocal && roster.seeded) {
+        const verifiers = Object.keys(roster.names).filter(key => roster.names[key]?.role === "verifier" && !roster.invited?.includes(key));
+        if (verifiers.length >= (this.concurrency.verifier ?? localProfileCapacity)) {
+          const queued = verifiers.find(key => board.acceptingWorker(key) &&
+            (!mapped || ((roster.names[key]!.runtime ?? "openworker") === runtime && roster.names[key]!.model === model)));
+          if (!queued) throw new UsageError("Resume a configured Verifier before assigning this review.");
+          return this.route(id, room, ref, card, queued);
+        }
+      }
       const persona = this.rolePersona(roster,role,runtime);
       persona.model = model;
       if (runtime !== "openworker") persona.runtime = runtime;
@@ -851,12 +880,12 @@ export class CliTeam {
   }
 
   leadTools(): ApplicationTools[] {
-    const action = (run: (board: WorkBoard, room: Mailroom, args: Record<string, Json>, sessionId: string, turnId?:string) => Promise<unknown> | unknown) =>
+    const action = (run: (board: WorkBoard, room: Mailroom, args: Record<string, Json>, sessionId: string, turnId:string | undefined, signal:AbortSignal) => Promise<unknown> | unknown) =>
       async (args: Record<string, Json>, { sessionId, signal, turnId }: { sessionId: string; signal: AbortSignal; turnId?:string }): Promise<Json> => {
         const room = this.leadRoom(sessionId);
         const board = room && this.board(room);
         if (!room || !board || signal.aborted) return { error: "This session has no active team." };
-        try { return await run(board, room, args, sessionId, turnId) as Json; }
+        try { return await run(board, room, args, sessionId, turnId, signal) as Json; }
         catch (error) { return { error: error instanceof UsageError ? error.message : "The workspace operation did not complete. Check its state before retrying." }; }
       };
     const schema = (properties: Record<string, Json>, required: string[] = []): Json =>
@@ -898,6 +927,9 @@ export class CliTeam {
           }
           if (!roster.invited?.includes(name) && JSON.stringify(roster.names[name]) === JSON.stringify(persona)) return { name, role: persona.role, ...(persona.runtime ? { runtime: persona.runtime } : {}), reused: true };
           if (Object.hasOwn(board.snapshot().roles, name)) throw new UsageError("That worker name already exists.");
+          if (this.sharedLocal && roster.seeded && persona.role==="verifier" &&
+              Object.values(roster.names).filter(member=>member.role==="verifier").length >= (this.concurrency.verifier ?? localProfileCapacity))
+            throw new UsageError("Verifier capacity reached. Assign the review to an existing Verifier.");
           this.registerMember(id,room,board,name,persona);
           return { name, role: persona.role, ...(persona.runtime ? { runtime: persona.runtime } : {}), ...(persona.preset ? { persona: persona.preset } : {}) };
         }),
@@ -908,12 +940,13 @@ export class CliTeam {
       ...(!this.leadSandbox ? {prepare:{
         description:"Prepare the local Git project and integration checkout for coding work. Call before dispatch. Repeated calls reuse the same checkout.",
         inputSchema:schema({}),
-        execute:action(async(board,room,_args,_id,turn)=>{
+        execute:action(async(board,room,_args,_id,turn,signal)=>{
           const ref=this.gitRefs.get(room);
           if(!ref)throw new UsageError("No local project is attached.");
           const path=await this.git!.prepareProject(ref);
           board.recordWorkspacePrepared(turn);
-          return {path,base:ref.base};
+          await board.beforeCoding(signal);
+          return {path,base:ref.base,verification:board.verificationStrategy,reviewer:board.publishedProcedure?.reviewer};
         }),
       }} : {}),
       lead_stage:{
