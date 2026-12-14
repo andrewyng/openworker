@@ -17,17 +17,18 @@ async fn history(h: &Harness, s: &Session) -> Value {
         .await
         .unwrap()
 }
+async fn recent_events(h: &Harness, s: &Session, cursor: i64) -> openworker_sdk::Result<Value> {
+    h.client()
+        .request(
+            "event/read",
+            json!({"session_id":s.id(),"after":cursor.saturating_sub(30).max(0)}),
+        )
+        .await
+}
 async fn invoke(h: &Harness, s: &Session, name: &str, args: Value) -> Value {
     let r = s.run(&plan(name, args)).await.unwrap();
     let diagnostic = if r.status != RunStatus::Completed {
-        Some(
-            h.client()
-                .request(
-                    "event/read",
-                    json!({"session_id":s.id(),"after":r.cursor.saturating_sub(30).max(0)}),
-                )
-                .await,
-        )
+        Some(recent_events(h, s, r.cursor).await)
     } else {
         None
     };
@@ -143,7 +144,10 @@ async fn exercise(managed: bool, pg: bool) {
             if work.join("scheduled.txt").exists() && snap["turn"]["status"] == "completed" {
                 break;
             }
-            assert_ne!(snap["turn"]["status"], "failed", "{snap}");
+            if snap["turn"]["status"] == "failed" {
+                let events = recent_events(&h, &s, snap["cursor"].as_i64().unwrap()).await;
+                panic!("Scheduled turn failed: {snap}; recent events: {events:?}");
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })

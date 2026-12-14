@@ -3,9 +3,9 @@
 Build apps that put agents to work on complex tasks.
 
 Create an autonomous coding agent, a support agent that investigates and resolves
-issues, or a team that coordinates a workflow across your systems. OpenWorker
-Harness SDK handles model calls, tool execution, delegation and durable sessions
-so you can focus on your product experience.
+issues, or a team that coordinates a workflow across your systems. OpenWorker harness SDK
+handles model calls, tool execution, delegation and durable sessions so you can
+focus on your product experience.
 
 ## Choose a track
 

@@ -32,31 +32,43 @@ test('packed installer works outside the checkout without SDK or native dependen
     const run = (args) => process.platform === 'win32'
       ? execFileSync(process.execPath,[join(installed,'install.mjs'),...args],{cwd:consumer,encoding:'utf8'})
       : execFileSync(bin,args,{cwd:consumer,encoding:'utf8'});
-    assert.match(run(['--help']), /--agent codex\|claude/);
+    for (const name of ['openworker','claude','codex','copilot','cursor','gemini','opencode','windsurf','agents','--dir','--detect-agents'])
+      assert.ok(run(['--help']).includes(name), `help lists ${name}`);
     assert.match(run(['--help']), /--global/);
     assert.match(run(['--help']), /--replace-existing/);
-    if(process.platform==='win32')assert.match(execFileSync(process.execPath,[join(installed.toUpperCase(),'install.mjs'),'--help'],{cwd:consumer,encoding:'utf8'}),/--agent codex\|claude/);
+    if(process.platform==='win32')assert.match(execFileSync(process.execPath,[join(installed.toUpperCase(),'install.mjs'),'--help'],{cwd:consumer,encoding:'utf8'}),/openworker\s+\.coworker\/skills/);
     // Mock only the child's OS home resolver; never write to the developer's
     // actual home or override HOME/USERPROFILE while exercising the real CLI.
     const userHome=join(root,'personal home');await mkdir(userHome);
     const preload=join(root,'home-fixture.mjs');
     await writeFile(preload,`import os from 'node:os';import{syncBuiltinESMExports}from'node:module';os.homedir=()=>${JSON.stringify(userHome)};syncBuiltinESMExports();`);
-    const runGlobal=(args)=>execFileSync(process.execPath,['--import',pathToFileURL(preload).href,join(installed,'install.mjs'),...args],{cwd:consumer,encoding:'utf8',stdio:'pipe'});
-    for (const agent of ['codex','claude']) {
+    // OpenWorker's user-wide folder is its state dir; point the child at a temporary one
+    // so the developer's real %APPDATA%\coworker or ~/.config/coworker is never touched.
+    const stateDir=join(root,'openworker state');
+    const env={...process.env,COWORKER_STATE_DIR:stateDir};delete env.OPENWORKER_BASE_DIR;
+    const runGlobal=(args)=>execFileSync(process.execPath,['--import',pathToFileURL(preload).href,join(installed,'install.mjs'),...args],{cwd:consumer,env,encoding:'utf8',stdio:'pipe'});
+    const detectedProject=join(root,'detected app');
+    for(const hint of ['.opencode','.cursor'])await mkdir(join(detectedProject,hint),{recursive:true});
+    const detected=runGlobal(['--detect-agents','--project',detectedProject]);
+    assert.match(detected,/^Detected: cursor, opencode$/m);
+    assert.equal((detected.match(/^Installed: /gm)??[]).length,1);
+    assert.match(await readFile(join(detectedProject,'.agents/skills/openworker-harness-builder/SKILL.md'),'utf8'),/^name: openworker-harness-builder$/m);
+    const folderOf=agent=>({codex:'.agents',claude:'.claude',openworker:'.coworker'})[agent];
+    for (const agent of ['codex','claude','openworker']) {
       const project = join(root, `new ${agent} app`);
       await mkdir(project);
       assert.match(run(['--agent',agent,'--project',project]), /Installed:/);
-      const dest = join(project,agent==='codex'?'.agents':'.claude','skills/openworker-harness-builder');
+      const dest = join(project,folderOf(agent),'skills/openworker-harness-builder');
       const metadata = JSON.parse(await readFile(join(dest,'references/installation.json'),'utf8'));
       assert.equal(metadata.sdkVersion,pkg.openworkerSdkVersion);
       assert.equal(metadata.sdkPackage,'@openworkerai/harness-sdk');
       assert.equal(metadata.version,pkg.version);
       assert.match(runGlobal(['--agent',agent,'--global']),/Installed:/);
-      const globalDest=join(userHome,agent==='codex'?'.agents':'.claude','skills/openworker-harness-builder');
+      const globalDest=agent==='openworker'?join(stateDir,'skills/openworker-harness-builder'):join(userHome,folderOf(agent),'skills/openworker-harness-builder');
       assert.deepEqual(JSON.parse(await readFile(join(globalDest,'references/installation.json'),'utf8')),metadata);
-      for(const file of ['SKILL.md','references/railway.md','references/tools.md','references/approvals.md','references/local-script.md','assets/local-script/organizer.mjs','assets/local-script/file-tools.mjs','assets/railway/Dockerfile','assets/railway/.dockerignore'])
+      for(const file of ['SKILL.md','references/railway.md','references/tools.md','references/approvals.md','references/memory.md','references/local-script.md','assets/local-script/organizer.mjs','assets/local-script/file-tools.mjs','assets/railway/Dockerfile','assets/railway/.dockerignore'])
         assert.equal(await readFile(join(globalDest,file),'utf8'),await readFile(join(dest,file),'utf8'));
-      await assert.rejects(readFile(join(consumer,agent==='codex'?'.agents':'.claude','skills/openworker-harness-builder/SKILL.md')),{code:'ENOENT'});
+      await assert.rejects(readFile(join(consumer,folderOf(agent),'skills/openworker-harness-builder/SKILL.md')),{code:'ENOENT'});
       await writeFile(join(globalDest,'SKILL.md'),'personal customization');
       assert.throws(()=>runGlobal(['--global','--agent',agent]));
       assert.equal(await readFile(join(globalDest,'SKILL.md'),'utf8'),'personal customization');
@@ -64,7 +76,9 @@ test('packed installer works outside the checkout without SDK or native dependen
       const globalBackup=globalReplacement.split('Backup saved: ')[1].split('\n')[0];
       assert.equal(await readFile(join(globalBackup,'SKILL.md'),'utf8'),'personal customization');
       assert.match(await readFile(join(globalDest,'SKILL.md'),'utf8'),/^name: openworker-harness-builder$/m);
-      for (const folder of ['', 'references', 'agents']) {
+      // Codex's agents/openai.yaml goes only to .agents/skills.
+      assert.equal((await readdir(dest)).includes('agents'), agent==='codex');
+      for (const folder of ['', 'references', ...(agent==='codex'?['agents']:[])]) {
         for (const file of await readdir(join(dest,folder))) {
           if (!/\.(md|json|yaml)$/.test(file)) continue;
           const text = await readFile(join(dest,folder,file),'utf8');

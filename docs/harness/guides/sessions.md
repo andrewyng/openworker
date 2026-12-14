@@ -11,11 +11,10 @@ unknown, inspect its status before retrying it.
 
 ## Agent identity and workspace
 
-Agent names identify persisted immutable definitions. Changing instructions,
-tools, approval mode or other definition fields requires a new name. Identical
-registration is idempotent; creating another session does not replace a definition.
-Keep old identities for their existing sessions. A fresh state directory is a
-separate development environment, not a migration of existing conversations.
+Agent names identify persisted definitions. Changing instructions or other
+definition fields normally requires a new name. Identical registration is
+idempotent. For local app tool edits, see [Tool changes and saved sessions](#tool-changes-and-saved-sessions).
+Use the session approval API to switch between manual approval and LLM review.
 
 An explicit `workspace` selects the working directory. Omitting it normally
 allocates a private scratch workspace. `scratch: false` requires an explicit
@@ -46,6 +45,13 @@ const result = await session.run('What should we do next?');
 Your app authorizes the user before loading the reference. Recovery uses the saved
 execution state; it does not rerun old tool calls as a new task. Restore model
 credentials at startup when using memory-only credential storage.
+
+Sessions created from SDK agent definitions can continue across compatible
+runtime builds with the same agent, tool definitions and execution policies.
+The runtime can also upgrade sessions from the published beta.3 and beta.5
+runtimes when those settings match the saved execution identity. If the identity
+is incompatible, resume returns `SessionExecutionMismatch`. Use the original
+runtime and configuration to open that session.
 
 ## Context and limits for each turn
 
@@ -129,6 +135,35 @@ grant tool access: configure auto-approval and a reviewer model separately.
 Hard policy checks still run first; an unavailable or unsure reviewer asks the
 human. Compaction guidance supplements the required summary structure. These
 session/turn overrides are not yet exposed by the service-cluster REST client.
+
+## Explain a refused tool call
+
+A refusal can include a short reason for the model. In TypeScript, pass
+`{ decision: "deny", reason: "Keep the generated file untouched." }` to
+`session.respond`. In Rust, use
+`Response::DenyWithReason("Keep the generated file untouched.".into())`.
+The runtime applies the session's input checks to the explanation. The refusal
+still takes effect when the checks withhold the reason.
+
+## Deliver an update to a running session
+
+In TypeScript, use `session.steer` for collaborator updates to an active turn.
+Pass the run's submission ID and a stable ID for the update.
+
+```typescript
+const receipt = await session.steer("The verifier posted its findings.", {
+  submissionId: run.id,
+  noticeId: "verification-finished",
+});
+```
+
+On runtimes with session steering, the update enters the same turn at its next
+model step. The runtime emits a `turn_steering_delivered` journal event when it
+adds the update to model history. Tool approvals and questions continue through
+the usual response flow. If the submission is no longer active or the runtime
+does not support steering, a new update returns `accepted: false`. Repeating an
+accepted ID with the same text returns the receipt while that submission is
+current.
 
 ## Attach a file
 
@@ -235,3 +270,110 @@ and workspace behavior.
 
 Use an explicit team for named agent types, board communication and configurable
 sandbox placement. [Compare teams with standalone sub-agents](subagents.md#choose-how-agents-work-together).
+
+### Tool changes and saved sessions
+
+Registering tools in the host catalog does not grant them to existing sessions.
+The session's bound tools define what it can call. An API for explicitly granting
+a newly registered tool to an existing session requires a separate change to
+session tool bindings and policy resolution.
+
+The intended API is `session.addTools(["app.lookup"])`. A trusted caller would
+add registered tools between turns, with the runtime checking their routes and
+permissions against app and cluster policy before persisting the expanded list.
+The new tools would use the session's existing approval mode. This API is planned.
+
+When execution discovers an updated catalog, the runtime compares the tools
+bound to the session. An unrelated catalog change does not affect those
+bindings. A changed descriptor invalidates decisions for that tool and requires
+a fresh approval. A missing descriptor makes the tool unavailable and leaves
+the other tools usable. The `tools_bound` journal event reports changed and
+unavailable aliases. Clients can present this event when a saved session starts
+executing again.
+
+A legacy catalog fingerprint that still matches preserves the session's
+approvals. If it differs, the runtime keeps the bundle's tool list and requires
+fresh approvals because the old hash cannot identify individual changes. This
+comparison applies to catalog discovery. The separately pinned host executable,
+installed bundle, and resource policy still have to match.
+
+Application tool definitions registered with `registerTools()` are pinned by
+default. During local development with SQLite and `sandbox: "off"`, start the
+harness with `toolFingerprinting: false` to edit a standalone agent's app tools
+and keep its saved conversations.
+
+```typescript
+const harness = await Harness.start({
+  stateDir: appStateDir,
+  sandbox: "off",
+  toolFingerprinting: false,
+});
+await harness.registerTools(appTools);
+const agent = harness.createAgent({ ...agentDefinition, tools: currentToolNames });
+const session = await agent.resumeSession(savedReference);
+```
+
+After you edit a callback's schema, or add, remove or rename an application
+tool, restart the app and register the current definitions before reattaching.
+Keep the same state directory and agent name. Finish or cancel active turns
+before editing tools. The runtime checks the new definitions before executing
+the next turn. Added or changed tools need fresh approval, and saved grants
+for unchanged tools can still apply. Instructions, execution policies and
+non-application tool bindings remain pinned.
+
+### Change how a session approves calls
+
+Use the session API between turns to switch between human approval and LLM
+review. An active turn, including one waiting for an answer or approval, must
+finish or be cancelled first.
+
+```typescript
+await session.setApprovalMode({
+  mode: "auto",
+  reviewerModel: { provider: "anthropic", name: "claude-sonnet-5-5" },
+});
+await session.setApprovalMode({ mode: "always" });
+```
+
+In Rust, call `session.set_approval_mode(SessionApprovalMode::Auto(model)).await?`
+or `session.set_approval_mode(SessionApprovalMode::Always).await?`. The choice
+survives restart and applies to that session. Existing valid session grants and
+security policies still apply.
+
+### Compact a saved session
+
+Set `compaction.maxTriggerTokens` and `compaction.keepRecentTokens` in
+`Harness.start()` to tune automatic compaction. The trigger is the lower of
+the cap and `contextWindow × triggerAtContextFraction`. The cap defaults to
+250,000 tokens. By default, compaction targets one quarter of the effective
+trigger for recent history. It keeps message and tool-call groups together.
+Read the effective settings from `(await session.state()).compaction`.
+
+Call `await session.compact({ additionalInstructions: "Keep unresolved tasks." })`
+between turns. It uses the configured compaction model and guidance, with
+the supplied instructions added for this call. It returns a summary and
+estimated history token counts before and after, or `null` when there is
+nothing eligible to compact. The SDK rejects the request while a turn is
+running or waiting for a decision.
+
+Use `session.compact({ keepRecentTokens: 2_000 })` to retain less history on
+one manual compaction. In Rust, use `compaction_max_trigger_tokens()` and
+`compaction_keep_recent_tokens()` on the harness builder, then read the
+settings with `session.compaction_policy()`. For a one-time override, set
+`ManualCompactionOptions.keep_recent_tokens` and pass the options to
+`session.compact_with_options()`.
+
+The raw session journal records `compacting` and `compacted` on success.
+A started compaction that cannot apply emits `compaction_finished` with its
+outcome. Both ending events include the token estimates. A summarizer call
+emits `model_usage` when the provider reports usage. Replay these events
+using the session ID with `event/read`. The original transcript
+remains available. The estimates cover history, excluding tool schemas
+and other context injected at request time.
+
+### Display a run that reached a limit
+
+Check `result.limitReached` (Rust `result.limit_reached`) before displaying
+`finalOutput` as a completed answer. It carries the reason, configured
+limits and usage counters. The raw journal records `turn_budget_exceeded`.
+`finalOutput` contains model text if available.

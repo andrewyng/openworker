@@ -124,6 +124,10 @@ pub(crate) fn migrate(config: &Config) -> Result<()> {
     tx.batch_execute("ALTER TABLE submissions ADD COLUMN IF NOT EXISTS limits JSONB; ALTER TABLE submissions ADD COLUMN IF NOT EXISTS input_content JSONB")?;
     crate::artifacts::migrate(&mut tx)?;
     crate::auth::migrate(&mut tx)?;
+    crate::app_agents::migrate(&mut tx)?;
+    crate::evals::migrate(&mut tx)?;
+    crate::guardrail_query::migrate(&mut tx)?;
+    tx.batch_execute("ALTER TABLE api_credentials ADD COLUMN IF NOT EXISTS replaces TEXT UNIQUE REFERENCES api_credentials(id), ADD COLUMN IF NOT EXISTS app_grants JSONB")?;
     crate::compliance::migrate(&mut tx)?;
     crate::pools::migrate(&mut tx)?;
     crate::teams::migrate(&mut tx)?;
@@ -131,6 +135,7 @@ pub(crate) fn migrate(config: &Config) -> Result<()> {
     crate::agent_team::migrate(&mut tx)?;
     crate::service::migrate(&mut tx)?;
     crate::service_catalog::migrate(&mut tx)?;
+    crate::model_registry::migrate(&mut tx)?;
     crate::service_team_placements::migrate(&mut tx)?;
     crate::service_team_sources::migrate(&mut tx)?;
     crate::service_team_imports::migrate(&mut tx)?;
@@ -499,7 +504,10 @@ impl Database {
             if old.storage_revision != s.storage_revision {
                 bail!("Stale session revision refused");
             }
-            if old.environment != s.environment {
+            if old.environment != s.environment
+                || old.loop_environment != s.loop_environment
+                || old.allow_workspace_reads != s.allow_workspace_reads
+            {
                 bail!("Environment binding is immutable; create a new session");
             }
             epoch
@@ -728,10 +736,10 @@ impl Database {
         let mut tx = self.client.transaction()?;
         locked(&mut tx, sid, Some((&self.owner, epoch)))?;
         verify_history_count(&mut tx, sid)?;
-        let count:i64=tx.query_one("SELECT count(*) FROM history WHERE session_id=$1 AND (data->>'role'='user' OR data->>'type'='message')", &[&sid])?.get(0);
+        let count:i64=tx.query_one("SELECT count(*) FROM history WHERE session_id=$1 AND data->>'_runtime_notice' IS DISTINCT FROM 'retained_context' AND (data->>'role'='user' OR data->>'type'='message')", &[&sid])?.get(0);
         let mut items = vec![];
         let mut bytes = 0;
-        for row in tx.query("SELECT data FROM history WHERE session_id=$1 AND (data->>'role'='user' OR data->>'type'='message') ORDER BY seq DESC LIMIT 100", &[&sid])? {
+        for row in tx.query("SELECT data FROM history WHERE session_id=$1 AND data->>'_runtime_notice' IS DISTINCT FROM 'retained_context' AND (data->>'role'='user' OR data->>'type'='message') ORDER BY seq DESC LIMIT 100", &[&sid])? {
             let v:Value=row.get(0);bytes+=v.to_string().len();if bytes>262144 {break;}items.push(v);
         }
         items.reverse();
@@ -878,6 +886,7 @@ impl Database {
                 );
                 if s.turn.as_ref().is_none_or(|t| t.id != tid) {
                     s.turn = Some(Turn {
+                        steering: vec![],
                         provider_error: None,
                         instruction_addendum: context.instruction_addendum.clone(),
                         auto_approver_context: context.auto_approver_context.clone(),
@@ -963,6 +972,11 @@ impl Database {
             input["_runtime_notice"] = json!("team_delivery");
             input["_team_delivery"] = delivery;
         }
+        let changes = context
+            .retained_context
+            .as_ref()
+            .map(|entries| openworker_runtime::turn_options::reconcile(&mut s, entries))
+            .unwrap_or_default();
         s.history.push(input);
         s.compaction_action = None;
         if let Some(member) = &mut s.agent_team {
@@ -970,6 +984,7 @@ impl Database {
         }
         openworker_runtime::safety::reconcile_pending_result(&mut s);
         s.turn = Some(Turn {
+            steering: vec![],
             provider_error: None,
             instruction_addendum: context.instruction_addendum.clone(),
             auto_approver_context: context.auto_approver_context.clone(),
@@ -1000,14 +1015,12 @@ impl Database {
             "UPDATE submissions SET status='started',owner_epoch=$3 WHERE session_id=$1 AND id=$2",
             &[&sid, &key, &epoch],
         )?;
-        let e = event(
-            &mut tx,
-            &s,
-            &self.owner,
-            epoch,
-            "turn_accepted",
-            json!({"safety":safety,"context_digest":context_digest}),
-        )?;
+        let mut accepted = json!({"safety":safety,"context_digest":context_digest});
+        if !changes.is_empty() {
+            accepted["context_changes"] = json!(changes);
+            accepted["retained_keys"] = json!(s.retained_context.keys().collect::<Vec<_>>());
+        }
+        let e = event(&mut tx, &s, &self.owner, epoch, "turn_accepted", accepted)?;
         tx.commit()?;
         s.storage_revision += 1;
         Ok((s, true, Some(e)))

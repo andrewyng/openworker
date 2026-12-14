@@ -50,6 +50,6 @@ Your conversations and app settings are stored locally. When you use a cloud mod
 <details>
 <summary>Looking to build your own AI application?</summary>
 
-This documentation is for using the OpenWorker Desktop App. The [OpenWorker Harness SDK](https://openworker.com/docs/sdk/) is for developers building their own desktop or web applications with agents, tools and durable sessions.
+This documentation is for using the OpenWorker Desktop App. The [OpenWorker harness SDK](https://openworker.com/docs/sdk/) is for developers building their own desktop or web applications with agents, tools and durable sessions.
 
 </details>

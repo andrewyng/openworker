@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 #[derive(Default, Clone, Serialize)]
 pub struct SessionOptions {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    integrations: crate::integrations::Preferences,
     #[serde(skip_serializing_if = "Option::is_none")]
     initial_history: Option<Vec<crate::HistoryItem>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -24,6 +26,14 @@ pub struct SessionOptions {
     auto_skip_questions: Option<bool>,
 }
 impl SessionOptions {
+    pub fn integration(
+        mut self,
+        id: impl Into<String>,
+        options: impl Into<crate::integrations::Preference>,
+    ) -> Self {
+        self.integrations.insert(id.into(), options.into());
+        self
+    }
     /// Durable default for action review; does not grant tool permissions.
     pub fn auto_approver_context(mut self, text: impl Into<String>) -> Self {
         self.auto_approver_context = Some(text.into());
@@ -68,25 +78,42 @@ impl SessionOptions {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DesktopOptions {
+    pub integrations: crate::integrations::Settings,
+    pub integration_policies: crate::integrations::Policies,
+    #[serde(skip)]
+    pub integration_registry: crate::integrations::Registry,
     pub inherit_env: Vec<String>,
     pub safety: crate::guardrails::Config,
     pub compliance: Option<openworker_runtime::compliance::Config>,
     pub compliance_sinks: Vec<openworker_runtime::compliance_export::Sink>,
     pub mcp_servers: Vec<crate::McpServer>,
     pub persist_sessions: bool,
+    /// Local development only. Permit changes to registered application tools.
+    #[serde(skip_serializing_if = "is_true")]
+    pub tool_fingerprinting: bool,
+    pub sandbox_owned_runner: bool,
     pub session_dir: Option<PathBuf>,
     pub scratch_dir: Option<PathBuf>,
     pub compaction: openworker_runtime::compaction::Config,
 }
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 impl Default for DesktopOptions {
     fn default() -> Self {
         Self {
+            integrations: Default::default(),
+            integration_policies: Default::default(),
+            integration_registry: Default::default(),
             inherit_env: vec![],
             safety: Default::default(),
             compliance: None,
             compliance_sinks: vec![],
             mcp_servers: vec![],
             persist_sessions: true,
+            tool_fingerprinting: true,
+            sandbox_owned_runner: false,
             session_dir: None,
             scratch_dir: None,
             compaction: Default::default(),

@@ -53,6 +53,8 @@ pub struct Interaction {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steering: Vec<SteeringNotice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_error: Option<crate::provider::Diagnostic>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -89,6 +91,12 @@ pub struct Turn {
     pub reviewer_denials: u32,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SteeringNotice {
+    pub id: String,
+    pub digest: String,
+    pub text: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TurnObservation {
     pub first_started_at_ms: u64,
     pub last_segment: crate::telemetry::TraceContext,
@@ -103,6 +111,20 @@ pub fn now_ms() -> u64 {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
+    /// Private execution binding selected only by service admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_environment: Option<crate::environment::Binding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_workspace_reads: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_workspace_writes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::integrations::Admission::is_empty"
+    )]
+    pub integrations: crate::integrations::Admission,
     #[serde(default)]
     pub safety_models: std::collections::BTreeMap<String, crate::connections::Selection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -140,6 +162,11 @@ pub struct Session {
     pub coworker: String,
     pub bundle_digest: String,
     pub schema_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_fingerprints: Option<std::collections::BTreeMap<String, String>>,
+    /// A changed definition needs a fresh decision before approval shortcuts apply.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub tools_requiring_approval: std::collections::BTreeSet<String>,
     // Canonical items live in append-only rows, never in session metadata.
     #[serde(default, skip_serializing)]
     pub history: Vec<Value>,
@@ -162,6 +189,8 @@ pub struct Session {
     pub compaction_action: Option<String>,
     #[serde(default)]
     pub permissions: crate::permissions::Config,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approval_mode_overridden: bool,
     #[serde(default)]
     pub execution_backend: crate::execution::Backend,
     #[serde(default)]
@@ -172,6 +201,9 @@ pub struct Session {
     pub package: crate::package::Manifest,
     #[serde(default)]
     pub skills: Vec<String>,
+    /// Key to (content digest, display label), committed with the corresponding history entry.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub retained_context: std::collections::BTreeMap<String, (String, String)>,
     #[serde(default)]
     pub loaded_skills: std::collections::BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,6 +255,11 @@ pub struct Event {
 /// the runtime safe for shared workers. `recover` may only touch sessions owned
 /// exclusively by this store instance. No automatic replay of tool effects.
 pub trait StateStore: Send {
+    /// Stable, store-assigned app owner for cluster policies.
+    fn session_app(&self, _sid: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     fn supports_input_attachments(&self) -> bool {
         false
     }
@@ -518,6 +555,12 @@ impl Store {
     pub fn memory() -> Result<Self> {
         Self::initialize(Connection::open_in_memory()?, None)
     }
+    pub fn configure_observer_capture(
+        &self,
+        policies: crate::integrations::Policies,
+    ) -> Result<()> {
+        sqlite_observers::install_hook_selector(&self.db, policies)
+    }
     fn initialize(db: Connection, lock: Option<std::fs::File>) -> Result<Self> {
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
             BEGIN IMMEDIATE;
@@ -571,7 +614,7 @@ impl Store {
         rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
     }
     pub fn recent_messages(&self, sid: &str) -> Result<(Vec<Value>, bool)> {
-        let predicate = "session_id=? AND (json_extract(data,'$.role')='user' OR json_extract(data,'$.type')='message')";
+        let predicate = "session_id=? AND json_extract(data,'$._runtime_notice') IS NOT 'retained_context' AND (json_extract(data,'$.role')='user' OR json_extract(data,'$.type')='message')";
         let count: usize = self.db.query_row(
             &format!("SELECT COUNT(*) FROM history WHERE {predicate}"),
             [sid],
@@ -904,6 +947,7 @@ impl Store {
             let event: Value = serde_json::from_str(&raw)?;
             // Return the original durable identity without altering current session state.
             s.turn = Some(Turn {
+                steering: vec![],
                 provider_error: None,
                 instruction_addendum: context.instruction_addendum.clone(),
                 auto_approver_context: context.auto_approver_context.clone(),
@@ -960,6 +1004,11 @@ impl Store {
             input["_runtime_notice"] = json!("team_delivery");
             input["_team_delivery"] = delivery;
         }
+        let changes = context
+            .retained_context
+            .as_ref()
+            .map(|entries| crate::turn_options::reconcile(&mut s, entries))
+            .unwrap_or_default();
         s.history.push(input);
         // A bookkeeping decision belongs to the old turn, not the next task.
         s.compaction_action = None;
@@ -967,6 +1016,7 @@ impl Store {
             member.waiting = None;
         }
         s.turn = Some(Turn {
+            steering: vec![],
             provider_error: None,
             instruction_addendum: context.instruction_addendum.clone(),
             auto_approver_context: context.auto_approver_context.clone(),
@@ -1013,22 +1063,21 @@ impl Store {
             params![serde_json::to_string(&s)?, sid],
         )?;
         let tid = s.turn.as_ref().unwrap().id.clone();
+        let mut accepted = json!({"limits":limits,"safety":safety,"context_digest":context_digest});
+        if !changes.is_empty() {
+            accepted["context_changes"] = json!(changes);
+            accepted["retained_keys"] = json!(s.retained_context.keys().collect::<Vec<_>>());
+        }
         tx.execute(
             "INSERT INTO events(session_id,turn_id,kind,data) VALUES(?,?,?,?)",
-            params![
-                sid,
-                tid,
-                "turn_accepted",
-                json!({"limits":limits,"safety":safety,"context_digest":context_digest})
-                    .to_string()
-            ],
+            params![sid, tid, "turn_accepted", accepted.to_string()],
         )?;
         let e = Event {
             event_id: tx.last_insert_rowid(),
             session_id: sid.into(),
             turn_id: Some(tid),
             kind: "turn_accepted".into(),
-            data: json!({"limits":limits,"safety":safety,"context_digest":context_digest}),
+            data: accepted,
         };
         tx.commit()?;
         Ok((s, true, Some(e)))

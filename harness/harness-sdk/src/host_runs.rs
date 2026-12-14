@@ -176,7 +176,7 @@ impl Host {
         let started = self
             .retry_busy(
                 "turn/start",
-                json!({"session_id":sid,"submission_id":submission,"text":input,"limits":p["limits"],"safety":p["safety"],"instruction_addendum":context.instruction_addendum,"auto_approver_context":context.auto_approver_context,"compaction":context.compaction,"output":context.output,"content":context.content}),
+                json!({"session_id":sid,"submission_id":submission,"text":input,"limits":p["limits"],"safety":p["safety"],"retained_context":context.retained_context,"instruction_addendum":context.instruction_addendum,"auto_approver_context":context.auto_approver_context,"compaction":context.compaction,"output":context.output,"content":context.content}),
             )
             .await;
         match started {
@@ -297,6 +297,7 @@ impl Host {
                 "submission_id",
                 "input",
                 "limits",
+                "retained_context",
                 "instruction_addendum",
                 "auto_approver_context",
                 "compaction",
@@ -316,8 +317,20 @@ impl Host {
             .unwrap_or("message");
         let allowed: &[&str] = match kind {
             "message" => &["type", "text", "content"],
-            "answer" => &["type", "text", "interaction_id", "target_session_id"],
-            "approval" => &["type", "decision", "interaction_id", "target_session_id"],
+            "answer" => &[
+                "type",
+                "text",
+                "interaction_id",
+                "target_session_id",
+                "custom_answer",
+            ],
+            "approval" => &[
+                "type",
+                "decision",
+                "reason",
+                "interaction_id",
+                "target_session_id",
+            ],
             "steer" => bail!("Steering is not supported by this host"),
             _ => bail!("Unsupported session input type"),
         };
@@ -334,11 +347,12 @@ impl Host {
             "Safety overrides apply only to new turns"
         );
         if kind == "message" {
-            return Box::pin(self.run_start(&json!({"session_id":sid,"text":input["text"],"submission_id":text(p,"submission_id")?,"limits":p["limits"],"safety":p["safety"],"instruction_addendum":p["instruction_addendum"],"auto_approver_context":p["auto_approver_context"],"compaction":p["compaction"],"output":p["output"],"content":input["content"]}))).await;
+            return Box::pin(self.run_start(&json!({"session_id":sid,"text":input["text"],"submission_id":text(p,"submission_id")?,"limits":p["limits"],"safety":p["safety"],"retained_context":p["retained_context"],"instruction_addendum":p["instruction_addendum"],"auto_approver_context":p["auto_approver_context"],"compaction":p["compaction"],"output":p["output"],"content":input["content"]}))).await;
         }
         ensure!(
             p.get("auto_approver_context").is_none_or(Value::is_null)
                 && p.get("compaction").is_none_or(Value::is_null)
+                && p.get("retained_context").is_none_or(Value::is_null)
                 && p.get("instruction_addendum").is_none_or(Value::is_null)
                 && p.get("output").is_none_or(Value::is_null),
             "Turn context applies only to new message turns"
@@ -377,8 +391,14 @@ impl Host {
             json!({"session_id":target,"interaction_id":text(input,"interaction_id")?});
         if kind == "approval" {
             response["decision"] = input["decision"].clone();
+            if let Some(reason) = input.get("reason") {
+                response["reason"] = reason.clone();
+            }
         } else {
             response["answer"] = input["text"].clone();
+            if input["custom_answer"] == true {
+                response["custom_answer"] = json!(true);
+            }
         }
         let result = self.run_respond(&response).await?;
         Ok(
@@ -448,7 +468,7 @@ impl Host {
             Value::Null
         };
         Ok(
-            json!({"status":status,"run_id":run.as_ref().map(|r|&r["submission_id"]),"active":active,"pending":pending,"timers":timers,"capabilities":{"steering":false,"timers":timers_enabled},"can_accept_message":status=="idle","last_outcome":last_outcome,"cursor":lead["cursor"],"cursors":cursors,"board":board}),
+            json!({"status":status,"run_id":run.as_ref().map(|r|&r["submission_id"]),"active":active,"pending":pending,"timers":timers,"compaction":lead["session"]["compaction_policy"],"capabilities":{"steering":true,"timers":timers_enabled},"can_accept_message":status=="idle","last_outcome":last_outcome,"cursor":lead["cursor"],"cursors":cursors,"board":board}),
         )
     }
 
@@ -536,6 +556,17 @@ impl Host {
             p.get("auto_skip_questions").is_none_or(Value::is_boolean),
             "auto_skip_questions must be a boolean"
         );
+        let mut compaction = self.config.desktop.compaction.clone();
+        if let Some(limits) = p.get("context_limits") {
+            let window = limits["context_window"]
+                .as_u64()
+                .context("Expected an integer context window")?;
+            compaction.context_window = usize::try_from(window)?;
+            compaction.threshold_pct = limits["threshold_pct"]
+                .as_f64()
+                .context("Expected a compaction threshold")?;
+            compaction.validate()?;
+        }
         let agent = text(p, "agent")?;
         ensure!(
             self.registry.read().unwrap().agents.contains_key(agent),
@@ -593,17 +624,24 @@ impl Host {
         };
         let name = p["name"].as_str().unwrap_or(&profile.name).to_owned();
         let options = |id: &str, name: String| {
-            let mode = self.profile(id).approvals.mode();
+            let member = self.profile(id);
             let auto_skip_questions = if id == agent {
                 p.get("auto_skip_questions")
                     .and_then(Value::as_bool)
-                    .unwrap_or(self.profile(id).auto_skip_questions)
+                    .unwrap_or(member.auto_skip_questions)
             } else {
-                self.profile(id).auto_skip_questions
+                member.auto_skip_questions
             };
             let mut options = json!({"name": name, "coworker": id, "workspace": workspace,
-                   "permissions": {"mode": mode, "auto_skip_questions": auto_skip_questions},"compaction":self.config.desktop.compaction});
-            let profile = self.profile(id);
+                "permissions": {
+                    "mode": member.approvals.mode(),
+                    "auto_skip_questions": auto_skip_questions,
+                    "never_allow_read_write_outside_workspace": member.never_allow_read_write_outside_workspace
+                        || profile.never_allow_read_write_outside_workspace
+                },
+                "compaction":if id == agent { &compaction } else { &self.config.desktop.compaction }
+            });
+            let profile = member;
             options["auto_approver_context"] = profile
                 .auto_approver_context
                 .clone()
@@ -632,6 +670,9 @@ impl Host {
             }
             // A lead's override does not silently replace each worker's default.
             if id == agent {
+                if let Some(prefs) = p.get("integrations") {
+                    options["integrations"] = prefs.clone();
+                }
                 if let Some(history) = p.get("initial_history") {
                     options["initial_history"] = history.clone();
                 }
@@ -724,6 +765,11 @@ impl Host {
             }
             _ => bail!("Approvals take `decision`; questions take `answer`"),
         };
+        let reason = p.get("reason");
+        ensure!(
+            reason.is_none() || i.kind == "approval" && requested == "deny",
+            "Only a refusal accepts a reason"
+        );
         if let Some(response) = &i.response {
             ensure!(
                 response == requested,
@@ -738,7 +784,7 @@ impl Host {
                 .is_some_and(|t| t.id == i.turn_id && !terminal(&t.status)),
             "Interaction is stale: its turn has ended"
         );
-        let body = match (i.kind == "approval", p.get("decision"), p.get("answer")) {
+        let mut body = match (i.kind == "approval", p.get("decision"), p.get("answer")) {
             (true, Some(d), None) => {
                 json!({"session_id": sid, "interaction_id": id, "decision": d})
             }
@@ -747,6 +793,12 @@ impl Host {
             }
             _ => bail!("Approvals take `decision`; questions take `answer`"),
         };
+        if let Some(reason) = reason {
+            body["reason"] = reason.clone();
+        }
+        if i.kind == "question" && p["custom_answer"] == true {
+            body["custom_answer"] = json!(true);
+        }
         self.retry_busy("interaction/respond", body).await
     }
 
@@ -790,11 +842,19 @@ impl Host {
             let Ok(snap) = rt.snapshot(&sid) else {
                 continue;
             };
+            if snap["session"]["approval_mode_overridden"] == true
+                || snap["session"]["permissions"]["mode"] != "ask"
+            {
+                continue;
+            }
             for i in pending_interactions(&snap) {
                 let tool = i["call"]["name"].as_str().unwrap_or_default();
                 let Some(id) = i["id"].as_str() else { continue };
                 pending.insert(id.to_owned());
-                if i["kind"] == "approval" && approvals.auto_approves(tool) {
+                if i["kind"] == "approval"
+                    && !requires_fresh_tool_approval(&snap, tool)
+                    && approvals.auto_approves(tool)
+                {
                     let outcome = {
                         let _admission = self.admission.lock().await;
                         ensure!(
@@ -873,7 +933,14 @@ impl Host {
             let cached = record.as_ref().and_then(|r| r.get("result")).cloned();
             let mut snaps = Vec::with_capacity(members.len());
             for (s, agent) in &members {
-                let rt = self.runtime(agent)?;
+                let rt = match self.runtime(agent) {
+                    Ok(runtime) => runtime,
+                    Err(_) => {
+                        let session = self.store.lock().unwrap().metadata(s)?;
+                        ensure!(session.coworker == *agent, "Run member runtime changed");
+                        self.runtime_for_session(&session).await?
+                    }
+                };
                 snaps.push(rt.snapshot(s)?);
             }
             let board = match &team {
@@ -976,7 +1043,13 @@ impl Host {
                     let failed = raw["id"]
                         .as_str()
                         .is_some_and(|id| self.auto_approval_failures.lock().unwrap().contains(id));
-                    if raw["kind"] == "approval" && approvals.auto_approves(tool) && !failed {
+                    if raw["kind"] == "approval"
+                        && snap["session"]["approval_mode_overridden"] != true
+                        && snap["session"]["permissions"]["mode"] == "ask"
+                        && !requires_fresh_tool_approval(snap, tool)
+                        && approvals.auto_approves(tool)
+                        && !failed
+                    {
                         continue;
                     }
                     let mut item = interruption(s, agent, raw, snap);
@@ -1066,6 +1139,7 @@ impl Host {
                 let mut out = cached.clone().unwrap_or_else(|| json!({
                     "status": status,
                     "final_output": final_output(lead),
+                    "limit_reached": serde_json::from_value::<openworker_runtime::budget::State>(lead_turn["budget"].clone()).ok().and_then(|budget| budget.limit_reached()),
                     "interruptions": interruptions,
                     "submission_id": record.as_ref().map(|r| &r["submission_id"]),
                     "cursor": lead["cursor"],
@@ -1132,6 +1206,12 @@ fn pending_interactions(snapshot: &Value) -> impl Iterator<Item = &Value> {
         .into_iter()
         .flatten()
         .filter(move |_| visible)
+}
+
+fn requires_fresh_tool_approval(snapshot: &Value, tool: &str) -> bool {
+    snapshot["session"]["tools_requiring_approval"]
+        .as_array()
+        .is_some_and(|names| names.iter().any(|name| name.as_str() == Some(tool)))
 }
 
 fn terminal_status(turn: &Value) -> &'static str {
@@ -1213,6 +1293,8 @@ fn stream_item(agent: &str, e: Event, tools: Option<&openworker_runtime::bundle:
         | "assistant_delta"
         | "reasoning_delta"
         | "model_activity"
+        | "model_route"
+        | "model_usage"
         | "provider_error" => {
             let mut summary = e.data.clone();
             summary["type"] = json!(e.kind);

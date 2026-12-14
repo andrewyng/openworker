@@ -2,7 +2,7 @@
 
 The scenarios in `tests/corpora/observability/golden-phase1/` are the shared test of
 recording format 1.0 (`ocw-context/docs/observability/golden/phase1/`, frozen 2026-10-31).
-The Rust harness SDK runs the same files, so both engines fold the same events into the
+The OpenWorker harness SDK for Rust runs the same files, so both engines fold the same events into the
 same recording. Each scenario is replayed into a fresh recorder and compared with its
 `expected-recording.json` exactly, after the one renaming the golden README describes:
 step ids become `s1`, `s2`, ... by their position in the file.

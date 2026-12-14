@@ -78,6 +78,8 @@ enum Command {
         #[arg(long)]
         servers: Option<PathBuf>,
     },
+    #[command(hide = true)]
+    SandboxLoop,
     Doctor {
         #[arg(long)]
         json: bool,
@@ -139,6 +141,8 @@ enum Command {
         workspace: PathBuf,
         #[arg(long, hide = true)]
         environment_processes: bool,
+        #[arg(long, hide = true, conflicts_with = "environment_processes")]
+        sandbox_owned_processes: bool,
         #[arg(long, hide = true)]
         workspace_receipt: Option<String>,
         /// Explicit opt-in; requires OpenShell-issued placeholders, never raw keys.
@@ -224,6 +228,13 @@ pub fn main_with_registry(registry: openworker_tools::ToolRegistry) {
 }
 async fn entry(args: Args, registry: openworker_tools::ToolRegistry) -> Result<()> {
     match args.command {
+        Command::SandboxLoop => {
+            return crate::loop_channel::serve(
+                tokio::io::BufReader::new(tokio::io::stdin()),
+                tokio::io::stdout(),
+            )
+            .await
+        }
         Command::PrepareDirectory { path } => {
             crate::platform::validate_path(&path)?;
             if !path.is_absolute() {
@@ -292,14 +303,16 @@ async fn entry(args: Args, registry: openworker_tools::ToolRegistry) -> Result<(
         Command::McpCoding {
             workspace,
             environment_processes,
+            sandbox_owned_processes,
             workspace_receipt,
             openshell_git,
             openshell_git_host,
             openshell_git_repository,
         } => {
-            crate::coding::serve_with_git(
+            crate::coding::serve_with_process_owner(
                 &workspace,
                 environment_processes,
+                sandbox_owned_processes,
                 workspace_receipt
                     .as_deref()
                     .map(serde_json::from_str)

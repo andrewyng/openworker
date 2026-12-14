@@ -1,3 +1,4 @@
+import { validateIntegrationOptions } from "./integration-options.js";
 import {Attachment,attachmentArgument,stageInput,userInput,type UserInput} from "./attachments.js";
 export { Attachment } from "./attachments.js";
 export type { UserInput, InputContent, AttachmentSource } from "./attachments.js";
@@ -10,9 +11,9 @@ export * from "./service.js";
 export * from "./coding.js";
 export * from "./attempt-output.js";
 import { randomUUID } from "node:crypto";
-import { isAbsolute } from "node:path";
+import { isAbsolute, parse, toNamespacedPath } from "node:path";
 import { Transport } from "./transport.js";
-import { agentWire } from "./config.js";
+import { agentWire, validateCompactionTokenCount } from "./config.js";
 import {sandboxWire} from "./team-placement.js";
 import {
   ToolImageResult,
@@ -47,6 +48,9 @@ import {
   type ConnectionState,
   type AgentDefinition,
   type SessionOptions,
+  type SessionApprovalMode,
+  type CompactionReport,
+  type ManualCompactionOptions,
   type ChildSpawnOptions,
 } from "./types.js";
 export * from "./types.js";
@@ -62,7 +66,7 @@ function approvalDecisionOf(value: unknown): import("./types.js").ApprovalDecisi
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const v = record(value);
   if (!["interaction_id", "call_id", "tool"].every(k => typeof v[k] === "string") ||
-      !["reviewer", "human", "app_policy", "session_grant", "hard_policy", "bypass"].includes(String(v.origin)) ||
+      !["reviewer", "human", "app_policy", "session_grant", "subagent_creation_grant", "workspace_read_grant", "workspace_write_grant", "hard_policy", "bypass"].includes(String(v.origin)) ||
       !["allow", "deny", "unsure"].includes(String(v.verdict))) return undefined;
   const reason = typeof v.reason === "string" && [...v.reason].length <= 512 ? v.reason : undefined;
   return {
@@ -89,6 +93,7 @@ function resultOf(value: unknown): RunResult {
   return {
     status: v.status as RunResult["status"],
     finalOutput: v.final_output as string | null,
+    limitReached: (v.limit_reached ?? undefined) as RunResult["limitReached"],
     interruptions: v.interruptions.map(interruptionOf),
     submissionId: v.submission_id as string | null,
     failure: typeof v.failure === "string" ? v.failure : undefined,
@@ -328,6 +333,7 @@ export class Harness {
     }
   }
   static async start(options: HarnessOptions = {}): Promise<Harness> {
+    validateIntegrationOptions(options.integrations);
     const pending:{ref:{name:string;version:string};callback:SafetyHandler}[]=[];
     const safety=await normalizeSafety(options,async(ref,callback)=>{pending.push({ref,callback});});
     const {guardrails:_guards,hooks:_hooks,blockedOutputOptions:_blocked,...launchOptions}=options;
@@ -392,6 +398,7 @@ export class Harness {
     });
   }
   async setModelProvider(provider: ModelProvider): Promise<void> {
+    validateIntegrationOptions(provider.integrations);
     const credentials = provider.credentials;
     if (provider.auth && credentials)
       throw new HarnessError(
@@ -412,23 +419,27 @@ export class Harness {
         "InvalidInput",
         "Supply either apiKey or apiKeyEnv",
       );
-    const apiKey =
-      credentials?.apiKeyEnv !== undefined
-        ? process.env[credentials.apiKeyEnv]
-        : credentials?.apiKey;
-    if (credentials && !apiKey)
-      throw new HarnessError("InvalidInput", "Provider key is unavailable");
+    let credentialWire;
+    if (this.capabilities.sandbox_owned_runner === true) {
+      if (provider.auth || (credentials && (!credentials.apiKeyEnv || credentials.storage === "secure")))
+        throw new HarnessError("InvalidInput", "OpenShell providers use a sandbox environment variable in memory");
+      if (credentials) credentialWire = { api_key_env: credentials.apiKeyEnv };
+    } else if (credentials) {
+      const apiKey = credentials.apiKeyEnv === undefined ? credentials.apiKey : process.env[credentials.apiKeyEnv];
+      if (!apiKey) throw new HarnessError("InvalidInput", "Provider key is unavailable");
+      credentialWire = { api_key: apiKey, storage: credentials.storage ?? "secure" };
+    }
     await this.request("provider/set", {
       name: provider.name,
+      inference_options: provider.inferenceOptions,
+      integrations: provider.integrations,
       api: provider.api,
       base_url: provider.baseUrl,
       stream_usage: provider.streamUsage,
       prompt_caching: provider.promptCaching,
       thinking: provider.thinking,
       access_token_auth: provider.auth ? true : undefined,
-      credentials: credentials
-        ? { api_key: apiKey, storage: credentials.storage ?? "secure" }
-        : undefined,
+      credentials: credentialWire,
     });
     if (provider.auth) {
       const binding = {
@@ -535,6 +546,7 @@ export class Harness {
   }
   /** Creates a reusable handle. Await ready() or newSession() to confirm registration. */
   createAgent(definition: AgentDefinition): AgentHandle {
+    validateIntegrationOptions(definition.integrations);
     return new AgentHandle(this, structuredClone(definition));
   }
   async listAgents(): Promise<string[]> {
@@ -585,6 +597,11 @@ export class Harness {
     return team;
   }
   async session(agent: string, options: SessionOptions = {}): Promise<Session> {
+    if (options.contextLimits && !this.capabilities.session_context_limits)
+      throw new HarnessError("InvalidInput", "Update the runtime to set per-session context limits");
+    validateIntegrationOptions(options.integrations);
+    if (options.integrations !== undefined && !this.capabilities.integrations)
+      throw new HarnessError("Setup", "Update the host to configure session integrations");
     if ((options.autoApproverContext !== undefined || options.compaction !== undefined) && this.capabilities.application_guidance !== true)
       throw new HarnessError("Setup", "Update the host to configure application guidance");
     if (options.initialHistory !== undefined && this.capabilities.initial_history !== true)
@@ -610,14 +627,17 @@ export class Harness {
         safety: await this.safetyOptions(options),
         compliance: options.compliance,
         auto_skip_questions: options.autoSkipQuestions,
+        context_limits: options.contextLimits && {context_window: options.contextLimits.contextWindow, threshold_pct: options.contextLimits.compactAtPercent / 100},
         auto_approver_context: options.autoApproverContext,
         compaction: options.compaction === undefined ? undefined : { additional_instructions: options.compaction.additionalInstructions },
+        integrations: options.integrations,
         initial_history: options.initialHistory,
         name: options.name,
         ...(options.model
           ? {
               model: {
                 connection: options.model.provider,
+                notify_on_session_state: options.model.notifyOnSessionState,
                 model: options.model.name,
               },
             }
@@ -628,8 +648,11 @@ export class Harness {
   }
   async resume(reference: SessionRef): Promise<Session> {
     const session = new Session(this, structuredClone(reference));
-    for (const id of session.memberIds())
+    for (const id of session.memberIds()) {
+      if (this.capabilities.session_validate_resume === true)
+        await this.request("session/validate-resume", { session_id: id });
       await this.request("session/attach", { session_id: id });
+    }
     return session;
   }
   shutdown(): Promise<void> {
@@ -702,6 +725,7 @@ export class AgentHandle {
           ? {
               model: {
                 connection: defaultModel.provider,
+                notify_on_session_state: defaultModel.notifyOnSessionState,
                 model: defaultModel.name,
               },
             }
@@ -773,10 +797,39 @@ export class Session {
   snapshot(): Promise<unknown> {
     return this.harness.read("session/attach", { session_id: this.id });
   }
+  /** Change a session’s approval policy between turns, or opt in to subsequent calls on a running local worker. */
+  async setLocalApprovalMode(mode: "ask" | "auto-approve" | "bypass", futureCalls = false): Promise<void> {
+    if (this.harness.capabilities.session_approval_mode !== true)
+      throw new HarnessError("Setup", "Update the harness host to change approval mode in place");
+    if (futureCalls && !this.harness.capabilities.future_call_approval_mode)
+      throw new HarnessError("Setup", "Update the harness host to change approvals during a turn");
+    await this.harness.request("session/approval-mode", { session_id: this.id, mode, future_calls:futureCalls });
+  }
+  /** Before starting local tools, register the base repository for built-in Git inspection of this linked worktree. */
+  async registerLocalWorktree(projectRoot: string): Promise<void> {
+    if (this.harness.capabilities.local_worktree_registration !== true)
+      throw new HarnessError("Setup", "Update the host to register local Git worktrees");
+    if (!isAbsolute(projectRoot) || (process.platform === "win32" && parse(projectRoot).root.length === 1))
+      throw new HarnessError("InvalidInput", "The Git project root must be an absolute directory");
+    await this.harness.request("session/worktree/register", {
+      session_id: this.id,
+      // Match the drive/UNC namespace used by the runtime's canonical session path.
+      project_root: toNamespacedPath(projectRoot),
+    });
+  }
+  /** Queue a collaborator update for the next model step of this exact active submission. */
+  async steer(text: string, options: { submissionId: string; noticeId: string }): Promise<{ accepted: boolean; delivered: boolean }> {
+    if (this.harness.capabilities.session_steering !== true) return { accepted: false, delivered: false };
+    const result = record(await this.harness.request("session/steer", {
+      session_id: this.id, submission_id: options.submissionId, notice_id: options.noticeId, text,
+    }));
+    return { accepted: result.accepted === true, delivered: result.delivered === true };
+  }
   async state(): Promise<SessionState> {
     const value = record(
       await this.harness.request("session/state", { session_id: this.id }),
     );
+    const compaction = record(value.compaction ?? {});
     return {
       status: value.status as SessionState["status"],
       runId: value.run_id as string | null,
@@ -793,9 +846,18 @@ export class Session {
           })
         : null,
       capabilities: {
-        steering: false,
+        steering: record(value.capabilities ?? {}).steering === true,
         timers: record(value.capabilities ?? {}).timers === true,
       },
+      ...(typeof compaction.enabled === "boolean" &&
+        typeof compaction.triggerTokens === "number" &&
+        typeof compaction.keepRecentTokens === "number" ? {
+          compaction: {
+            enabled: compaction.enabled,
+            triggerTokens: compaction.triggerTokens,
+            keepRecentTokens: compaction.keepRecentTokens,
+          },
+        } : {}),
       canAcceptMessage: value.can_accept_message === true,
       lastOutcome: value.last_outcome as string | null,
       cursor: Number(value.cursor),
@@ -819,6 +881,8 @@ export class Session {
     aborted(options.signal);
     if ((options.autoApproverContext !== undefined || options.compaction !== undefined) && this.harness.capabilities.application_guidance !== true)
       throw new HarnessError("Setup", "Update the host to configure application guidance");
+    if (options.retainedContext !== undefined && this.harness.capabilities.retained_context !== true)
+      throw new HarnessError("Setup", "Update the host to provide retained application context");
     if ((options.instructionAddendum !== undefined || options.output !== undefined) && this.harness.capabilities.turn_context !== true)
       throw new HarnessError("Setup", "Update the host to configure turn context");
     if (options.limits?.maxOutputTokensPerCall !== undefined && this.harness.capabilities.per_call_output_limit !== true)
@@ -832,7 +896,7 @@ export class Session {
       value={content:await stageInput(value as UserInput,this.id,(m,p)=>this.harness.request(m,p),options.signal)} as unknown as typeof value;
     }
     const control = value.type === "approval" || value.type === "answer";
-    if (control && (options.autoApproverContext !== undefined||options.compaction !== undefined||options.limits !== undefined||options.guardrails||options.hooks||options.blockedOutputOptions||options.instructionAddendum !== undefined||options.output !== undefined)) {
+    if (control && (options.retainedContext !== undefined || options.autoApproverContext !== undefined||options.compaction !== undefined||options.limits !== undefined||options.guardrails||options.hooks||options.blockedOutputOptions||options.instructionAddendum !== undefined||options.output !== undefined)) {
       throw new HarnessError(
         "InvalidInput",
         "Limits apply only to new message turns",
@@ -840,7 +904,7 @@ export class Session {
     }
     const allowed = control
       ? value.type === "approval"
-        ? ["type", "interactionId", "targetSessionId", "decision"]
+        ? ["type", "interactionId", "targetSessionId", "decision", "reason"]
         : ["type", "interactionId", "targetSessionId", "text"]
       : ["type", "text", "content"];
     if (Object.keys(value).some((key) => !allowed.includes(key)))
@@ -866,6 +930,7 @@ export class Session {
         submission_id: submissionId,
         input: wire,
         limits: options.limits,
+        retained_context: options.retainedContext,
         instruction_addendum: options.instructionAddendum,
         auto_approver_context: options.autoApproverContext,
         compaction: options.compaction === undefined ? undefined : { additional_instructions: options.compaction.additionalInstructions },
@@ -976,6 +1041,8 @@ export class Session {
     aborted(options.signal);
     if ((options.autoApproverContext !== undefined || options.compaction !== undefined) && this.harness.capabilities.application_guidance !== true)
       throw new HarnessError("Setup", "Update the host to configure application guidance");
+    if (options.retainedContext !== undefined && this.harness.capabilities.retained_context !== true)
+      throw new HarnessError("Setup", "Update the host to provide retained application context");
     let content:Record<string,unknown>[]|undefined;
     if(typeof input!=="string"){
       if(this.harness.capabilities.attachments!==true)throw new HarnessError("Setup","Host does not support attachments");
@@ -990,6 +1057,7 @@ export class Session {
           text: typeof input==="string"?input:undefined,
           content,
           limits:options.limits,
+          retained_context: options.retainedContext,
           instruction_addendum:options.instructionAddendum,
           auto_approver_context:options.autoApproverContext,
           compaction: options.compaction === undefined ? undefined : { additional_instructions: options.compaction.additionalInstructions },
@@ -1028,8 +1096,8 @@ export class Session {
         target_session_id: interruption.session_id,
         interaction_id: interruption.id,
         ...("decision" in response
-          ? { decision: response.decision }
-          : { text: response.answer }),
+          ? { decision: response.decision, ...(response.reason !== undefined ? { reason: response.reason } : {}) }
+          : { text: response.answer, ...(response.customAnswer ? { custom_answer: true } : {}) }),
       },
     });
   }
@@ -1040,6 +1108,41 @@ export class Session {
         team: options.endTeam ?? false,
       }),
     );
+  }
+  /** Compact saved context between turns. Null means no eligible history. */
+  async compact(options: ManualCompactionOptions = {}): Promise<CompactionReport | null> {
+    validateCompactionTokenCount("keepRecentTokens", options.keepRecentTokens, 0);
+    const result = record(await this.harness.request("session/compact", {
+      session_id: this.id,
+      options: {
+        additional_instructions: options.additionalInstructions,
+        keep_recent_tokens: options.keepRecentTokens,
+      },
+    }));
+    if (result.error === "turn_active") throw new Error("Finish the current turn before compacting");
+    if (result.error === "session_closed") throw new Error("Session is closed");
+    if (result.error) throw new Error("Could not compact this session");
+    return result.compaction as CompactionReport | null;
+  }
+  /** Set the approval mode for future turns of this session. */
+  async setApprovalMode(approval: SessionApprovalMode): Promise<void> {
+    const result = record(await this.harness.request("permissions/set-mode", {
+      session_id: this.id,
+      mode: approval.mode === "auto" ? "auto-approve" : "ask",
+      ...(approval.mode === "auto" ? {
+        reviewer_model: {
+          connection: approval.reviewerModel.provider,
+          model: approval.reviewerModel.name,
+        },
+      } : {}),
+    }));
+    if (result.updated === true) return;
+    switch (result.reason) {
+      case "turn_active": throw new Error("Finish or cancel the current turn before changing approval mode");
+      case "session_closed": throw new Error("Session is closed");
+      case "reviewer_unavailable": throw new Error("Configure an available reviewer model before switching to auto");
+      default: throw new Error("Could not change session approval mode");
+    }
   }
   async close(): Promise<void> {
     checkMemberErrors(
@@ -1133,7 +1236,7 @@ export class RunStream implements AsyncIterable<RunEvent> {
             ...(summary.type === "tool_started" && Object.hasOwn(wireSummary,"arguments") ? {arguments: wireSummary.arguments as Json} : {}),
           };
         }
-        if (summary && ["model_attempt_started", "model_attempt_finished", "assistant_delta", "reasoning_delta", "model_activity", "provider_error"].includes(summary.type)) {
+        if (summary && ["model_attempt_started", "model_attempt_finished", "assistant_delta", "reasoning_delta", "model_activity", "model_route", "model_usage", "provider_error"].includes(summary.type)) {
           const wire = record(item.summary);
           const attemptId = String(wire.attempt_id ?? "");
           switch (summary.type) {
@@ -1142,6 +1245,12 @@ export class RunStream implements AsyncIterable<RunEvent> {
             case "assistant_delta": summary = { type:summary.type, attemptId, text:String(wire.text ?? "") }; break;
             case "reasoning_delta": summary = { type:summary.type, attemptId, kind:wire.kind as "summary" | "thinking", text:String(wire.text ?? ""), blockIndex:Number(wire.block_index) }; break;
             case "model_activity": summary = { type:summary.type, attemptId, elapsedMs:Number(wire.elapsed_ms) }; break;
+            case "model_route": summary = { type:summary.type, attemptId,
+              ...(typeof wire.request_id === "string" ? {requestId:wire.request_id} : {}),
+              ...(typeof wire.route_locus === "string" ? {routeLocus:wire.route_locus} : {}),
+              ...(typeof wire.response_model === "string" ? {responseModel:wire.response_model} : {}),
+            }; break;
+            case "model_usage": summary = {type:summary.type,inputTokens:Number(wire.input_tokens),outputTokens:Number(wire.output_tokens),cachedInputTokens:Number(wire.cached_input_tokens),...(wire.purpose === "compaction" ? {purpose:"compaction" as const} : {})}; break;
             case "provider_error": {
               const diagnostic = providerDiagnostic(wire.diagnostic);
               summary = diagnostic ? { type:summary.type, attemptId, diagnostic } : null;
@@ -1403,5 +1512,12 @@ export class AgentTeam {
   }
 }
 
-export { resolveRuntimeExecutable } from "./runtime-package.js";
+export { resolveOpenShellRuntime, resolveRuntimeExecutable } from "./runtime-package.js";
+export { LocalOpenShell } from "./local-openshell.js";
+export type { OpenShellProvider, OpenShellSandboxClaim, OpenShellSandboxRef, OpenShellSetupOptions, OpenShellTarget, OpenShellTargetOptions } from "./local-openshell.js";
+export { Mailroom } from "./mailroom.js";
+export type {
+  MailroomAgent, MailroomMessage, MailroomSnapshot, MailroomState, MailroomTask,
+  MailroomTraceEvent, MailroomWorker, MailroomWorkerControl,
+} from "./mailroom.js";
 export { SDK_VERSION } from "./version.js";

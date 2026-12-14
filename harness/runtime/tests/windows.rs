@@ -192,6 +192,37 @@ async fn powershell_descendants_end_with_the_command_and_environment_is_scrubbed
     }
     c.close().await.unwrap();
 }
+#[tokio::test]
+async fn powershell_captures_native_command_output_and_exit_status() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = client(tmp.path()).await;
+    let r = c
+        .request(
+            "tools/call",
+            json!({"name":"run_shell","arguments":{"command":
+                "& ($env:SystemRoot + '\\System32\\cmd.exe') /d /c 'echo native-output & exit 7'; exit $LASTEXITCODE"}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r["isError"], false, "{r}");
+    let result: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(result["stdout"].as_str().unwrap().trim(), "native-output");
+    assert_eq!(result["exit_code"], 7);
+    c.close().await.unwrap();
+}
+#[tokio::test]
+async fn direct_child_starts_at_the_windows_current_directory_limit() {
+    use std::os::windows::ffi::OsStrExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let length = root.as_os_str().encode_wide().count();
+    let work = root.join("p".repeat(260 - length - 1));
+    std::fs::create_dir(&work).unwrap();
+    let mut c = client(&work).await;
+    c.request("tools/list", json!({})).await.unwrap();
+    c.close().await.unwrap();
+}
 #[test]
 fn private_state_and_windows_paths_are_not_posix_permission_noops() {
     let tmp = tempfile::tempdir().unwrap();

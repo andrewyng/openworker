@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "kebab-case")]
 pub enum Api {
     Responses,
+    ChatgptPlan,
     ChatCompletions,
+    Gemini,
     Anthropic,
 }
 impl Api {
@@ -18,13 +20,15 @@ impl Api {
     }
     pub fn default_url(self) -> &'static str {
         match self {
+            Self::Gemini => "https://generativelanguage.googleapis.com/v1beta",
             Self::Anthropic => "https://api.anthropic.com/v1",
             _ => "https://api.openai.com/v1",
         }
     }
     pub fn path(self) -> &'static str {
         match self {
-            Self::Responses => "responses",
+            Self::Gemini => "models",
+            Self::Responses | Self::ChatgptPlan => "responses",
             Self::ChatCompletions => "chat/completions",
             Self::Anthropic => "messages",
         }
@@ -50,6 +54,29 @@ pub fn base_url(value: &str) -> Result<String> {
     {
         bail!("Model endpoint requires HTTPS (or loopback HTTP), without URL credentials, query or fragment");
     }
+    Ok(url.as_str().trim_end_matches('/').into())
+}
+
+/// Only for a trusted operator-configured route. DNS names and link-local/public HTTP are excluded.
+pub fn private_base_url(base: &str) -> Result<String> {
+    if let Ok(valid) = base_url(base) {
+        return Ok(valid);
+    }
+    let url = reqwest::Url::parse(base)?;
+    let private = url
+        .host_str()
+        .and_then(|h| h.parse::<std::net::Ipv4Addr>().ok())
+        .is_some_and(|ip| ip.is_private());
+    anyhow::ensure!(
+        private
+            && url.scheme() == "http"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && base.len() <= 2048,
+        "Expected an HTTPS, loopback, or explicitly trusted RFC1918 inference endpoint"
+    );
     Ok(url.as_str().trim_end_matches('/').into())
 }
 

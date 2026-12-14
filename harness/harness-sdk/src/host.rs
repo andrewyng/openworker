@@ -20,6 +20,8 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 #[path = "host_catalog.rs"]
 mod catalog;
+#[path = "host_development_tools.rs"]
+mod development_tools;
 #[cfg(feature = "evaluations")]
 #[path = "host_evaluations.rs"]
 mod evaluations;
@@ -162,6 +164,7 @@ pub(crate) struct Host {
     pub provider_callbacks: Arc<crate::provider_callbacks::Bridge>,
     pub safety_callbacks: Arc<crate::safety_callbacks::Bridge>,
     catalog: catalog::Catalog,
+    integrations: Arc<crate::integrations::Configured>,
     connections: Arc<openworker_runtime::connections::Manager>,
     instrumentation: openworker_telemetry::Telemetry,
     postgres: Option<PostgresStore>,
@@ -178,6 +181,13 @@ pub(crate) struct Host {
 }
 impl HostConfig {
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.desktop.tool_fingerprinting
+                || (matches!(self.storage, Storage::Sqlite)
+                    && self.sandbox == Sandbox::Off
+                    && !self.desktop.sandbox_owned_runner),
+            "toolFingerprinting: false requires local SQLite storage and sandbox: off"
+        );
         ensure!(
             !self.scripted || cfg!(feature = "test-support"),
             "Scripted models require a development SDK build with test-support"
@@ -226,6 +236,14 @@ impl HostConfig {
                 ensure!(path != &execution, "Recording must use a separate database");
             }
         }
+        ensure!(
+            !self.desktop.sandbox_owned_runner
+                || (cfg!(target_os = "linux")
+                    && self.sandbox == Sandbox::Off
+                    && self.runner.is_some()
+                    && matches!(self.storage, Storage::Sqlite)),
+            "Sandbox-owned mode requires a Linux runner with local SQLite storage"
+        );
         self.desktop.compaction.validate()?;
         self.desktop.safety.validate()?;
         ensure!(
@@ -341,6 +359,9 @@ impl Host {
         } else {
             None
         };
+        if let Some(store) = &sqlite {
+            store.configure_observer_capture(config.desktop.integration_policies.clone())?;
+        }
         let catalog = catalog::Catalog::open(&config.state_dir)?;
         let callbacks = crate::callbacks::Bridge::new();
         let provider_callbacks = crate::provider_callbacks::Bridge::new(callbacks.events.clone());
@@ -365,12 +386,28 @@ impl Host {
                 catalog.insert_server(server)?;
             }
         }
-        for descriptor in catalog.tools()? {
+        let application_tools = catalog.tools()?;
+        let application_namespaces = development_tools::namespaces(&application_tools)?;
+        for descriptor in application_tools {
             registry.register(callbacks.proxy(descriptor))?;
         }
-        let connections = Arc::new(openworker_runtime::connections::Manager::open(
-            &config.state_dir,
-        )?);
+        let policies = config.desktop.integration_policies.clone();
+        let policy = Arc::new(move || {
+            Ok(crate::integrations::PolicyRevision {
+                revision: 0,
+                policies: policies.clone(),
+                ..Default::default()
+            })
+        });
+        let integration_registry = &config.desktop.integration_registry;
+        #[cfg(feature = "security-adapters")]
+        let integration_registry =
+            openworker_security_adapters::with_prisma_airs(integration_registry.clone())?;
+        let integrations =
+            Arc::new(integration_registry.configure(&config.desktop.integrations, policy)?);
+        let mut connections = openworker_runtime::connections::Manager::open(&config.state_dir)?;
+        connections.set_integrations(integrations.clone())?;
+        let connections = Arc::new(connections);
         let mut definitions = catalog::merge(&config.agents, catalog.load()?)?;
         let flat = crate::agents::compile::flatten(&definitions)?;
         ensure!(
@@ -411,7 +448,9 @@ impl Host {
         // This SDK host owns its schema's execution. Distributed server worker
         // scheduling remains a separate host mode, not a property of SQL syntax.
         let mut restored = if let Some(db) = &pg {
-            db.claim_sdk_host(ids.iter().cloned().collect())?
+            let restored = db.claim_sdk_host(ids.iter().cloned().collect())?;
+            db.configure_sdk_observer_capture(&config.desktop.integration_policies)?;
+            restored
         } else {
             vec![]
         };
@@ -481,7 +520,7 @@ impl Host {
         let controller = started.controller;
         let mut profiles = BTreeMap::new();
         for (c, registry, bundle) in prepared {
-            let mut rt = Runtime::open_instrumented_optional_runner(
+            let mut rt = Runtime::open_instrumented_with_runner_owner(
                 &config.state_dir.join("profiles").join(&bundle.id),
                 &c.bundle,
                 config.runner.as_deref(),
@@ -495,15 +534,30 @@ impl Host {
                     coworker: bundle.id.clone(),
                 })),
                 telemetry.clone(),
+                config.desktop.sandbox_owned_runner,
             )?;
+            if flat.contains_key(&bundle.id) || private_profiles.contains(&bundle.id) {
+                Runtime::configure_sdk_session_upgrades(
+                    &mut rt,
+                    crate::session_upgrade::PUBLISHED_EXECUTABLE_DIGESTS,
+                )?;
+                if !config.desktop.tool_fingerprinting {
+                    let revisions = catalog.tool_revisions(&bundle.id, rt.execution_digest())?;
+                    Runtime::configure_sdk_tool_revisions(
+                        &mut rt,
+                        revisions,
+                        application_namespaces.iter().cloned(),
+                    )?;
+                }
+            }
             Runtime::configure_safety(
                 &mut rt,
                 config.desktop.safety.clone(),
                 safety_callbacks.registry.clone(),
             )?;
-            Arc::get_mut(&mut rt)
-                .context("Runtime published before provider binding")?
-                .connections = connections.clone();
+            let bindings = Arc::get_mut(&mut rt).context("Runtime shared during setup")?;
+            bindings.integrations = integrations.clone();
+            bindings.connections = connections.clone();
             profiles.insert(bundle.id, rt);
             if let Some(db) = &pg {
                 for s in store.lock().unwrap().list_metadata()? {
@@ -542,6 +596,7 @@ impl Host {
             provider_callbacks,
             safety_callbacks,
             catalog,
+            integrations,
             connections,
             instrumentation: telemetry,
             postgres: pg,
@@ -625,23 +680,37 @@ impl Host {
             p.is_object() && p.as_object().unwrap().len() == 1 && p.get("agent").is_some(),
             "Expected an agent definition"
         );
+        if let Some(entries) = p["agent"].get("integrations") {
+            crate::integrations::validate_entries(entries)?;
+        }
         let agent: crate::agents::Agent = serde_json::from_value(p["agent"].clone())?;
         let flat = crate::agents::compile::flatten(std::slice::from_ref(&agent))?;
         ensure!(
             flat.keys().all(|id| !id.starts_with("tt_")),
             "The tt_ namespace is reserved for session-scoped type revisions"
         );
-        {
-            let registry = self.registry.read().unwrap();
-            if let Some(existing) = registry.definitions.get(&agent.id) {
-                if let Some(conflict) = crate::AgentDefinitionConflict::between(existing, &agent)? {
+        let existing = self
+            .registry
+            .read()
+            .unwrap()
+            .definitions
+            .get(&agent.id)
+            .cloned();
+        if let Some(existing) = existing {
+            if let Some(conflict) = crate::AgentDefinitionConflict::between(&existing, &agent)? {
+                if self.config.desktop.tool_fingerprinting {
                     return Err(conflict.into());
                 }
-                // Also persist a definition originally supplied in HostConfig when
-                // the application explicitly registers it through this API.
-                self.catalog.insert(&agent)?;
-                return Ok(json!({"agent":registry.agents[&agent.id],"duplicate":true}));
+                return self.revise_agent_tools(&existing, agent).await;
             }
+            // Persist a definition originally supplied in HostConfig when the
+            // application explicitly registers it through this API.
+            self.catalog.insert(&agent)?;
+            let registry = self.registry.read().unwrap();
+            return Ok(json!({"agent":registry.agents[&agent.id],"duplicate":true}));
+        }
+        {
+            let registry = self.registry.read().unwrap();
             ensure!(
                 registry.profiles.len() + flat.len() <= 16,
                 "Host agent capacity exceeded"
@@ -651,53 +720,10 @@ impl Host {
                 "Agent or subagent identity is already registered"
             );
         }
-        let config = self.config.clone();
         let tools = self.tools.read().unwrap().clone();
-        let store = self.store.clone();
-        let telemetry = self.instrumentation.clone();
-        let connections = self.connections.clone();
-        let safety_handlers = self.safety_callbacks.registry.clone();
-        let definition = agent.clone();
-        let (profiles, agents) = tokio::task::spawn_blocking(move || -> Result<_> {
-            let (configs, agents) =
-                crate::agents::compile::compile(&config.state_dir, &[definition])?;
-            let mut profiles = BTreeMap::new();
-            for c in configs {
-                let mut registry = tools.clone();
-                if let Some(path) = &c.servers {
-                    openworker_runtime::servers::load(path, &c.bundle, &mut registry)?;
-                }
-                let bundle =
-                    openworker_runtime::bundle::Bundle::load_with_registry(&c.bundle, &registry)?;
-                let mut runtime = Runtime::open_instrumented_optional_runner(
-                    &config.state_dir.join("profiles").join(&bundle.id),
-                    &c.bundle,
-                    config.runner.as_deref(),
-                    Model::new(c.model, config.scripted).with_provider(c.provider),
-                    config.sandbox,
-                    c.tool_policy.as_deref(),
-                    c.runtime_policy.as_deref(),
-                    registry,
-                    Some(Box::new(ScopedStore {
-                        inner: store.clone(),
-                        coworker: bundle.id.clone(),
-                    })),
-                    telemetry.clone(),
-                )?;
-                Runtime::configure_safety(
-                    &mut runtime,
-                    config.desktop.safety.clone(),
-                    safety_handlers.clone(),
-                )?;
-                Arc::get_mut(&mut runtime)
-                    .context("Runtime published before provider binding")?
-                    .connections = connections.clone();
-                profiles.insert(bundle.id, runtime);
-            }
-            Ok((profiles, agents))
-        })
-        .await
-        .context("Agent preparation task failed")??;
+        let (profiles, agents) = self
+            .prepare_agent_profiles(vec![agent.clone()], tools, None)
+            .await?;
         let _admission = self.admission.lock().await;
         ensure!(
             !self.stop.is_cancelled() && !self.failed.is_cancelled(),
@@ -714,6 +740,67 @@ impl Host {
         registry.agents.extend(agents);
         registry.definitions.insert(agent.id.clone(), agent);
         Ok(response)
+    }
+
+    async fn prepare_agent_profiles(
+        &self,
+        definitions: Vec<crate::agents::Agent>,
+        tools: ToolRegistry,
+        revision_root: Option<PathBuf>,
+    ) -> Result<development_tools::PreparedProfiles> {
+        let config = self.config.clone();
+        let store = self.store.clone();
+        let telemetry = self.instrumentation.clone();
+        let integrations = self.integrations.clone();
+        let connections = self.connections.clone();
+        let safety_handlers = self.safety_callbacks.registry.clone();
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let (configs, agents) = crate::agents::compile::compile(
+                revision_root.as_deref().unwrap_or(&config.state_dir),
+                &definitions,
+            )?;
+            let mut profiles = BTreeMap::new();
+            for c in configs {
+                let mut registry = tools.clone();
+                if let Some(path) = &c.servers {
+                    openworker_runtime::servers::load(path, &c.bundle, &mut registry)?;
+                }
+                let bundle =
+                    openworker_runtime::bundle::Bundle::load_with_registry(&c.bundle, &registry)?;
+                let mut runtime = Runtime::open_instrumented_with_runner_owner(
+                    &config.state_dir.join("profiles").join(&bundle.id),
+                    &c.bundle,
+                    config.runner.as_deref(),
+                    Model::new(c.model, config.scripted).with_provider(c.provider),
+                    config.sandbox,
+                    c.tool_policy.as_deref(),
+                    c.runtime_policy.as_deref(),
+                    registry,
+                    Some(Box::new(ScopedStore {
+                        inner: store.clone(),
+                        coworker: bundle.id.clone(),
+                    })),
+                    telemetry.clone(),
+                    config.desktop.sandbox_owned_runner,
+                )?;
+                Runtime::configure_sdk_session_upgrades(
+                    &mut runtime,
+                    crate::session_upgrade::PUBLISHED_EXECUTABLE_DIGESTS,
+                )?;
+                Runtime::configure_safety(
+                    &mut runtime,
+                    config.desktop.safety.clone(),
+                    safety_handlers.clone(),
+                )?;
+                let bindings = Arc::get_mut(&mut runtime).context("Runtime shared during setup")?;
+                bindings.integrations = integrations.clone();
+                bindings.connections = connections.clone();
+                profiles.insert(bundle.id, runtime);
+            }
+            Ok((profiles, agents))
+        })
+        .await
+        .context("Agent preparation task failed")?
     }
     async fn tick(&self) -> Result<()> {
         let _admission = self.admission.lock().await;
@@ -733,7 +820,8 @@ impl Host {
                 .as_ref()
                 .is_some_and(|t| t.id == tid && !terminal(&t.status))
             {
-                self.runtime(&s.coworker)?
+                self.runtime_for_session(&s)
+                    .await?
                     .dispatch("turn/cancel", json!({"session_id":sid,"turn_id":tid}))
                     .await?;
             }
@@ -743,11 +831,12 @@ impl Host {
             if s.closed {
                 continue;
             }
-            let rt = self.runtime(&s.coworker)?;
+            let rt = self.runtime_for_session(&s).await?;
             if let Some(parent_id) = &s.sandbox_parent {
                 let parent = self.store.lock().unwrap().metadata(parent_id)?;
                 if !parent.closed && parent.sandbox.is_none() {
-                    self.runtime(&parent.coworker)?
+                    self.runtime_for_session(&parent)
+                        .await?
                         .prepare_shared_subagent_sandbox(parent_id)
                         .await?;
                 }
@@ -836,7 +925,18 @@ impl Host {
                     }
                     let runtime_type =
                         openworker_runtime::agent_team::runtime_type(&doc, &instance)?;
-                    let child_rt = self.runtime(&runtime_type)?;
+                    let child_rt = match self.runtime(&runtime_type) {
+                        Ok(runtime) => runtime,
+                        Err(_) => {
+                            // The lead can approve and reserve a child after this tick's
+                            // initial registration refresh. The fresh snapshot above has
+                            // already validated the exact approved type.
+                            self.refresh_named_types(std::slice::from_ref(&s)).await?;
+                            self.runtime(&runtime_type).context(
+                                "Pending child runtime did not register from its approved type",
+                            )?
+                        }
+                    };
                     let Some(workspace) = self.prepare_named_workspace(&s, &doc, &instance).await?
                     else {
                         continue;
@@ -863,7 +963,12 @@ impl Host {
                             .get(&runtime_type)
                             .cloned()
                             .context("Registered team type missing")?;
-                        parameters["permissions"] = json!({"mode":definition.approvals.mode(),"auto_skip_questions":definition.auto_skip_questions});
+                        parameters["permissions"] = json!({
+                            "mode":definition.approvals.mode(),
+                            "auto_skip_questions":definition.auto_skip_questions,
+                            "never_allow_read_write_outside_workspace": definition.never_allow_read_write_outside_workspace
+                                || s.permissions.never_allow_read_write_outside_workspace
+                        });
                         if let Some(standalone) = &doc.standalone {
                             let policy = standalone
                                 .policies
@@ -901,6 +1006,17 @@ impl Host {
                                 .prepare_shared_subagent_sandbox(&s.id)
                                 .await?;
                             child.sandbox_parent = Some(s.id.clone());
+                        }
+                        if let Some(policy) = doc
+                            .standalone
+                            .as_ref()
+                            .and_then(|standalone| standalone.policies.get(&instance.agent_id))
+                        {
+                            child.allow_workspace_reads = policy.workspace_reads.clone();
+                            child.allow_workspace_writes = policy.workspace_writes.clone();
+                            if let Some(limits) = &policy.limits {
+                                child.package.limits = Some(limits.clone());
+                            }
                         }
                         child.id = instance.session_id.clone();
                         // Read back the immutable acknowledgement saved by the
@@ -1004,6 +1120,9 @@ impl Host {
                 .map_err(|_| anyhow::anyhow!("Invalid provider test configuration"))?;
             let selection = self.connections.resolve(&choice)?;
             let mut model = openworker_runtime::model::Model::new(choice.model, false);
+            if self.config.desktop.sandbox_owned_runner {
+                model = model.with_sandbox_trust()?;
+            }
             model.connection = Some((self.connections.clone(), selection));
             model.probe().await?;
             return Ok(json!({"connected":true}));
@@ -1064,32 +1183,7 @@ impl Host {
                 !descriptors.is_empty() && descriptors.len() <= 128,
                 "Invalid application tool count"
             );
-            let saved = self.catalog.tools()?;
-            let mut registry = self.tools.read().unwrap().clone();
-            for descriptor in &descriptors {
-                self.callbacks
-                    .check_owner(&descriptor.qualified_name, owner)?;
-                ensure!(
-                    serde_json::to_vec(descriptor)?.len() <= 64000,
-                    "Tool definition exceeds bounds"
-                );
-                if let Some(existing) = saved
-                    .iter()
-                    .find(|d| d.qualified_name == descriptor.qualified_name)
-                {
-                    ensure!(
-                        existing == descriptor,
-                        "Application tool definition changed"
-                    );
-                } else {
-                    registry.register(self.callbacks.proxy(descriptor.clone()))?;
-                }
-            }
-            self.catalog.insert_tools(&descriptors)?;
-            *self.tools.write().unwrap() = registry;
-            for descriptor in descriptors {
-                self.callbacks.bind(&descriptor.qualified_name, owner);
-            }
+            self.register_application_tools(owner, &descriptors).await?;
             return Ok(json!({"registered":true}));
         }
         if method.starts_with("observability/") {
@@ -1131,8 +1225,13 @@ impl Host {
                 );
                 c.insert("telemetry_export".into(), json!(cfg!(feature = "otlp")));
                 c.insert("turn_limits".into(), json!(true));
+                c.insert("retained_context".into(), json!(true));
                 c.insert("turn_context".into(), json!(true));
                 c.insert("application_guidance".into(), json!(true));
+                c.insert(
+                    "integrations".into(),
+                    json!(self.integrations.catalog.catalog()),
+                );
                 c.insert(
                     "attachments".into(),
                     json!(
@@ -1155,11 +1254,25 @@ impl Host {
                 c.insert("memory_tools".into(), json!(true));
                 c.insert("scheduled_tasks".into(), json!(true));
                 c.insert("coding_tools".into(), json!(true));
-                c.insert("coding_processes".into(), json!(cfg!(target_os = "linux")));
+                c.insert("coding_processes".into(), json!(true));
+                c.insert("local_worktree_registration".into(), json!(true));
                 c.insert("model_providers".into(), json!(true));
                 c.insert("provider_probe".into(), json!(true));
                 c.insert("session_send".into(), json!(true));
+                c.insert("local_application_tool_revisions".into(), json!(true));
                 c.insert("session_state".into(), json!(true));
+                c.insert("session_validate_resume".into(), json!(true));
+                c.insert("session_approval_mode".into(), json!(true));
+                c.insert("future_call_approval_mode".into(), json!(true));
+                c.insert("gemini_api".into(), json!(true));
+                c.insert("session_context_limits".into(), json!(true));
+                c.insert("session_steering".into(), json!(true));
+                c.insert("custom_question_answers".into(), json!(true));
+                c.insert(
+                    "sandbox_owned_runner".into(),
+                    json!(self.config.desktop.sandbox_owned_runner),
+                );
+                c.insert("approval_refusal_reason".into(), json!(true));
                 c.insert("application_callbacks".into(), json!(true));
                 c.insert("application_tool_images".into(), json!(true));
                 c.insert("provider_access_tokens".into(), json!(true));
@@ -1196,7 +1309,35 @@ impl Host {
                     .update_access_token(name, crate::provider_callbacks::parse_token(&p)?)?;
                 return Ok(json!({"updated":true}));
             }
-            "provider/set" => return self.connections.set_provider(p),
+            "provider/set" => {
+                if let Some(name) = p["credentials"].get("api_key_env") {
+                    let name = name
+                        .as_str()
+                        .filter(|name| {
+                            !name.is_empty()
+                                && name.len() <= 128
+                                && name.bytes().all(|c| {
+                                    c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_'
+                                })
+                        })
+                        .context("Invalid sandbox provider environment reference")?;
+                    ensure!(
+                        self.config.desktop.sandbox_owned_runner
+                            && p["credentials"]
+                                .as_object()
+                                .is_some_and(|values| values.len() == 1),
+                        "Provider environment references require sandbox-owned execution"
+                    );
+                    p["credentials"] = json!({"api_key":std::env::var(name).context("Provider key is missing in the sandbox")?,"storage":"memory"});
+                }
+                return self.connections.set_provider(p);
+            }
+            "provider/key/override" => {
+                let name = openworker_runtime::runtime::text(&p, "name", 64)?;
+                let key = openworker_runtime::runtime::text(&p, "api_key", 4096)?;
+                self.connections.override_secure_key(name, key)?;
+                return Ok(json!({"updated":true}));
+            }
             "provider/list" | "connection/list" => return self.connections.list(),
             "connection/set" => {
                 if let Some(object) = p.as_object_mut() {
@@ -1365,6 +1506,22 @@ impl Host {
                 .context("No agent registered; create an agent first")?
         };
         let rt = self.runtime(&coworker)?;
+        if method == "session/approval-mode" {
+            let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
+            let mode = serde_json::from_value(p["mode"].clone())?;
+            if p["future_calls"] == true {
+                rt.set_future_call_approval_mode(sid, mode)?;
+            } else {
+                rt.set_approval_mode(sid, mode)?;
+            }
+            return Ok(json!({"mode":mode}));
+        }
+        if method == "session/worktree/register" {
+            let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
+            let project = openworker_runtime::runtime::text(&p, "project_root", 4096)?;
+            rt.register_local_worktree(sid, std::path::Path::new(project))?;
+            return Ok(json!({"registered":true}));
+        }
         if method == "session/create" {
             ensure!(
                 !self
@@ -1422,6 +1579,11 @@ impl Host {
                 .remove("coworker");
         }
         let sid = p["session_id"].as_str().map(str::to_owned);
+        if method == "session/compact" {
+            // Summary providers and guardrails can await application callbacks.
+            drop(_admission);
+            return Box::pin(rt.dispatch(method, p)).await;
+        }
         let mut result = Box::pin(rt.dispatch(method, p)).await?;
         if method == "session/attach" {
             if let Some(sid) = sid {

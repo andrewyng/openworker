@@ -105,9 +105,11 @@ async fn call(
     options: &ClientOptions,
     stop: &CancellationToken,
 ) -> Result<Value> {
+    // Keep the in-process dispatch future out of the driver loop and its replay paths.
+    let request = Box::pin(backend.request(method, p, events));
     tokio::select! { biased;
         _=stop.cancelled()=>Err(Error::Closed),
-        r=tokio::time::timeout(options.request_timeout, backend.request(method,p,events))=>r.unwrap_or(Err(Error::OutcomeUnknown)),
+        r=tokio::time::timeout(options.request_timeout, request)=>r.unwrap_or(Err(Error::OutcomeUnknown)),
     }
 }
 async fn attach(

@@ -16,10 +16,12 @@ only for endpoints that reject `stream_options.include_usage`. Missing usage is
 unknown, not zero cost. Use the run's `model_usage` events for reported tokens;
 calculate monetary cost only when the selected model's pricing is known.
 
-Use Google's OpenAI-compatible endpoint for Gemini; this is not a native Gemini
-adapter. Signed tool context survives ordinary durable-session resume. Never
-strip signatures from the internal history or reconstruct it from UI text.
-Use the exact model ID available to the user's provider account.
+SDK and runtime beta.7 add a native Gemini adapter using `api: 'gemini'`.
+Earlier releases can use Google's OpenAI-compatible endpoint with
+`api: 'chat-completions'`. Do not change an existing provider's API in place:
+register a distinct provider name when migrating. Signed tool context survives
+ordinary durable-session resume. Never strip signatures from internal history or
+reconstruct it from UI text. Use the exact model ID available to the user's account.
 
 ```typescript
 import { Harness } from '@openworkerai/harness-sdk';
@@ -34,8 +36,8 @@ export async function configureProviders(harness: Harness) {
     // or thinking: { type: 'enabled', budgetTokens: 2048 },
   });
   await harness.setModelProvider({
-    name: 'Gemini', api: 'chat-completions',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    name: 'GeminiNative', api: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     credentials: { apiKeyEnv: 'GEMINI_API_KEY', storage: 'memory' },
   });
   await harness.setModelProvider({

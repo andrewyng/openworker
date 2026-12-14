@@ -16,7 +16,7 @@ test('release versions and publishable Rust dependency closure agree',()=>{
   for(const line of cargo.split('\n').filter(l=>l.includes('{')&&l.includes('path =')))assert.ok(line.includes(`version = "=${manifest.version}"`),line);
   assert.ok(existsSync(join(root,pkg.directory,'LICENSE')));
  }
- for(const folder of ['typescript-sdk','desktop-starters'])assert.equal(JSON.parse(readFileSync(join(root,folder,'package.json'))).version,manifest.version);
+ for(const folder of ['typescript-sdk','desktop-starters','../workerbots','../workerbots/packaging/npm'])assert.equal(JSON.parse(readFileSync(join(root,folder,'package.json'))).version,manifest.version);
  // Skill compatibility is pinned/tested by its standalone package tests. Its
  // published consumer SDK may differ from this native-release source manifest.
  assert.ok(readFileSync(join(root,'typescript-sdk/src/version.ts'),'utf8').includes(JSON.stringify(manifest.version)));

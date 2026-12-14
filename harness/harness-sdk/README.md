@@ -1,4 +1,4 @@
-# OpenWorker Harness SDK for Rust
+# OpenWorker harness SDK for Rust
 
 Embed an agent runtime in your Rust application, with model connections, tools,
 approvals and durable conversations. Use the same engine through a managed child
