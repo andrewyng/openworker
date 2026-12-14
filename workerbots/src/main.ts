@@ -109,9 +109,12 @@ Other
   -h, --help
 
 Approval modes
-  ask               Reading and searching run freely. Edits and commands ask first.
-  auto-approve      A reviewer model allows routine actions and asks you when unsure.
-  bypass-approvals  Nothing asks. The runtime's fixed safety rules still apply.
+  ask               Manual · Review edits and commands yourself.
+  auto-approve      LLM reviewer · A model reviews actions and asks you when unsure.
+  bypass-approvals  Bypass approvals · Fixed safety rules and owner merge approvals still apply.
+
+For local native teams, the Lead starts in Manual and new workers use LLM reviewer
+by default. Use Settings → Approvals on the Board or press Tab on a worker in /worker.
 
 New sessions default to --sandbox off. Continuing restores the saved sandbox settings.
 OpenShell is available on macOS and Linux.

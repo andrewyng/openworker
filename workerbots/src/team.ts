@@ -17,7 +17,7 @@ import { UsageError, writeJsonAtomic, type WorkerConcurrency, type WorkerRoles }
 import type { Approval, Conversation, Engine, Question, SessionChoice, TurnHandlers } from "./engine.js";
 import { formatModel, parseModel, type ProviderSpec } from "./providers.js";
 import { journalTrace, publicAssistantText, type PendingApprovalView, type TraceEvent } from "./trace.js";
-import { WorkBoard, boardToolNames, workTools, type WorkActor, type WorkItem } from "./work-board.js";
+import { WorkBoard, boardToolNames, workTools, type WorkActor, type WorkItem, type WorkerApprovalMode } from "./work-board.js";
 import { WorkMcp } from "./work-mcp.js";
 import { parseConnectorGrants, type ConnectorGrant } from "./connector-store.js";
 import type { TeamConnectors } from "./team-connectors.js";
@@ -34,8 +34,11 @@ export type WorkerLaunch = {
 };
 type DynamicWorker = (name: string, persona: WorkerPersona, ref: GitTeamRef, target?: OpenShellSandboxRef) => Promise<WorkerLaunch>;
 type BoundAssignment = { board: WorkBoard; actor: Extract<WorkActor, { role: "worker" }>; workspace?: GitAssignment; ref?: GitTeamRef };
-type InitialControl = { approvalMode?:"auto-approve"; model?:string; limits?:ModelLimits };
-type Roster = { migratedSkillRoles?:string[]; initialControls?:Record<string,InitialControl>; operatorAdds?:string[]; seeded?:boolean; types?:Record<string,CustomRole>; names: Record<string, WorkerPersona>; targets?: Record<string, OpenShellSandboxRef>; invited?: string[]; roleConnectors?: Record<string, ConnectorGrant[]> };
+type InitialControl = { approvalMode?:WorkerApprovalMode; model?:string; limits?:ModelLimits };
+type Roster = { defaultWorkerApproval?:WorkerApprovalMode; migratedSkillRoles?:string[]; initialControls?:Record<string,InitialControl>; operatorAdds?:string[]; seeded?:boolean; types?:Record<string,CustomRole>; names: Record<string, WorkerPersona>; targets?: Record<string, OpenShellSandboxRef>; invited?: string[]; roleConnectors?: Record<string, ConnectorGrant[]> };
+function validWorkerApproval(mode:unknown):mode is WorkerApprovalMode {
+  return mode==="ask" || mode==="auto-approve";
+}
 type Invitation = { worker: InvitedWorker; url?: Promise<string> };
 const activeTask = (task: MailroomTask) => ["queued", "running", "waiting"].includes(task.status);
 // The shared runtime accepts four concurrent turns for a single agent profile.
@@ -49,8 +52,9 @@ function readRoster(path: string): Roster {
       && (value.model === undefined || (typeof value.model === "string" && value.model.length > 0))
       && (value.runtime === undefined || isWorkerRuntime(value.runtime))
       && (value.instructions === undefined || typeof value.instructions === "string"))
+      || (roster.defaultWorkerApproval!==undefined && !validWorkerApproval(roster.defaultWorkerApproval))
       || (roster.initialControls && !Object.entries(roster.initialControls).every(([name,c])=>Object.hasOwn(roster.names,name) &&
-        c && (c.approvalMode===undefined || c.approvalMode==="auto-approve") &&
+        c && (c.approvalMode===undefined || validWorkerApproval(c.approvalMode)) &&
         (c.model===undefined || typeof c.model==="string") && (!c.limits || !!parseLimits(c.limits))))
       || (roster.operatorAdds !== undefined && (!Array.isArray(roster.operatorAdds) || !roster.operatorAdds.every(name=>typeof name==="string" && Object.hasOwn(roster.names,name))))
       || (roster.types !== undefined && (!roster.types || typeof roster.types !== "object" || Array.isArray(roster.types) ||
@@ -355,7 +359,8 @@ export class CliTeam {
           ...(native || this.workerApproval(room,name) ? {approvalMode:this.workerApproval(room,name) ?? this.roomChoices.get(room)!.mode,
             editableApprovals:native && this.sharedLocal && this.liveWorkerApprovals} : {})}];
       }));
-    return {types, managed, routes:Object.fromEntries(Object.entries(this.workerRoles).map(([role,{runtime,model}])=>[role,{runtime,model}])), catalog:roleCatalog,presets:Object.keys(roleCatalog), tags:capabilityTags,
+    return {types, managed, ...(this.sharedLocal && roster && this.spawnWorker ? {defaultWorkerApproval:roster.defaultWorkerApproval ?? "auto-approve"} : {}),
+      routes:Object.fromEntries(Object.entries(this.workerRoles).map(([role,{runtime,model}])=>[role,{runtime,model}])), catalog:roleCatalog,presets:Object.keys(roleCatalog), tags:capabilityTags,
       runtimes:["openworker",...this.enabledRuntimes.filter(runtime=>this.sharedLocal || (this.sandboxWorker && (this.protocol!=="app-server" || runtime==="codex")))],canAdd:!!(roster && this.spawnWorker && this.gitRefs.has(room))};
   }
 
@@ -383,7 +388,9 @@ export class CliTeam {
     if (!roster || !ref || !this.spawnWorker) throw new UsageError("Managed workers require a dynamically staffed Git team.");
     if (!validWorkerName.test(name) || name==="lead" || Object.hasOwn(Object.prototype,name)) throw new UsageError("Choose an unused lowercase worker name.");
     if (Object.hasOwn(board.snapshot().roles,name)) throw new UsageError("That worker name already exists.");
-    const initial:InitialControl={...(supportsWorkerReviewer(persona.runtime) ? {approvalMode:"auto-approve"} : {}),model:modelOverride,limits};
+    // Capture the default at creation so later edits never change existing workers.
+    const mode=this.sharedLocal && !persona.runtime ? roster.defaultWorkerApproval ?? "auto-approve" : "auto-approve";
+    const initial:InitialControl={...(supportsWorkerReviewer(persona.runtime) ? {approvalMode:mode} : {}),model:modelOverride,limits};
     const next={...roster,initialControls:{...roster.initialControls,[name]:initial},...(announce?{operatorAdds:[...roster.operatorAdds ?? [],name]}:{}),types:types ?? roster.types,names:{...roster.names,[name]:persona},
       ...(connectorTools ? { roleConnectors: { ...roster.roleConnectors, [persona.role]: connectorTools } } : {})};
     this.migrateRoleSkills(next);
@@ -415,11 +422,26 @@ export class CliTeam {
       this.rosters.set(room!, next);
       return { assigned: grants };
     }
+    if(action==="approval-default"){
+      const roster=this.rosters.get(room!);
+      if(!this.sharedLocal || !this.spawnWorker || !roster)throw new UsageError("Choose a managed local team.");
+      const mode=args.mode;
+      if(!validWorkerApproval(mode))throw new UsageError("Choose Manual or LLM reviewer.");
+      if(args.previous!==(roster.defaultWorkerApproval??"auto-approve"))
+        throw new UsageError("The worker default changed. Check its current setting.");
+      const next={...roster,defaultWorkerApproval:mode};
+      writeJsonAtomic(this.rosterPath(id),next);
+      this.rosters.set(room!,next);
+      return {mode};
+    }
     if(action==="approval-mode"){
       const mode=args.mode;
-      if(mode!=="ask" && mode!=="auto-approve")throw new UsageError("Choose Manual or Auto.");
+      if(!validWorkerApproval(mode))throw new UsageError("Choose Manual or LLM reviewer.");
       await this.updatePolicy(id+"/"+name,async()=>{
-        const info=this.staffing(room!).managed[name];
+        const staffing=this.staffing(room!);
+        if(args.applyDefault===true && mode!==staffing.defaultWorkerApproval)
+          throw new UsageError("The worker default changed. Check its current setting.");
+        const info=staffing.managed[name];
         if(!info?.editableApprovals)throw new UsageError("This runtime manages its own approval policy.");
         if(info.approvalMode===mode)return;
         if(info.approvalMode!==args.previous)throw new UsageError("The approval mode changed. Check its current setting.");

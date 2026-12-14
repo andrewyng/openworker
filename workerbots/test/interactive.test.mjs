@@ -59,7 +59,7 @@ test("a session: /help, /status, /new and /sessions", opts, async (t) => {
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /\/sessions\s+List this project's sessions/);
   assert.match(r.stdout, /Session   not started yet/);
-  assert.match(r.stdout, /Approvals bypass-approvals/);
+  assert.match(r.stdout, /Approvals Bypass approvals/);
   assert.match(r.stdout, /Started a new session\./);
   assert.match(r.stdout, / 1\. [0-9a-f]{8}  TEST_RESOURCE_GRANTS .*just now, 1 turn, current/);
   assert.match(r.stdout, / 2\. [0-9a-f]{8}  TEST_RESOURCE_GRANTS .*just now, 1 turn\n/);
@@ -101,10 +101,10 @@ test("a session: /model and /approvals continue in a copy and keep the original"
   ]);
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /Now using anthropic\/claude-haiku-5-5\./);
-  assert.match(r.stdout, /Continuing in a copy of this session with approval mode bypass-approvals\. The original is kept\./);
+  assert.match(r.stdout, /Continuing in a copy of this session with approval mode Bypass approvals\. The original is kept\./);
   assert.equal((r.stdout.match(/Allow this\?/g) ?? []).length, 1);
   assert.match(r.stdout, /Model: anthropic\/claude-haiku-5-5/);
-  assert.match(r.stdout, /Approval mode: bypass-approvals/);
+  assert.match(r.stdout, /Approval mode: Bypass approvals/);
   assert.match(r.stdout, /Unknown provider "nope"/);
   assert.match(r.stdout, /Unknown mode "yolo"/);
   assert.ok(existsSync(join(s.work, "b.txt")));
@@ -130,7 +130,7 @@ test("-c brings a session back with a short recap", opts, async (t) => {
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /Session [0-9a-f]{8} · .* · last used just now/);
   assert.match(r.stdout, /Agent: Resource fixture finished/);
-  assert.match(r.stdout, /Approvals bypass-approvals/, "the session kept its mode");
+  assert.match(r.stdout, /Approvals Bypass approvals/, "the session kept its mode");
   assert.ok(existsSync(join(s.work, "b.txt")), r.stdout + r.stderr);
   const [entry] = JSON.parse((await cli(["session", "list", "--format", "json"], { cwd: s.work, env: s.env })).stdout);
   assert.equal(entry.turns, 2);
@@ -605,7 +605,7 @@ test("a legacy runtime without local tool policy still supports timed ticket app
   assert.equal((await lead).code,0);
   const resumed=await session(s,["/status","/exit"],["-c"]);
   assert.equal(resumed.code,0,resumed.stderr);
-  assert.match(resumed.stdout,/Approvals\s+auto-approve/);
+  assert.match(resumed.stdout,/Approvals\s+LLM reviewer/);
 });
 
 test("a local Lead resumes its conversation and asks again for a changed Board tool",opts,async t=>{

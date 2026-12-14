@@ -325,7 +325,7 @@ test("a busy Board Lead accepts terminal steering and preserves a draft across a
     {expect:PROMPT,send:plan([shell("sleep 4")])+"\r"},
     {expect:"\\$ sleep 4.*Ctrl-C to stop",send:"Focus on the score display\r"},
     {expect:"Guidance saved.*Worked for.*› $",send:"\x1b[Z"},
-    {expect:"Manual approval · Shift\\+Tab to switch",send:plan([write("result.txt","new")])+"\r"},
+    {expect:"Manual · Shift\\+Tab to switch",send:plan([write("result.txt","new")])+"\r"},
     {expect:"Enter to steer Lead",send:"keep this draft",pause:0},
     {expect:"› 1. Allow once",send:"3\r"},
     {expect:"Worked for.*› keep this draft$",send:"\u0015/exit\r"},
@@ -348,7 +348,7 @@ test("worker roster cycles only the selected worker and Enter shows its activity
     {expect:"implementer-1.*Idle.*LLM reviewer.*Tab cycle approval",send:"\t"},
     {expect:"implementer-1 · Manual · Applies to future calls",send:"\r"},
     {expect:"Approvals changed to Manual.*› $",send:"/worker implementer-1 approvals auto\r"},
-    {expect:"implementer-1 · Auto.*› $",send:"/exit\r"},
+    {expect:"implementer-1 · LLM reviewer.*› $",send:"/exit\r"},
   ],["team"]);
   assert.match(output,/implementer-2 +— +Idle +LLM reviewer/);
   assert.deepEqual(readdirSync(s.work),[]);

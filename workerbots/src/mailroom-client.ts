@@ -651,7 +651,7 @@ function renderWorkerBoardHistory(name: string) {
   let restoreFocus: HTMLElement | undefined;
   const body = element("div",undefined,"board-activity worker-board-history");
   for(const change of (data.workBoard?.workerControls?.[name]?.approvalChanges ?? []).slice().reverse()){
-    body.append(element("p",formatTime.format(new Date(change.time))+" · Changed approvals to "+(change.mode==="ask"?"Manual":"Auto"),"chat-note"));
+    body.append(element("p",formatTime.format(new Date(change.time))+" · Changed approvals to "+(change.mode==="ask"?"Manual":"LLM reviewer"),"chat-note"));
   }
   const timeline = workerAssignmentTimeline(name);
   const seen = new Set<string>();
@@ -3110,7 +3110,96 @@ let savingUpdateSettings = false;
 const approvalForm=find<HTMLFormElement>("lead-approval-settings");
 const approvalSelect=find<HTMLSelectElement>("lead-approval-mode");
 let savingApproval=false;
+const workerDefault=find<HTMLSelectElement>("worker-default-mode");
+const workerDefaultForm=find<HTMLFormElement>("worker-default-form");
+const applyDefault=find<HTMLButtonElement>("apply-worker-default");
+const confirmDefault=find("confirm-worker-default");
+const workerFeedback=find("worker-approval-status");
+let updatingWorkers=false;
+function renderWorkerApprovals(){
+  const staff=data.workBoard?.staffing,mode=staff?.defaultWorkerApproval;
+  find("worker-approval-settings").hidden=!mode;
+  if(!mode || !staff)return;
+  const disabled=!writeKey || updatingWorkers;
+  if(!writeKey || workerDefault.dataset.saved!==mode)workerDefault.value=mode;
+  workerDefault.dataset.saved=mode;
+  workerDefault.disabled=disabled;
+  const dirty=workerDefault.value!==mode;
+  workerDefaultForm.querySelector("button")!.disabled=disabled || !dirty;
+  const workers=Object.entries(staff.managed).filter(([,info])=>info.editableApprovals);
+  const targets=workers.filter(([,info])=>info.approvalMode!==mode);
+  applyDefault.disabled=disabled || dirty || targets.length===0;
+  const list=find("worker-approval-list");
+  const signature=JSON.stringify([mode,disabled,workers.map(([name,info])=>[name,info.approvalMode])]);
+  if(dirty || signature!==list.dataset.signature)confirmDefault.hidden=true;
+  if(signature===list.dataset.signature)return;
+  list.dataset.signature=signature;
+  list.replaceChildren();
+  for(const [name,info] of workers){
+    const row=element("div",undefined,"setting-row");
+    const portrait=element("span",undefined,"avatar worker agent-portrait");
+    setAgentPortrait(portrait,name,data.workBoard?.roles[name]??"implementer",1+Math.max(0,workerNames().indexOf(name))%4);
+    portrait.setAttribute("aria-hidden","true");
+    const label=element("label",name);
+    label.prepend(portrait);
+    const select=element("select");
+    select.id="worker-mode-"+name;
+    label.htmlFor=select.id;
+    select.add(new Option("Manual","ask"));
+    select.add(new Option("LLM reviewer","auto-approve"));
+    if(info.approvalMode==="bypass-approvals"){
+      const inherited=new Option("Bypass approvals","bypass-approvals");
+      inherited.disabled=true;
+      select.add(inherited);
+    }
+    select.value=info.approvalMode??"ask";
+    select.disabled=disabled;
+    select.onchange=()=>void updateWorkerSettings(async()=>{
+      await accessRequest("approval-mode",{name,mode:select.value,previous:info.approvalMode});
+      return name+" updated for future calls.";
+    });
+    row.append(label,select);
+    list.append(row);
+  }
+  if(!workers.length)list.append(element("p","No local workers with editable approvals.","worker-approval-note"));
+  applyDefault.onclick=()=>{
+    const count=targets.length;
+    confirmDefault.querySelector("span")!.textContent="Switch "+count+" native worker"+(count===1?"":"s")+" to "+(mode==="ask"?"Manual":"LLM reviewer")+"?";
+    confirmDefault.hidden=false;
+    find("cancel-worker-default").focus();
+  };
+  find("confirm-worker-apply").onclick=()=>void updateWorkerSettings(async()=>{
+    const changes=await Promise.allSettled(targets.map(([name,info])=>accessRequest("approval-mode",
+      {name,mode,previous:info.approvalMode,applyDefault:true})));
+    const failed=targets.filter((_,i)=>changes[i]?.status==="rejected").map(([name])=>name);
+    return failed.length?"Could not update "+failed.join(", ")+". Check their current modes.":"Default applied to all local native workers.";
+  });
+}
+async function updateWorkerSettings(change:()=>Promise<string>){
+  if(!writeKey || updatingWorkers)return;
+  updatingWorkers=true;
+  renderWorkerApprovals();
+  workerFeedback.textContent="Saving…";
+  try{workerFeedback.textContent=await change();}
+  catch(error){workerFeedback.textContent=error instanceof Error?error.message:"Could not save worker approvals.";}
+  finally{
+    await refresh(false);
+    updatingWorkers=false;
+    renderWorkerApprovals();
+  }
+}
+find("cancel-worker-default").onclick=()=>{confirmDefault.hidden=true;applyDefault.focus();};
+workerDefault.onchange=()=>{workerFeedback.textContent="";renderWorkerApprovals();};
+workerDefaultForm.onsubmit=event=>{
+  event.preventDefault();
+  const mode=workerDefault.value,previous=workerDefault.dataset.saved;
+  void updateWorkerSettings(async()=>{
+    await accessRequest("approval-default",{mode,previous});
+    return "Default saved. Existing workers keep their current modes.";
+  });
+};
 function renderApprovalSettings(){
+  renderWorkerApprovals();
   const setting=data.approvalSettings;
   approvalForm.hidden=!setting;
   if(!setting)return;
@@ -3620,7 +3709,7 @@ function renderBoardUpdateSettings(): void {
   if (requestedSettingsPane === "lead" && data.leadMemoryAvailable) requestedSettingsPane = "memory";
   if (data.workBoard && data.modelSettings) available.add("models");
   if (data.workBoard && data.modelSettings?.roleConnectors && writeKey) available.add("connections");
-  if (data.approvalSettings || data.workBoard?.updateBatchSeconds !== undefined) available.add("approvals");
+  if (data.approvalSettings || data.workBoard?.staffing?.defaultWorkerApproval || data.workBoard?.updateBatchSeconds !== undefined) available.add("approvals");
   available.add("appearance");
   const pane = requestedSettingsPane && available.has(requestedSettingsPane) ? requestedSettingsPane : [...available][0]!;
   const changed = activeSettingsPane !== pane;

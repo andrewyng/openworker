@@ -178,7 +178,7 @@ export const page = `<!doctype html>
             <a href="#settings/memory" data-settings-link="memory">Lead memory</a>
             <a href="#settings/models" data-settings-link="models">Models &amp; keys</a>
             <a href="#settings/connections" data-settings-link="connections">MCP connections</a>
-            <a href="#settings/approvals" data-settings-link="approvals">Approvals &amp; updates</a>
+            <a href="#settings/approvals" data-settings-link="approvals">Approvals</a>
             <a href="#settings/appearance" data-settings-link="appearance">Appearance</a>
           </nav>
           <div class="settings-panel">
@@ -257,15 +257,37 @@ export const page = `<!doctype html>
               <div id="connector-list"></div><small id="connector-settings-status" role="status"></small>
             </section>
             <section data-settings-pane="approvals" aria-labelledby="approval-settings-title" hidden>
-            <h2 id="approval-settings-title">Approvals &amp; updates</h2>
+            <h2 id="approval-settings-title">Approvals</h2>
             <form id="lead-approval-settings" class="setting-row" hidden>
               <div><label for="lead-approval-mode">Lead approval mode</label><small id="lead-approval-help"></small></div>
               <div class="setting-control"><select id="lead-approval-mode">
-                <option value="ask">Ask me</option><option value="auto-approve">Auto-approve · LLM reviewer</option>
-                <option value="bypass-approvals">Bypass tool approvals</option>
+                <option value="ask">Manual</option><option value="auto-approve">LLM reviewer</option>
+                <option value="bypass-approvals">Bypass approvals</option>
               </select><button type="submit">Save</button></div>
               <p id="lead-approval-status" role="status" class="setting-status"></p>
             </form>
+            <section id="worker-approval-settings" aria-labelledby="worker-approval-title" hidden>
+              <form id="worker-default-form" class="setting-row">
+                <div><label for="worker-default-mode">Default worker approval mode</label>
+                  <small>Applies to new and duplicated native workers on this Board.</small></div>
+                <div class="setting-control">
+                  <select id="worker-default-mode"><option value="ask">Manual</option><option value="auto-approve">LLM reviewer</option></select>
+                  <button type="submit" class="settings-button">Save</button>
+                </div>
+              </form>
+              <div class="worker-approval-heading">
+                <h3 id="worker-approval-title">Worker approval modes</h3>
+                <button type="button" class="settings-button" id="apply-worker-default">Apply default to all</button>
+              </div>
+              <p class="worker-approval-note">The LLM reviewer asks you when unsure. Mode changes apply to future calls, even during a task. Pending requests still need a decision.</p>
+              <div id="confirm-worker-default" hidden>
+                <span></span>
+                <button type="button" class="settings-button" id="cancel-worker-default">Cancel</button>
+                <button type="button" class="settings-button primary" id="confirm-worker-apply">Apply</button>
+              </div>
+              <div id="worker-approval-list"></div>
+              <p id="worker-approval-status" class="setting-status" role="status"></p>
+            </section>
             <form id="board-update-settings" class="setting-row" hidden>
               <div>
                 <label for="board-update-window">Board update window</label>
@@ -297,7 +319,7 @@ export const page = `<!doctype html>
             <form id="agent-compose" class="chat-compose">
               <textarea id="agent-text" rows="1" maxlength="4000" aria-label="Message to agent"></textarea>
               <div id="compose-attachment" hidden></div>
-              <footer><input type="file" id="agent-file" hidden><button id="agent-attach" class="compose-add" type="button" aria-label="Attach a file or image"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg></button><span id="compose-auth" class="auth-wrap" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2 17 5v4c0 4-3 7-7 9-4-2-7-5-7-9V5z"/><path d="m7 9 2 2 4-4"/></svg><select id="compose-mode" aria-label="Lead approval mode in chat" aria-describedby="auth-tooltip"><option value="ask">Ask me</option><option value="auto-approve">LLM reviewer</option><option value="bypass-approvals">Bypass approvals</option><option disabled hidden value="runtime">Managed by runtime</option></select><span id="auth-tooltip" role="tooltip"></span></span><span class="compose-space"></span><button id="compose-model" type="button"></button><button id="agent-send" type="submit" aria-label="Send message"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 15V5m-5 5 5-5 5 5"/></svg></button></footer>
+              <footer><input type="file" id="agent-file" hidden><button id="agent-attach" class="compose-add" type="button" aria-label="Attach a file or image"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg></button><span id="compose-auth" class="auth-wrap" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2 17 5v4c0 4-3 7-7 9-4-2-7-5-7-9V5z"/><path d="m7 9 2 2 4-4"/></svg><select id="compose-mode" aria-label="Lead approval mode in chat" aria-describedby="auth-tooltip"><option value="ask">Manual</option><option value="auto-approve">LLM reviewer</option><option value="bypass-approvals">Bypass approvals</option><option disabled hidden value="runtime">Managed by runtime</option></select><span id="auth-tooltip" role="tooltip"></span></span><span class="compose-space"></span><button id="compose-model" type="button"></button><button id="agent-send" type="submit" aria-label="Send message"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 15V5m-5 5 5-5 5 5"/></svg></button></footer>
               <small id="agent-delivery"></small><small id="agent-send-status" role="status"></small>
             </form>
           </div>
@@ -1087,7 +1109,18 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
 .setting-row small { display:block; color:var(--muted); font-size:12px; margin-top:3px }
 .setting-row select { min-width:108px; font:inherit; font-size:12px; color:var(--ink); background:var(--surface-subtle); border:1px solid var(--control-border); border-radius:6px; padding:5px 7px }
 .setting-control { display:flex; align-items:center; gap:8px }
-#lead-approval-settings>div:first-child {flex:1 1 235px}
+#lead-approval-settings>div:first-child,#worker-default-form>div:first-child {flex:1 1 235px}
+[data-settings-pane="approvals"] .setting-row select {min-width:145px;max-width:100%}
+.worker-approval-heading,#confirm-worker-default:not([hidden]) {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:24px}
+.worker-approval-heading h3 {margin:0 auto 0 0;font-size:15px}
+.worker-approval-note {margin:6px 0 8px;font-size:12px;color:var(--muted);line-height:1.5}
+#confirm-worker-default:not([hidden]) {margin:10px 0;padding:10px;border-radius:8px;background:var(--surface-subtle);font-size:13px}
+#confirm-worker-default span {margin-right:auto}
+#worker-approval-list .setting-row {padding:10px 0}
+#worker-approval-list label {display:flex;align-items:center;gap:10px;overflow-wrap:anywhere}
+#worker-approval-list .avatar {flex:none;width:28px;height:28px;border-radius:50%}
+#worker-approval-status:not(:empty) {margin:10px 0;color:var(--accent-ink)}
+#worker-approval-settings {margin-bottom:16px}
 #lead-approval-settings .setting-control button {border:1px solid var(--control-border);background:var(--surface-subtle);color:var(--ink);border-radius:7px;padding:5px 12px;font:inherit;font-size:12px;cursor:pointer}
 #lead-approval-settings .setting-control button:enabled {background:var(--accent);color:var(--surface)}
 #lead-approval-settings .setting-control button:disabled {opacity:.6;cursor:default}

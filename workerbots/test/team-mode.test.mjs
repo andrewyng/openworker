@@ -444,6 +444,40 @@ test("a new local roster is lazy, supports custom types, and resumes without res
   assert.deepEqual([assigned.owners.builder,assigned.owners.reviewer],["journey-1","journey-1"]);
 });
 
+test("Board defaults affect only future native workers and persist independently of Lead mode",async t=>{
+  const {team,board,startTeam,ref}=await fixture(t,false,true);
+  const access=(action,args)=>team.workerAccess("s_test",action,args);
+  const staff=()=>board.snapshot().staffing;
+  assert.equal(staff().defaultWorkerApproval,"auto-approve");
+  await assert.rejects(access("approval-default",{mode:"bypass-approvals",previous:"auto-approve"}),/Manual/);
+  await access("approval-default",{mode:"ask",previous:"auto-approve"});
+  await assert.rejects(access("approval-default",{mode:"ask",previous:"auto-approve"}),/changed/);
+  await assert.rejects(access("approval-mode",{name:"implementer-1",mode:"auto-approve",previous:"ask",applyDefault:true}),/default changed/);
+  assert.equal(staff().managed["implementer-1"].approvalMode,"auto-approve");
+  await access("duplicate",{source:"implementer-1",name:"implementer-4"});
+  await access("add",{name:"designer-1",role:"designer",runtime:"openworker"});
+  board.provisionVerifier();
+  const resumed=startTeam();t.after(()=>resumed.close());
+  const again=resumed.createRoom({model:{provider:"local",name:"lead"},mode:"bypass-approvals"});
+  resumed.bindLead("s_test",again,ref);
+  const snapshot=()=>resumed.board(again).snapshot().staffing;
+  assert.equal(snapshot().defaultWorkerApproval,"ask");
+  await resumed.workerAccess("s_test","approval-default",{mode:"auto-approve",previous:"ask"});
+  for(const name of ["implementer-4","verifier-1","designer-1"])assert.equal(snapshot().managed[name].approvalMode,"ask");
+  assert.equal(snapshot().managed["implementer-1"].approvalMode,"auto-approve");
+});
+
+test("a native Manual default does not control external workers",async t=>{
+  const {team,board}=await fixture(t);
+  const access=(action,args)=>team.workerAccess("s_test",action,args);
+  await access("approval-default",{mode:"ask",previous:"auto-approve"});
+  await access("add",{name:"qa",role:"verifier",runtime:"codex"});
+  const worker=board.snapshot().staffing.managed.qa;
+  assert.equal(worker.approvalMode,"auto-approve");
+  assert.equal(worker.editableApprovals,false);
+  await assert.rejects(access("approval-mode",{name:"qa",mode:"ask",previous:"auto-approve",applyDefault:true}),/runtime manages/);
+});
+
 test("duplicating a managed worker copies its configuration and starts fresh after resume",async t=>{
   const {team,board,room,startTeam,ref,home}=await fixture(t,false,true);
   const add=(action,args)=>team.workerAccess("s_test",action,args);

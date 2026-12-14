@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import type { HistoryItem, Interruption } from "@openworkerai/harness-sdk";
-import { APPROVAL_MODES, UsageError, type ApprovalMode, type CliConfig } from "./config.js";
+import { APPROVAL_MODES, approvalLabels, UsageError, type ApprovalMode, type CliConfig } from "./config.js";
 import type { Approval, Conversation, Engine, Question, SessionChoice, TurnHandlers, TurnResult } from "./engine.js";
 import { verificationChoices } from "./lead-preferences.js";
 import { shortTool } from "./events.js";
@@ -31,7 +31,7 @@ const COMMANDS: [string, string][] = [
   ["/usage", "Show tokens used in this session window"],
   ["/board [view-only | CARD | usage [CARD] | channel NAME | mcp | invite NAME | revoke NAME]", "Open the operator Board, or use /board view-only"],
   ["/board-links", "Print both Board links without opening the browser"],
-  ["/worker [NAME]", "View workers and activity, add a teammate, or duplicate a worker"],
+  ["/worker [NAME]", "View activity, change worker approvals, add or duplicate a teammate"],
   ["/activity", "Inspect the last turn’s tools and decisions"],
   ["/help", "Show all commands"],
   ["/new", "Start a new solo session"],
@@ -114,7 +114,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     ? clip(text.replace(/\*\*(.+?)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1"), Math.max(12, Math.min(max, ((io.output as NodeJS.WriteStream).columns || 80) - indent - 1)))
     : clip(text, max);
 
-  const modeLabel=()=>({ask:"Manual approval","auto-approve":"Auto review","bypass-approvals":"Bypass approvals"})[conversation.approvalMode];
+  const modeLabel=()=>approvalLabels[conversation.approvalMode];
   const nextInputs:string[]=[];
   function idleStatus(){
     const parts=[modeLabel()];
@@ -588,20 +588,20 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         break;
       case "/approvals": {
         if (!arg) {
-          say(`Approval mode: ${conversation.approvalMode}`);
-          say(style.dim(`  Modes: ${APPROVAL_MODES.join(", ")}`));
+          say(`Approval mode: ${modeLabel()}`);
+          for(const key of APPROVAL_MODES)say(style.dim(`  /approvals ${key} · ${approvalLabels[key]}`));
           break;
         }
         if (!APPROVAL_MODES.includes(arg as ApprovalMode)) throw new UsageError(`Unknown mode "${arg}". Modes: ${APPROVAL_MODES.join(", ")}`);
         const mode = arg as ApprovalMode;
         if (conversation.canChangeLeadApprovalMode) {
           await changeApprovalMode(conversation,mode);
-          say("Lead approval mode: "+mode);
+          say("Lead approval mode: "+approvalLabels[mode]);
           break;
         }
         await reconfigure(
           { mode, ...(mode === "auto-approve" && !conversation.choice.reviewer ? { reviewer: conversation.choice.model } : {}) },
-          `approval mode ${mode}`,
+          `approval mode ${approvalLabels[mode]}`,
         );
         break;
       }
@@ -727,11 +727,11 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         const change=async(name:string,mode?:string)=>{
           const info=board?.snapshot().staffing?.managed[name];
           if(!info?.editableApprovals)throw new UsageError("This runtime manages its own approvals.");
-          const next=mode ?? (info.approvalMode==="ask"?"auto":"manual");
-          if(next!=="manual" && next!=="auto")throw new UsageError("Choose manual or auto.");
+          const next=mode ?? (info.approvalMode==="ask"?"reviewer":"manual");
+          if(next!=="manual" && next!=="auto" && next!=="reviewer")throw new UsageError("Choose manual or reviewer.");
           await engine.team!.workerAccess(conversation.id!,"approval-mode",{name,mode:next==="manual"?"ask":"auto-approve",previous:info.approvalMode!});
           const waiting=engine.team!.approvalsFor(room).some(a=>a.agent==="worker:"+name);
-          return name+" · "+(next==="manual"?"Manual":"Auto")+(waiting?" · Current request still needs a decision.":" · Applies to future calls.");
+          return name+" · "+(next==="manual"?"Manual":"LLM reviewer")+(waiting?" · Current request still needs a decision.":" · Applies to future calls.");
         };
         if(verb && target==="approvals" && outcome && !extra.length){say(await change(verb,outcome));break;}
         if (!verb) {
@@ -743,7 +743,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
           const tasks = room.snapshot().tasks.filter(task => task.worker === verb);
           say(style.bold(verb) + style.dim("  ·  " + tasks.length + (tasks.length === 1 ? " assignment" : " assignments")));
           for(const event of board?.workerControl(verb).approvalChanges ?? [])
-            say("  "+event.time+" · Approvals changed to "+(event.mode==="ask"?"Manual":"Auto"));
+            say("  "+event.time+" · Approvals changed to "+(event.mode==="ask"?"Manual":"LLM reviewer"));
           for (const task of tasks.slice().reverse()) {
             const title = task.text.split("\n")[0]!.replace(/^Work board assignment /, "");
             say("  " + clip(title, 90) + "  " + style.dim(task.status.replaceAll("_", " ")));
@@ -786,7 +786,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       case "/status":
         say(`  Session   ${conversation.id ? `${shortId(conversation.id)} · ${conversation.entry?.title ?? ""}` : "not started yet"}`);
         say(`  Model     ${conversation.statusModel}`);
-        say(`  Approvals ${conversation.approvalMode}`);
+        say(`  Approvals ${modeLabel()}`);
         say(`  Folder    ${tildePath(conversation.folder)}`);
         say(`  Sandbox   ${engine.options.openshell?.name ?? "off (commands run with your own permissions)"}`);
         say(`  Tokens    ${conversation.total.inputTokens} in, ${conversation.total.outputTokens} out since this window opened`);
@@ -802,7 +802,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     if (rich) {
       say(style.dim(sandbox ? "OpenShell · " + sandbox.name : "Local session · commands run with your permissions"));
     } else {
-      say(`${style.bold("OpenWorker Rust")} ${style.dim(options.version)}  ${style.dim(`${conversation.runtimeLabel} · approvals: ${conversation.approvalMode} · ${folder}`)}`);
+      say(`${style.bold("OpenWorker Rust")} ${style.dim(options.version)}  ${style.dim(`${conversation.runtimeLabel} · approvals: ${modeLabel()} · ${folder}`)}`);
       say(style.dim(sandbox
         ? `Type a request, or /help. Commands run in the OpenShell sandbox ${sandbox.name}.`
         : "Type a request, or /help. Commands run with your own permissions (no sandbox)."));
