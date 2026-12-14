@@ -3,6 +3,8 @@ import {Attachment,attachmentArgument,stageInput,userInput,type UserInput} from 
 export { Attachment } from "./attachments.js";
 export type { UserInput, InputContent, AttachmentSource } from "./attachments.js";
 import { Observability } from "./observability.js";
+import { SessionMemory } from "./memory.js";
+export * from "./memory.js";
 export * from "./observability.js";
 import { normalizeSafety, type SafetyOptions, type SafetyHandler, type SafetyContext, type SafetyDecision } from "./safety.js";
 export * from "./safety.js";
@@ -762,6 +764,14 @@ export class AgentHandle {
 }
 
 export class Session {
+  /** Application access to the memory scope selected by the agent definition. */
+  get memory(): SessionMemory {
+    return new SessionMemory(async command => {
+      if (this.harness.capabilities.memory_management !== true)
+        throw new HarnessError("Setup", "Update the harness host to manage session memory");
+      return this.harness.request("session/memory", { session_id: this.id, command });
+    });
+  }
   constructor(
     private readonly harness: Harness,
     private readonly ref: SessionRef,

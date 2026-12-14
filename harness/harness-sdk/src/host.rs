@@ -1226,6 +1226,8 @@ impl Host {
                 c.insert("telemetry_export".into(), json!(cfg!(feature = "otlp")));
                 c.insert("turn_limits".into(), json!(true));
                 c.insert("retained_context".into(), json!(true));
+                let supported = self.store.lock().unwrap().supports_memory_management();
+                c.insert("memory_management".into(), json!(supported));
                 c.insert("turn_context".into(), json!(true));
                 c.insert("application_guidance".into(), json!(true));
                 c.insert(
@@ -1506,6 +1508,15 @@ impl Host {
                 .context("No agent registered; create an agent first")?
         };
         let rt = self.runtime(&coworker)?;
+        if method == "session/memory" {
+            let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
+            let command = serde_json::from_value(p["command"].clone())
+                .context("Invalid application memory command")?;
+            let bank = rt.store.lock().unwrap().manage_memory(sid, command)?;
+            let mut entries: Vec<_> = bank.entries.into_values().collect();
+            entries.sort_by_key(|entry| entry.revision);
+            return Ok(json!({"initialized": bank.initialized, "revision": bank.revision, "entries": entries}));
+        }
         if method == "session/approval-mode" {
             let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
             let mode = serde_json::from_value(p["mode"].clone())?;

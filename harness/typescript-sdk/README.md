@@ -63,6 +63,33 @@ When adding tools, choose their execution boundary deliberately. Node callbacks
 retain your app's privileges; `workspace` alone does not confine filesystem access.
 See [custom tools and scope](../../docs/harness/guides/tools.md).
 
+## Manage saved memory
+
+Set `memory: true` for session storage or choose a stable `memoryScope` to share
+memories across sessions in the same runtime store. Use a scope derived from
+the authenticated project and role. Check `harness.capabilities.memory_management`
+before using these methods with older hosts.
+
+```ts
+const lead = harness.createAgent({
+  name: "lead", instructions: "Help plan the project.", memoryScope: "project-42/lead",
+  defaultModel: { provider: "OpenAI", name: model },
+});
+const session = await lead.newSession({ workspace: process.cwd() });
+const saved = await session.memory.initialize([
+  { key: "planning", summary: "Planning", content: "Share a plan first.", alwaysInclude: true },
+]);
+const plan = saved.entries.find(entry => entry.key === "planning")!;
+await session.memory.update(plan.id, plan.revision, { content: "Plan large tasks first." });
+```
+
+Initialization runs once per scope. Use `list()` and `read(id)` to refresh before
+editing. If another client changed the revision, reload and reconcile the edit.
+Use `clear(id, revision)` for named slots and `delete(id, revision)` for ordinary
+entries. Clearing disables inclusion. The application controls keys and
+`alwaysInclude`. Agents can edit content and create ordinary memories. Included
+entries appear from the next accepted turn as context and confer no permissions.
+
 ## Run the agent loop in local OpenShell
 
 On macOS and Linux, `Harness.start` accepts `openshellSsh: { configPath, host }`.
