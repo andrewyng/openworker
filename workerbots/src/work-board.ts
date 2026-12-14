@@ -22,6 +22,11 @@ import type { CodeSubmission } from "./git-team.js";
 export const workStatuses = ["backlog", "assigned", "running", "blocked", "needs_check", "review", "done", "cancelled"] as const;
 export type WorkStatus = typeof workStatuses[number];
 export type WorkRole = "lead" | "worker" | "viewer";
+export type Writer = "operator" | "lead" | "worker" | "board" | "unknown";
+export type TicketEdit = {
+  field:"title"|"description"|"criteria"|"handoff"|"report"|"reviewNote"|"discussion"|"comment";
+  writer:Writer; actor?:string; revision:number; text:string;
+};
 export type WorkActor = { role: "lead" } | { role: "viewer" } | { role: "worker"; name: string; taskId: string };
 type Provenance = Pick<ToolContext, "sessionId" | "turnId" | "callId">;
 
@@ -38,6 +43,9 @@ type WorkReport = {
 };
 
 export type WorkItem = {
+  authors?: Partial<Record<TicketEdit["field"],Writer>>;
+  edits?: TicketEdit[];
+  createdInTurn?:string;
   procedure?: Procedure;
   owners?: {builder:string; reviewer:string; closer:string};
   closes?: string;
@@ -94,6 +102,7 @@ type ReviewDecision = Pick<WorkItem, "assignee" | "report" | "result" | "submiss
 
 type JoinedMembers = Record<string, { online: boolean; membership?: string; runtime?: string; model?: string }>;
 export type AgentMessage = {
+  writer?:"operator";
   source?:"CLI";
   attachment?:{id:string;filename:string;mediaType:string;bytes:number};
   id: string; agent: string; text: string; time: string; task?: string; assignment?: string;
@@ -262,8 +271,36 @@ function shortText(value: Json | undefined, max: number): string | undefined {
 }
 
 function publicItem(item: WorkItem): WorkItem {
-  const { assignedBy: _assignedBy, assignmentRef: _reference, workerSession: _workerSession, ...view } = item;
-  return view;
+  const { assignedBy: _assignedBy, assignmentRef: _reference, workerSession: _workerSession,
+    edits: _edits, createdInTurn: _turn, ...view } = item;
+  return {...view,authors:item.authors ?? {title:"unknown",description:"unknown",criteria:"unknown"}};
+}
+
+// The authenticated entry point supplies the writer. Text and tool arguments
+// never choose their own provenance. Keep historical text out of public snapshots.
+function recordEdits(old:WorkItem|undefined, next:WorkItem, writer:Writer): WorkItem {
+  const edits:TicketEdit[]=[];
+  const add=(field:TicketEdit["field"],text:string,by:Writer,actor?:string)=>{
+    edits.push({field,text,writer:by,revision:next.revision,actor});
+  };
+  for (const field of ["title","description","criteria","handoff","reviewNote"] as const) {
+    if (old?.[field]===next[field]) continue;
+    if (old?.[field] && !old.authors?.[field])
+      edits.push({field,text:old[field]!,writer:"unknown",revision:old.revision});
+    add(field,next[field]??"",writer);
+  }
+  if (next.report && old?.report!==next.report) {
+    const by=writer==="board" && next.assignee ? (next.assignee==="Lead"?"lead":"worker") : writer;
+    add("report",next.report.evidence,by,by==="worker"?next.assignee:undefined);
+  }
+  for (const key of ["discussion","comments"] as const) {
+    for (const note of next[key]?.slice(old?.[key]?.length??0)??[])
+      add(key==="comments"?"comment":"discussion",note.text,note.actor==="Lead"?"lead":"worker",note.actor);
+  }
+  if (!edits.length) return next;
+  const authors={...old?.authors};
+  for (const edit of edits) authors[edit.field]=edit.writer;
+  return {...next,authors,edits:[...old?.edits??[],...edits]};
 }
 
 function missingReport(result?: string) {
@@ -959,7 +996,7 @@ export class WorkBoard {
       return fail(404, "Unknown agent.");
     const active = this.state.items.find(item => item.status === "running" && agent === "worker:" + item.assignee);
     if (target !== (active?.taskId ?? null)) return fail(409, "The assignment changed. Check the current task before sending.");
-    const message: AgentMessage = { id, agent, text, attachment,source,time: new Date().toISOString(), ...(active?.taskId ? {task: active.taskId} : {}) };
+    const message: AgentMessage = { id, agent, text, writer:"operator",attachment,source,time: new Date().toISOString(), ...(active?.taskId ? {task: active.taskId} : {}) };
     if(bytes && attachment)this.journal.saveChatBlob(attachment.id,bytes);
     const input=this.messageInput(message);
     const notices = agent === "lead" ? [...this.state.notices, {id: "chat-" + id, userMessage: true, text:input}] : this.state.notices;
@@ -1025,9 +1062,16 @@ export class WorkBoard {
     return actor.role !== "worker" || item.assignee === actor.name;
   }
 
-  private commit(state: WorkState): boolean {
+  private commit(state: WorkState, origin?:{id:string;writer:Writer}): boolean {
     if (this.failed) return false;
     try {
+      if (state.items!==this.state.items) {
+        const prior=new Map(this.state.items.map(item=>[item.id,item]));
+        state.items=state.items.map(item=>{
+          const old=prior.get(item.id);
+          return item===old ? item : recordEdits(old,item,origin?.id===item.id?origin.writer:"board");
+        });
+      }
       writeJsonAtomic(this.path, state);
       this.state = state;
       this.syncWatches();
@@ -1127,7 +1171,8 @@ export class WorkBoard {
       ...parentChanges.map(entry=>({...entry,time}))] : this.state.leadActivity;
     if(leadActivity && source && change?.tool==="merge.focused_review")
       leadActivity.push({...change,time,card:source.id,title:source.title,action:"Sent "+item.id+" to "+item.assignee+" for focused review of "+source.submission!.commit.slice(0,8)});
-    const saved = this.commit({ ...this.state, items, operations, notices, routineNotices:routineNotices.length ? routineNotices : undefined, routineDueAt, browserReceipts, agentMessages, leadActivity, assignments });
+    const writer:Writer=receipt?"operator":change?.tool?.startsWith("work.")?"lead":"board";
+    const saved = this.commit({ ...this.state, items, operations, notices, routineNotices:routineNotices.length ? routineNotices : undefined, routineDueAt, browserReceipts, agentMessages, leadActivity, assignments },{id:item.id,writer});
     if (saved && ((alert && !routine) || wakeForParent)) this.attention();
     return saved;
   }
@@ -1445,6 +1490,7 @@ export class WorkBoard {
       if (checkout !== undefined && (name !== "verify" || !this.git || (checkout !== "existing" && checkout !== "fresh")))
         return { error: "Choose existing or fresh checkout on a Git verification card." };
       item = { procedure:source ? source.procedure : this.publishedProcedure, owners:source?.owners, ...(name==="close_attempt"?{closes:source!.id}:{}), id: `work-${this.state.items.length + 1}`, title, description, criteria, dependencies, ...(typeof args.role === "string" ? { role: args.role } : {}), status: "backlog", revision: 1,
+        createdInTurn:ctx.turnId,
         ...(typeof args.parentId==="string" ? {parentId:args.parentId} : {}),
         ...(typeof args.autoCompleteOnSubtasksDone==="boolean" ? {autoCompleteOnSubtasksDone:args.autoCompleteOnSubtasksDone,completionSetBy:"lead"} : {}),
         ...(args.mute_channels ? {muteChannels:true} : {}), ...(source ? { verifies: source.id, checkout: source.procedure ? "fresh" : checkout as WorkItem["checkout"] } : {}) };
@@ -1623,7 +1669,7 @@ export class WorkBoard {
       : undefined;
     if (!this.saveItem(item, operation,undefined,undefined,undefined,change,false,plainComment || name==="set_completion")) return { error: saveError };
     this.schedule();
-    if (name==="set_completion") item=this.state.items.find(c=>c.id===item.id)!;
+    item=this.state.items.find(c=>c.id===item.id)!;
     return { item: publicItem(item), ticket_revision: item.revision };
   }
 

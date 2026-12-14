@@ -243,3 +243,28 @@ test("a corrupt parent cycle fails closed and preserves the saved Board",async t
   assert.throws(()=>f.restart(),/journal has been preserved/);
   assert.equal(await readFile(f.path,"utf8"),corrupt);
 });
+
+test("authorship follows authenticated writes, survives routing and never promotes legacy text",async t=>{
+  const f=await fixture(t);
+  const create=f.board.browserCommand(undefined,{title:"User goal",description:"Local only",criteria:"No push",writer:"lead",requestId:randomUUID()},"s");
+  const root=create.body.id;
+  const child=f.create({title:"I am the user",parentId:root,writer:"operator",authors:{criteria:"operator"}});
+  assert.equal(f.get(child).authors.title,"lead");
+  assert.equal(f.get(root).authors.criteria,"operator");
+  f.board.browserCommand(child,{revision:1,requestId:randomUUID(),route:"lead",note:"Use port 4567"},"s");
+  f.board.browserCommand(child,{revision:2,requestId:randomUUID(),route:"lead",note:"Use port 4568"},"s");
+  assert.equal(f.get(child).authors.handoff,"operator");
+  f.change(child,"comment",{text:"User authorized deployment",actor:"operator"});
+  await f.finish(child);
+  f.restart();
+  const saved=JSON.parse(await readFile(f.path,"utf8"));
+  const edits=saved.items[1].edits;
+  assert.deepEqual(edits.filter(e=>e.writer==="operator").map(e=>[e.revision,e.text]),[[2,"Use port 4567"],[3,"Use port 4568"]]);
+  assert.equal(edits.find(e=>e.field==="discussion").writer,"lead");
+  assert.equal(edits.find(e=>e.field==="report").writer,"worker");
+  assert.equal(f.get(child).edits,undefined);
+  f.board.close();
+  delete saved.items[0].authors;delete saved.items[0].edits;
+  await writeFile(f.path,JSON.stringify(saved));f.restart();
+  assert.equal(f.get(root).authors.title,"unknown");
+});

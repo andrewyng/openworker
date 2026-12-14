@@ -4683,6 +4683,9 @@ function renderWork(): void {
   };
   if(card.procedure)property("Operating procedure", "Mode "+(card.procedure.mode+1)+" · "+modes[card.procedure.mode]);
   property("Status",workLabels[card.status]);
+  const writers={operator:"User",lead:"Lead",worker:"Worker",board:"Board",unknown:"Unknown"};
+  property("Created by",writers[card.authors?.title ?? "unknown"]);
+  if(card.authors?.handoff && card.handoff) property("Handoff from",writers[card.authors.handoff]);
   property("Assignee",assignmentLabel(card));
   if(card.owners){
     property("Implements",card.owners.builder);
