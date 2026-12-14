@@ -13,6 +13,39 @@ import { TeamConnectors } from "../dist/team-connectors.js";
 import { openMailroomView } from "../dist/ui.js";
 import { SessionTrace } from "../dist/trace.js";
 import { Mailroom } from "@openworkerai/harness-sdk";
+import { defaultLeadPreferences } from "../dist/lead-preferences.js";
+import { initializeLeadMemory, leadMemoryScope, starterMemories } from "../dist/lead-memory.js";
+
+test("Lead memory seeds once, preserving explicit empty preferences and multilingual drafts", async t => {
+  const f = await sandbox(t);
+  const path = join(f.home, "lead-preferences.json");
+  assert.notEqual(leadMemoryScope(f.work), leadMemoryScope(f.home));
+  assert.deepEqual(starterMemories(path).filter(m => m.alwaysInclude).map(m => m.key), ["requirements", "planning", "ux", "testing"]);
+  const saved = defaultLeadPreferences();
+  saved.revision = 1;
+  await writeFile(path, JSON.stringify(saved));
+  assert.ok(starterMemories(path).every(m => !m.content && !m.alwaysInclude));
+  saved.preferences.plan = { enabled: true, choice: "custom", custom: "測".repeat(1500) };
+  saved.preferences.tests.custom = "Draft only";
+  await writeFile(path, JSON.stringify(saved));
+  let entries;
+  let interrupted = true;
+  const memory = {
+    list: async () => ({ initialized: !!entries }),
+    initialize: async seeds => {
+      if (interrupted) throw Error("interrupted");
+      entries = seeds;
+    },
+  };
+  await assert.rejects(initializeLeadMemory(memory, path), /interrupted/);
+  interrupted = false;
+  await initializeLeadMemory(memory, path);
+  assert.deepEqual(entries.filter(m => m.content).map(m => m.content), [saved.preferences.plan.custom]);
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), saved);
+  entries.find(m => m.key === "planning").content = "Updated in chat";
+  await initializeLeadMemory(memory, path);
+  assert.equal(entries.find(m => m.key === "planning").content, "Updated in chat");
+});
 
 async function fixture(t, externalReview = false, seeded = false) {
   const f = await sandbox(t);

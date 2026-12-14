@@ -764,6 +764,12 @@ export class AgentHandle {
 }
 
 export class Session {
+  /** One-time upgrade for idle local sessions created without persistent memory. */
+  async enableLocalMemory(scope: string): Promise<void> {
+    if (this.harness.capabilities.memory_management !== true)
+      throw new HarnessError("Setup", "Update the harness host to manage session memory");
+    await this.harness.request("session/enable-local-memory", { session_id: this.id, scope });
+  }
   /** Application access to the memory scope selected by the agent definition. */
   get memory(): SessionMemory {
     return new SessionMemory(async command => {

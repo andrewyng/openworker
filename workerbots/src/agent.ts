@@ -29,6 +29,7 @@ export interface AgentChoice {
   multipleWorkers?: boolean;
   subagents?: boolean;
   boardLead?: boolean;
+  leadMemoryScope?: string;
   boardWorkerRole?: string;
   workerPersona?: WorkerPersona;
   gitTeam?: "local" | "openshell";
@@ -111,6 +112,7 @@ export function buildAgent(choice: AgentChoice): AgentDefinition {
     tools,
     instructions: `${preset.instructions}\n\n${notes.join(" ")}`,
     approvals: approvals(choice, tools),
+    ...(choice.leadMemoryScope ? { memoryScope: choice.leadMemoryScope } : {}),
     ...(choice.subagents ? { subagents: { enabled: true, maxConcurrent: 1 } } : {}),
   };
   const { name: _name, ...content } = definition;

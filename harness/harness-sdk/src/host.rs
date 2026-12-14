@@ -1508,6 +1508,12 @@ impl Host {
                 .context("No agent registered; create an agent first")?
         };
         let rt = self.runtime(&coworker)?;
+        if method == "session/enable-local-memory" {
+            let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
+            let scope = openworker_runtime::runtime::text(&p, "scope", 128)?;
+            rt.enable_local_memory(sid, scope)?;
+            return Ok(json!({}));
+        }
         if method == "session/memory" {
             let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
             let command = serde_json::from_value(p["command"].clone())

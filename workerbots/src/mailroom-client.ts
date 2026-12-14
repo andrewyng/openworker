@@ -3612,7 +3612,7 @@ leadPreferenceReload.onclick = () => void requestLeadPreferences();
 function renderBoardUpdateSettings(): void {
   const available = new Set<string>();
   if (data.workBoard?.templates) available.add("procedure");
-  if (data.workBoard && writeKey) available.add("lead");
+  if (data.workBoard && writeKey && !data.leadMemoryAvailable) available.add("lead");
   if (data.workBoard && data.modelSettings) available.add("models");
   if (data.workBoard && data.modelSettings?.roleConnectors && writeKey) available.add("connections");
   if (data.approvalSettings || data.workBoard?.updateBatchSeconds !== undefined) available.add("approvals");

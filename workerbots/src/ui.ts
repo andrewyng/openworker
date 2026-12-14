@@ -54,7 +54,7 @@ export async function openMailroomView(
         return;
       }
       const board = workBoard?.();
-      if (!board || !activeSession?.()) {
+      if (!board || board.leadMemory || !activeSession?.()) {
         response.writeHead(409).end(JSON.stringify({ error: "Resume this Board in the terminal to view Lead preferences." }));
         return;
       }
@@ -151,6 +151,10 @@ export async function openMailroomView(
           response.writeHead(result.status).end(JSON.stringify(result.body)); return;
         }
         if (path === "api/lead-preferences") {
+          if (board.leadMemory) {
+            response.writeHead(409).end(JSON.stringify({ error: "Use Lead memory for this Board." }));
+            return;
+          }
           try {
             const result = board.saveLeadPreferences(args);
             response.writeHead(result.status).end(JSON.stringify(result.body));
@@ -246,6 +250,7 @@ export async function openMailroomView(
         response.setHeader("Content-Type", "application/json; charset=utf-8");
         const board = workBoard?.()?.workspaceSnapshot();
         const snapshot: SessionViewSnapshot = { ...room.snapshot(), approvals: approvals?.() ?? [], sessionTrace: trace.snapshot(), ...(approvalSettings ? {approvalSettings:approvalSettings.read(),approvalGrants:approvalSettings.grants?.() ?? [],question:approvalSettings.question?.(),modelSettings:approvalSettings.models?.read()} : {}), ...(board ? { workBoard: board } : {}) };
+        if (workBoard?.()?.leadMemory) snapshot.leadMemoryAvailable = true;
         response.end(JSON.stringify(snapshot));
         break;
       }

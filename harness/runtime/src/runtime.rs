@@ -2725,6 +2725,32 @@ impl Runtime {
         result
     }
 
+    /// Upgrade an existing local session once without replacing its registered agent.
+    pub fn enable_local_memory(&self, sid: &str, scope: &str) -> Result<()> {
+        ensure!(
+            self.backend == Backend::Off && crate::package::valid_memory_scope(scope),
+            "Requires a local memory scope"
+        );
+        self.check_backend(sid)?;
+        self.update(sid, "memory_enabled", json!({}), |s| {
+            ensure!(
+                !s.closed
+                    && !self.is_busy(sid)
+                    && s.turn.as_ref().is_none_or(|t| terminal(&t.status)),
+                "Finish the current turn first"
+            );
+            ensure!(
+                s.agent_team.is_none() && s.package.team_role.is_none() && s.environment.is_none(),
+                "Requires an independent local session"
+            );
+            ensure!(!s.package.memory, "The session already has a memory scope");
+            s.package.memory = true;
+            s.package.memory_scope = Some(scope.to_owned());
+            Ok(())
+        })?;
+        Ok(())
+    }
+
     /// Operator-only SDK host operation, between turns on an independent session.
     pub fn set_approval_mode(&self, sid: &str, mode: permissions::Mode) -> Result<()> {
         self.change_approval_mode(sid, mode, false)

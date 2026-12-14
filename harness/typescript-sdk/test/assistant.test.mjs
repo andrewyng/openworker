@@ -33,6 +33,11 @@ test("the application and agent share named, revisioned memories across restart"
   assert.deepEqual(a, b);
   assert.equal(a.entries.length, 1);
   const [entry] = a.entries;
+  const legacy = await harness.createAgent({ name: "legacy", instructions: "Plan." }).newSession({ workspace });
+  await assert.rejects(legacy.memory.list());
+  await legacy.enableLocalMemory("project/lead");
+  await assert.rejects(legacy.enableLocalMemory("other"));
+  assert.equal((await legacy.memory.read(entry.id)).content, "Old plan");
   await invoke(harness, first, "memory_update", {
     id: entry.id, expected_revision: entry.revision, summary: "Planning", content: "New plan",
   });

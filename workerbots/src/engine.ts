@@ -25,6 +25,7 @@ import type { OpenShellSession, OpenShellSessionSettings } from "./openshell.js"
 import { loadTemplates } from "./procedure-store.js";
 import { describeProcedure } from "./procedures.js";
 import { formatLeadPreferences } from "./lead-preferences.js";
+import { leadMemoryScope as workspaceMemoryScope, memoryGuidance } from "./lead-memory.js";
 import { leadGuideInstructions } from "./operating-guide.js";
 import { buildAgent, projectInstructions } from "./agent.js";
 import { cliHome, readJson, writeJsonAtomic, VendorSessionMissing, UsageError, type ApprovalMode, type ProjectPaths, type WorkerConcurrency } from "./config.js";
@@ -148,7 +149,7 @@ async function startRuntime(options: EngineOptions, stateDir: string, reviseAppT
   );
 }
 
-function cliAgentDefinition(engine:Engine,choice:SessionChoice,hasGitTeam:boolean,verifies=false) {
+function cliAgentDefinition(engine:Engine,choice:SessionChoice,hasGitTeam:boolean,verifies=false,leadMemoryScope?: string) {
   const { options }=engine;
   const extraTools = options.mcp?.flatMap(({ server, tools }) => tools.map((tool) => `${server.name}.${tool}`)) ?? [];
   if(options.invitedWorkerEvidence)extraTools.push("evidence.attach");
@@ -158,6 +159,7 @@ function cliAgentDefinition(engine:Engine,choice:SessionChoice,hasGitTeam:boolea
     roleConnectorTools: options.roleConnectorTools || (!!engine.team?.connectors && !options.leadRuntime),
     multipleWorkers: (engine.team?.count ?? 0) > 1 || hasGitTeam,
     boardLead: options.boardRoles !== undefined,
+    leadMemoryScope,
     boardWorkerRole: options.boardWorkerRole,
     workerPersona: options.workerPersona,
     gitTeam: hasGitTeam || options.gitWorker ? (options.openshell ? "openshell" : "local") : undefined,
@@ -423,7 +425,7 @@ export class Engine {
       return conversation;
     }
     if (this.options.resumeLocalAppTools && this.harness.capabilities.local_application_tool_revisions === true) {
-      const definition = cliAgentDefinition(this, choice, !!entry.gitTeam);
+      const definition = cliAgentDefinition(this, choice, !!entry.gitTeam, false, entry.leadMemoryScope);
       await this.harness.createAgent({...definition,name:entry.agent}).ready();
     }
     const session = await this.harness.resume({ session_id: entry.id, agent: entry.agent });
@@ -444,6 +446,10 @@ export class Engine {
       }
     }
     const conversation=new Conversation(this, choice, session, entry, workspace);
+    if (entry.boardRoles && !this.options.openshell && this.harness.capabilities.memory_management === true) {
+      if (entry.leadMemoryScope) await conversation.workBoard!.bindLeadMemory(session.memory);
+      else if (!await conversation.unfinished()) await conversation.upgradeLeadMemory();
+    }
     if(conversation.workBoard?.needsLeadActivityRestore){
       const history=await this.transcript(session.id).catch(()=>[]);
       conversation.workBoard.restoreLeadActivity(session.id,conversation.trace.snapshot().turns,history);
@@ -615,6 +621,17 @@ export class Conversation {
     return this.engine.team?.board(this.mailroom);
   }
 
+  async upgradeLeadMemory(): Promise<void> {
+    const board = this.workBoard;
+    if (!board || board.leadMemory || !this.session || this.engine.options.openshell ||
+        this.engine.harness.capabilities.memory_management !== true) return;
+    const snapshot = await this.session.snapshot() as { session: { package: { memory?: boolean; memory_scope?: string } } };
+    const scope = workspaceMemoryScope(this.engine.options.paths.workspace);
+    if (!snapshot.session.package.memory) await this.session.enableLocalMemory(scope);
+    else if (snapshot.session.package.memory_scope !== scope) throw new UsageError("The Lead belongs to a different memory scope.");
+    await board.bindLeadMemory(this.session.memory);
+  }
+
   steerChannel(text:string, noticeId:string) {
     if (!this.session || !this.submissionId || this.cancelling || !this.engine.harness.capabilities.session_steering) return;
     return this.session.steer(text,{submissionId:this.submissionId,noticeId});
@@ -675,7 +692,10 @@ export class Conversation {
   async create(title: string, history?: HistoryItem[], forkedFrom?: string): Promise<Session> {
     const { harness, options } = this.engine;
     const ref = options.git?.newSession(undefined,loadTemplates(join(options.procedureDirectory??options.paths.dir,"operating-procedures.json")).defaultMode);
-    const definition = cliAgentDefinition(this.engine, this.choice, !!ref, this.verifies);
+    const leadMemoryScope = options.boardRoles && !options.workerRole && !options.openshell && harness.capabilities.memory_management === true
+      ? workspaceMemoryScope(options.paths.workspace)
+      : undefined;
+    const definition = cliAgentDefinition(this.engine, this.choice, !!ref, this.verifies, leadMemoryScope);
     const agent = harness.createAgent(definition);
     if (ref) this.workspace = await options.git!.sessionWorkspace(ref, options.openshell);
     const base = {
@@ -695,15 +715,16 @@ export class Conversation {
     } else session = await agent.newSession(base);
     if (this.workspace && !ref?.deferred && options.worktreeProject)
       await session.registerLocalWorktree(options.worktreeProject);
-    this.session = session;
     this.engine.sessionTrace(session.id, this.trace);
     this.engine.team?.bindLead(session.id, this.mailroom, ref);
+    if (leadMemoryScope) await this.workBoard!.bindLeadMemory(session.memory);
+    this.session = session;
     await this.workBoard?.journal.bindContext("lead",session,harness);
-    this.saveEntry(session.id, session.agent, title, ref, forkedFrom);
+    this.saveEntry(session.id, session.agent, title, ref, forkedFrom, leadMemoryScope);
     return session;
   }
 
-  private saveEntry(id: string, agent: string, title: string, ref?: GitTeamRef, forkedFrom?: string): void {
+  private saveEntry(id: string, agent: string, title: string, ref?: GitTeamRef, forkedFrom?: string, leadMemoryScope?: string): void {
     const { options } = this.engine;
     const fingerprint = mcpFingerprint(options.mcp ?? []);
     const now = new Date().toISOString();
@@ -718,6 +739,7 @@ export class Conversation {
       createdAt: now,
       updatedAt: now,
       ...(options.skillProject ? { retainedWorkerSkills: true } : {}),
+      ...(leadMemoryScope ? { leadMemoryScope } : {}),
       turns: 0,
       ...(options.leadRuntime ? { leadRuntime: options.leadRuntime } : {}),
       ...(options.harnessProtocol ? {harnessProtocol:options.harnessProtocol} : {}),
@@ -747,6 +769,7 @@ export class Conversation {
     reasoning?: boolean; attachments?: Attachment[]; submissionId?: string; onStarted?: () => void;
   } = {}): Promise<TurnResult> {
     await this.ensureCreated(titleFrom(text));
+    if (this.entry?.boardRoles && this.session && !this.entry.leadMemoryScope) await this.upgradeLeadMemory();
     if(options.submissionId?.startsWith("chat-") && !this.engine.options.leadRuntime && !this.engine.options.harnessProtocol){
       const message=this.workBoard?.chatMessage(options.submissionId.slice(5));
       const file=message?.attachment && this.workBoard?.chatAttachment(message.id);
@@ -764,7 +787,7 @@ export class Conversation {
       const published = board?.publishedProcedure;
       const guide = boardRoles ? leadGuideInstructions(paths.workspace, published?.reviewer === "Implementer evidence") : undefined;
       const procedure = published && "Operator-selected procedure for new tickets. Follow the procedure captured on each existing ticket.\n" + describeProcedure(published);
-      const preferences = boardRoles && board ? formatLeadPreferences(board.leadPreferences().preferences) : undefined;
+      const preferences = boardRoles && board && !board.leadMemory ? formatLeadPreferences(board.leadPreferences().preferences) : undefined;
       return { project, guide, procedure, preferences: preferences ? "## Workspace Lead preferences\n\n" + preferences : undefined };
     };
     const leadRuntime=this.engine.options.leadRuntime ?? (this.engine.options.harnessProtocol ? "openworker" : undefined);
@@ -834,6 +857,7 @@ export class Conversation {
         ? skillContext(skillProject ?? paths.workspace, boardWorkerRole ?? "lead", this.entry?.selectedSkills ?? [])
         : undefined;
       if (retained && guide) retained["board:guide"] = { label: "team operating guide", text: guide };
+      if (retained && this.workBoard?.leadMemory) retained["board:memory-guide"] = { label: "Lead memory usage", text: memoryGuidance };
       if (retained && procedure) retained["board:procedure"] = { label: "published procedure", text: procedure };
       // Keep editable preferences turn-scoped so replaced instructions do not reach the next turn as chat history.
       let addendum = [project, preferences].filter(Boolean).join("\n\n");
