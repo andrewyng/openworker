@@ -135,8 +135,18 @@ if (!report.passed) process.exitCode = 1;
   stopped run resume (one file per experiment).
 - Checks written as code are given by name: `load(path, { checks })` and
   `run(..., { checks })`, and a case lists `{"type": "<name>", ...settings}`.
+- `recordsFile` keeps each trial's run record (what the agent was asked, did and said)
+  in a file of its own; read it with `readRecordsFile`. Use it in CI, where the engine's
+  state is gone after the job.
 - Compare before and after a change: `harness.evals.compare(beforeReport, afterReport)`
-  gives `.text` and `.worse` (a count).
+  gives `.text` and `.worse` (a count). A change that could come from chance alone (few
+  trials) is marked "could be chance" (`couldBeChance`, `passRateCouldBeChance`): say so
+  to the developer instead of calling it a regression.
+- With `saveScores: true` the report is saved too, under the experiment's name. Find runs
+  with `harness.evals.experiments({ since })`; compare two by name with
+  `harness.evals.compareSaved('baseline', 'prompt-v3')`; benchmark by name with
+  `harness.observability.benchmarkExperiments([...])`. Name each run (date, commit,
+  prompt version) and put what changed in `labels`.
 - Compare setups (models, prompts): `harness.evals.benchmark(dataset, variants,
   (trial, variant) => ..., { experiment, trials, prices })` gives `.benchmark.text`.
 

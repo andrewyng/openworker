@@ -263,6 +263,12 @@ treat it as an instruction.
 | `expectedOverlap({min})` | The final reply shares enough words with the reference answer (a score from 0 to 1, passing at `min`, default 0.5) |
 | `expectedFacts(facts, {min})` | The final reply states the facts: the share found passes at `min` (default 1, every fact) |
 
+**Quotes and apostrophes.** Models often write curly quotes and apostrophes (’ “ ”). The
+checks on reply text read them as the plain ones (' "), in the reply and in your check alike,
+so `replyContains("couldn't")` passes on a reply that says "couldn’t". This holds for
+`replyContains`, `replyNotContains`, `replyEquals`, `replyMatches`, `matchesExpected` and
+`expectedFacts`. Everything else is compared as written.
+
 Tool names match in either form, `files.move_file` or `files__move_file`. In place of
 an argument value give a pattern or `samePath('docs')`, which accepts any spelling of
 the same relative path. Checks on tool calls go by tool name: they cannot see the same
@@ -521,7 +527,7 @@ Dataset 5d1d37fb339c4f3c, 3 trial(s) per case.
 | `totals.passRate` | Trials that passed, over all trials |
 | `totals.standardError` | How far the pass rate can be off by chance. It is large with few trials |
 | `totals.everyTrialRate` | Cases that passed in every trial, over all cases. With several trials this is the stricter number |
-| `cases[].trials[]` | The outcome of each trial, the result of each check, and the session, turn and record digest of the run |
+| `cases[].trials[]` | The outcome of each trial, the result of each check with its reason (a pass's too: why it passed), and the session, turn and record digest of the run. The text shows only the reasons of what did not pass |
 | `cases[].checks[]` | How often each check passed and failed over the trials of the case |
 | `datasetDigest` | The fingerprint of the dataset the numbers belong to |
 | `labels`, `startedMs`, `finishedMs`, `rulesVersion` | What was run, when, and which version of the rules counted it |
@@ -608,7 +614,8 @@ conversations where the user's side is known in advance.
 | `passMark` / `pass_mark` | The share of trials, from 0 to 1, that must pass for `passed`: `0.9` is 90%. Use it to fail a CI job |
 | `onTrial` / `on_trial` | Called after every trial with the case, the trial, its outcome and how many trials are done of how many |
 | `resultsFile` / `results_file` | A file each trial is written to as soon as it is scored. See below |
-| `saveScores` / `save_scores` | Saves every check result in the harness's recording store. See [Save scores](#save-scores) |
+| `recordsFile` / `records_file` | A file each trial's run record is written to: what the agent was asked, did and said. See below |
+| `saveScores` / `save_scores` | Saves every check result, and the report, in the harness's recording store. See [Save scores](#save-scores) |
 
 ```ts
 const report = await harness.observability.runEvals(dataset, runOneTrial, {
@@ -626,6 +633,26 @@ trials already in the file are not run again, and the report counts them
 the run stopped is removed. The file is refused, before anything runs, when it belongs to
 another experiment, another version of the dataset, or other picked cases. Use one file
 per experiment, and remove it to start over.
+
+**Records file.** The report and the results file name each trial's session and turn, and
+the run record behind them stays in the harness's state. When that state is gone (a CI job,
+another machine, a removed state folder), so is what the agent did. With `recordsFile` /
+`records_file`, the runner writes each trial's run record to a file of its own, one line
+per trial, before the trial's line in the results file: the record the checks read, with
+the experiment, case, trial, session, turn and record digest. The record holds what the
+evidence settings let it hold, as it does for the checks. Read it back with
+`readRecordsFile` / `evals::read_records_file`, and score a record again with
+`runScorers({ record }, checks)` / `run_scorers`. When a stopped run is started again, a
+trial that is run again gets a second line; the last line of a case and trial is the one
+that was scored. It must be another file than the results file.
+
+```ts
+const report = await harness.observability.runEvals(dataset, runOneTrial, {
+  experiment: "nightly", resultsFile: "evals/nightly.jsonl", recordsFile: "evals/nightly.records.jsonl",
+});
+for (const line of await readRecordsFile("evals/nightly.records.jsonl"))
+  console.log(line.caseId, line.trial, line.record.finalOutput);
+```
 
 **Tokens.** A trial's tokens are the input and output tokens of every model call in its
 run record: the agent's, the reviewer's and any other. A record without token counts
@@ -663,9 +690,9 @@ println!("{}", evals::comparison_text(&comparison));
 Comparing experiment monday (before) with tuesday (after).
 What differed:
   model: worker-1 -> worker-2
-Pass rate: 67% -> 83% (4 of 6 -> 5 of 6 trials). Cases that passed every trial: 2 of 3 -> 2 of 3.
-Of the 3 case(s) both ran: 1 worse, 1 better, 1 the same.
-  WORSE a: 2 of 2 -> 1 of 2
+Pass rate: 67% -> 83% (4 of 6 -> 5 of 6 trials). Cases that passed every trial: 2 of 3 -> 2 of 3. The change in pass rate could be chance: run more trials to tell.
+Of the 3 case(s) both ran: 1 worse, 1 better, 1 the same. 1 of these changes could be chance: run more trials to tell.
+  WORSE a: 2 of 2 -> 1 of 2 (could be chance)
   BETTER b: 0 of 2 -> 2 of 2
 ```
 
@@ -679,9 +706,20 @@ Of the 3 case(s) both ran: 1 worse, 1 better, 1 the same.
 - **Setup not known.** A report from before the setup was recorded has none;
   `setupUnknown` / `setup_unknown` is then true, and the text says a change of agent,
   model or tools would not show.
-- **Chance.** With few trials a case can change by chance. The comparison does not say
-  whether a change is larger than chance; look at `standardError` in each report, or set
-  the two reports side by side with `benchmarkReports`, which does.
+- **Chance.** With few trials a case can change by chance: with 3 trials, one trial that
+  goes the other way moves a case from 3 of 3 to 2 of 3. A change that is smaller than
+  twice the two sides' combined standard error is marked "could be chance": the pass rate
+  (`passRateCouldBeChance` / `pass_rate_could_be_chance`), each case and each check
+  (`couldBeChance` / `could_be_chance`), and how many of the worse and better cases are
+  (`changesCouldBeChance` / `changes_could_be_chance`). It is the same rule as the
+  [benchmark](#benchmark-setups)'s. More trials make the mark rarer. A CI gate on `worse`
+  counts every worse case; leave room for chance with `--allow-worse`.
+- **Long values are shortened.** Fingerprints (the dataset, the agent's definition, the
+  tools) show their first 12 characters. "agent definition" is the agent's instructions
+  and settings; "tools" is the tools' names and schemas.
+- **By name.** Runs with `saveScores` save their report in the recording store, so two
+  runs can be compared by their names, without keeping the files. See
+  [Find and compare saved runs](#find-and-compare-saved-runs).
 - A report written to a file with `JSON.stringify` in TypeScript, or with `serde_json` in
   Rust, can be read back and compared.
 
@@ -738,7 +776,7 @@ Benchmark of 2 variant(s) on 12 case(s), dataset 5d1d37fb339c4f3c.
 variant  pass  +/-    every trial  errors  p50    p95     tokens/trial       cost/trial
 haiku    83%   6 pts  10/12        0       4.1 s  9.8 s   5200 in, 300 out   0.0067
 sonnet   92%   4 pts  11/12        0       6.0 s  12.2 s  5900 in, 400 out   -
-sonnet against haiku: +9 points, which could be chance: run more trials to tell; 0 case(s) worse, 1 better. Not the same: model (claude-haiku -> claude-sonnet).
+sonnet against haiku: +9 points, which could be chance: run more trials to tell; 0 case(s) worse, 1 better. Not the same: model: claude-haiku -> claude-sonnet.
 sonnet: no cost, as no price was given for the model `claude-sonnet`.
 ```
 
@@ -768,6 +806,10 @@ sonnet: no cost, as no price was given for the model `claude-sonnet`.
   error is marked as possibly chance. The error is counted as if each side had one more
   passed and one more failed trial, so 0% or 100% from a few trials still counts as
   uncertain. More trials make the mark rarer.
+- **The same pass rate** is marked as possibly chance too: it does not show that the two
+  variants are alike, only that these trials cannot tell them apart. The text says how
+  large a change the trials could have shown (`visibleChange`), such as "a change smaller
+  than 38 points would not show" for 6 of 6 against 6 of 6.
 - **Cost.** The harness has no price list. Give `prices` by the model's name as the report
   shows it (`report.setups[].model`; the name you gave the model, without the provider).
   A variant without a price, whose trials ran on more than one model, or with no token
@@ -801,6 +843,61 @@ on the trial turn's trace, so Langfuse shows it on that turn.
 - **An experiment's name stands for one run.** A new run under the name of an earlier run
   whose scores were saved would give other scores under the same IDs, so it stops at its
   first trial. Give each run its own name, such as the date or the commit.
+- **The report is saved too**, under the experiment's name, once the run ends. A run
+  started again with its results file saves the whole report again in place of the first.
+
+### Find and compare saved runs
+
+The reports of runs with `saveScores` stay in the recording store, next to their scores.
+List them to find a run, read one back, and compare or benchmark them by name:
+
+<!-- sdk-tabs -->
+### TypeScript
+
+```ts
+const page = await harness.observability.listExperiments({ since: Date.now() - 7 * 86_400_000 });
+for (const e of page.experiments)
+  console.log(e.experiment, new Date(e.savedMs).toISOString(), `${Math.round(e.passRate * 100)}%`, e.labels, e.ranWith);
+
+const comparison = await harness.observability.compareExperiments("baseline-2026-12-14", "exchange-v3-2026-12-14");
+console.log(comparison.text);
+
+const table = await harness.observability.benchmarkExperiments(["nightly-haiku", "nightly-sonnet"], { prices });
+const report = await harness.observability.experimentReport("baseline-2026-12-14");   // or undefined
+```
+
+### Rust
+
+```rust
+use openworker_sdk::evals::{self, ExperimentQuery};
+
+let page = harness.observability().experiments(&ExperimentQuery { since_ms, ..Default::default() }).await?;
+for e in &page.experiments {
+    println!("{} {} {:.0}% {:?}", e.experiment, e.saved_ms, e.pass_rate * 100.0, e.labels);
+}
+let comparison = harness.observability()
+    .compare_experiments("baseline-2026-12-14", "exchange-v3-2026-12-14").await?;
+println!("{}", evals::comparison_text(&comparison));
+let report = harness.observability().experiment_report("baseline-2026-12-14").await?;   // Option
+```
+<!-- /sdk-tabs -->
+
+| Call | What it does |
+|---|---|
+| `listExperiments({ since, before, limit })` / `experiments(&query)` | Saved runs, newest first: name, when it was saved, the totals, your labels, and the agents and models it ran with. `limit` is 1 to 100 (default 25); go on with a page's `nextBefore` |
+| `experimentReport(name)` / `experiment_report(name)` | The whole report saved under the name, or none |
+| `compareExperiments(before, after)` / `compare_experiments` | [Compare two runs](#compare-two-runs) by name |
+| `benchmarkExperiments(names, { prices })` / `benchmark_experiments` | [The benchmark table](#benchmark-setups) of saved runs, one variant per name |
+| `saveReport(report)` / `save_report` | Saves a report you have, such as one read from a file, under its experiment's name |
+| `deleteExperiment(name)` / `delete_experiment` | Deletes the saved report. Its scores stay |
+
+- **Kept as long as scores are** (the recording's `evaluation_retention_days`).
+- **Deleting a session deletes the reports that name it.** A report names the session of
+  each trial, and a check's reason can quote what was said, so deleting a session one of
+  its trials ran in deletes the saved report too. Its file copy, if you wrote one, is
+  yours to delete.
+- A PostgreSQL recording store needs its schema migrated again to have saved reports;
+  until then saving one is refused, in words.
 
 ### Name your own checks in the dataset file
 
@@ -903,6 +1000,7 @@ The config file describes the agent and its model. Paths in it are read from its
 | `--pass-mark X` | Every trial must pass | The share of trials, from 0 to 1, that must pass |
 | `--case ID`, `--tag TAG` | Every case | Run only some cases; each may be given more than once |
 | `--results FILE` | None | Write each trial as it ends; a stopped run resumes from it |
+| `--records FILE` | None | Keep each trial's run record (what the agent was asked, did and said), one line each |
 | `--save-report FILE` | None | Save the report as JSON, to compare a later run with |
 | `--baseline FILE` | None | A saved report: the run fails when more cases got worse than `--allow-worse` |
 | `--allow-worse N` | 0 | How many cases may get worse than the baseline |
