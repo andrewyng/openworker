@@ -539,8 +539,9 @@ test("managed Lead ignores a replayed delivery and recovers a missing vendor ses
   assert.ok(turns[1].messages.some(message=>message.text.includes("saved vendor session was unavailable")));
 });
 
-test("native Board changes Lead policy in place and times a ticket approval", opts, async t => {
+test("a legacy runtime without local tool policy still supports timed ticket approvals", opts, async t => {
   const s = await sandbox(t);
+  s.env.NODE_OPTIONS = "--import=" + new URL("./fixtures/previous-policy.mjs", import.meta.url).href;
   const git = (...args) => execFileSync("git", ["-C", s.work, ...args]);
   git("init","-q");
   git("-c","user.name=Fixture","-c","user.email=fixture@localhost","commit","--allow-empty","-qm","seed");
@@ -627,7 +628,8 @@ test("a local Lead resumes its conversation and asks again for a changed Board t
   }
   const create=title=>call("work__create",{title,criteria:"Check once"});
   const first=await launch(["--board","--approval-mode","auto-approve"],{
-    ...s.env,NODE_OPTIONS:"--import="+new URL("./fixtures/previous-create-tool.mjs",import.meta.url).href,
+    ...s.env,NODE_OPTIONS:["previous-policy","previous-create-tool"].map(name=>
+      "--import="+new URL("./fixtures/"+name+".mjs",import.meta.url).href).join(" "),
   });
   first.send(plan([create("First ticket"),call("work__list",{})]));
   const granted=await first.pending();

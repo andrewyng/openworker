@@ -471,10 +471,13 @@ test("the Lead can integrate a self-verified submission with a comment and forma
 
 test("a missing report can be recovered with exact evidence and integrated after restart", async t => {
   const {team,board,execute,startTeam,ref:teamRef} = await fixture(t,true,true);
+  board.setUpdateBatchSeconds(0);
   const source = execute("create",{title:"Interrupted handoff",role:"implementer",criteria:"Check game.txt"}).item;
   execute("assign",{id:source.id,revision:source.revision});
   const interrupted = await until(()=>board.snapshot().items.find(c=>c.id===source.id && c.status==="blocked"));
   assert.ok(interrupted.submission,interrupted.result);
+  const notice = await until(()=>board.pendingNotices().find(n=>n.text.includes("work.recover_submission")));
+  assert.ok(notice.text.includes(interrupted.submission.commit));
   const args = {id:source.id,revision:interrupted.revision,commit:interrupted.submission.commit,evidence:"Read game.txt in the submitted tree and verified the prompt."};
   assert.ok(execute("recover_submission",{...args,revision:1}).error);
   assert.ok(execute("recover_submission",{...args,commit:"b".repeat(40)}).error);

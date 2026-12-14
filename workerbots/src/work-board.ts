@@ -1607,7 +1607,8 @@ export class WorkBoard {
       ...notes.map(m => "Message from the user: " + this.messageInput(m)),
       item.procedure ? describeProcedure(item.procedure) : "", item.description, `Acceptance criteria: ${item.criteria}`,
       item.dependencies.length ? `Accepted prerequisites: ${item.dependencies.join(", ")}. Use work.get to read their evidence.` : "",
-      item.procedure?.reviewer==="Implementer evidence" && !item.verifies ? "Verify your own work. Post a ticket comment describing your checks and observations, with document or image attachments when useful. Submit the change and include the evidence in your work.report handoff for the Lead." : "",
+      !item.verifies && !item.closes ? "Verify your own work against each acceptance criterion, even when another agent will review it. Record the checks, observed results and any missing coverage or mocks in work.report details. For code changes, test the exact revision you submit and include the full commit in the report. Submission alone does not complete the handoff." : "",
+      item.procedure?.reviewer==="Implementer evidence" && !item.verifies ? "Post a ticket comment with your findings and attach supporting documents or images when useful." : "",
       item.reviewNote ? `Lead's previous review: ${item.reviewNote}` : "",
       running.verification ? `Review ${running.verification.source} according to the Lead’s instructions.${running.verification.commit ? " Submitted commit: " + running.verification.commit : ""} Report what you actually tested.` : "",
       item.closes ? "You are the designated closer. For GitHub, use Git to merge the verified branch into the default branch and push. Then use workspace.finish_merge. For host integration use workspace.finish_merge directly." : item.procedure?.mode===2 ? "Push changes with Git. Use work.report with repository, branch and full SHA in git. Verifiers report the exact SHA they tested. Finish your turn after recording the handoff." : "Before work.report, call work.get with the last known ticket revision and check for changes and userMessages. Report with expected_ticket_revision, outcome, a brief summary and optional details. For Git verification include the full tested commit. Finish your turn after reporting.",
@@ -1630,8 +1631,13 @@ export class WorkBoard {
     };
     const label = item.report?.verdict === "implementation_changes_required" && status === "blocked" ? "requires implementation changes" : status === "review" ? "is ready for review" : status === "needs_check" ? "needs an outcome check" : "is blocked";
     const retained = recoverableSubmission(next);
-    const recovery = retained ? " Inspect and test retained commit " + retained.commit +
-      " with workspace.checkout. If it passes, use work.recover_submission with evidence to restore review without reassigning." : "";
-    this.saveItem(next, undefined, `${item.id} ${label}. Read the card for details.` + recovery,undefined,undefined,undefined,true);
+    const followUp = retained ? "Inspect and test retained commit " + retained.commit +
+      " with workspace.checkout. If it passes, use work.recover_submission with evidence to restore review without reassigning."
+      : status === "needs_check" ? "Confirm the outcome before retrying."
+      : status === "blocked" ? "Resolve the blocker and continue other ready work."
+      : item.closes ? "Check the merge receipt and finish closing " + item.closes + "."
+      : item.verifies ? "Check the evidence and advance " + item.verifies + " if the review passes."
+      : "Check the evidence and proceed with any required review, integration and closure.";
+    this.saveItem(next, undefined, `${item.id} ${label}. Read the current card. ${followUp}`,undefined,undefined,undefined,true);
   }
 }
