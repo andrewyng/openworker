@@ -307,6 +307,21 @@ impl Host {
         if method == "observability/score-conversation" {
             return self.score_conversation_dispatch(p).await;
         }
+        // So do saved experiment reports.
+        #[cfg(feature = "evaluations")]
+        if matches!(method, "observability/eval-experiment-put") {
+            return self.pieces_dispatch(p, super::evals::Sent::Saved);
+        }
+        #[cfg(feature = "evaluations")]
+        if matches!(
+            method,
+            "observability/eval-experiment-save"
+                | "observability/eval-experiments"
+                | "observability/eval-experiment"
+                | "observability/eval-experiment-delete"
+        ) {
+            return self.experiments_dispatch(method, p).await;
+        }
         // Saving scores answers in words when recording is off, so it comes before the check.
         #[cfg(feature = "evaluations")]
         if method == "observability/eval-save" {

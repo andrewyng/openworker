@@ -136,6 +136,68 @@ export interface EvalOptions {
    * experiment's name stands for one run.
    */
   saveScores?: boolean;
+  /**
+   * A file the runner writes each trial's run record to, one line each: what the agent was
+   * asked, its steps and tool calls, its replies, as the checks read them and as far as the
+   * evidence settings let the record hold them. A report and a results file name the trial's
+   * session and turn only; this file keeps what happened after the engine's state is gone
+   * (another machine, a CI job, a removed state folder). Lines are added to the end; when a
+   * trial is run again (a stopped run started again), the last line of a case and trial is the
+   * run that was scored. Read it back with `readRecordsFile`, and score a record again with
+   * `observability.runScorers({ record }, checks)`.
+   */
+  recordsFile?: string;
+}
+/** One saved experiment as a list shows it: enough to tell runs apart and pick two to compare. */
+export interface EvalSavedExperiment {
+  experiment: string;
+  /** When the report was saved, in milliseconds since 1970. */
+  savedMs: number;
+  datasetDigest: string;
+  passed: boolean; passRate: number;
+  cases: number; trials: number; trialsPassed: number; trialsErrored: number;
+  startedMs?: number; finishedMs?: number;
+  labels: Record<string, string>;
+  /** The agents and models the trials ran with, in the order first seen. */
+  ranWith: { agent: string; model: string }[];
+}
+/** Where a page of saved experiments ended: pass it as `before` for the next page. */
+export interface EvalSavedAt { savedMs: number; experiment: string }
+/** A page of saved experiments, newest first. */
+export interface EvalExperimentPage { experiments: EvalSavedExperiment[]; nextBefore?: EvalSavedAt }
+export function savedExperimentFromWire(wire: unknown): EvalSavedExperiment {
+  if (!isObject(wire) || typeof wire.experiment !== "string" || typeof wire.saved_ms !== "number") throw malformed();
+  const made = renamed(wire, camel) as Record<string, unknown>;
+  return { ...made, labels: (made.labels as Record<string, string> | undefined) ?? {}, ranWith: (made.ranWith as EvalSavedExperiment["ranWith"] | undefined) ?? [] } as EvalSavedExperiment;
+}
+
+/** One line of a records file: a trial's run record and what it belongs to. */
+export interface EvalRecordsLine {
+  experiment: string; caseId: string; trial: number;
+  sessionId?: string; turnId?: string; fromTurnId?: string; recordDigest?: string;
+  record: RunRecord;
+}
+/**
+ * Reads a records file written with `recordsFile`: one entry per line, in the order written.
+ * When a trial was run twice, its last entry is the one that was scored. Throws `InvalidInput`
+ * naming the line that cannot be read.
+ */
+export async function readRecordsFile(path: string): Promise<EvalRecordsLine[]> {
+  const { readFile } = await import("node:fs/promises");
+  const { runRecordFromWire } = await import("./run-record.js");
+  const text = await readFile(path, "utf8").catch((e: unknown) => { throw new HarnessError("InvalidInput", `The records file ${path} cannot be read: ${e instanceof Error ? e.message : String(e)}`); });
+  return text.split("\n").flatMap((line, n) => {
+    if (!line.trim()) return [];
+    try {
+      const w = JSON.parse(line) as Record<string, unknown>;
+      return [{ experiment: w.experiment as string, caseId: w.case_id as string, trial: w.trial as number,
+        ...(typeof w.session_id === "string" ? { sessionId: w.session_id } : {}), ...(typeof w.turn_id === "string" ? { turnId: w.turn_id } : {}),
+        ...(typeof w.from_turn_id === "string" ? { fromTurnId: w.from_turn_id } : {}), ...(typeof w.record_digest === "string" ? { recordDigest: w.record_digest } : {}),
+        record: runRecordFromWire(w.record) }];
+    } catch (e) {
+      throw new HarnessError("InvalidInput", `Line ${n + 1} of the records file ${path} is not a records line: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  });
 }
 
 /** What one trial ran with, from its run record. Two trials with the same setup ran the same agent with the same tools on the same model. */
@@ -268,11 +330,19 @@ export interface EvalComparison {
   differences: { what: string; before: string; after: string }[];
   /** True when a report does not say what its trials ran with, so a change of agent, model or tools would not be in `differences`. */
   setupUnknown: boolean;
-  /** The cases both ran, in the order of the later report. */
-  cases: { id: string; change: "worse" | "better" | "same"; beforePassed: number; beforeTrials: number; beforePassRate: number; afterPassed: number; afterTrials: number; afterPassRate: number }[];
-  /** Each check over the cases both ran: passed and counted trials before and after, and the mean of a measured value. */
-  checks: { criterion: string; change: "worse" | "better" | "same"; beforePassed: number; beforeResults: number; afterPassed: number; afterResults: number; beforeMean?: number; afterMean?: number }[];
+  /** The cases both ran, in the order of the later report. `couldBeChance` is true when the change could come from chance alone: with few trials a case moves easily. */
+  cases: { id: string; change: "worse" | "better" | "same"; beforePassed: number; beforeTrials: number; beforePassRate: number; afterPassed: number; afterTrials: number; afterPassRate: number; couldBeChance: boolean }[];
+  /** Each check over the cases both ran: passed and counted trials before and after, the mean of a measured value, and whether the change could be chance. */
+  checks: { criterion: string; change: "worse" | "better" | "same"; beforePassed: number; beforeResults: number; afterPassed: number; afterResults: number; beforeMean?: number; afterMean?: number; couldBeChance: boolean }[];
   worse: number; better: number; same: number;
+  /**
+   * True when the change in the overall pass rate could come from chance alone: it is less than twice the two
+   * rates' combined standard error. No change is too: these trials cannot tell the two apart. The same rule as
+   * `benchmarkReports`. More trials make it rarer.
+   */
+  passRateCouldBeChance: boolean;
+  /** How many of the cases that got worse or better could have changed by chance alone. */
+  changesCouldBeChance: number;
   /** Cases only one of the two ran. They are not compared. */
   onlyBefore: string[];
   onlyAfter: string[];
@@ -301,8 +371,10 @@ export interface EvalBenchmarkRow {
   /** Against the first variant; absent for the first. */
   againstFirst?: {
     passRateChange: number;
-    /** True when the change is small enough to come from chance alone with this many trials. */
+    /** True when the change is small enough to come from chance alone with this many trials. No change is too: these trials cannot tell the two apart. */
     couldBeChance: boolean;
+    /** The smallest change of pass rate, from 0 to 1, that these trials could tell from chance. */
+    visibleChange: number;
     /** What else was not the same in how the two ran: agent, model, tools, labels, trials, pass mark. */
     differences: { what: string; before: string; after: string }[];
     worse: number; better: number;
@@ -481,5 +553,7 @@ export function benchmarkFromWire(wire: unknown, text: unknown): EvalBenchmark {
 export function comparisonFromWire(wire: unknown, text: unknown): EvalComparison {
   if (!isObject(wire) || wire.schema_version !== 1 || !Array.isArray(wire.cases) || !Array.isArray(wire.differences) || typeof text !== "string") throw malformed();
   const made = renamed(wire, camel) as Record<string, unknown>;
-  return { ...made, checks: (made.checks as EvalComparison["checks"] | undefined) ?? [], setupUnknown: made.setupUnknown === true, onlyBefore: (made.onlyBefore as string[] | undefined) ?? [], onlyAfter: (made.onlyAfter as string[] | undefined) ?? [], text } as EvalComparison;
+  const chance = <T extends Record<string, unknown>>(list: unknown): T[] => ((list as T[] | undefined) ?? []).map(x => ({ ...x, couldBeChance: x.couldBeChance === true }));
+  return { ...made, cases: chance(made.cases), checks: chance(made.checks), passRateCouldBeChance: made.passRateCouldBeChance === true, changesCouldBeChance: typeof made.changesCouldBeChance === "number" ? made.changesCouldBeChance : 0,
+    setupUnknown: made.setupUnknown === true, onlyBefore: (made.onlyBefore as string[] | undefined) ?? [], onlyAfter: (made.onlyAfter as string[] | undefined) ?? [], text } as EvalComparison;
 }

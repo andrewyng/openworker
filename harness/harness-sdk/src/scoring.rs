@@ -445,12 +445,24 @@ impl crate::recording::Observability {
     /// Sends listings that are too large for one message, piece by piece, and returns the
     /// name the scoring call refers to them by.
     async fn send_files(&self, text: &str) -> Result<String> {
+        self.send_pieces("observability/score-files", "files", text)
+            .await
+    }
+
+    /// Sends a text that may be larger than one message, piece by piece, under a new name,
+    /// and returns the name.
+    pub(crate) async fn send_pieces(
+        &self,
+        method: &str,
+        prefix: &str,
+        text: &str,
+    ) -> Result<String> {
         static SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let upload = format!(
-            "files-{}-{now:x}-{}",
+            "{prefix}-{}-{now:x}-{}",
             std::process::id(),
             SENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
@@ -465,7 +477,7 @@ impl crate::recording::Observability {
             let answer = self
                 .client
                 .request(
-                    "observability/score-files",
+                    method,
                     json!({
                         "upload": upload, "index": index, "chunk": &text[start..end],
                         "last": end == text.len(),

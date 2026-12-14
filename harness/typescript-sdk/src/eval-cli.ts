@@ -34,6 +34,8 @@ dataset, and 3 when the run could not be made.
   --case ID             Run only this case; may repeat.
   --tag TAG             Run only cases with this tag; may repeat.
   --results FILE        Write each trial as it ends; a stopped run resumes from it.
+  --records FILE        Keep each trial's run record (its messages, steps and replies, as far
+                        as the evidence settings allow), one line each.
   --save-report FILE    Save the report as JSON, to compare a later run with.
   --baseline FILE       A saved report: fail when more cases got worse than --allow-worse.
   --allow-worse N       Cases that may get worse than the baseline (default 0).
@@ -97,7 +99,7 @@ export function shareOf(value: string): number {
 
 interface Parsed { command: "run" | "check"; positional: string[]; values: Map<string, string[]>; flags: Set<string> }
 const TAKES_VALUE: Record<"run" | "check", string[]> = {
-  run: ["--config", "--setup", "--experiment", "--trials", "--pass-mark", "--case", "--tag", "--results", "--save-report", "--baseline", "--allow-worse", "--label"],
+  run: ["--config", "--setup", "--experiment", "--trials", "--pass-mark", "--case", "--tag", "--results", "--records", "--save-report", "--baseline", "--allow-worse", "--label"],
   check: ["--setup", "--rule", "--since", "--sample", "--limit", "--label", "--tool"],
 };
 function parse(args: string[]): Parsed | undefined {
@@ -164,6 +166,7 @@ async function runWithSetup(p: Parsed, setup: EvalSetup): Promise<number> {
     ...(passMark !== undefined ? { passMark: Number(passMark) } : {}),
     ...(cases.length || tags.length ? { only: { ids: cases, tags } } : {}),
     ...(one(p, "--results") !== undefined ? { resultsFile: one(p, "--results") } : {}),
+    ...(one(p, "--records") !== undefined ? { recordsFile: one(p, "--records") } : {}),
     labels: labels(p),
     ...(setup.checks ? { checks: setup.checks } : {}),
     onTrial: (t: { done: number; total: number; caseId: string; trial: number; outcome: string; error?: string }) =>

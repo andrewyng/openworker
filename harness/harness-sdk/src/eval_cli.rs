@@ -39,6 +39,8 @@ Options:
   --case ID             Run only this case; may be given more than once.
   --tag TAG             Run only cases with this tag; may be given more than once.
   --results FILE        Write each trial as it ends; a stopped run resumes from it.
+  --records FILE        Keep each trial's run record (its messages, steps and replies, as far
+                        as the evidence settings allow), one line each.
   --save-report FILE    Save the report as JSON, to compare a later run with.
   --baseline FILE       A saved report: fail when more cases got worse than --allow-worse.
   --allow-worse N       Cases that may get worse than the baseline (default: 0).
@@ -178,6 +180,7 @@ struct Args {
     cases: Vec<String>,
     tags: Vec<String>,
     results: Option<PathBuf>,
+    records: Option<PathBuf>,
     save_report: Option<PathBuf>,
     baseline: Option<PathBuf>,
     allow_worse: usize,
@@ -265,6 +268,7 @@ fn parse_run(args: &[String], own: bool) -> Result<Option<Args>, String> {
             "--case" => out.cases.push(value),
             "--tag" => out.tags.push(value),
             "--results" => out.results = Some(PathBuf::from(value)),
+            "--records" => out.records = Some(PathBuf::from(value)),
             "--save-report" => out.save_report = Some(PathBuf::from(value)),
             "--baseline" => out.baseline = Some(PathBuf::from(value)),
             "--allow-worse" => {
@@ -610,6 +614,7 @@ fn options(args: &Args, trials: Option<u32>, pass_mark: Option<f64>) -> Options 
         pass_mark: args.pass_mark.or(pass_mark),
         only,
         results_file: args.results.clone(),
+        records_file: args.records.clone(),
         labels: args.labels.clone(),
         on_trial: Some(std::sync::Arc::new(|p: &evals::Progress| {
             eprintln!(

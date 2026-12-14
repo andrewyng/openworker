@@ -8,7 +8,7 @@ import {createServer} from 'node:http';
 import {readFile,readdir,mkdtemp,mkdir,writeFile,rm,stat,symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {Harness,DatasetError,HarnessError,caseScorers,scorers,reportFromWire} from '../dist/index.js';
+import {Harness,DatasetError,HarnessError,caseScorers,scorers,reportFromWire,readRecordsFile} from '../dist/index.js';
 
 const shared=JSON.parse(await readFile(new URL('../../evals-conformance/report-cases.json',import.meta.url),'utf8'));
 const comparisons=JSON.parse(await readFile(new URL('../../evals-conformance/compare-cases.json',import.meta.url),'utf8'));
@@ -87,6 +87,8 @@ test('experiments, counted by the engine',{skip:!process.env.OW_TS_TEST_HOST,tim
         const made=await h.observability.compareReports(reportFromWire(a.wire,a.text),reportFromWire(b.wire,b.text));
         assert.equal(made.text,expect.text);
         assert.deepEqual([made.worse,made.better,made.same,made.differences.length],[expect.comparison.worse,expect.comparison.better,expect.comparison.same,expect.comparison.differences.length]);
+        // Whether a change could be chance, overall and per case, as the engine said.
+        assert.deepEqual([made.passRateCouldBeChance,made.changesCouldBeChance,made.cases.map(c=>c.couldBeChance)],[expect.comparison.pass_rate_could_be_chance,expect.comparison.changes_could_be_chance,expect.comparison.cases.map(c=>c.could_be_chance===true)]);
         // A report written to a file and read back compares the same.
         const read=JSON.parse(JSON.stringify(reportFromWire(b.wire,b.text)));
         assert.equal((await h.observability.compareReports(reportFromWire(a.wire,a.text),read)).text,expect.text);
@@ -371,7 +373,41 @@ test('experiments, counted by the engine',{skip:!process.env.OW_TS_TEST_HOST,tim
     // The same name for a new run, without the file: its scores would replace the first run's, so the run stops.
     await assert.rejects(h.observability.runEvals(tagged,real,{...options,resultsFile:undefined}),e=>e instanceof HarnessError&&e.code==='Remote'&&e.message.includes('is already saved, and it differs'));
     // A new name runs, and the two compare as the same, apart from a label.
-    const other=await h.observability.runEvals(tagged,real,{...options,experiment:'saved-again',resultsFile:undefined,labels:{commit:'b'}});
+    const recordsFile=join(root,'saved-again.records.jsonl');
+    const other=await h.observability.runEvals(tagged,real,{...options,experiment:'saved-again',resultsFile:undefined,recordsFile,labels:{commit:'b'}});
+    // Each trial's run record was kept in the records file, with what it belongs to.
+    const records=await readRecordsFile(recordsFile);
+    assert.deepEqual(records.map(r=>[r.experiment,r.caseId,r.trial]),[['saved-again','one',1],['saved-again','two',1]]);
+    assert.deepEqual(records.map(r=>[r.sessionId,r.turnId,r.recordDigest,r.record.digest]),other.cases.map(c=>[c.trials[0].sessionId,c.trials[0].turnId,c.trials[0].recordDigest,c.trials[0].recordDigest]));
+    // The kept record scores again as it did, with no engine state left to read.
+    const rescored=await h.observability.runScorers({record:records[0].record},[scorers.finished()]);
+    assert.equal(rescored.outcome,'pass');
+    await assert.rejects(h.observability.runEvals(tagged,()=>{throw new Error('not reached');},{experiment:'x',resultsFile,recordsFile:resultsFile}),e=>e instanceof HarnessError&&e.code==='InvalidInput'&&e.message.includes('not the results file'));
+    // A run with saved scores saved its report too: listed newest first, with what tells runs apart.
+    const page=await h.observability.listExperiments();
+    assert.deepEqual(page.experiments.map(e=>e.experiment),['saved-again','saved']);
+    const [newest]=page.experiments;
+    assert.deepEqual([newest.labels,newest.ranWith,newest.trials,newest.trialsPassed,newest.passRate,newest.passed],[{commit:'b'},[{agent:'worker',model:'worker'}],2,2,1,true]);
+    assert.equal(page.nextBefore,undefined);
+    const firstPage=await h.observability.listExperiments({limit:1});
+    assert.deepEqual([firstPage.experiments.map(e=>e.experiment),firstPage.nextBefore?.experiment],[['saved-again'],'saved-again']);
+    assert.deepEqual((await h.observability.listExperiments({before:firstPage.nextBefore})).experiments.map(e=>e.experiment),['saved']);
+    // Read back by name: the report of the run started again, whole.
+    assert.equal((await h.observability.experimentReport('saved')).text,again.text);
+    assert.equal(await h.observability.experimentReport('never-ran'),undefined);
+    // Compared and set side by side by name, as the reports themselves.
+    assert.equal((await h.observability.compareExperiments('saved','saved-again')).text,(await h.observability.compareReports(again,other)).text);
+    assert.equal((await h.evals.compareSaved('saved','saved-again')).worse,0);
+    assert.deepEqual((await h.observability.benchmarkExperiments(['saved','saved-again'])).rows.map(r=>r.name),['saved','saved-again']);
+    await assert.rejects(h.observability.compareExperiments('never-ran','saved'),e=>e instanceof HarnessError&&e.code==='InvalidInput'&&e.message.includes('There is no saved report of the experiment `never-ran`'));
+    // Deleted by name; its scores stay.
+    assert.equal(await h.observability.deleteExperiment('saved-again'),true);
+    assert.equal(await h.observability.deleteExperiment('saved-again'),false);
+    assert.deepEqual((await h.observability.listExperiments()).experiments.map(e=>e.experiment),['saved']);
+    assert.equal((await h.observability.evaluations({sessionId:other.cases[0].trials[0].sessionId,turnId:other.cases[0].trials[0].turnId,limit:25})).results.length,1);
+    // Saved again from a report read back from a file.
+    await h.observability.saveReport(JSON.parse(JSON.stringify(other)));
+    assert.deepEqual((await h.observability.listExperiments()).experiments.map(e=>e.experiment),['saved-again','saved']);
     const compared=await h.observability.compareReports(saved,other);
     assert.deepEqual([compared.same,compared.worse,compared.better,compared.setupUnknown],[2,0,0,false]);
     assert.deepEqual(compared.differences,[{what:'label commit',before:'(none)',after:'b'}]);

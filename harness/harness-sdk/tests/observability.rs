@@ -1317,14 +1317,124 @@ async fn exercise(managed: bool) {
                 "{clash}"
             );
             // A new name runs, and the two runs compare as the same.
+            let records_file = evals_dir.join("saved-again.records.jsonl");
             let other = scripted(Options {
                 experiment: "saved-again".into(),
                 results_file: None,
+                records_file: Some(records_file.clone()),
                 labels: [("commit".to_owned(), "b".to_owned())].into(),
                 ..saving.clone()
             })
             .await
             .unwrap();
+            // Each trial's run record was kept in the records file, with what it belongs to,
+            // and scores again as it did.
+            let records = evals::read_records_file(&records_file).unwrap();
+            assert_eq!(
+                records
+                    .iter()
+                    .map(|r| (r.experiment.as_str(), r.case_id.as_str(), r.trial))
+                    .collect::<Vec<_>>(),
+                [("saved-again", "one", 1), ("saved-again", "two", 1)]
+            );
+            for (line, case) in records.iter().zip(&other.cases) {
+                assert_eq!(line.record_digest, case.trials[0].record_digest);
+                assert_eq!(
+                    Some(&line.record.digest),
+                    case.trials[0].record_digest.as_ref()
+                );
+                assert_eq!(line.session_id, case.trials[0].session_id);
+            }
+            // Saved reports: listed newest first, read, compared and deleted by name.
+            let page = h
+                .observability()
+                .experiments(&evals::ExperimentQuery::default())
+                .await
+                .unwrap();
+            assert_eq!(
+                page.experiments
+                    .iter()
+                    .map(|e| e.experiment.as_str())
+                    .collect::<Vec<_>>(),
+                ["saved-again", "saved"]
+            );
+            assert_eq!(page.experiments[0].labels["commit"], "b");
+            assert_eq!(page.experiments[0].ran_with[0].agent, "guide");
+            assert!(page.next_before.is_none());
+            let first_page = h
+                .observability()
+                .experiments(&evals::ExperimentQuery {
+                    limit: 1,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let rest = h
+                .observability()
+                .experiments(&evals::ExperimentQuery {
+                    before: first_page.next_before.clone(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            assert_eq!(rest.experiments.len(), 1);
+            assert_eq!(rest.experiments[0].experiment, "saved");
+            let read_back = h
+                .observability()
+                .experiment_report("saved")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(evals::summary(&read_back), evals::summary(&again));
+            assert!(h
+                .observability()
+                .experiment_report("never-ran")
+                .await
+                .unwrap()
+                .is_none());
+            let by_name = h
+                .observability()
+                .compare_experiments("saved", "saved-again")
+                .await
+                .unwrap();
+            assert_eq!(
+                evals::comparison_text(&by_name),
+                evals::comparison_text(&evals::compare(&again, &other).unwrap())
+            );
+            let side_by_side = h
+                .observability()
+                .benchmark_experiments(&["saved", "saved-again"], &Default::default())
+                .await
+                .unwrap();
+            assert_eq!(side_by_side.rows.len(), 2);
+            let Err(openworker_sdk::Error::InvalidInput(missing)) = h
+                .observability()
+                .compare_experiments("never-ran", "saved")
+                .await
+            else {
+                panic!("an experiment without a saved report must be named")
+            };
+            assert!(missing.contains("no saved report of the experiment `never-ran`"));
+            assert!(h
+                .observability()
+                .delete_experiment("saved-again")
+                .await
+                .unwrap());
+            assert!(!h
+                .observability()
+                .delete_experiment("saved-again")
+                .await
+                .unwrap());
+            h.observability().save_report(&other).await.unwrap();
+            assert_eq!(
+                h.observability()
+                    .experiments(&evals::ExperimentQuery::default())
+                    .await
+                    .unwrap()
+                    .experiments
+                    .len(),
+                2
+            );
             let compared = evals::compare(&saved, &other).unwrap();
             assert_eq!((compared.same, compared.worse, compared.better), (2, 0, 0));
             assert!(!compared.setup_unknown);

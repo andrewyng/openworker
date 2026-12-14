@@ -5,7 +5,7 @@ import type { Observability, PastOptions, PastReport } from "./observability.js"
 import { FILE_CHECKS, scorers, snapshotFiles, type FileSnapshot, type RunVerdict, type Scorer } from "./scorers.js";
 import type { RunRecord } from "./run-record.js";
 import type { Dataset } from "./dataset.js";
-import type { EvalBenchmark, EvalChecks, EvalComparison, EvalOptions, EvalRan, EvalReport, EvalTrial, EvalVariant, ModelPrice } from "./evals.js";
+import type { EvalBenchmark, EvalChecks, EvalComparison, EvalExperimentPage, EvalSavedAt, EvalOptions, EvalRan, EvalReport, EvalTrial, EvalVariant, ModelPrice } from "./evals.js";
 import type { EvalRule } from "./evaluate.js";
 
 /** How a folder is listed: see `snapshotFiles`. */
@@ -75,6 +75,12 @@ export class Evals {
   benchmark<V extends EvalVariant>(dataset: Dataset, variants: V[], run: (trial: EvalTrial, variant: V) => EvalRan | Promise<EvalRan>, options: EvalOptions & { prices?: Record<string, ModelPrice> }): Promise<{ reports: { name: string; report: EvalReport }[]; benchmark: EvalBenchmark }> { return this.observability.runBenchmark(dataset, variants, run, options); }
   /** What changed between two reports of the same dataset. Same as `observability.compareReports`. */
   compare(before: EvalReport, after: EvalReport): Promise<EvalComparison> { return this.observability.compareReports(before, after); }
+  /** Saved experiments, newest first. Same as `observability.listExperiments`. */
+  experiments(options: { since?: number; before?: EvalSavedAt; limit?: number } = {}): Promise<EvalExperimentPage> { return this.observability.listExperiments(options); }
+  /** The report saved under an experiment's name. Same as `observability.experimentReport`. */
+  saved(experiment: string): Promise<EvalReport | undefined> { return this.observability.experimentReport(experiment); }
+  /** Compares two saved experiments by name. Same as `observability.compareExperiments`. */
+  compareSaved(before: string, after: string): Promise<EvalComparison> { return this.observability.compareExperiments(before, after); }
   /** Scores an agent's turns as they end, with the rules given. Same as `harness.evaluate`. */
   watch(agent: string, rules: EvalRule[]): Promise<void> { return this.register(agent, rules); }
 

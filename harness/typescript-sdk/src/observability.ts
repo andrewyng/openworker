@@ -6,7 +6,7 @@ import { runRecordFromWire, type RunRecord } from "./run-record.js";
 import { scoreItems, verdictFromWire, type RunVerdict, type ScoreOutcome, type ScoredRun, type Scorer } from "./scorers.js";
 import { appendFile, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { benchmarkFromWire, pricesToWire, type EvalBenchmark, type EvalVariant, type ModelPrice } from "./evals.js";
-import { caseScorers, checkNames, comparisonFromWire, linkIn, reportFromWire, reportToWire, trialFolder, usageWire, type EvalChecks, type EvalComparison, type EvalOptions, type EvalRan, type EvalReport, type EvalTrial } from "./evals.js";
+import { caseScorers, checkNames, comparisonFromWire, linkIn, reportFromWire, reportToWire, savedExperimentFromWire, trialFolder, usageWire, type EvalExperimentPage, type EvalSavedAt, type EvalSavedExperiment, type EvalChecks, type EvalComparison, type EvalOptions, type EvalRan, type EvalReport, type EvalTrial } from "./evals.js";
 import { FILE_CHECKS, snapshotFiles } from "./scorers.js";
 import { engineItem, type EvalRule } from "./evaluate.js";
 import { dirname, extname, join, resolve } from "node:path";
@@ -321,9 +321,13 @@ export class Observability implements ObservabilityAdapter {
     if (q.fromTurnId!==undefined) checked({sessionId:q.sessionId,turnId:q.fromTurnId});
     // A turn that is still running can change between two reads of a large record. The
     // engine says so instead of mixing them, and the read starts again.
+    return runRecordFromWire(await this.runRecordWire(q));
+  }
+  /** The run record as the engine sends it: the form a records file keeps, the same from every SDK. */
+  private async runRecordWire(q:{sessionId:string;turnId:string;fromTurnId?:string}):Promise<unknown> {
     for (let attempt=0;attempt<3;attempt++) {
       const wire=await this.readRunRecord(q);
-      if (wire!==CHANGED) return runRecordFromWire(wire);
+      if (wire!==CHANGED) return wire;
     }
     throw new HarnessError("Remote","The run record kept changing while it was being read; is the turn still running?");
   }
@@ -476,6 +480,9 @@ export class Observability implements ObservabilityAdapter {
     });
     if (options.onTrial!==undefined&&typeof options.onTrial!=="function") throw new HarnessError("InvalidInput","onTrial must be a function");
     if (options.resultsFile!==undefined&&(typeof options.resultsFile!=="string"||options.resultsFile==="")) throw new HarnessError("InvalidInput","resultsFile must be the path of a file");
+    if (options.recordsFile!==undefined&&(typeof options.recordsFile!=="string"||options.recordsFile===""||options.recordsFile===options.resultsFile)) throw new HarnessError("InvalidInput","recordsFile must be the path of a file, not the results file");
+    // Opened before the first trial: a file that cannot be written costs nothing.
+    if (options.recordsFile!==undefined) await appendFile(options.recordsFile,"").catch(e=>{throw new HarnessError("InvalidInput",`The records file ${options.recordsFile} cannot be written: ${e instanceof Error?e.message:String(e)}`);});
     const earlier=options.resultsFile===undefined?undefined:await readResultsFile(options.resultsFile);
     const startedMs=Date.now();
     const input=(results:unknown[],finishedMs?:number)=>({
@@ -511,6 +518,7 @@ export class Observability implements ObservabilityAdapter {
         const result:Record<string,unknown>={case_id:testCase.id,trial};
         const stage=async<T>(what:string,work:()=>T|Promise<T>):Promise<T>=>{try{return await work();}catch(e){throw new Error(`${what}: ${said(e)}`);}};
         let dir:string|undefined;
+        let kept:unknown;
         let outcome:ScoreOutcome="error";
         try {
           if (lists[n]!.length===0) throw new Error("The case has no checks, so there is nothing to score. Give the case `checks`, or give runEvals `scorers`");
@@ -536,7 +544,8 @@ export class Observability implements ObservabilityAdapter {
           if (ran.fromTurnId!==undefined&&ran.fromTurnId!==ran.turnId) result.from_turn_id=ran.fromTurnId;
           // Recorded steps are written in the background; the record is read after them.
           await stage("The recording could not be flushed",()=>this.flush(5000));
-          const record=await stage("The run record could not be read",()=>this.runRecord({sessionId:ran.sessionId,turnId:ran.turnId,...(typeof result.from_turn_id==="string"?{fromTurnId:result.from_turn_id}:{})}));
+          const wire=await stage("The run record could not be read",()=>this.runRecordWire({sessionId:ran.sessionId,turnId:ran.turnId,...(typeof result.from_turn_id==="string"?{fromTurnId:result.from_turn_id}:{})}));
+          const record=runRecordFromWire(wire);
           result.record_digest=record.digest;
           const after=await stage("The trial's folder could not be listed",()=>snapshotFiles(folder,options.snapshot));
           result.usage=usageWire(record.usage);
@@ -547,13 +556,20 @@ export class Observability implements ObservabilityAdapter {
           result.results=verdict.results.map(r=>({criterion:r.criterion,outcome:r.outcome,...(r.optional?{optional:true}:{}),...(r.scoredBy==="model"&&r.settings?.judge?{judge:r.settings.judge}:{}),
             ...(r.reason?{reason:r.reason}:{}),...(r.value!==undefined?{value:r.value}:{}),...(r.kind!==undefined?{kind:r.kind}:{}),...(r.version!==undefined?{version:r.version}:{})}));
           outcome=verdict.outcome;
-        } catch (e) { delete result.results; result.error=said(e).slice(0,4000); outcome="error"; }
+          kept=wire;
+        } catch (e) { delete result.results; result.error=said(e).slice(0,4000); outcome="error"; kept=undefined; }
         // Closed before the folder is removed: a session can hold files in it open. A session
         // the app closed itself, or never had, is not the trial's problem.
         if (!options.keepSessions&&typeof result.session_id==="string") await this.request("agent/close",{session_id:result.session_id}).catch(()=>{});
         // A folder that cannot be removed is left behind and named in the report; the trial's result stands.
         if (dir!==undefined&&!await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100}).then(()=>true,()=>false)) result.left_folder=dir;
         result.duration_ms=Date.now()-started;
+        // Before the results line: a run that stops in between runs the trial again.
+        if (options.recordsFile!==undefined&&kept!==undefined) {
+          const line={experiment:options.experiment,case_id:result.case_id,trial:result.trial,session_id:result.session_id,turn_id:result.turn_id,record_digest:result.record_digest,record:kept,...(typeof result.from_turn_id==="string"?{from_turn_id:result.from_turn_id}:{})};
+          try { await appendFile(options.recordsFile,JSON.stringify(line)+"\n"); }
+          catch (e) { throw new HarnessError("Remote",`The records file ${options.recordsFile} could not be written, so the run stopped. The trials written so far are kept; run again with the same files to go on: ${said(e)}`); }
+        }
         // Written before the next trial starts: a run that stops loses at most the trial it was in.
         if (options.resultsFile!==undefined) {
           try { await appendFile(options.resultsFile,JSON.stringify({...result,experiment:options.experiment,dataset_digest:dataset.digest})+"\n"); }
@@ -567,7 +583,73 @@ export class Observability implements ObservabilityAdapter {
         results.push(result);
       }
     }
-    return await this.countTrials(input(results,Math.max(Date.now(),startedMs)));
+    const report=await this.countTrials(input(results,Math.max(Date.now(),startedMs)));
+    // With its scores, the report is saved too, so the run can be found by its name.
+    if (options.saveScores) {
+      try { await this.saveReport(report); }
+      catch (e) { throw new HarnessError("Remote",`The report was made, and its scores saved, but the report itself could not be saved: ${said(e)}${options.resultsFile!==undefined?". The results file has every trial: run again with it to make the report again without running any trial":""}`); }
+    }
+    return report;
+  }
+  /**
+   * Saves a report in the engine's recording store under its experiment's name, in place of one saved before
+   * under that name. `runEvals` does this itself with `saveScores`; call it for a report read back from a file.
+   * Kept as long as scores are; deleting a session one of its trials ran in deletes it too, since it names the
+   * session and its reasons can quote it. Needs recording with `evaluations: true`.
+   */
+  async saveReport(report:EvalReport):Promise<EvalSavedExperiment> {
+    const upload=`experiment-${randomUUID()}`;
+    await this.sendPieces("observability/eval-experiment-put",upload,Buffer.from(hostJson(reportToWire(report))));
+    const answer=await this.request("observability/eval-experiment-save",{upload}) as Record<string,unknown>|null;
+    if (typeof answer?.invalid==="string") throw new HarnessError("InvalidInput",answer.invalid);
+    return savedExperimentFromWire(answer?.listed);
+  }
+  /**
+   * Saved experiments, newest first: each one's name, when it was saved, its totals, its labels, and the agents
+   * and models it ran with. `since` is a time in milliseconds since 1970; `limit` is 1 to 100 (default 25); go on
+   * with a page's `nextBefore` as `before`. Read one whole with `experimentReport`.
+   */
+  async listExperiments(options:{since?:number;before?:EvalSavedAt;limit?:number}={}):Promise<EvalExperimentPage> {
+    const limit=options.limit??25, since=options.since??0;
+    if (!Number.isSafeInteger(limit)||limit<1||limit>100) throw new HarnessError("InvalidInput","`limit` is 1 to 100");
+    if (!Number.isSafeInteger(since)||since<0) throw new HarnessError("InvalidInput","`since` is a time in milliseconds since 1970");
+    const before=options.before===undefined?null:{saved_ms:options.before.savedMs,experiment:options.before.experiment};
+    const answer=await this.request("observability/eval-experiments",{since_ms:since,before,limit}) as Record<string,unknown>|null;
+    if (typeof answer?.invalid==="string") throw new HarnessError("InvalidInput",answer.invalid);
+    if (!Array.isArray(answer?.experiments)) throw new HarnessError("Remote","The engine returned a malformed answer");
+    const next=answer.next_before as {saved_ms:number;experiment:string}|null|undefined;
+    return {experiments:answer.experiments.map(savedExperimentFromWire),...(next?{nextBefore:{savedMs:next.saved_ms,experiment:next.experiment}}:{})};
+  }
+  /** The report saved under an experiment's name, or `undefined` when there is none. */
+  async experimentReport(experiment:string):Promise<EvalReport|undefined> {
+    const upload=`saved-${randomUUID()}`;
+    const answer=await this.request("observability/eval-experiment",{experiment,upload}) as Record<string,unknown>|null;
+    if (typeof answer?.invalid==="string") throw new HarnessError("InvalidInput",answer.invalid);
+    if (answer?.found!==true) return undefined;
+    const whole=await this.fetchAnswer("observability/eval-report",upload) as Record<string,unknown>|null;
+    return reportFromWire(whole?.report,whole?.text);
+  }
+  /** Compares two saved experiments by name, as `compareReports` compares two reports. Throws `InvalidInput` naming one that has no saved report. */
+  async compareExperiments(before:string,after:string):Promise<EvalComparison> {
+    return await this.compareReports(await this.savedReport(before),await this.savedReport(after));
+  }
+  /** Sets saved experiments side by side by name, as `benchmarkReports` does: each experiment is a variant, named by the experiment. */
+  async benchmarkExperiments(experiments:string[],options:{prices?:Record<string,ModelPrice>}={}):Promise<EvalBenchmark> {
+    if (!Array.isArray(experiments)) throw new HarnessError("InvalidInput","benchmarkExperiments needs a list of experiment names");
+    const reports:{name:string;report:EvalReport}[]=[];
+    for (const name of experiments) reports.push({name,report:await this.savedReport(name)});
+    return await this.benchmarkReports(reports,options);
+  }
+  /** Deletes the report saved under an experiment's name. Its scores stay. True when there was one. */
+  async deleteExperiment(experiment:string):Promise<boolean> {
+    const answer=await this.request("observability/eval-experiment-delete",{experiment}) as Record<string,unknown>|null;
+    if (typeof answer?.invalid==="string") throw new HarnessError("InvalidInput",answer.invalid);
+    return answer?.deleted===true;
+  }
+  private async savedReport(experiment:string):Promise<EvalReport> {
+    const report=await this.experimentReport(experiment);
+    if (report===undefined) throw new HarnessError("InvalidInput",`There is no saved report of the experiment \`${experiment}\`. Reports are saved by runs with saveScores, or with saveReport`);
+    return report;
   }
   /** Saves the scores of one trial in the recording store, or without a trial says whether they can be saved. What the engine refuses stops the run. */
   private async saveScores(experiment:string,trial?:Record<string,unknown>):Promise<void> {
@@ -600,8 +682,9 @@ export class Observability implements ObservabilityAdapter {
     refusedInWords(await this.request("observability/eval-bench-check",{experiment:shared.experiment,names:variants.map(v=>v.name)}));
     const reports:{name:string;report:EvalReport}[]=[];
     for (const variant of variants) {
-      const file=shared.resultsFile===undefined?undefined:(()=>{const ext=extname(shared.resultsFile!);return `${shared.resultsFile!.slice(0,shared.resultsFile!.length-ext.length)}.${variant.name}${ext}`;})();
-      const report=await this.runEvals(dataset,trial=>run(trial,variant),{...shared,experiment:`${shared.experiment}-${variant.name}`,labels:{...(shared.labels??{}),variant:variant.name},...(file===undefined?{}:{resultsFile:file})});
+      const per=(path:string|undefined)=>path===undefined?undefined:(()=>{const ext=extname(path);return `${path.slice(0,path.length-ext.length)}.${variant.name}${ext}`;})();
+      const file=per(shared.resultsFile), records=per(shared.recordsFile);
+      const report=await this.runEvals(dataset,trial=>run(trial,variant),{...shared,experiment:`${shared.experiment}-${variant.name}`,labels:{...(shared.labels??{}),variant:variant.name},...(file===undefined?{}:{resultsFile:file}),...(records===undefined?{}:{recordsFile:records})});
       reports.push({name:variant.name,report});
     }
     return {reports,benchmark:await this.benchmarkReports(reports,{prices})};

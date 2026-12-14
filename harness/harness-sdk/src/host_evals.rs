@@ -111,6 +111,8 @@ enum Listings {
     Comparison(String),
     /// Variants' reports, set side by side: the benchmark, as JSON text.
     Benchmark(String),
+    /// A report to save in the recording store, read: waiting for `eval-experiment-save`.
+    Saving(Box<openworker_observability::experiment::Report>),
 }
 /// What the pieces of one upload add up to.
 #[derive(Clone, Copy, PartialEq)]
@@ -125,6 +127,8 @@ pub(super) enum Sent {
     Reports,
     /// Variants' reports for a benchmark, as JSON text: `{"variants": [...], "prices": {}}`.
     Variants,
+    /// One experiment's report, to save in the recording store.
+    Saved,
 }
 
 /// One read of a dataset answer that was made from uploaded text.
@@ -335,6 +339,11 @@ impl Host {
                 .replace("its first piece", "their first piece")
                 .replace("it was dropped", "they were dropped")
                 .replace("replace it", "replace them"),
+            Sent::Saved => dataset
+                .replace("a dataset text", "a report")
+                .replace("this dataset text", "this report")
+                .replace("the dataset text", "the report")
+                .replace("the dataset is larger than 16 MiB. Split it into several files, or move inline workspace files into folders (workspace.dir)", "the report is larger than 128 MiB. Run fewer cases or trials in one experiment"),
             Sent::Reports => dataset
                 .replace("a dataset text", "two reports")
                 .replace("this dataset text", "these reports")
@@ -401,7 +410,10 @@ impl Host {
                 "the pieces of the dataset text did not arrive in order. Send them again from the first piece",
             ));
         }
-        let most = if matches!(sent, Sent::Trials | Sent::Reports | Sent::Variants) {
+        let most = if matches!(
+            sent,
+            Sent::Trials | Sent::Reports | Sent::Variants | Sent::Saved
+        ) {
             MAX_TRIALS_BYTES
         } else {
             MAX_FILES_BYTES
@@ -468,6 +480,18 @@ impl Host {
                         Err(message) => json!({"invalid":message}),
                     };
                     upload.listings = Listings::Comparison(serde_json::to_string(&answer)?);
+                }
+                Sent::Saved => {
+                    match serde_json::from_str::<openworker_observability::experiment::Report>(text)
+                    {
+                        Ok(report) => upload.listings = Listings::Saving(Box::new(report)),
+                        Err(error) => {
+                            uploads.remove(&piece.upload);
+                            return Ok(
+                                json!({"version":1,"invalid":format!("the report: {error}")}),
+                            );
+                        }
+                    }
                 }
                 Sent::Variants => {
                     use openworker_observability::benchmark;
@@ -554,6 +578,161 @@ impl Host {
             uploads.remove(&q.upload);
         }
         Ok(answer)
+    }
+
+    /// Saved experiment reports: save one that was uploaded (`eval-experiment-save`), list
+    /// them (`eval-experiments`), read one by name (`eval-experiment`, fetched like a report
+    /// with `eval-report`) and delete one (`eval-experiment-delete`). They live in the
+    /// recording store, next to the scores, and are kept as long as scores are.
+    ///
+    /// What the caller cannot fix by itself is answered with `invalid` and a message.
+    pub(super) async fn experiments_dispatch(&self, method: &str, p: Value) -> Result<Value> {
+        use openworker_observability::experiment;
+        let invalid = |message: &str| Ok(json!({"version":1,"invalid":message}));
+        let Some(recorder) = self.recording.clone().filter(|r| r.options.evaluations) else {
+            return invalid("saved experiment reports need the engine's recording with evaluation storage switched on (the `evaluations` recording option)");
+        };
+        let deployment = recorder.options.deployment.clone();
+        let retention_days = recorder.options.evaluation_retention_days;
+        let permit = self
+            .recording_readers
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| anyhow::anyhow!("Recording readers closed"))?;
+        let in_store = move |work: Box<
+            dyn FnOnce(&mut dyn openworker_observability::Store) -> Result<Value> + Send,
+        >| {
+            let recorder = recorder.clone();
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    let mut store = recorder.options.open()?;
+                    work(&mut *store)
+                })
+                .await?
+            }
+        };
+        match method {
+            "observability/eval-experiment-save" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Save {
+                    upload: String,
+                }
+                let q: Save = serde_json::from_value(p)?;
+                ensure!(upload_name_ok(&q.upload), "Invalid upload name");
+                let report = {
+                    let mut uploads = self.score_files.lock().unwrap();
+                    match uploads.remove(&q.upload).map(|u| u.listings) {
+                        Some(Listings::Saving(report)) => report,
+                        _ => return invalid("the report named by `upload` is not here: its last piece never arrived, it was already saved, or it was sent more than 10 minutes ago. Send it again"),
+                    }
+                };
+                let text = serde_json::to_string(&report)?;
+                if text.len() > experiment::MAX_SAVED_REPORT_BYTES {
+                    return invalid("the report is larger than 128 MiB. Run fewer cases or trials in one experiment");
+                }
+                let now = openworker_runtime::store::now_ms();
+                let listed = experiment::listed(&report, now);
+                let hashes: Vec<String> = experiment::sessions(&report)
+                    .iter()
+                    .map(|id| openworker_runtime::bundle::digest(id.as_bytes()))
+                    .collect();
+                let cutoff = now.saturating_sub(u64::from(retention_days) * 86_400_000);
+                in_store(Box::new(move |store| {
+                    store.prune_experiments(&deployment, cutoff, 100)?;
+                    store.save_experiment(&deployment, &listed, &hashes, &text)?;
+                    Ok(json!({"version":1,"saved":true,"listed":listed}))
+                }))
+                .await
+            }
+            "observability/eval-experiments" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Before {
+                    saved_ms: u64,
+                    experiment: String,
+                }
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct List {
+                    #[serde(default)]
+                    since_ms: u64,
+                    #[serde(default)]
+                    before: Option<Before>,
+                    limit: u16,
+                }
+                let q: List = match serde_json::from_value(p) {
+                    Ok(q) => q,
+                    Err(e) => return invalid(&e.to_string()),
+                };
+                if !(1..=100).contains(&q.limit) {
+                    return invalid("`limit` is 1 to 100");
+                }
+                let before = q.before.map(|b| (b.saved_ms, b.experiment));
+                in_store(Box::new(move |store| {
+                    // One more than asked says whether there is a next page.
+                    let mut rows =
+                        store.experiments(&deployment, q.since_ms, before, q.limit + 1)?;
+                    let more = rows.len() > usize::from(q.limit);
+                    rows.truncate(usize::from(q.limit));
+                    let next = rows
+                        .last()
+                        .filter(|_| more)
+                        .map(|l| json!({"saved_ms":l.saved_ms,"experiment":l.experiment}));
+                    Ok(json!({"version":1,"experiments":rows,"next_before":next}))
+                }))
+                .await
+            }
+            "observability/eval-experiment" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Get {
+                    experiment: String,
+                    upload: String,
+                }
+                let q: Get = serde_json::from_value(p)?;
+                ensure!(upload_name_ok(&q.upload), "Invalid upload name");
+                let name = q.experiment.clone();
+                let found = in_store(Box::new(move |store| {
+                    Ok(json!(store.experiment_report(&deployment, &name)?))
+                }))
+                .await?;
+                let Some(text) = found.as_str() else {
+                    return Ok(json!({"version":1,"found":false}));
+                };
+                let report: experiment::Report = serde_json::from_str(text)?;
+                let answer =
+                    json!({"text":experiment::summary(&report),"report":report}).to_string();
+                let mut uploads = self.score_files.lock().unwrap();
+                uploads.retain(|_, u| u.touched.elapsed() < UPLOAD_KEPT);
+                if uploads.len() >= MAX_UPLOADS && !uploads.contains_key(&q.upload) {
+                    return invalid(&format!("the engine is holding as many uploads as it can ({MAX_UPLOADS}), all of them in use. Wait for one of the calls that are running to finish, and try again"));
+                }
+                uploads.insert(
+                    q.upload,
+                    Upload {
+                        listings: Listings::Report(answer),
+                        touched: Instant::now(),
+                    },
+                );
+                Ok(json!({"version":1,"found":true}))
+            }
+            "observability/eval-experiment-delete" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Delete {
+                    experiment: String,
+                }
+                let q: Delete = serde_json::from_value(p)?;
+                in_store(Box::new(move |store| {
+                    Ok(json!({"version":1,"deleted":store.forget_experiment(&deployment, &q.experiment)?}))
+                }))
+                .await
+            }
+            _ => anyhow::bail!("Unknown experiments method"),
+        }
     }
 
     /// What checks may read. Without an evidence policy the app has not opted into

@@ -32,9 +32,10 @@ use crate::{
     Error, Result,
 };
 pub use openworker_observability::experiment::{
-    comparison_text, evaluation_id, report, results_line, summary, trial_outcome, CaseChange,
-    CaseReport, Change, CheckTally, Checked, CheckedReport, Comparison, Difference, Input, Only,
-    Report, Setup, SetupCount, Side, Slow, Totals, Trial as TrialResult, TrialReport,
+    comparison_text, could_be_chance, difference_words, evaluation_id, listed, records_line,
+    report, results_line, summary, trial_outcome, CaseChange, CaseReport, Change, CheckTally,
+    Checked, CheckedReport, Comparison, Difference, Input, Listed, Only, RanWith, Report, Setup,
+    SetupCount, Side, Slow, Totals, Trial as TrialResult, TrialReport,
 };
 
 /// Compares two reports, an earlier one and a later one: first what was not the same in how
@@ -309,6 +310,15 @@ pub struct Options {
     /// trial when it is off. A score already saved under the same ID that differs stops the
     /// run: an experiment's name stands for one run.
     pub save_scores: bool,
+    /// A file the runner writes each trial's run record to, one line each: what the agent
+    /// was asked, its steps and tool calls, its replies, as the checks read them and as far
+    /// as the evidence settings let the record hold them. A report and a results file name
+    /// the trial's session and turn only; this file keeps what happened after the engine's
+    /// state is gone (another machine, a CI job, a removed state folder). Lines are added
+    /// to the end; when a trial is run again (a stopped run started again), the last line
+    /// of a case and trial is the run that was scored. Read a line back with
+    /// `serde_json::from_str::<RecordsLine>` to score it again with `run_scorers`.
+    pub records_file: Option<PathBuf>,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -327,6 +337,7 @@ impl Default for Options {
             keep_sessions: false,
             on_trial: None,
             save_scores: false,
+            records_file: None,
         }
     }
 }
@@ -352,6 +363,97 @@ fn read_results_file(path: &Path) -> Result<String> {
         std::fs::write(path, &text).map_err(|e| cannot(&e))?;
     }
     Ok(text)
+}
+
+/// Where a page of saved experiments ended: the next page starts after it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SavedAt {
+    pub saved_ms: u64,
+    pub experiment: String,
+}
+/// Which saved experiments to list.
+#[derive(Clone, Debug, Default)]
+pub struct ExperimentQuery {
+    /// Only experiments saved at or after this time, in milliseconds since 1970.
+    pub since_ms: u64,
+    /// Go on after the last one of a page: its `next_before`.
+    pub before: Option<SavedAt>,
+    /// The most experiments in one page, 1 to 100. 25 when 0.
+    pub limit: u16,
+}
+/// A page of saved experiments, newest first.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct ExperimentPage {
+    pub experiments: Vec<Listed>,
+    /// Set when there are more: pass it as `before` for the next page.
+    pub next_before: Option<SavedAt>,
+}
+
+/// One line of a records file: a trial's run record and what it belongs to.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct RecordsLine {
+    pub experiment: String,
+    pub case_id: String,
+    pub trial: u32,
+    pub session_id: Option<String>,
+    pub turn_id: Option<String>,
+    #[serde(default)]
+    pub from_turn_id: Option<String>,
+    pub record_digest: Option<String>,
+    pub record: RunRecord,
+}
+
+/// Reads a records file written with `records_file`: one entry per line, in the order
+/// written. When a trial was run twice, its last entry is the one that was scored. Fails with
+/// `InvalidInput` naming the line that cannot be read.
+pub fn read_records_file(path: &Path) -> Result<Vec<RecordsLine>> {
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        Error::InvalidInput(format!(
+            "The records file {} cannot be read: {e}",
+            path.display()
+        ))
+    })?;
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(n, line)| {
+            serde_json::from_str(line).map_err(|e| {
+                Error::InvalidInput(format!(
+                    "Line {} of the records file {} is not a records line: {e}",
+                    n + 1,
+                    path.display()
+                ))
+            })
+        })
+        .collect()
+}
+
+/// The file of one variant of a benchmark: `results.haiku.jsonl` for `results.jsonl`.
+fn per_variant(path: &Path, variant: &str) -> PathBuf {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let name = match path.extension() {
+        Some(ext) => format!("{stem}.{variant}.{}", ext.to_string_lossy()),
+        None => format!("{stem}.{variant}"),
+    };
+    path.with_file_name(name)
+}
+/// Opens a file the runner adds a line to after every trial.
+fn open_lines(path: &Option<PathBuf>, what: &str) -> Result<Option<std::fs::File>> {
+    let Some(path) = path else { return Ok(None) };
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map(Some)
+        .map_err(|e| {
+            Error::InvalidInput(format!(
+                "The {what} file {} cannot be written: {e}",
+                path.display()
+            ))
+        })
 }
 
 /// How long the app's function may take for one trial, when the options do not say.
@@ -488,17 +590,14 @@ impl crate::recording::Observability {
             let mut own = options.clone();
             own.experiment = format!("{}-{}", options.experiment, variant.name);
             own.labels.insert("variant".into(), variant.name.clone());
-            own.results_file = options.results_file.as_ref().map(|path| {
-                let stem = path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let name = match path.extension() {
-                    Some(ext) => format!("{stem}.{}.{}", variant.name, ext.to_string_lossy()),
-                    None => format!("{stem}.{}", variant.name),
-                };
-                path.with_file_name(name)
-            });
+            own.results_file = options
+                .results_file
+                .as_ref()
+                .map(|path| per_variant(path, &variant.name));
+            own.records_file = options
+                .records_file
+                .as_ref()
+                .map(|path| per_variant(path, &variant.name));
             let setup = variant.setup.clone();
             let report = self
                 .run_evals(loaded, &own, |trial| run(trial, setup.clone()))
@@ -527,6 +626,11 @@ impl crate::recording::Observability {
             let mut list = Scorer::of_case_with(case, &options.checks)?;
             list.extend(options.scorers.iter().cloned());
             lists.push(list);
+        }
+        if options.records_file.is_some() && options.records_file == options.results_file {
+            return Err(Error::InvalidInput(
+                "records_file must be another file than results_file".into(),
+            ));
         }
         let earlier = match &options.results_file {
             Some(path) => Some(read_results_file(path)?),
@@ -593,7 +697,6 @@ impl crate::recording::Observability {
                                 outcome: r.outcome,
                                 optional: r.optional,
                                 judge: r.judge.clone(),
-                                // The report keeps the reason only of what did not pass.
                                 reason: r.reason.clone(),
                                 value: r.value,
                                 kind: r.kind.clone(),
@@ -607,21 +710,8 @@ impl crate::recording::Observability {
                 }
             }
         }
-        let mut file = match &options.results_file {
-            Some(path) => Some(
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(path)
-                    .map_err(|e| {
-                        Error::InvalidInput(format!(
-                            "The results file {} cannot be written: {e}",
-                            path.display()
-                        ))
-                    })?,
-            ),
-            None => None,
-        };
+        let mut file = open_lines(&options.results_file, "results")?;
+        let mut records = open_lines(&options.records_file, "records")?;
 
         let mut results = Vec::with_capacity(todo.len());
         for (n, number) in todo {
@@ -632,14 +722,34 @@ impl crate::recording::Observability {
                 trial: number,
                 ..TrialResult::default()
             };
-            if let Err(error) = self
+            let record = match self
                 .one_trial(loaded, case, scorers, options, &mut run, &mut result)
                 .await
             {
-                result.results.clear();
-                result.error = Some(error);
-            }
+                Ok(record) => Some(record),
+                Err(error) => {
+                    result.results.clear();
+                    result.error = Some(error);
+                    None
+                }
+            };
             result.duration_ms = Some(started.elapsed().as_millis() as u64);
+            // Before the results line: a run that stops in between runs the trial again.
+            if let (Some(out), Some(path), Some(record)) =
+                (&mut records, &options.records_file, &record)
+            {
+                use std::io::Write;
+                let record = serde_json::to_value(record).unwrap_or(Value::Null);
+                let line = records_line(&options.experiment, &result, &record);
+                out.write_all(format!("{line}\n").as_bytes())
+                    .and_then(|()| out.flush())
+                    .map_err(|e| {
+                        Error::Remote(format!(
+                            "The records file {} could not be written, so the run stopped. The trials written so far are kept; run again with the same files to go on: {e}",
+                            path.display()
+                        ))
+                    })?;
+            }
             // Written before the next trial starts: a run that stops loses at most the
             // trial it was in.
             if let (Some(file), Some(path)) = (&mut file, &options.results_file) {
@@ -672,8 +782,148 @@ impl crate::recording::Observability {
             }
             results.push(result);
         }
-        report(input(results, Some(now_ms().max(started_ms))))
-            .map_err(|e| Error::Remote(format!("The report could not be made: {}", e.0)))
+        let made = report(input(results, Some(now_ms().max(started_ms))))
+            .map_err(|e| Error::Remote(format!("The report could not be made: {}", e.0)))?;
+        // With its scores, the report is saved too, so the run can be found by its name.
+        if options.save_scores {
+            self.save_report(&made).await.map_err(|e| {
+                Error::Remote(format!(
+                    "The report was made, and its scores saved, but the report itself could not be saved: {e}{}",
+                    if options.results_file.is_some() { ". The results file has every trial: run again with it to make the report again without running any trial" } else { "" }
+                ))
+            })?;
+        }
+        Ok(made)
+    }
+
+    /// Saves a report in the engine's recording store under its experiment's name, in place
+    /// of one saved before under that name. `run_evals` does this itself with `save_scores`;
+    /// call it for a report read back from a file. Kept as long as scores are; deleting a
+    /// session one of its trials ran in deletes it too, since it names the session and its
+    /// reasons can quote it. Needs recording with evaluation storage on.
+    pub async fn save_report(&self, report: &Report) -> Result<Listed> {
+        let text = serde_json::to_string(report).map_err(|e| Error::InvalidInput(e.to_string()))?;
+        let upload = self
+            .send_pieces("observability/eval-experiment-put", "experiment", &text)
+            .await?;
+        let answer = self
+            .client
+            .request(
+                "observability/eval-experiment-save",
+                serde_json::json!({ "upload": upload }),
+            )
+            .await?;
+        refused(&answer)?;
+        serde_json::from_value(answer["listed"].clone())
+            .map_err(|e| Error::Remote(format!("The engine returned a malformed answer: {e}")))
+    }
+
+    /// Saved experiments, newest first: each one's name, when it was saved, its totals, its
+    /// labels, and the agents and models it ran with. Read one whole with
+    /// [`experiment_report`](Self::experiment_report).
+    pub async fn experiments(&self, query: &ExperimentQuery) -> Result<ExperimentPage> {
+        let limit = if query.limit == 0 { 25 } else { query.limit };
+        let answer = self
+            .client
+            .request(
+                "observability/eval-experiments",
+                serde_json::json!({ "since_ms": query.since_ms, "before": query.before, "limit": limit }),
+            )
+            .await?;
+        refused(&answer)?;
+        serde_json::from_value(answer)
+            .map_err(|e| Error::Remote(format!("The engine returned a malformed answer: {e}")))
+    }
+
+    /// The report saved under an experiment's name, or `None` when there is none.
+    pub async fn experiment_report(&self, experiment: &str) -> Result<Option<Report>> {
+        static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let upload = format!(
+            "saved-{}-{:x}-{}",
+            std::process::id(),
+            now_ms(),
+            ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let answer = self
+            .client
+            .request(
+                "observability/eval-experiment",
+                serde_json::json!({ "experiment": experiment, "upload": upload }),
+            )
+            .await?;
+        refused(&answer)?;
+        if answer["found"] != Value::Bool(true) {
+            return Ok(None);
+        }
+        let mut text = String::new();
+        loop {
+            let part = self
+                .client
+                .request(
+                    "observability/eval-report",
+                    serde_json::json!({ "upload": upload, "offset": text.len() }),
+                )
+                .await?;
+            if let Some(message) = part["invalid"].as_str() {
+                return Err(Error::Remote(message.to_owned()));
+            }
+            text.push_str(part["chunk"].as_str().ok_or_else(|| {
+                Error::Remote("The engine returned a malformed report answer".into())
+            })?);
+            if part["next_offset"].is_null() {
+                break;
+            }
+        }
+        let whole: Value = serde_json::from_str(&text)
+            .map_err(|e| Error::Remote(format!("The engine returned a malformed report: {e}")))?;
+        serde_json::from_value(whole["report"].clone())
+            .map(Some)
+            .map_err(|e| Error::Remote(format!("The engine returned a malformed report: {e}")))
+    }
+
+    /// Compares two saved experiments by name, as [`compare`] compares two reports.
+    /// Fails with `InvalidInput` naming an experiment that has no saved report.
+    pub async fn compare_experiments(&self, before: &str, after: &str) -> Result<Comparison> {
+        let before = self.saved(before).await?;
+        let after = self.saved(after).await?;
+        compare(&before, &after)
+    }
+
+    /// Sets saved experiments side by side by name, as [`benchmark`] does with reports: each
+    /// experiment is a variant, named by the experiment.
+    pub async fn benchmark_experiments(
+        &self,
+        experiments: &[&str],
+        prices: &BTreeMap<String, Price>,
+    ) -> Result<Benchmark> {
+        let mut reports = Vec::with_capacity(experiments.len());
+        for name in experiments {
+            reports.push((*name, self.saved(name).await?));
+        }
+        let pairs: Vec<(&str, &Report)> = reports.iter().map(|(n, r)| (*n, r)).collect();
+        benchmark(&pairs, prices)
+    }
+
+    /// Deletes the report saved under an experiment's name. Its scores stay. True when
+    /// there was one.
+    pub async fn delete_experiment(&self, experiment: &str) -> Result<bool> {
+        let answer = self
+            .client
+            .request(
+                "observability/eval-experiment-delete",
+                serde_json::json!({ "experiment": experiment }),
+            )
+            .await?;
+        refused(&answer)?;
+        Ok(answer["deleted"] == Value::Bool(true))
+    }
+
+    async fn saved(&self, experiment: &str) -> Result<Report> {
+        self.experiment_report(experiment).await?.ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "There is no saved report of the experiment `{experiment}`. Reports are saved by runs with save_scores, or with save_report"
+            ))
+        })
     }
 
     /// Saves the scores of one trial in the recording store, or without a trial says
@@ -706,7 +956,7 @@ impl crate::recording::Observability {
         options: &Options,
         run: &mut F,
         result: &mut TrialResult,
-    ) -> std::result::Result<(), String>
+    ) -> std::result::Result<RunRecord, String>
     where
         F: FnMut(Trial) -> Fut,
         Fut: Future<Output = std::result::Result<Ran, E>>,
@@ -762,7 +1012,7 @@ impl crate::recording::Observability {
         options: &Options,
         run: &mut F,
         result: &mut TrialResult,
-    ) -> std::result::Result<(), String>
+    ) -> std::result::Result<RunRecord, String>
     where
         F: FnMut(Trial) -> Fut,
         Fut: Future<Output = std::result::Result<Ran, E>>,
@@ -834,7 +1084,15 @@ impl crate::recording::Observability {
             .into_iter()
             .map(|r| Checked::of(&r))
             .collect();
-        Ok(())
+        Ok(record)
+    }
+}
+
+/// An answer of `invalid` as an error the caller can fix.
+fn refused(answer: &Value) -> Result<()> {
+    match answer["invalid"].as_str() {
+        Some(message) => Err(Error::InvalidInput(message.to_owned())),
+        None => Ok(()),
     }
 }
 
