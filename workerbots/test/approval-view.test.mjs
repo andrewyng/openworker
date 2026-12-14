@@ -7,6 +7,7 @@ import { chromium } from "playwright-core";
 import { Mailroom } from "@openworkerai/harness-sdk";
 import { openMailroomView } from "../dist/ui.js";
 import { WorkBoard } from "../dist/work-board.js";
+import { formatLeadPreferences } from "../dist/lead-preferences.js";
 import { SessionTrace } from "../dist/trace.js";
 
 test("procedure settings keep the saved template, workspace default and active procedure separate", async t => {
@@ -66,6 +67,74 @@ test("procedure settings keep the saved template, workspace default and active p
   await viewer.getByText("Active on this Board", { exact: true }).waitFor();
   assert.equal(await viewer.getByRole("combobox", { name: "Review" }).isDisabled(), true);
   assert.equal(await viewer.getByRole("button", { name: "Use for new tickets" }).isDisabled(), true);
+});
+
+test("Lead preferences preview and save workspace instructions with operator access", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "ow-lead-preferences-"));
+  const room = new Mailroom();
+  const board = new WorkBoard(join(dir, "board.json"), room, {}, () => false, () => {});
+  const view = await openMailroomView(room, new SessionTrace(), () => board, undefined, () => "s_test");
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(async () => {
+    await browser.close();
+    await view.close();
+    board.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const operator = view.url + "#write=" + view.writeKey + "&view=settings%2Flead";
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto(operator);
+  const preview = page.locator("#lead-preferences-preview");
+  const save = page.getByRole("button", { name: "Save preferences" });
+  await preview.getByText("No preferences selected.").waitFor();
+  assert.equal(await page.locator("#lead-preference-options input:checked[type=checkbox]").count(), 0);
+  assert.equal(await save.isDisabled(), true);
+  const second = await browser.newPage();
+  await second.goto(operator);
+  await second.getByText("No preferences selected.").waitFor();
+
+  const plan = "Show me a plan for larger tasks and wait for my approval before starting.";
+  const mock = "Present the screen design in chat.\nInclude the empty state.";
+  await page.getByRole("checkbox", { name: "Include Plan" }).check();
+  await page.getByRole("radio", { name: plan }).check();
+  await page.getByRole("checkbox", { name: "Include UX and mocks" }).check();
+  await page.getByRole("group", { name: "UX and mocks instructions" }).getByRole("radio", { name: "Custom instruction" }).check();
+  await page.getByRole("textbox", { name: "UX and mocks custom instruction" }).fill(mock);
+  assert.deepEqual(await preview.locator("h4").allTextContents(), ["Plan", "UX and mocks"]);
+  assert.deepEqual(await preview.locator("p").allTextContents(), [plan, mock]);
+  assert.equal(formatLeadPreferences(board.leadPreferences().preferences), "");
+  await save.click();
+  await page.getByText("Saved for the Lead’s next turn.").waitFor();
+  assert.equal(formatLeadPreferences(board.leadPreferences().preferences), "### Plan\n\n" + plan + "\n\n### UX and mocks\n\n" + mock);
+
+  await second.getByRole("checkbox", { name: "Include Tests" }).check();
+  await second.getByRole("button", { name: "Save preferences" }).click();
+  await second.getByText("Lead preferences changed in another window.").waitFor();
+  assert.equal(await second.getByRole("checkbox", { name: "Include Tests" }).isChecked(), true);
+  await second.getByRole("button", { name: "Reload saved preferences" }).click();
+  await second.locator("#lead-preferences-preview").getByRole("heading", { name: "Plan" }).waitFor();
+
+  await page.getByRole("checkbox", { name: "Include UX and mocks" }).uncheck();
+  assert.deepEqual(await preview.locator("h4").allTextContents(), ["Plan"]);
+  await save.click();
+  await page.getByText("Saved for the Lead’s next turn.").waitFor();
+  assert.equal(formatLeadPreferences(board.leadPreferences().preferences), "### Plan\n\n" + plan);
+  await page.reload();
+  await page.getByRole("checkbox", { name: "Include UX and mocks" }).check();
+  assert.equal(await page.getByRole("textbox", { name: "UX and mocks custom instruction" }).inputValue(), mock);
+  assert.equal(await page.getByRole("radio", { name: plan }).isChecked(), true);
+
+  const viewer = await browser.newPage();
+  await viewer.goto(view.url + "#settings/lead");
+  await viewer.getByRole("heading", { name: "Operating procedure" }).waitFor();
+  assert.equal(await viewer.locator('[data-settings-link="lead"]').isVisible(), false);
+  assert.equal((await viewer.request.get(view.url + "api/lead-preferences")).status(), 403);
+  assert.equal((await viewer.request.post(view.url + "api/lead-preferences", {
+    headers: { origin: new URL(view.url).origin }, data: board.leadPreferences(),
+  })).status(), 403);
+  assert.deepEqual(errors, []);
 });
 
 test("approval cards describe the action and open the requesting agent's chat", async t => {

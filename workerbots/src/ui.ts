@@ -47,9 +47,27 @@ export async function openMailroomView(
       response.writeHead(writeKey && request.headers["x-openworker-write"]===writeKey ? 204 : 403).end();
       return;
     }
+    if (path === "api/lead-preferences" && request.method === "GET") {
+      response.setHeader("Content-Type", "application/json; charset=utf-8");
+      if (!writeKey || request.headers["x-openworker-write"] !== writeKey) {
+        response.writeHead(403).end(JSON.stringify({ error: "Open this Board in Operator mode to view Lead preferences." }));
+        return;
+      }
+      const board = workBoard?.();
+      if (!board || !activeSession?.()) {
+        response.writeHead(409).end(JSON.stringify({ error: "Resume this Board in the terminal to view Lead preferences." }));
+        return;
+      }
+      try {
+        response.end(JSON.stringify(board.leadPreferences()));
+      } catch {
+        response.writeHead(500).end(JSON.stringify({ error: "Could not read the workspace Lead preferences." }));
+      }
+      return;
+    }
     const agentEndpoint = /^api\/agents\/(lead|worker:[a-z][a-z0-9-]{0,39})\/messages$/.exec(path);
     const denialEndpoint=/^api\/cards\/(work-[1-9]\d*)\/denial-watch$/.exec(path);
-    if (request.method === "POST" && writeKey && (agentEndpoint || denialEndpoint || path==="api/worker-access" || path==="api/model-settings" || path==="api/question-answer" || path==="api/approval-grants/revoke" || path==="api/approval-decisions" || path === "api/board-settings" || path === "api/procedures" || path === "api/procedures/publish" || path === "api/procedures/dismiss" || path === "api/cards" || /^api\/cards\/work-[1-9]\d*\/assign$/.test(path))) {
+    if (request.method === "POST" && writeKey && (agentEndpoint || denialEndpoint || path==="api/worker-access" || path==="api/model-settings" || path==="api/question-answer" || path==="api/approval-grants/revoke" || path==="api/approval-decisions" || path === "api/board-settings" || path === "api/lead-preferences" || path === "api/procedures" || path === "api/procedures/publish" || path === "api/procedures/dismiss" || path === "api/cards" || /^api\/cards\/work-[1-9]\d*\/assign$/.test(path))) {
       response.setHeader("Content-Type", "application/json; charset=utf-8");
       if (request.headers.origin !== "http://" + expectedHost || request.headers["x-openworker-write"] !== writeKey) {
         response.writeHead(403).end(JSON.stringify({ error: "Open this session from the CLI to change the Board." }));
@@ -132,6 +150,15 @@ export async function openMailroomView(
           const result = path.endsWith("/dismiss") ? board.dismissProcedure(args.request) : path.endsWith("/publish") ? board.publishProcedure(args.mode,args.revision,args.request) : board.saveProcedure(args);
           response.writeHead(result.status).end(JSON.stringify(result.body)); return;
         }
+        if (path === "api/lead-preferences") {
+          try {
+            const result = board.saveLeadPreferences(args);
+            response.writeHead(result.status).end(JSON.stringify(result.body));
+          } catch {
+            response.writeHead(500).end(JSON.stringify({ error: "Could not save the workspace Lead preferences." }));
+          }
+          return;
+        }
         if (path === "api/board-settings") {
           if ("approvalMode" in args) {
             if (!approvalSettings || !APPROVAL_MODES.includes(args.approvalMode as ApprovalMode)) {response.writeHead(400).end(JSON.stringify({error:"Unknown approval mode."}));return;}
@@ -212,6 +239,7 @@ export async function openMailroomView(
       case "app.css": response.setHeader("Content-Type", "text/css; charset=utf-8"); response.end(css); break;
       case "avatar-themes.js": response.setHeader("Content-Type","text/javascript; charset=utf-8");response.end(readFileSync(new URL("./avatar-themes.js",import.meta.url)));break;
       case "procedures.js": response.setHeader("Content-Type","text/javascript; charset=utf-8"); response.end(readFileSync(new URL("./procedures.js",import.meta.url))); break;
+      case "lead-preferences.js": response.setHeader("Content-Type", "text/javascript; charset=utf-8"); response.end(readFileSync(new URL("./lead-preferences.js", import.meta.url))); break;
       case "app.js": response.setHeader("Content-Type", "text/javascript; charset=utf-8"); response.end(js); break;
       case "agent-portraits.webp": response.setHeader("Content-Type", "image/webp"); response.end(portraits); break;
       case "snapshot.json": {

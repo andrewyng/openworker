@@ -174,6 +174,7 @@ export const page = `<!doctype html>
         <section id="settings-page" aria-label="Settings" hidden>
           <nav class="settings-nav" aria-label="Settings sections">
             <a href="#settings/procedure" data-settings-link="procedure">Operating procedure</a>
+            <a href="#settings/lead" data-settings-link="lead">How the Lead works</a>
             <a href="#settings/models" data-settings-link="models">Models &amp; keys</a>
             <a href="#settings/connections" data-settings-link="connections">MCP connections</a>
             <a href="#settings/approvals" data-settings-link="approvals">Approvals &amp; updates</a>
@@ -181,6 +182,23 @@ export const page = `<!doctype html>
           </nav>
           <div class="settings-panel">
             <section id="procedure-editor" data-settings-pane="procedure" aria-label="Operating procedure" hidden></section>
+            <section data-settings-pane="lead" aria-labelledby="lead-preferences-title" hidden>
+              <h2 id="lead-preferences-title">How the Lead works</h2>
+              <p class="lead-preferences-intro">Choose which preferences to include in the Lead’s workspace instructions.</p>
+              <form id="lead-preferences-form" hidden>
+                <fieldset id="lead-preferences-fields">
+                  <legend class="lead-preference-legend">Lead preferences</legend>
+                  <div id="lead-preference-options"></div>
+                </fieldset>
+                <section class="lead-preferences-preview" aria-labelledby="lead-preferences-preview-title">
+                  <h3 id="lead-preferences-preview-title">What the Lead sees</h3>
+                  <div id="lead-preferences-preview" aria-live="polite"></div>
+                </section>
+                <button class="settings-button primary" type="submit">Save preferences</button>
+              </form>
+              <p id="lead-preferences-status" role="status"></p>
+              <button id="lead-preferences-reload" class="settings-button" type="button" hidden>Reload saved preferences</button>
+            </section>
             <section id="aesthetics" data-settings-pane="appearance" aria-labelledby="aesthetics-title" hidden><h2 id="aesthetics-title">Appearance</h2>
             <div class="setting-row">
               <label for="appearance">Theme</label>
@@ -960,6 +978,27 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
 #settings-page .settings-button:hover,#settings-page .provider-toolbar button:hover,#procedure-question .settings-button:hover { background:var(--surface-hover) }
 #settings-page .settings-button.primary,#procedure-question .settings-button.primary { border-color:var(--accent-edge); background:var(--accent-soft); color:var(--accent-ink) }
 #settings-page button:disabled,#procedure-question button:disabled { opacity:.55; cursor:default }
+.lead-preferences-intro,#lead-preferences-status { color:var(--muted); font-size:13px; margin:0 0 12px }
+#lead-preferences-status { margin:8px 0 }
+#lead-preferences-status:empty { display:none }
+#lead-preferences-fields,.lead-preference-row fieldset { border:0; padding:0; margin:0; min-inline-size:0 }
+.lead-preference-legend { position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+#lead-preference-options { border-top:1px solid var(--line) }
+.lead-preference-row { display:grid; grid-template-columns:minmax(130px,1fr) minmax(0,3fr); gap:6px 14px; padding:10px 0; border-bottom:1px solid var(--line) }
+.lead-preference-row fieldset { display:grid; gap:3px }
+.lead-preference-row fieldset:disabled { color:var(--muted) }
+.lead-preference-choice,.lead-preference-include { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:7px; padding:3px 5px; border-radius:5px; font-size:13px }
+.lead-preference-include { align-self:start; font-weight:650; padding-inline:0 }
+.lead-preference-choice:has(input:checked:enabled) { background:var(--accent-soft) }
+.lead-preference-row input { margin:3px 0 0; accent-color:var(--accent) }
+.lead-preference-custom { margin:4px 0 0 24px }
+.lead-preference-custom textarea { width:100%; min-height:64px; padding:7px 9px; resize:vertical; border:1px solid var(--control-border); border-radius:6px; background:var(--surface); color:var(--ink); font:inherit; font-size:13px }
+.lead-preferences-preview { margin:16px 0 12px; padding:12px 14px; border:1px solid var(--line); border-left:3px solid var(--accent-edge); border-radius:8px; background:var(--surface-subtle) }
+.lead-preferences-preview h3 { margin:0 0 8px; font-size:14px }
+#lead-preferences-preview { display:grid; gap:9px; font-size:13px; overflow-wrap:anywhere }
+#lead-preferences-preview h4 { margin:0 0 2px; font-size:12px }
+#lead-preferences-preview p { margin:0; white-space:pre-wrap }
+#lead-preferences-preview > p { color:var(--muted) }
 #procedure-question:not([hidden]) {margin:10px 20px;padding:12px;border:1px solid var(--line);overflow:auto;max-height:40vh}
 @media(max-width:950px) {
  #settings-page { grid-template-columns:minmax(0,1fr); gap:14px }
@@ -969,6 +1008,8 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
  .procedure-modes { grid-template-columns:minmax(0,1fr) }
  .procedure-step { grid-template-columns:auto minmax(0,1fr) }
  .procedure-step :is(select,.step-owner) { grid-column:2 }
+ .lead-preference-row { grid-template-columns:minmax(0,1fr) }
+ .lead-preference-row fieldset { margin-left:16px }
 }
 .setting-row { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; padding:14px 0; border-block-end:1px solid var(--line) }
 .setting-row label { font-size:13px; font-weight:550 }

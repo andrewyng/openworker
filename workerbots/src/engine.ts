@@ -24,6 +24,7 @@ import { join } from "node:path";
 import type { OpenShellSession, OpenShellSessionSettings } from "./openshell.js";
 import { loadTemplates } from "./procedure-store.js";
 import { describeProcedure } from "./procedures.js";
+import { formatLeadPreferences } from "./lead-preferences.js";
 import { leadGuideInstructions } from "./operating-guide.js";
 import { buildAgent, projectInstructions } from "./agent.js";
 import { cliHome, readJson, writeJsonAtomic, VendorSessionMissing, UsageError, type ApprovalMode, type ProjectPaths, type WorkerConcurrency } from "./config.js";
@@ -759,15 +760,17 @@ export class Conversation {
       const legacy = this.engine.options.skillProject && !this.entry?.retainedWorkerSkills && this.engine.options.workerPersona?.instructions
         ? "For this legacy worker, the Skill · sections of the original role prompt are superseded. Apply the current retained skills and their deactivation notices." : undefined;
       const project = [projectNotes, legacy].filter(Boolean).join("\n\n");
-      const published = this.workBoard?.publishedProcedure;
+      const board = this.workBoard;
+      const published = board?.publishedProcedure;
       const guide = boardRoles ? leadGuideInstructions(paths.workspace, published?.reviewer === "Implementer evidence") : undefined;
       const procedure = published && "Operator-selected procedure for new tickets. Follow the procedure captured on each existing ticket.\n" + describeProcedure(published);
-      return {project, guide, procedure};
+      const preferences = boardRoles && board ? formatLeadPreferences(board.leadPreferences().preferences) : undefined;
+      return { project, guide, procedure, preferences: preferences ? "## Workspace Lead preferences\n\n" + preferences : undefined };
     };
     const leadRuntime=this.engine.options.leadRuntime ?? (this.engine.options.harnessProtocol ? "openworker" : undefined);
     if (leadRuntime) {
-      const {project, guide, procedure} = guidance();
-      const addendum = [project, guide, procedure].filter(Boolean).join("\n\n");
+      const {project, guide, procedure, preferences} = guidance();
+      const addendum = [project, guide, procedure, preferences].filter(Boolean).join("\n\n");
       if (options.attachments?.length) throw new UsageError("The managed Lead currently accepts text messages.");
       if (this.managedAbort) throw new UsageError("The Lead is already processing a message.");
       const started = Date.now();
@@ -826,13 +829,20 @@ export class Conversation {
     let pinned = pendingFile ? readJson<Prepared | null>(pendingFile, null) : null;
     if (!pinned || pinned.submission !== options.submissionId) {
       const { skillProject, boardWorkerRole } = this.engine.options;
-      const { project, guide, procedure } = guidance();
+      const { project, guide, procedure, preferences } = guidance();
       const retained = (boardRoles || skillProject)
         ? skillContext(skillProject ?? paths.workspace, boardWorkerRole ?? "lead", this.entry?.selectedSkills ?? [])
         : undefined;
       if (retained && guide) retained["board:guide"] = { label: "team operating guide", text: guide };
       if (retained && procedure) retained["board:procedure"] = { label: "published procedure", text: procedure };
-      pinned = { submission: options.submissionId, project, retained };
+      // Keep editable preferences turn-scoped so replaced instructions do not reach the next turn as chat history.
+      let addendum = [project, preferences].filter(Boolean).join("\n\n");
+      if (preferences && Buffer.byteLength(addendum) > 32000) {
+        const notice = "\n[Project instructions cut off here]\n\n";
+        const projectBytes = 32000 - Buffer.byteLength(notice + preferences) - 2;
+        addendum = Buffer.from(project).toString("utf8", 0, projectBytes) + notice + preferences;
+      }
+      pinned = { submission: options.submissionId, project: addendum, retained };
       if (pendingFile) writeJsonAtomic(pendingFile, pinned);
     }
     const runOptions = {

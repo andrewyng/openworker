@@ -1,6 +1,7 @@
 import { workshopRoles, machineRoles, avatarShade, portraitRole } from "./avatar-themes.js";
 import type { TicketArtifact } from "./ticket-artifacts.js";
 import { modes,choices,stageOwners,stages,stepDescriptions,type Procedure } from "./procedures.js";
+import { leadPreferenceChoices, leadPreferenceFields, leadPreferenceMaxLength, leadPreferenceSections, type LeadPreferences, type SavedLeadPreferences } from "./lead-preferences.js";
 import type { Attempt, ChannelPost, ConversationRoom, VideoAttachment } from "./attempt-journal.js";
 import type { Json, MailroomMessage, MailroomTask, MailroomTraceEvent } from "@openworkerai/harness-sdk";
 import type { SessionViewSnapshot, TraceEvent, TraceStatus, TraceTurn } from "./trace.js";
@@ -2850,7 +2851,7 @@ async function checkBrowserAccess(){
   const route=link?.get("view") ?? "";
   if(link){
     const destination=["lead","work","approvals","settings","team"].includes(route) ||
-      /^(task\/work-[1-9]\d*|settings\/(procedure|models|connections|approvals|appearance))$/.test(route) ? route : "work";
+      /^(task\/work-[1-9]\d*|settings\/(procedure|lead|models|connections|approvals|appearance))$/.test(route) ? route : "work";
     history.replaceState(null,"",location.pathname+"?operator#"+destination);
   }
   let valid=false;
@@ -2889,6 +2890,7 @@ function invalidateWriteViews(): void {
   agentRevision = "";
   workRevision = "";
   backlogRevision = "";
+  if (!writeKey) resetLeadPreferences();
 }
 
 let editorMode: number | undefined;
@@ -3477,9 +3479,140 @@ function renderModelSettings(){
 find("add-connector").onclick = () => editConnection();
 find("refresh-connectors").onclick = () => void refreshConnectorSettings();
 
+const leadPreferenceForm = find<HTMLFormElement>("lead-preferences-form");
+const leadPreferenceControls = find<HTMLFieldSetElement>("lead-preferences-fields");
+const leadPreferenceOptions = find("lead-preference-options");
+const leadPreferencePreview = find("lead-preferences-preview");
+const leadPreferenceStatus = find("lead-preferences-status");
+const leadPreferenceReload = find<HTMLButtonElement>("lead-preferences-reload");
+const leadPreferenceSave = leadPreferenceForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+let leadPreferenceRequest: AbortController | undefined;
+let savedLeadPreferences: SavedLeadPreferences | undefined;
+let leadPreferenceDraft: LeadPreferences | undefined;
+
+function resetLeadPreferences(): void {
+  leadPreferenceRequest?.abort();
+  leadPreferenceRequest = undefined;
+  savedLeadPreferences = leadPreferenceDraft = undefined;
+  leadPreferenceForm.hidden = leadPreferenceReload.hidden = true;
+  leadPreferenceStatus.textContent = "";
+  leadPreferenceOptions.replaceChildren();
+  leadPreferencePreview.replaceChildren();
+}
+
+function updateLeadPreferenceSave(): void {
+  leadPreferenceControls.disabled = !!leadPreferenceRequest;
+  leadPreferenceSave.disabled = !!leadPreferenceRequest || !leadPreferenceReload.hidden ||
+    JSON.stringify(savedLeadPreferences?.preferences) === JSON.stringify(leadPreferenceDraft);
+}
+
+function renderLeadPreferencePreview(preferences: LeadPreferences): void {
+  const sections = leadPreferenceSections(preferences).map(({ heading, body }) => {
+    const section = element("section");
+    section.append(element("h4", heading), element("p", body));
+    return section;
+  });
+  leadPreferencePreview.replaceChildren(...(sections.length ? sections : [element("p", "No preferences selected.")]));
+}
+
+function renderLeadPreferenceOptions(preferences: LeadPreferences): void {
+  leadPreferenceOptions.replaceChildren(...leadPreferenceFields.map(({ id, label, presets, example }) => {
+    const preference = preferences[id];
+    const row = element("div", undefined, "lead-preference-row");
+    const include = element("label", undefined, "lead-preference-include");
+    const checkbox = element("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = preference.enabled;
+    checkbox.setAttribute("aria-label", "Include " + label);
+    include.append(checkbox, element("span", label));
+
+    const choices = element("fieldset");
+    choices.append(element("legend", label + " instructions", "lead-preference-legend"));
+    const custom = element("div", undefined, "lead-preference-custom");
+    const textarea = element("textarea");
+    textarea.setAttribute("aria-label", label + " custom instruction");
+    textarea.placeholder = example;
+    textarea.maxLength = leadPreferenceMaxLength;
+    textarea.required = true;
+    textarea.value = preference.custom;
+    custom.append(textarea);
+
+    const update = () => {
+      choices.disabled = !preference.enabled;
+      custom.hidden = textarea.disabled = !preference.enabled || preference.choice !== "custom";
+      if (leadPreferenceReload.hidden) leadPreferenceStatus.textContent = "";
+      renderLeadPreferencePreview(preferences);
+      updateLeadPreferenceSave();
+    };
+    for (const [index, choice] of leadPreferenceChoices.entries()) {
+      const option = element("label", undefined, "lead-preference-choice");
+      const radio = element("input");
+      radio.type = "radio";
+      radio.name = "lead-preference-" + id;
+      radio.checked = preference.choice === choice;
+      radio.onchange = () => { preference.choice = choice; update(); };
+      option.append(radio, element("span", presets[index] ?? "Custom instruction"));
+      choices.append(option);
+    }
+    checkbox.onchange = () => { preference.enabled = checkbox.checked; update(); };
+    textarea.oninput = () => { preference.custom = textarea.value; update(); };
+    choices.disabled = !preference.enabled;
+    custom.hidden = textarea.disabled = !preference.enabled || preference.choice !== "custom";
+    choices.append(custom);
+    row.append(include, choices);
+    return row;
+  }));
+  renderLeadPreferencePreview(preferences);
+}
+
+async function requestLeadPreferences(save = false): Promise<void> {
+  if (!writeKey || leadPreferenceRequest) return;
+  const controller = new AbortController();
+  leadPreferenceRequest = controller;
+  leadPreferenceReload.hidden = true;
+  leadPreferenceStatus.textContent = save ? "Saving…" : "Loading preferences…";
+  updateLeadPreferenceSave();
+  try {
+    const headers = { "X-OpenWorker-Write": writeKey, "Content-Type": "application/json" };
+    const response = await fetch("api/lead-preferences", {
+      headers, cache: "no-store", signal: controller.signal,
+      ...(save && { method: "POST", body: JSON.stringify({ revision: savedLeadPreferences!.revision, preferences: leadPreferenceDraft }) }),
+    });
+    const result = await response.json();
+    if (controller.signal.aborted) return;
+    if (!response.ok) {
+      leadPreferenceReload.hidden = save && response.status !== 409;
+      throw Error(result.error ?? "Could not load Lead preferences.");
+    }
+    savedLeadPreferences = result as SavedLeadPreferences;
+    if (!save) {
+      leadPreferenceDraft = structuredClone(savedLeadPreferences.preferences);
+      renderLeadPreferenceOptions(leadPreferenceDraft);
+    }
+    leadPreferenceForm.hidden = false;
+    leadPreferenceStatus.textContent = save ? "Saved for the Lead’s next turn." : "";
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    if (!save) leadPreferenceReload.hidden = false;
+    leadPreferenceStatus.textContent = error instanceof Error ? error.message : "Could not load Lead preferences.";
+  } finally {
+    if (!controller.signal.aborted) {
+      leadPreferenceRequest = undefined;
+      updateLeadPreferenceSave();
+    }
+  }
+}
+
+leadPreferenceForm.onsubmit = event => {
+  event.preventDefault();
+  if (!leadPreferenceSave.disabled) void requestLeadPreferences(true);
+};
+leadPreferenceReload.onclick = () => void requestLeadPreferences();
+
 function renderBoardUpdateSettings(): void {
   const available = new Set<string>();
   if (data.workBoard?.templates) available.add("procedure");
+  if (data.workBoard && writeKey) available.add("lead");
   if (data.workBoard && data.modelSettings) available.add("models");
   if (data.workBoard && data.modelSettings?.roleConnectors && writeKey) available.add("connections");
   if (data.approvalSettings || data.workBoard?.updateBatchSeconds !== undefined) available.add("approvals");
@@ -3496,6 +3629,7 @@ function renderBoardUpdateSettings(): void {
   if (changed) settings.scrollTop = 0;
   if (!available.has("connections")) find("connector-list").replaceChildren();
   if (pane === "connections" && changed) void refreshConnectorSettings();
+  if (pane === "lead" && !savedLeadPreferences && leadPreferenceStatus.textContent === "") void requestLeadPreferences();
   if (pane === "models") renderModelSettings();
   if (pane === "procedure") renderProcedures();
   renderApprovalSettings();

@@ -2,6 +2,7 @@ import { parseLimits, type ModelLimits } from "./model-limits.js";
 import type { TeamStaffing } from "./team-personas.js";
 import { dirname, join } from "node:path";
 import { loadTemplates } from "./procedure-store.js";
+import { loadLeadPreferences, saveLeadPreferences } from "./lead-preferences-store.js";
 import { describeProcedure, validProfile, type Procedure, type Templates } from "./procedures.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -292,9 +293,12 @@ export class WorkBoard {
   }
 
   private get templatesPath():string { return join(this.procedureDirectory,"operating-procedures.json"); }
+  private get leadPreferencesPath(): string { return join(this.procedureDirectory, "lead-preferences.json"); }
   get pendingProcedureChoice(){return this.state.procedureRequested}
   get publishedProcedure(){return this.state.published}
   templates():Templates { return loadTemplates(this.templatesPath); }
+  leadPreferences() { return loadLeadPreferences(this.leadPreferencesPath); }
+  saveLeadPreferences(args: Record<string, unknown>) { return saveLeadPreferences(this.leadPreferencesPath, args); }
 
   saveProcedure(args:Record<string,unknown>) {
     const templates=this.templates();
