@@ -1,9 +1,13 @@
 //! Development Rust API for the same engine embedded or over managed private stdio.
 //! No request is automatically resubmitted after transport failure.
+#[cfg(any(windows, test))]
+mod acp;
 pub mod agents;
 #[cfg(feature = "evaluation-export")]
 mod evaluation_export;
 mod instrumentation;
+#[cfg(windows)]
+mod mxc_git;
 pub mod recording;
 pub use recording::{
     EvalsConfig, EvidencePolicy, JudgeConfig, JudgeModel, RecordingConfig, RecordingDatabase,

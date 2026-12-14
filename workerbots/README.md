@@ -230,6 +230,21 @@ For a non-interactive run, pass an existing `--openshell-provider NAME` and
 `-m provider/model`. You can supply `--openshell-install-runtime` when the
 matching npm package is unavailable.
 
+### Windows MXC qualification setup
+
+On the Windows host, select **Mode 3 · GitHub branches** for the project and open its Git checkout at a commit available from its GitHub origin. Start three named MXC sandboxes on the local OpenShell gateway. Give each a separate writable directory. In this example the grants are `C:\teams\lead`, `C:\teams\implementer-1` and `C:\teams\verifier-1`. Stage the matching Windows harness and Git installation read-only. Attach the model provider and the repository-scoped GitHub provider to the participating sandboxes.
+
+```powershell
+$env:OPENWORKER_MXC_GIT = 'C:\tools\git\cmd\git.exe'
+owteams-cli team --sandbox openshell --openshell-sandbox lead `
+  --openshell-workspace C:\teams\lead --openshell-runtime C:\tools\openworker-harness.exe `
+  --openshell-worker implementer-1 --board-role implementer-1=Implementer `
+  --openshell-worker verifier-1 --board-role verifier-1=Verifier `
+  --approval-mode ask -m anthropic/YOUR_MODEL
+```
+
+The host serves the Board. Each sandbox runs the Windows harness over OpenShell exec with ACP on standard input and output. The host exposes the Board tools for the active role on that connection. The Implementer pushes its branch, the Verifier checks the reported SHA in a separate checkout, and the designated closer confirms that SHA reached the repository’s default branch.
+
 ### Attach to a sandbox you prepared
 
 Create or start a sandbox and prepare a workspace under `/sandbox`. Put the
@@ -602,6 +617,13 @@ In the TUI, press Ctrl+O to expand or collapse recent tool activity. Use `/activ
 ### Configure a provider from the terminal
 
 Built-in providers select their protocol automatically when you enter a key. OpenAI uses Responses, Anthropic uses Messages, Gemini uses native generateContent, and OpenRouter, Fireworks AI and Together AI use Chat Completions. Onboarding and `owteams-cli providers setup` show models from the provider catalog. Choose **Type a model name…** to enter an exact provider model ID, including one missing from the catalog. In `/providers`, **Add custom provider** also lets you choose the protocol. Custom connections accept a versioned HTTPS base URL or a loopback HTTP endpoint for development. Gemini uses the Google `models` catalog and `streamGenerateContent` transport. The Board and TUI use the same project connections. On Linux, re-enter credentials supplied through the picker after the host restarts or supply them through the configured environment.
+
+- **Amazon Bedrock** uses Responses with a Bedrock API key. Choose an AWS region and an inference profile such as `us.amazon.ergo-1.0` or `global.amazon.ergo-1.0`. For environment setup, supply `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION`, then choose `-m bedrock/PROFILE`.
+- **Azure / Microsoft Foundry** lets you choose **Responses API** or **Chat Completions** during setup. Supply the Foundry resource URL or the endpoint shown on the deployment page, the resource API key, and the exact deployment name. For environment setup, use `AZURE_OPENAI_API_KEY` and `AZURE_OPENAI_ENDPOINT`. Select `-m azure/DEPLOYMENT` for Responses or `-m azure-chat/DEPLOYMENT` for Chat Completions.
+- **NVIDIA Nemotron** uses the NVIDIA-hosted Chat Completions API. Enter an NVIDIA API key in setup or set `NVIDIA_API_KEY`. Run `owteams-cli models nvidia` to list available Nemotron chat models and use `-m nvidia/MODEL_ID` with the full ID from the catalog, including its NVIDIA namespace.
+  - For hosted **Nemotron 3.5 Super VL** (`nvidia/nemotron-3.5-super-vl-120b-a12b`), NVIDIA Build lists a **262K-token context window**, **124B parameters**, text, image, and video input, and text output. It also lists reasoning, function calling, and structured output. [NVIDIA Build specifications](https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b/build)
+  - NVIDIA's NVFP4 model reference lists a configurable context window of up to **1M tokens** and **120B total parameters (12B active)**. Use the NVIDIA Build context figure when planning requests to the hosted trial endpoint. The Agent Teams solo smoke test verified a short text reply. [NVFP4 model reference](https://docs.api.nvidia.com/nim/reference/nvidia-nemotron-3_5-super-vl-120b-a12b)
+- **Hugging Face** uses the Hugging Face Inference Providers Chat Completions API. Supply an `HF_TOKEN` with **Make calls to Inference Providers** permission. Run `owteams-cli models huggingface` to list hosted models and use `-m huggingface/ORG/MODEL`. You can append a routing suffix such as `:novita` when that host serves the model. Both catalogs can be listed before adding a key.
 
 **OpenRouter account** starts OpenRouter’s PKCE authorization flow. In the TUI or Board Settings, open the authorization URL. The browser returns to a loopback callback after consent. This connection has its own provider ID, `openrouter-account`. A separately entered OpenRouter API key uses `openrouter`. Managed Claude Code and managed Codex agents use their respective CLI logins. Native local agents can independently use the ChatGPT plan connection described above.
 

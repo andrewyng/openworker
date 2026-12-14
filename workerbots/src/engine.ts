@@ -29,7 +29,7 @@ import { buildAgent, projectInstructions } from "./agent.js";
 import { readJson, writeJsonAtomic, VendorSessionMissing, UsageError, type ApprovalMode, type ProjectPaths, type WorkerConcurrency } from "./config.js";
 import { mcpFingerprint, registerMcp, type ProjectMcp } from "./mcp.js";
 import { Translator, type UiEvent } from "./events.js";
-import { formatModel, parseModel, registerProvider, savedProviderNames, usable, type ModelRef, type ProviderSpec } from "./providers.js";
+import { cloudEndpoint, environmentKey, formatModel, parseModel, registerProvider, savedProviderConnections, usable, type ModelRef, type ProviderSpec } from "./providers.js";
 import { SessionIndex, titleFrom, type SessionEntry } from "./sessions.js";
 import { workTools } from "./work-board.js";
 import { CliTeam } from "./team.js";
@@ -227,7 +227,7 @@ export class Engine {
         persona.runtime="codex";
         persona.model=options.workerRoles?.[persona.role]?.model;
       }
-      return { name, persona, appServerTarget:worker.openshell.appServerUrl ? worker.openshell : undefined,
+      return { name, persona, mxcTarget:worker.openshell.transport==="mxc" ? worker.openshell : undefined, appServerTarget:worker.openshell.appServerUrl ? worker.openshell : undefined,
         open: () => openWorker(worker.paths, worker.openshell, persona) };
     }), options.paths.dir, options.boardRoles, options.git,
     options.provisionWorker ? async (name, persona, ref, target) => {
@@ -235,7 +235,7 @@ export class Engine {
       return openWorker(worker.paths, worker.openshell, persona);
     } : options.localWorkerPaths ? (name, persona, ref) => openWorker(options.localWorkerPaths!(name, ref), undefined, persona) : undefined,
     !!options.localWorkerPaths, options.workerConcurrency, options.workerRuntimes, options.externalWorkerEnv, options.workerRoles, options.defaultWorkerModel,
-    options.provisionWorker && (async (name, ref, saved, persona) => (await options.provisionWorker!(name, ref, saved, persona)).openshell), options.managedRoles, options.openshell,true, options.procedureDirectory, options.teamProtocol, ownedHarness?.capabilities.future_call_approval_mode===true, options.paths.workspace);
+    options.provisionWorker && (async (name, ref, saved, persona) => (await options.provisionWorker!(name, ref, saved, persona)).openshell), options.managedRoles, options.openshell,true, options.procedureDirectory, options.teamProtocol, ownedHarness?.capabilities.future_call_approval_mode===true, options.paths.workspace,options.specs);
   }
 
   get harness(): Harness {
@@ -298,7 +298,7 @@ export class Engine {
       throw error;
     }
     try {
-      const saved = options.openshell ? new Set<string>() : await savedProviderNames(harness);
+      const saved = options.openshell ? new Map<string, string | undefined>() : await savedProviderConnections(harness);
       for (const spec of options.specs) {
         if (options.openshell) {
           if (spec.plan) throw new UsageError("ChatGPT plan credentials are available only to local agents.");
@@ -315,8 +315,10 @@ export class Engine {
           continue;
         }
         spec.savedKey = saved.has(spec.id);
+        const cloud = spec.cloud, savedEndpoint = saved.get(spec.id);
+        if (cloud && savedEndpoint) spec.baseUrl = cloudEndpoint(cloud, savedEndpoint);
         if (options.providerManagement || !usable(spec, options.env)) continue;
-        const key = spec.keyEnv ? options.env[spec.keyEnv] : undefined;
+        const key = environmentKey(spec, options.env);
         if (spec.savedKey) {
           if (key) await harness.request("provider/key/override", { name: spec.id, api_key: key });
         } else {

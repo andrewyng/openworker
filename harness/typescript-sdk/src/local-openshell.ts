@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { chmod, copyFile, mkdtemp, open, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, isAbsolute, join, posix } from "node:path";
+import { basename, isAbsolute, join, posix, win32 } from "node:path";
 import { promisify } from "node:util";
 import { HarnessError } from "./types.js";
 
@@ -36,6 +36,7 @@ export type OpenShellSandboxRef = {
 };
 export type OpenShellTarget = OpenShellSandboxRef & {
   stateDir: string;
+  transport?: "mxc";
   sshConfig: string;
   host: string;
 };
@@ -86,6 +87,19 @@ function validateName(name: string): void {
 
 function validateTarget(options: OpenShellTargetOptions) {
   validateName(options.name);
+  if (process.platform === "win32") {
+    const local = (path: string | undefined): string => {
+      if (!path || !/^[a-z]:[\\/]/i.test(path) || path.slice(2).includes(":") || path.split(/[\\/]/).some(c => c === ".." || /[. ]$/.test(c) || /[\x00-\x1f]/.test(c)))
+        throw inputError("Give an absolute local drive path granted to the MXC sandbox.");
+      return win32.normalize(path);
+    };
+    const workspace = local(options.workspace), executable = local(options.executable);
+    const relativeExecutable = win32.relative(workspace, executable);
+    const insideWorkspace = !relativeExecutable.startsWith(".." + win32.sep) && !win32.isAbsolute(relativeExecutable);
+    if (win32.parse(workspace).root === workspace || insideWorkspace || win32.extname(executable).toLowerCase() !== ".exe")
+      throw inputError("Use a dedicated MXC workspace and stage its executable outside that writable tree.");
+    return {workspace, executable, stateDir:win32.join(workspace, ".ow-state-"+digest(options.project+"\0"+options.name).slice(0,16))};
+  }
   const workspace = sandboxPath(options.workspace);
   const executable = sandboxPath(options.executable ?? RUNTIME);
   const stateDir = posix.join("/sandbox/.openworker-rust", digest(options.project + "\0" + workspace).slice(0, 20));
@@ -120,8 +134,8 @@ export class LocalOpenShell {
   private constructor(readonly gateway: string, readonly workspace: string, private readonly env: NodeJS.ProcessEnv) {}
 
   static async connect(name?: string, workspace?: string): Promise<LocalOpenShell> {
-    if (!["darwin", "linux"].includes(process.platform))
-      throw inputError("The OpenShell CLI preview is available on macOS and Linux.");
+    if (!["darwin", "linux", "win32"].includes(process.platform))
+      throw inputError("The OpenShell CLI preview is available on Windows, macOS and Linux.");
     const env = { ...process.env };
     delete env.OPENSHELL_GATEWAY;
     delete env.OPENSHELL_GATEWAY_ENDPOINT;
@@ -135,7 +149,7 @@ export class LocalOpenShell {
       gateways = JSON.parse(response.stdout) as Gateway[];
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT")
-        throw setupError("Install OpenShell and start its local Docker gateway.");
+        throw setupError("Install OpenShell and start its local gateway.");
       throw setupError("OpenShell gateway lookup failed.");
     }
     const local = gateways.filter((gateway) => {
@@ -147,7 +161,7 @@ export class LocalOpenShell {
     });
     const selected = name ? local.find((gateway) => gateway.name === name)
       : local.find((gateway) => gateway.active) ?? (local.length === 1 ? local[0] : undefined);
-    if (!local.length) throw setupError("Start the local Docker-backed OpenShell gateway and try again.");
+    if (!local.length) throw setupError("Start the local OpenShell gateway and try again.");
     if (!selected?.name) throw inputError("Select a local OpenShell gateway with --openshell-gateway NAME.");
     return new LocalOpenShell(selected.name, scope, env);
   }
@@ -286,6 +300,8 @@ export class LocalOpenShell {
 
   async workspaceExec(ref: OpenShellSandboxRef, args: string[]): Promise<string> {
     await this.checkTarget(ref);
+    if (process.platform === "win32")
+      return this.command(["exec",ref.name,"--no-tty","--workdir",ref.workspace,"--",...args],"MXC workspace operation");
     return this.execute(ref.name, args, "workspace operation");
   }
 
@@ -300,6 +316,7 @@ export class LocalOpenShell {
   }
 
   private async connection(ref: OpenShellSandboxRef, stateDir: string): Promise<OpenShellTarget> {
+    if (process.platform === "win32") return { ...ref, stateDir, transport:"mxc", sshConfig:"", host:"" };
     const sshConfig = await this.command(["ssh-config", ref.name], "SSH setup");
     const host = /^Host[ \t]+([a-zA-Z0-9][a-zA-Z0-9_.-]{0,119})[ \t]*$/m.exec(sshConfig)?.[1];
     if (!host) throw setupError("OpenShell did not return an SSH alias for this sandbox.");
@@ -344,6 +361,7 @@ export class LocalOpenShell {
 
   /** Create or start a project-owned sandbox, install a matching helper and prepare the workspace. */
   async prepare(options: OpenShellSetupOptions, track?: (claim: OpenShellSandboxClaim) => void): Promise<OpenShellTarget> {
+    if (process.platform === "win32") throw inputError("Attach a ready MXC sandbox on Windows.");
     const paths = validateTarget(options);
     if (paths.executable !== RUNTIME) throw inputError(`Managed OpenShell setup installs the runner at ${RUNTIME}.`);
     if (!options.image || options.image.length > 255 || !/^[a-zA-Z0-9][a-zA-Z0-9_.:/@-]*$/.test(options.image))

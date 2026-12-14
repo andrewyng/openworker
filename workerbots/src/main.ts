@@ -6,7 +6,7 @@ import { loadProjectEndpoints } from "./providers.js";
 import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { delimiter, join, posix, resolve } from "node:path";
+import { delimiter, join, posix, win32, resolve } from "node:path";
 import { acpExecutable } from "./acp.js";
 import { isWorkerRuntime } from "./external-worker.js";
 import { PassThrough, Writable } from "node:stream";
@@ -35,7 +35,7 @@ import { interactive, tildePath } from "./interactive.js";
 import { EXIT, oneshot } from "./oneshot.js";
 import { Prompter } from "./prompter.js";
 import { pairLocalWorker, runInvitedWorker, workerInvite } from "./worker-client.js";
-import { connectChatGPT, registerProvider, listModels, parseModel, providerSpecs, resolveModel, savedProviderNames, saveProviderKey, usable, type ProviderSpec } from "./providers.js";
+import { connectChatGPT, environmentKey, registerProvider, listModels, parseModel, providerSpecs, resolveModel, savedProviderNames, saveProviderKey, usable, type ProviderSpec } from "./providers.js";
 import { blinkStartupEyes, makeStyle, startupHeader } from "./render.js";
 import { SessionIndex, ago, findSession, matchSession, shortId, type SessionEntry } from "./sessions.js";
 
@@ -86,7 +86,7 @@ For OpenShell
       --openshell-sandbox <name>   Attach to a ready sandbox, or use this name for explicit setup
       --openshell-gateway <name>   Local gateway (default: active gateway)
       --openshell-workspace <path> Existing folder in the sandbox (default: /sandbox/work)
-      --openshell-runtime <path>   Linux runtime path (default: /sandbox/openworker-harness)
+      --openshell-runtime <path>   Runtime path inside the sandbox (required for Windows MXC)
       --openshell-model-url <url>  API address as seen from the sandbox
       --openshell-keyless         Use a model server on the sandbox's loopback without a key
       --openshell-worker <name>    Ready worker sandbox on the same local gateway (repeatable)
@@ -228,7 +228,7 @@ function approvalMode(text: string | undefined, fallback: ApprovalMode): Approva
 
 function printProviders(specs: ProviderSpec[], env: NodeJS.ProcessEnv, out: NodeJS.WriteStream): void {
   for (const s of specs) {
-    const state = s.savedKey && !(s.keyEnv && env[s.keyEnv]) ? "ready (saved key)" : usable(s, env) ? "ready" : s.keyEnv ? `no key (set ${s.keyEnv})` : "no address";
+    const state = s.cloud && !s.baseUrl ? "no address (run providers setup)" : s.savedKey && !environmentKey(s, env) ? "ready (saved key)" : usable(s, env) ? "ready" : s.keyEnv ? `no key (set ${s.keyEnv})` : "no address";
     out.write(`  ${s.id.padEnd(12)} ${state}${s.baseUrl ? `  ${s.baseUrl}` : ""}\n`);
   }
   out.write("\nEnvironment keys take precedence over keys saved for this project.\n");
@@ -336,7 +336,7 @@ export async function main(argv: string[]): Promise<number> {
     loadEnvFile(file, env);
   }
   const config = loadConfig(home);
-  let specs = providerSpecs(config, requestingOpenShell ? {} : env);
+  let specs = providerSpecs(config, requestingOpenShell ? {} : env, !requestingOpenShell);
 
   const plan = new ChatGPTPlan(home);
   if (!requestingOpenShell && plan.model) {
@@ -351,11 +351,19 @@ export async function main(argv: string[]): Promise<number> {
   }
 
   if (command === "models") {
-    loadProjectEndpoints(projectPaths(home,resolve(flags.dir ?? process.cwd())).dir,specs);
+    const {dir} = projectPaths(home,resolve(flags.dir ?? process.cwd()));
+    loadProjectEndpoints(dir,specs);
     const wanted = words[0] ? specs.filter((s) => s.id === words[0]) : specs.filter((s) => usable(s, env));
     if (words[0] && !wanted.length) throw new UsageError(`Unknown provider "${words[0]}". Known providers: ${specs.map((s) => s.id).join(", ")}`);
     if (!wanted.length) throw new UsageError("Model listing requires a key from the environment or an env file. Use -m provider/model with a saved project key.");
-    for (const spec of wanted) for (const id of await listModels(spec, env)) process.stdout.write(`${spec.id}/${id}\n`);
+    for (const spec of wanted) {
+      const models = spec.cloud === "azure"
+        ? readJson<Record<string,string[]>>(join(dir,"model-catalogs.json"),{})[spec.id] ?? []
+        : await listModels(spec, env);
+      if (spec.cloud === "azure" && words[0] && !models.length)
+        throw new UsageError(`Use your Azure deployment name with -m ${spec.id}/DEPLOYMENT, or run providers setup.`);
+      for (const id of models) process.stdout.write(`${spec.id}/${id}\n`);
+    }
     return EXIT.done;
   }
 
@@ -394,12 +402,14 @@ export async function main(argv: string[]): Promise<number> {
   const localIndex = new SessionIndex(basePaths.indexFile);
   const explicitLeadName = flags["openshell-sandbox"];
   const leadName = explicitLeadName ?? (guided ? projectSandboxName(basePaths.workspace) : undefined);
+  const comparablePath = (value: string) => process.platform === "win32"
+    ? win32.normalize(value).toLowerCase().replace(/[\\/]$/, "") : posix.normalize(value).replace(/\/$/, "");
   const leadWorkspace = flags["openshell-workspace"];
   const gatewayName = flags["openshell-gateway"];
   const remote = (listing || selectingSession || (teamMode && requestingOpenShell)) && flags.sandbox !== "off"
     ? openShellSessions(home, basePaths).filter(({ openshell }) => openshell
       && (leadName === undefined || leadName === openshell.lead.name)
-      && (leadWorkspace === undefined || posix.normalize(leadWorkspace).replace(/\/$/, "") === openshell.lead.workspace)
+      && (leadWorkspace === undefined || comparablePath(leadWorkspace) === comparablePath(openshell.lead.workspace))
       && (gatewayName === undefined || gatewayName === openshell.lead.gateway)) : [];
   const available = (requestingOpenShell ? remote : [...localIndex.list(), ...remote])
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -426,14 +436,15 @@ export async function main(argv: string[]): Promise<number> {
   if (leadRuntime !== "claude" && leadRuntime !== "codex" && leadRuntime !== "openworker") throw new UsageError("Choose openworker, claude or codex for --lead-runtime.");
   if (entry && leadRuntime !== (entry.leadRuntime ?? "openworker")) throw new UsageError("This team already has a Lead. Choose its runtime when starting a fresh team.");
   if (flags["lead-runtime"] && !flags.board && !entry?.boardRoles) throw new UsageError("--lead-runtime requires a Work board.");
-  const harnessProtocol = flags["harness-protocol"] ?? entry?.harnessProtocol ?? "native";
+  const windowsMxc = process.platform==="win32" && (requestingOpenShell || !!entry?.openshell);
+  const harnessProtocol = flags["harness-protocol"] ?? entry?.harnessProtocol ?? (windowsMxc?"acp":"native");
   if (harnessProtocol !== "native" && harnessProtocol !== "acp") throw new UsageError("Choose native or acp for --harness-protocol.");
   if (entry && harnessProtocol !== (entry.harnessProtocol ?? "native")) throw new UsageError("Resume with the saved harness protocol.");
   if (harnessProtocol === "acp" && (leadRuntime !== "openworker" || !(requestingOpenShell || entry?.openshell) || !(flags.board || entry?.boardRoles)))
     throw new UsageError("--harness-protocol=acp requires a native OpenWorker Lead on an OpenShell team.");
   const newCodexSandbox = !entry && requestingOpenShell && flags.board &&
     (leadRuntime==="codex" || workerRuntimes.includes("codex") || Object.values(config.workerRoles??{}).some(r=>r.runtime==="codex"));
-  const protocol = flags["team-protocol"] ?? entry?.teamProtocol ?? (newCodexSandbox ? "app-server" : "native");
+  const protocol = flags["team-protocol"] ?? entry?.teamProtocol ?? (windowsMxc ? "acp" : newCodexSandbox ? "app-server" : "native");
   if (protocol !== "native" && protocol !== "acp" && protocol !== "app-server") throw new UsageError("Choose native, acp or app-server for --team-protocol.");
   if (protocol==="app-server" && !requestingOpenShell && !entry?.openshell) throw new UsageError("App-server teams require an OpenShell gateway.");
   if (flags["team-protocol"] && !flags.board && !entry?.boardRoles) throw new UsageError("--team-protocol requires a team.");
@@ -479,7 +490,7 @@ export async function main(argv: string[]): Promise<number> {
     || requestedWorkers.includes(leadName ?? saved?.lead?.name ?? "")))
     throw new UsageError("Choose a separate OpenShell sandbox for each worker.");
   if (saved) {
-    if ((flags["openshell-runtime"] !== undefined && posix.normalize(flags["openshell-runtime"]) !== saved.lead.executable)
+    if ((flags["openshell-runtime"] !== undefined && comparablePath(flags["openshell-runtime"]) !== comparablePath(saved.lead.executable))
       || (flags["openshell-keyless"] && !saved.keyless))
       throw new UsageError("Continue with the saved OpenShell runtime and provider settings.");
     if (requestedWorkers && !flags.fork
@@ -488,10 +499,19 @@ export async function main(argv: string[]): Promise<number> {
     if (command === "run" && saved.workers.length)
       throw new UsageError("Continue this OpenShell team interactively with owteams-cli -c.");
   }
+  if(windowsMxc && !listing){
+    if(leadRuntime!=="openworker" || harnessProtocol!=="acp" || protocol!=="acp" || guided || setup || saved?.setup || workerRuntimes.length)
+      throw new UsageError("For Windows MXC, attach a native Lead and native workers to named ready sandboxes with --openshell-sandbox and --openshell-worker.");
+    if (!saved && (!flags["openshell-runtime"] || !leadWorkspace))
+      throw new UsageError("Give the staged Windows harness .exe with --openshell-runtime and the Lead grant with --openshell-workspace.");
+    if (!repository) throw new UsageError("Open the host Git checkout with the team's GitHub origin to start Mode 3.");
+    if(loadTemplates(join(basePaths.dir,"operating-procedures.json")).defaultMode!==2 && !entry)
+      throw new UsageError("Select Mode 3 (GitHub branches) as the project procedure for this Windows MXC team.");
+  }
   const gateway = requestingOpenShell || saved ? await LocalOpenShell.connect(saved?.lead.gateway ?? gatewayName, saved?.lead.gatewayWorkspace).catch((error) => {
     throw new UsageError((error as Error).message);
   }) : undefined;
-  if (gateway) specs = providerSpecs(config, {});
+  if (gateway) specs = providerSpecs(config, {}, false);
   else {
     const selected=readJson<string | null>(join(basePaths.dir,"default-model.json"),null);
     if (selected) config.model=selected;
@@ -537,11 +557,12 @@ export async function main(argv: string[]): Promise<number> {
         try {
           const manager = new BoardModelSettings(engine);
           const say = (value:string)=>process.stderr.write(value+"\n");
-          const id = await providerPicker(manager,prompt,say);
-          if (!id) return EXIT.interrupted;
+          const provider = await providerPicker(manager,prompt,say);
+          if (!provider) return EXIT.interrupted;
+          const { id, model } = provider;
           const models=manager.read().providers.find(p=>p.id===id)?.models ?? [];
-          say("Choose a model for new teams in this project");
-          const selected = await pickProviderModel(id, models, prompt);
+          if (!model) say("Choose a model for new teams in this project");
+          const selected = model ?? await pickProviderModel(id, models, prompt);
           if (!selected) return EXIT.interrupted;
           writeJsonAtomic(join(paths.dir,"default-model.json"),id+"/"+selected);
           say("Saved "+id+"/"+selected);
@@ -560,7 +581,7 @@ export async function main(argv: string[]): Promise<number> {
         throw new UsageError("Secure provider storage is available on macOS and Windows. Supply a key through the environment on this platform.");
       let key: string | undefined;
       if (action === "add") {
-        key = env[spec!.keyEnv!];
+        key = environmentKey(spec!, env);
         if (!key && !process.stdin.isTTY) key = (await readAll(process.stdin, 4100)).trim();
         if (!key) throw new UsageError(`Set ${spec!.keyEnv!} or pipe the key to standard input.`);
       }
@@ -681,7 +702,7 @@ export async function main(argv: string[]): Promise<number> {
       for (const name of workerNames) {
         const previous = saved?.workers.find((item) => item.name === name);
         const workerWorkspace = flags["openshell-worker-workspace"];
-        if (previous && workerWorkspace !== undefined && posix.normalize(workerWorkspace).replace(/\/$/, "") !== previous.workspace)
+        if (previous && workerWorkspace !== undefined && comparablePath(workerWorkspace) !== comparablePath(previous.workspace))
           throw new UsageError("Continue worker " + name + " with its saved OpenShell workspace.");
         const mappedRole=boardRoles?.[name]?.toLowerCase();
         const codexAppServer=protocol==="app-server" && (mappedRole && config.workerRoles?.[mappedRole]?.runtime==="codex" ||
@@ -689,12 +710,20 @@ export async function main(argv: string[]): Promise<number> {
         const selected = await connectOpenShell(gateway, {
           name,
           codexAppServer:!!codexAppServer,
-          workspace: workerWorkspace ?? openshell.workspace,
+          workspace: workerWorkspace ?? previous?.workspace ?? (windowsMxc ? join(openshell.workspace,"..",name) : openshell.workspace),
           executable: openshell.executable,
           project: basePaths.workspace + "\0worker",
           keyless: openshell.keyless,
         }, setup && {...setup,codexAppServer:!!codexAppServer}, (ref) => lifecycle?.track(ref, true), previous);
         if (ids.has(selected.id)) throw new UsageError("Choose a separate OpenShell sandbox for each worker.");
+        if (windowsMxc) {
+          const root = comparablePath(selected.workspace) + win32.sep;
+          const overlaps = [openshell, ...workers.map(worker => worker.openshell)].some(other => {
+            const otherRoot = comparablePath(other.workspace) + win32.sep;
+            return root.startsWith(otherRoot) || otherRoot.startsWith(root);
+          });
+          if (overlaps) throw new UsageError("Give each Windows MXC sandbox a separate workspace directory.");
+        }
         ids.add(selected.id);
         workers.push({
           openshell: selected,
@@ -770,6 +799,7 @@ export async function main(argv: string[]): Promise<number> {
           process.stderr.write("\n");
           const say=(line:string)=>process.stderr.write(line+"\n");
           let id: string | undefined;
+          let verifiedModel: string | undefined;
           if (method === 1) {
             const model = await loginPlan();
             const connection = connectChatGPT(plan);
@@ -781,13 +811,15 @@ export async function main(argv: string[]): Promise<number> {
           } else if(method===2 || method===3){
             id=await connectLocalProvider(method===2?"vllm":"ollama",manager,prompt,say);
           } else {
-            id = await providerPicker(manager,prompt,say,true);
+            const provider = await providerPicker(manager,prompt,say,true);
+            id = provider?.id;
+            verifiedModel = provider?.model;
           }
           if(!id)return EXIT.interrupted;
           if(!flags.model && !config.model && !env.OPENWORKER_MODEL){
             const models=manager.read().providers.find(p=>p.id===id)?.models ?? [];
-            process.stderr.write("\nChoose your first model\n");
-            const selected = await pickProviderModel(id, models, prompt);
+            if (!verifiedModel) process.stderr.write("\nChoose your first model\n");
+            const selected = verifiedModel ?? await pickProviderModel(id, models, prompt);
             if (!selected) return EXIT.interrupted;
             flags.model=id+"/"+selected;
             writeJsonAtomic(join(paths.dir,"default-model.json"),flags.model);

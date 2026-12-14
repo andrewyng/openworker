@@ -887,6 +887,7 @@ const toolLabels: Record<string, [active: string, complete: string, failed: stri
 };
 
 type ToolCall = {
+  order: number;
   id?: string;
   started?: string;
   tool: string;
@@ -906,7 +907,7 @@ function turnCalls(events: TraceEvent[], waiting = false): ToolCall[] {
   const calls: ToolCall[] = [];
   const byId = new Map<string, ToolCall>();
   const legacyRequests = new Map<string, string>();
-  for (const event of events) {
+  for (const [order,event] of events.entries()) {
     if (event.kind === "model" || event.commentary || (event.kind === "tool" && !event.detail)) continue;
     const tool = event.label.replace("__", ".");
     if (!event.callId && event.kind === "approval" && event.detail === "Waiting for human decision") {
@@ -915,7 +916,7 @@ function turnCalls(events: TraceEvent[], waiting = false): ToolCall[] {
     }
     let call = event.callId && byId.get(event.callId);
     if (!call) {
-      call = {tool, id:event.callId, time: event.time};
+      call = {tool, order, id:event.callId, time: event.time};
       if (event.callId) byId.set(event.callId, call);
       calls.push(call);
     }
@@ -939,7 +940,7 @@ function turnCalls(events: TraceEvent[], waiting = false): ToolCall[] {
     }
   }
   if (waiting) {
-    for (const [tool, time] of legacyRequests) calls.push({tool, time, request:time});
+    for (const [tool, time] of legacyRequests) calls.push({tool, time, order:events.length, request:time});
   }
   return calls;
 }
@@ -1188,8 +1189,8 @@ function activityIcon(tool: string) {
   return icon;
 }
 
-type TurnStep = {time:string; node:HTMLElement; scope:TurnScope; call?:ToolCall; summary?:string};
-function turnSteps(calls: ToolCall[], updates: {time:string; text:string}[], live: boolean, pendingTools: Set<string>) {
+type TurnStep = {time:string; order?:number; node:HTMLElement; scope:TurnScope; call?:ToolCall; summary?:string};
+function turnSteps(calls: ToolCall[], updates: {time:string; text:string; order?:number}[], live: boolean, pendingTools: Set<string>) {
   const steps: TurnStep[] = [];
   for (const call of calls) {
     const action = toolAction(call,live,pendingTools.has(call.tool));
@@ -1213,12 +1214,12 @@ function turnSteps(calls: ToolCall[], updates: {time:string; text:string}[], liv
     }else if (state) row.append(element("small",state));
     const time = approved || !call.outcome ? call.request ?? call.time : call.time;
     row.title = formatTraceTime.format(new Date(time));
-    steps.push({time:call.started ?? time,node:row,call,scope:call.tool.startsWith("work.") ? "board" : "all",summary:action.label});
+    steps.push({time:call.started ?? time,order:call.order,node:row,call,scope:call.tool.startsWith("work.") ? "board" : "all",summary:action.label});
   }
   for (const update of updates) {
     const node = element("li",undefined,"turn-commentary");
     node.append(publicMessageText(update.text));
-    steps.push({time:update.time,node,scope:"all"});
+    steps.push({time:update.time,order:update.order,node,scope:"all"});
   }
   return steps;
 }
@@ -1317,8 +1318,8 @@ function workerTurn(task:MailroomTask, entry:AssignmentTimelineEntry|undefined, 
   body.lastElementChild!.remove();
   body.querySelector("header")!.append(element("small","Attempt "+number+" · "+status,"chat-note"));
   const events:TraceEvent[]=task.trace ?? [];
-  const updates=events.flatMap(e=>e.commentary && e.commentary!==task.result ? [{time:e.time,text:e.commentary}]:[]);
-  const intro=updates.shift();if(intro)body.append(publicMessageText(intro.text));
+  const updates=events.flatMap((e,order)=>e.commentary && e.commentary!==task.result ? [{time:e.time,text:e.commentary,order}]:[]);
+
   const pending=new Set(approvals.filter(a=>a.taskId===task.id).map(a=>a.tool.replace("__",".")));
   const steps=turnSteps(turnCalls(events,task.status==="waiting"),updates,live,pending);
   for(const event of events){
@@ -1338,7 +1339,7 @@ function workerTurn(task:MailroomTask, entry:AssignmentTimelineEntry|undefined, 
     }
   }
   if(steps.length){
-    steps.sort((a,b)=>a.time.localeCompare(b.time));
+    steps.sort((a,b)=>a.time.localeCompare(b.time) || (a.order ?? events.length) - (b.order ?? events.length));
     const disclosure=element("details",undefined,"lead-work worker-work");
     disclosure.append(element("summary",steps.filter(s=>s.summary).at(-1)?.summary ?? "Worker activity"));
     appendActivityFilter(disclosure,"worker-"+task.id,steps);body.append(disclosure);
@@ -2951,8 +2952,60 @@ function localProviderSetup(id:"vllm"|"ollama"){
   });
 }
 function providerSetup(p?:ProviderRow){
-  dialogStep(p?.label ?? "Add provider","API keys");
+  const bedrock = p?.cloud === "bedrock", azure = p?.cloud === "azure";
+  dialogStep(azure ? "Azure / Microsoft Foundry" : p?.label ?? "Add provider","API keys");
   const name=element("input"),address=element("input"),key=element("input"),protocol=element("select");
+  if (p && (bedrock || azure)) {
+    let connection = p;
+    address.value = connection.address ?? "";
+    address.placeholder = bedrock ? "us-west-2" : "https://my-resource.openai.azure.com";
+    const model = element("input");
+    model.value = bedrock ? "" : connection.models[0] ?? "";
+    model.placeholder = bedrock ? "us.amazon.ergo-1.0" : "Your deployment name in Foundry";
+    if (azure) {
+      const choices = data.modelSettings!.providers.filter(row => row.cloud === "azure" && row.canSave);
+      if (choices.length > 1) {
+        protocol.replaceChildren(...choices.map(row => new Option(
+          row.protocol === "responses" ? "Responses API" : "Chat Completions", row.id)));
+        protocol.value = connection.id;
+        protocol.onchange = () => {
+          const selected = choices.find(row => row.id === protocol.value);
+          if (!selected) return;
+          if (address.value === (connection.address ?? "") && address.value !== (selected.address ?? "")) {
+            address.value = selected.address ?? "";
+            key.value = "";
+          }
+          if (model.value === (connection.models[0] ?? "")) model.value = selected.models[0] ?? "";
+          connection = selected;
+        };
+        providerField("Azure API", protocol);
+      }
+    }
+    providerField(bedrock ? "AWS region" : "Azure resource URL", address);
+    if (bedrock) {
+      const profiles = element("datalist");
+      profiles.id = "bedrock-inference-profiles";
+      profiles.append(...p.models.map(id => new Option(id)));
+      model.setAttribute("list", profiles.id);
+      providerBody.append(profiles);
+    }
+    providerField(bedrock ? "Inference profile ID" : "Deployment name", model);
+    key.type = "password";
+    key.autocomplete = "new-password";
+    providerField(bedrock ? "Bedrock API key" : "Azure API key", key);
+    providerBody.append(element("small","Credential storage · " + data.modelSettings!.storage));
+    commitButton("Test & save", async () => {
+      if (!key.value.trim()) throw Error("Enter an API key.");
+      await updateModels({
+        action: "configure", provider: connection.id, endpoint: address.value.trim() || (bedrock ? address.placeholder : ""),
+        model: model.value.trim(), key: key.value.trim(),
+      });
+      key.value = "";
+      providerDialog.close();
+      renderModelSettings();
+    });
+    return;
+  }
   if(!p){providerField("Provider ID",name);name.placeholder="my-provider";providerField("API base URL",address);address.placeholder="https://provider.example/v1";}
   else providerBody.append(element("p",p.endpoint));
   for(const [id,title] of [["chat-completions","Chat Completions"],["responses","Responses API"],["anthropic","Anthropic Messages"],["gemini","Gemini · generateContent API"]])protocol.add(new Option(title,id));
@@ -2960,10 +3013,10 @@ function providerSetup(p?:ProviderRow){
   if(!p?.fixedProtocol)providerField("API protocol",protocol);
   key.type="password";key.autocomplete="new-password";providerField("API key",key);
   providerBody.append(element("small","Credential storage · "+data.modelSettings!.storage));
-  if(p?.configured)providerActions.append(modelButton("Test connection",async()=>{
+  if(p?.configured && !p.publicCatalog)providerActions.append(modelButton("Test connection",async()=>{
     try{await updateModels({action:"test",provider:p.id});providerMessage.textContent="Connection verified.";}catch(e){providerMessage.textContent=e instanceof Error?e.message:"Connection failed.";}
   }));
-  commitButton("Test & save",async()=>{
+  commitButton(p?.publicCatalog ? "Save key" : "Test & save",async()=>{
     if(!key.value.trim())throw Error("Enter an API key.");
     const endpoint=address.value.trim() || (!p?.fixedProtocol && protocol.value==="gemini" && p?.protocol!=="gemini"?"https://generativelanguage.googleapis.com/v1beta":"");
     const credential=key.value;key.value="";
@@ -3075,7 +3128,17 @@ function renderModelSettings(){
       for(const r of rows){const btn=modelButton("",()=>r.click?.(),"provider-card"),copy=element("span");
         copy.append(element("strong",r.name),element("small",r.state));btn.append(providerMark(r.id),copy);btn.disabled=!r.click||!writeKey||!!board.sandboxTeam;grid.append(btn);}
     }
-    group("API keys",settings!.providers.filter(p=>!["openrouter-account","chatgpt","ollama","vllm"].includes(p.id)).map(p=>({id:p.id,name:p.label,state:p.configured?"Configured · "+p.models.length+" listed":"Add key",click:p.canSave?()=>providerSetup(p):undefined})));
+    const azureChoices=settings!.providers.filter(p=>p.cloud==="azure");
+    const azure=azureChoices.find(p=>p.configured) ?? azureChoices[0];
+    const apiKeys=settings!.providers.filter(p=>!["openrouter-account","chatgpt","ollama","vllm"].includes(p.id)
+      && (p.cloud!=="azure" || p===azure));
+    group("API keys",apiKeys.map(p=>({
+      id:p.id,
+      name:p.cloud==="azure"?"Azure / Microsoft Foundry":p.label,
+      state:p.configured?"Configured · "+(p.cloud==="azure"
+        ? new Set(azureChoices.flatMap(choice=>choice.models)).size : p.models.length)+" listed":"Add key",
+      click:p.canSave?()=>providerSetup(p):undefined,
+    })));
     group("Accounts & subscriptions",[...(settings!.providers.some(p=>p.id==="chatgpt") ? [{id:"chatgpt",name:"ChatGPT plan · native agents"}] : []),{id:"codex",name:"ChatGPT · Codex"},{id:"claude",name:"Claude Code"},{id:"openrouter-account",name:"OpenRouter account"}].map(a=>({...a,state:a.id==="chatgpt"?"Connected":a.id==="openrouter-account"?(settings!.providers.find(p=>p.id===a.id)?.configured?"Connected":"Sign in with credits"):settings!.vendorLogins[a.id]!,click:a.id==="chatgpt"?undefined:()=>accountSetup(a.id,a.name)})));
     group("Local hardware",[{id:"ollama",name:"Ollama"},{id:"llamacpp",name:"llama.cpp"},{id:"vllm",name:"vLLM"}].map(p=>({...p,state:p.id==="llamacpp"?"Planned":settings!.providers.some(s=>s.id===p.id && s.configured)?"Connected":"Connect",click:p.id==="ollama" || p.id==="vllm"?()=>localProviderSetup(p.id as "ollama"|"vllm"):undefined})));
     if(!box.childElementCount)box.append(element("p","No matching providers."));
