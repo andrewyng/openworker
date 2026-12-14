@@ -55,6 +55,7 @@ pub const MODEL_REQUEST_ID: &str = "openworker.request.id";
 pub const MODEL_ROUTE_LOCUS: &str = "openworker.route.locus";
 pub const RESPONSE_MODEL: &str = "gen_ai.response.model";
 pub const TOOL_NAME: &str = "gen_ai.tool.name";
+pub const MEMORY_PROVIDER: &str = "openworker.memory.provider";
 pub const SANDBOX_PROVIDER: &str = "openworker.sandbox.provider";
 pub const SANDBOX_ENFORCEMENT: &str = "openworker.sandbox.enforcement";
 pub const POLICY_DIGEST: &str = "openworker.policy.digest";
@@ -252,6 +253,12 @@ pub static FIELDS: &[Field] = &[
     },
     Field {
         key: TOOL_NAME,
+        kind: Kind::String,
+        capture: CaptureClass::Metadata,
+        metric_dimension: false,
+    },
+    Field {
+        key: MEMORY_PROVIDER,
         kind: Kind::String,
         capture: CaptureClass::Metadata,
         metric_dimension: false,

@@ -6,6 +6,11 @@ pub struct ScopedStore {
     pub coworker: String,
 }
 impl StateStore for ScopedStore {
+    fn session_app(&self, sid: &str) -> Result<Option<String>> {
+        self.metadata(sid)?;
+        self.inner.lock().unwrap().session_app(sid)
+    }
+
     fn supports_input_attachments(&self) -> bool {
         self.inner.lock().unwrap().supports_input_attachments()
     }

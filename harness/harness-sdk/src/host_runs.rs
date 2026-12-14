@@ -623,6 +623,13 @@ impl Host {
             }
         };
         let name = p["name"].as_str().unwrap_or(&profile.name).to_owned();
+        let overrides: crate::conversation::Options = p
+            .get("data_options")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default();
+        overrides.validate()?;
         let options = |id: &str, name: String| {
             let member = self.profile(id);
             let auto_skip_questions = if id == agent {
@@ -641,6 +648,33 @@ impl Host {
                 },
                 "compaction":if id == agent { &compaction } else { &self.config.desktop.compaction }
             });
+            let mut data = self.config.desktop.data_options.clone();
+            {
+                let registry = self.registry.read().unwrap();
+                if let Some(definition) = registry.definitions.values().find_map(|a| {
+                    if a.id == id {
+                        Some(a)
+                    } else {
+                        a.subagents.iter().find(|sub| sub.id == id)
+                    }
+                }) {
+                    if definition.memory
+                        && (definition.memory_scope.is_none() || data.memory.is_none())
+                    {
+                        data.memory = Some(crate::conversation::Choice::Enabled(true));
+                    }
+                    if definition.memory_scope.is_some() {
+                        data.memory_scope.clone_from(&definition.memory_scope);
+                    }
+                    data.overlay(&definition.data_options);
+                }
+            }
+            if id == agent {
+                data.overlay(&overrides);
+            }
+            if !data.is_empty() {
+                options["data_options"] = json!(data);
+            }
             let profile = member;
             options["auto_approver_context"] = profile
                 .auto_approver_context

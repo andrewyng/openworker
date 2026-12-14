@@ -747,6 +747,13 @@ impl Session {
         Self::create_options(client, options).await
     }
     pub(crate) async fn create_options(client: HarnessClient, options: Value) -> Result<Self> {
+        if options.get("data_options").is_some()
+            && client.info()["capabilities"]["memory_providers"] != true
+        {
+            return Err(crate::Error::InvalidInput(
+                "Update the host to configure memory and conversation sinks".into(),
+            ));
+        }
         if options.get("integrations").is_some()
             && !client.info()["capabilities"]["integrations"].is_object()
         {
@@ -816,6 +823,15 @@ impl Session {
             .team
             .as_ref()
             .map(|t| Team::new(self.client.clone(), t.team_id.clone()))
+    }
+    /// Aggregate outbox state. Sent counts destinations with an acknowledged cursor.
+    pub async fn conversation_health(&self) -> Result<Value> {
+        self.client
+            .request(
+                "session/conversation-health",
+                json!({"session_id":self.id()}),
+            )
+            .await
     }
     /// Current durable state of the lead session.
     pub async fn snapshot(&self) -> Result<Value> {

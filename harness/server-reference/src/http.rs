@@ -419,7 +419,9 @@ async fn create(
     Extension(app): Extension<App>,
     Json(body): Json<Create>,
 ) -> Result<Response, ApiError> {
-    if body.parameters.get("workspace_id").is_some() {
+    if body.parameters.get("workspace_id").is_some()
+        || body.parameters.get("data_options").is_some()
+    {
         // Workspace grants and attachment lifecycle are handled by v1 admission.
         return Err(ApiError(SubmissionError::InvalidRequest.into()));
     }

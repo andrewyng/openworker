@@ -147,6 +147,7 @@ pub struct HostProcessConfig {
     pub restart: RestartPolicy,
 }
 pub(crate) struct Host {
+    delivery_started: std::sync::Once,
     #[cfg(feature = "evaluation-export")]
     evaluation_exporter: Option<Arc<crate::evaluation_export::Controller>>,
     #[cfg(feature = "recording")]
@@ -403,6 +404,9 @@ impl Host {
         #[cfg(feature = "security-adapters")]
         let integration_registry =
             openworker_security_adapters::with_prisma_airs(integration_registry.clone())?;
+        let mut integration_registry = integration_registry.clone();
+        crate::conversation_archive::register(&mut integration_registry, &config.state_dir)?;
+        config.desktop.data_options.validate()?;
         let integrations =
             Arc::new(integration_registry.configure(&config.desktop.integrations, policy)?);
         let mut connections = openworker_runtime::connections::Manager::open(&config.state_dir)?;
@@ -565,7 +569,9 @@ impl Host {
                 }
             }
         }
+        let mut restore_delivery = false;
         for s in store.lock().unwrap().list_metadata()? {
+            restore_delivery |= !s.integrations.conversation_sinks.is_empty();
             ensure!(
                 profiles.contains_key(&s.coworker) && s.environment.is_none(),
                 "Host configuration does not cover saved session; use its original execution host"
@@ -574,6 +580,7 @@ impl Host {
         let (events, _) = broadcast::channel(256);
         let (gaps, _) = broadcast::channel(16);
         let host = Arc::new(Self {
+            delivery_started: std::sync::Once::new(),
             #[cfg(feature = "evaluation-export")]
             evaluation_exporter: started.evaluation_exporter,
             #[cfg(feature = "recording")]
@@ -609,6 +616,9 @@ impl Host {
             auto_approval_failures: Default::default(),
             _state_lock: state_lock,
         });
+        if restore_delivery {
+            host.start_conversation_delivery();
+        }
         openworker_runtime::compliance_export::start(
             host.store.clone(),
             config.desktop.compliance_sinks.clone(),
@@ -637,6 +647,15 @@ impl Host {
             host.forward_events(&rt);
         }
         Ok(host)
+    }
+    fn start_conversation_delivery(&self) {
+        self.delivery_started.call_once(|| {
+            crate::conversation::start(
+                self.store.clone(),
+                self.integrations.clone(),
+                self.stop.child_token(),
+            )
+        });
     }
     fn runtimes(&self) -> Vec<Arc<Runtime>> {
         self.registry
@@ -1226,6 +1245,15 @@ impl Host {
                 c.insert("telemetry_export".into(), json!(cfg!(feature = "otlp")));
                 c.insert("turn_limits".into(), json!(true));
                 c.insert("retained_context".into(), json!(true));
+                c.insert("memory_providers".into(), json!(true));
+                c.insert(
+                    "conversation_sinks".into(),
+                    json!(self
+                        .integrations
+                        .catalog
+                        .conversation_sinks()
+                        .collect::<Vec<_>>()),
+                );
                 let supported = self.store.lock().unwrap().supports_memory_management();
                 c.insert("memory_management".into(), json!(supported));
                 c.insert("turn_context".into(), json!(true));
@@ -1514,11 +1542,18 @@ impl Host {
             rt.enable_local_memory(sid, scope)?;
             return Ok(json!({}));
         }
+        if method == "session/conversation-health" {
+            let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
+            return self.store.lock().unwrap().conversation_health(sid);
+        }
         if method == "session/memory" {
             let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
             let command = serde_json::from_value(p["command"].clone())
                 .context("Invalid application memory command")?;
-            let bank = rt.store.lock().unwrap().manage_memory(sid, command)?;
+            // Do not serialize other sessions behind provider network I/O.
+            // The store synchronizes built-in memory transactions.
+            drop(_admission);
+            let bank = rt.manage_session_memory(sid, command).await?;
             let mut entries: Vec<_> = bank.entries.into_values().collect();
             entries.sort_by_key(|entry| entry.revision);
             return Ok(
@@ -1603,7 +1638,14 @@ impl Host {
             drop(_admission);
             return Box::pin(rt.dispatch(method, p)).await;
         }
+        let start_delivery = method == "session/create"
+            && p["data_options"]["conversationSinks"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty());
         let mut result = Box::pin(rt.dispatch(method, p)).await?;
+        if start_delivery {
+            self.start_conversation_delivery();
+        }
         if method == "session/attach" {
             if let Some(sid) = sid {
                 let s = self.store.lock().unwrap().metadata(&sid)?;
