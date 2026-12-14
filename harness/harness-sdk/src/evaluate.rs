@@ -178,6 +178,15 @@ impl EvalRule {
         self.on_fail = Some(Arc::new(call));
         self
     }
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+    pub(crate) fn turn_checks(&self) -> &[Scorer] {
+        &self.turn
+    }
+    pub(crate) fn when(&self) -> (&BTreeMap<String, String>, Option<&str>) {
+        (&self.when_labels, self.when_tool.as_deref())
+    }
 }
 
 struct Held {

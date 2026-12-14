@@ -3,8 +3,9 @@
 //! report. Made for CI: the exit code is the answer.
 //!
 //! The command starts its own engine (this same program) and an agent from the config. An
-//! agent that needs tools written in code cannot be described in a file: run those from your
-//! own program with `harness.evals().run(..)` instead.
+//! agent that needs tools written in code cannot be described in a file: give your own
+//! program an `eval` command with [`run_with`], which takes the same options and starts the
+//! harness your way, with your tools, providers and checks written as code.
 use crate::{
     agents::{Agent, Approvals, Harness},
     evals::{self, Only, Options, Report},
@@ -103,6 +104,70 @@ struct ProviderConfig {
     api_key_env: String,
 }
 
+/// What your own eval program gives [`run_with`]: the harness it started (with its tools,
+/// providers and agents), the agent the cases go to, and what the dataset and `eval check`
+/// may name.
+pub struct Setup {
+    pub harness: Harness,
+    /// The agent each case is sent to, and whose past turns `eval check` reads.
+    pub agent: String,
+    /// Checks written as code, for the cases that name them.
+    pub checks: evals::Checks,
+    /// Live rules, for `eval check --rule NAME`.
+    pub rules: Vec<crate::evaluate::EvalRule>,
+}
+impl Setup {
+    pub fn new(harness: Harness, agent: impl Into<String>) -> Self {
+        Self {
+            harness,
+            agent: agent.into(),
+            checks: evals::Checks::new(),
+            rules: vec![],
+        }
+    }
+    pub fn checks(mut self, checks: evals::Checks) -> Self {
+        self.checks = checks;
+        self
+    }
+    pub fn rule(mut self, rule: crate::evaluate::EvalRule) -> Self {
+        self.rules.push(rule);
+        self
+    }
+}
+
+const USAGE_WITH: &str = "\
+Usage: <program> eval run <cases.jsonl> [options]
+       <program> eval check --rule NAME [--since 7d] [--sample 20%] [--limit N] [--save]
+
+`eval run` takes the options of openworker-harness eval run, without --config: this
+program starts its own harness and agent.
+
+`eval check` checks the agent's past turns with one of the program's live rules and
+prints what passed and failed. Exits 0 when every turn passed, 1 when one did not, 2 for a
+mistake in the command, 3 when it could not run (such as another program using the state
+folder: close the app first).
+  --rule NAME          The live rule whose turn checks are made.
+  --since TIME         Turns that started in the last 7d, 24h, 30m, or since a time in
+                       milliseconds since 1970 (default: 7d).
+  --sample SHARE       Check this share of the conversations found: 20% or 0.2.
+  --limit N            The most turns checked, newest first: 1 to 1000 (default: 100).
+  --label KEY=VALUE    Only turns with this label; may repeat.
+  --tool NAME          Only turns in which this tool was called.
+  --save               Save the scores as the rule's live scores (same IDs: never twice).
+";
+
+/// Options of `eval check`.
+#[derive(Default)]
+struct CheckArgs {
+    rule: String,
+    since_ms: Option<i64>,
+    sample: Option<f64>,
+    limit: Option<usize>,
+    labels: std::collections::BTreeMap<String, String>,
+    tool: Option<String>,
+    save: bool,
+}
+
 #[derive(Default)]
 struct Args {
     dataset: PathBuf,
@@ -152,6 +217,11 @@ pub fn main(args: &[String]) -> i32 {
 }
 
 fn parse(args: &[String]) -> Result<Option<Args>, String> {
+    parse_run(args, false)
+}
+
+/// `eval run` options; `own` for a program with its own setup, which takes no `--config`.
+fn parse_run(args: &[String], own: bool) -> Result<Option<Args>, String> {
     match args.first().map(String::as_str) {
         None | Some("-h" | "--help" | "help") => return Ok(None),
         Some("run") => {}
@@ -181,6 +251,9 @@ fn parse(args: &[String]) -> Result<Option<Args>, String> {
             .clone();
         let number = |what: &str| format!("{arg} takes {what}, not `{value}`");
         match arg.as_str() {
+            "--config" if own => {
+                return Err("This program starts its own harness and agent: it takes no --config".into())
+            }
             "--config" => config = Some(PathBuf::from(value)),
             "--experiment" => out.experiment = Some(value),
             "--trials" => out.trials = Some(value.parse().map_err(|_| number("a whole number"))?),
@@ -205,8 +278,211 @@ fn parse(args: &[String]) -> Result<Option<Args>, String> {
         }
     }
     out.dataset = dataset.ok_or("Give the dataset file to run")?;
-    out.config = config.ok_or("Give the config file with --config")?;
+    if !own {
+        out.config = config.ok_or("Give the config file with --config")?;
+    }
     Ok(Some(out))
+}
+
+fn parse_check(args: &[String], now_ms: i64) -> Result<Option<CheckArgs>, String> {
+    let mut out = CheckArgs {
+        since_ms: Some(now_ms - 7 * 86_400_000),
+        ..CheckArgs::default()
+    };
+    let mut rule = None;
+    let mut rest = args[1..].iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(None),
+            "--save" => {
+                out.save = true;
+                continue;
+            }
+            _ if !arg.starts_with("--") => return Err(format!("`{arg}` is not an option")),
+            _ => {}
+        }
+        let value = rest
+            .next()
+            .ok_or_else(|| format!("{arg} needs a value"))?
+            .clone();
+        match arg.as_str() {
+            "--rule" => rule = Some(value),
+            "--since" => out.since_ms = Some(since(&value, now_ms)?),
+            "--sample" => out.sample = Some(share(&value)?),
+            "--limit" => {
+                out.limit = Some(value.parse().map_err(|_| {
+                    format!("--limit takes a whole number, not `{value}`")
+                })?)
+            }
+            "--label" => {
+                let (key, text) = value
+                    .split_once('=')
+                    .ok_or_else(|| format!("--label takes KEY=VALUE, not `{value}`"))?;
+                out.labels.insert(key.to_owned(), text.to_owned());
+            }
+            "--tool" => out.tool = Some(value),
+            _ => return Err(format!("{arg} is not an option")),
+        }
+    }
+    out.rule = rule.ok_or("Give the rule to check with --rule NAME")?;
+    Ok(Some(out))
+}
+
+/// `7d`, `24h`, `30m` before now, or milliseconds since 1970.
+fn since(value: &str, now_ms: i64) -> Result<i64, String> {
+    let wrong = || format!("--since takes 7d, 24h, 30m or milliseconds since 1970, not `{value}`");
+    let (number, unit) = value.split_at(value.len().saturating_sub(1));
+    let per = match unit {
+        "d" => 86_400_000,
+        "h" => 3_600_000,
+        "m" => 60_000,
+        _ => return value.parse::<i64>().ok().filter(|v| *v >= 0).ok_or_else(wrong),
+    };
+    let n: i64 = number.parse().ok().filter(|n| (1..=3650).contains(n)).ok_or_else(wrong)?;
+    Ok(now_ms - n * per)
+}
+
+/// `20%` or `0.2`: more than 0, at most 1.
+fn share(value: &str) -> Result<f64, String> {
+    let parsed = match value.strip_suffix('%') {
+        Some(percent) => percent.parse::<f64>().map(|p| p / 100.0),
+        None => value.parse::<f64>(),
+    };
+    parsed
+        .ok()
+        .filter(|s| *s > 0.0 && *s <= 1.0)
+        .ok_or_else(|| format!("--sample takes a share such as 20% or 0.2, not `{value}`"))
+}
+
+/// Gives your own program the `eval` command, with the harness started your way: `setup`
+/// starts it (your tools, model providers and agents) and names the agent the cases go to.
+/// Takes the arguments after `eval` and answers the exit code, as
+/// `openworker-harness eval` does:
+///
+/// ```no_run
+/// # use openworker_sdk::{eval_cli, Harness};
+/// fn main() {
+///     let args: Vec<String> = std::env::args().skip(2).collect(); // after `my-app eval`
+///     std::process::exit(eval_cli::run_with(&args, || async {
+///         let harness = Harness::builder() /* your tools and providers */ .start().await?;
+///         Ok(eval_cli::Setup::new(harness, "support"))
+///     }));
+/// }
+/// ```
+///
+/// `setup` is not called for `--help` or a mistake in the command.
+pub fn run_with<F, Fut>(args: &[String], setup: F) -> i32
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = crate::Result<Setup>>,
+{
+    enum Mode {
+        Run(Args),
+        Check(CheckArgs),
+    }
+    let now = openworker_runtime::store::now_ms() as i64;
+    let mode = match args.first().map(String::as_str) {
+        Some("check") => parse_check(args, now).map(|a| a.map(Mode::Check)),
+        _ => parse_run(args, true).map(|a| a.map(Mode::Run)),
+    };
+    let mode = match mode {
+        Ok(Some(mode)) => mode,
+        Ok(None) => {
+            print!("{USAGE_WITH}");
+            return PASSED;
+        }
+        Err(message) => {
+            eprintln!("{message}\n\n{USAGE_WITH}");
+            return USAGE;
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("The command could not start: {error}");
+            return BROKEN;
+        }
+    };
+    let outcome = runtime.block_on(async move {
+        let setup = setup().await.map_err(|e| {
+            let code = if matches!(e, crate::Error::InvalidInput(_)) { USAGE } else { BROKEN };
+            (code, format!("The program's setup failed: {e}"))
+        })?;
+        let harness = setup.harness.clone();
+        let result = match mode {
+            Mode::Run(args) => run_own(args, &setup).await,
+            Mode::Check(args) => check_own(args, &setup).await,
+        };
+        let _ = harness.shutdown().await;
+        result
+    });
+    match outcome {
+        Ok(code) => code,
+        Err((code, message)) => {
+            eprintln!("{message}");
+            code
+        }
+    }
+}
+
+async fn run_own(args: Args, setup: &Setup) -> Result<i32, Failure> {
+    let loaded =
+        crate::dataset::load_with(&args.dataset, &setup.checks).map_err(|e| usage(e.to_string()))?;
+    let baseline = baseline(&args)?;
+    let mut options = options(&args, None, None);
+    options.checks = setup.checks.clone();
+    let (harness, name) = (&setup.harness, setup.agent.clone());
+    let report = harness
+        .evals()
+        .run(&loaded, &options, |trial| {
+            let name = name.clone();
+            async move {
+                let session = harness.session(&name, &trial.dir).await?;
+                trial.converse(&session).await
+            }
+        })
+        .await;
+    finish(report, &args, baseline)
+}
+
+async fn check_own(args: CheckArgs, setup: &Setup) -> Result<i32, Failure> {
+    let Some(rule) = setup.rules.iter().find(|r| r.name() == args.rule) else {
+        let names: Vec<&str> = setup.rules.iter().map(|r| r.name()).collect();
+        return Err(usage(format!(
+            "There is no rule `{}`; this program has {}",
+            args.rule,
+            if names.is_empty() { "none".to_owned() } else { names.join(", ") }
+        )));
+    };
+    let options = crate::look_back::PastOptions {
+        filter: crate::recording::RunFilter {
+            since_ms: args.since_ms,
+            labels: args.labels,
+            tool_called: args.tool,
+            ..Default::default()
+        },
+        limit: args.limit,
+        save: args.save,
+        sample: args.sample,
+    };
+    let report = setup
+        .harness
+        .observability()
+        .check_past(&setup.agent, rule, &options)
+        .await
+        .map_err(|e| match e {
+            crate::Error::InvalidInput(message) => usage(message),
+            other => (BROKEN, format!("The check stopped: {other}")),
+        })?;
+    print!("{}", report.text());
+    Ok(if report.failed + report.undecided + report.errored + report.not_checked == 0 {
+        PASSED
+    } else {
+        FAILED
+    })
 }
 
 type Failure = (i32, String);
@@ -231,15 +507,7 @@ async fn run(args: Args) -> Result<i32, Failure> {
         .unwrap_or_default();
     // Read before the engine starts: a mistake in a file costs nothing.
     let loaded = crate::dataset::load(&args.dataset).map_err(|e| usage(e.to_string()))?;
-    let baseline: Option<Report> = match &args.baseline {
-        None => None,
-        Some(file) => Some(serde_json::from_str(&read(file, "baseline")?).map_err(|e| {
-            usage(format!(
-                "The baseline {} is not a saved report: {e}",
-                file.display()
-            ))
-        })?),
-    };
+    let baseline = baseline(&args)?;
     let agent = agent(&config.agent, &base)?;
     let key = config.provider.api_key_env.clone();
     if std::env::var(&key).map_or(true, |v| v.is_empty()) {
@@ -252,44 +520,7 @@ async fn run(args: Args) -> Result<i32, Failure> {
     if let Some(url) = &config.provider.base_url {
         provider = provider.base_url(url);
     }
-    let experiment = match &args.experiment {
-        Some(name) => name.clone(),
-        None => args
-            .dataset
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "eval".into()),
-    };
-    let only = (!args.cases.is_empty() || !args.tags.is_empty()).then(|| Only {
-        ids: args.cases.clone(),
-        tags: args.tags.clone(),
-    });
-    let options = Options {
-        experiment,
-        trials: args.trials.or(config.trials).unwrap_or(1),
-        pass_mark: args.pass_mark.or(config.pass_mark),
-        only,
-        results_file: args.results.clone(),
-        labels: args.labels.clone(),
-        on_trial: Some(std::sync::Arc::new(|p: &evals::Progress| {
-            eprintln!(
-                "[{}/{}] {} trial {}: {}{}",
-                p.done,
-                p.total,
-                p.case_id,
-                p.trial,
-                serde_json::to_value(p.outcome)
-                    .ok()
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .unwrap_or_default(),
-                p.error
-                    .as_deref()
-                    .map(|e| format!(" ({e})"))
-                    .unwrap_or_default()
-            )
-        })),
-        ..Options::default()
-    };
+    let options = options(&args, config.trials, config.pass_mark);
     let executable = std::env::current_exe()
         .map_err(|e| (BROKEN, format!("This program's path is not known: {e}")))?;
     let mut builder = Harness::builder()
@@ -322,6 +553,71 @@ async fn run(args: Args) -> Result<i32, Failure> {
         })
         .await;
     let _ = harness.shutdown().await;
+    finish(report, &args, baseline)
+}
+
+fn baseline(args: &Args) -> Result<Option<Report>, Failure> {
+    match &args.baseline {
+        None => Ok(None),
+        Some(file) => Ok(Some(serde_json::from_str(&read(file, "baseline")?).map_err(
+            |e| {
+                usage(format!(
+                    "The baseline {} is not a saved report: {e}",
+                    file.display()
+                ))
+            },
+        )?)),
+    }
+}
+
+/// The run's options from the command; trials and pass mark fall back to a config's.
+fn options(args: &Args, trials: Option<u32>, pass_mark: Option<f64>) -> Options {
+    let experiment = match &args.experiment {
+        Some(name) => name.clone(),
+        None => args
+            .dataset
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "eval".into()),
+    };
+    let only = (!args.cases.is_empty() || !args.tags.is_empty()).then(|| Only {
+        ids: args.cases.clone(),
+        tags: args.tags.clone(),
+    });
+    Options {
+        experiment,
+        trials: args.trials.or(trials).unwrap_or(1),
+        pass_mark: args.pass_mark.or(pass_mark),
+        only,
+        results_file: args.results.clone(),
+        labels: args.labels.clone(),
+        on_trial: Some(std::sync::Arc::new(|p: &evals::Progress| {
+            eprintln!(
+                "[{}/{}] {} trial {}: {}{}",
+                p.done,
+                p.total,
+                p.case_id,
+                p.trial,
+                serde_json::to_value(p.outcome)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+                p.error
+                    .as_deref()
+                    .map(|e| format!(" ({e})"))
+                    .unwrap_or_default()
+            )
+        })),
+        ..Options::default()
+    }
+}
+
+/// Prints the report, saves it, compares it with the baseline, and answers the exit code.
+fn finish(
+    report: crate::Result<Report>,
+    args: &Args,
+    baseline: Option<Report>,
+) -> Result<i32, Failure> {
     let report = report.map_err(|e| match e {
         crate::Error::InvalidInput(message) => usage(message),
         other => (BROKEN, format!("The run stopped: {other}")),

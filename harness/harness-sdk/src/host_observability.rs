@@ -249,6 +249,10 @@ impl Host {
             return self.trend_dispatch(method, p).await;
         }
         #[cfg(feature = "evaluations")]
+        if method == "observability/rule-save" {
+            return self.rule_save_dispatch(p).await;
+        }
+        #[cfg(feature = "evaluations")]
         if method == "observability/scores" {
             return self.scores_dispatch(p).await;
         }

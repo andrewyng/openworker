@@ -25,6 +25,10 @@ pub struct CaseOptions {
     pub tags: Vec<String>,
     /// A reference answer, for a check of your own or a judge.
     pub expected: Option<String>,
+    /// Save the turn's request alone. By default a turn later in a conversation is saved
+    /// with the user's messages before it (`messages`), so a replay gives the agent what
+    /// the user said earlier; the case's checks then score the whole conversation.
+    pub only_this_turn: bool,
 }
 
 /// One turn scored by [`Observability::score_turns`].
@@ -39,7 +43,197 @@ pub struct TurnScore {
 /// The most turns one `score_turns` call scores.
 pub const MAX_SCORED_TURNS: usize = 1_000;
 
+/// Which past turns [`Observability::check_past`] checks, and what it does with the scores.
+#[derive(Clone, Debug, Default)]
+pub struct PastOptions {
+    /// Narrows the turns, on top of the rule's own `when` and `sample`. Its `agent` is
+    /// the rule's agent.
+    pub filter: RunFilter,
+    /// The most turns checked, newest first: 1 to 1000. Default 100.
+    pub limit: Option<usize>,
+    /// Check only this share of the sessions found, more than 0 to 1: a draw seeded by the
+    /// rule's name and each session's ID, so the same call checks the same sessions, and
+    /// a conversation is checked whole or not at all. The rule's own live `sample` is not
+    /// used here: looking back, you say how much to check.
+    pub sample: Option<f64>,
+    /// Save the scores, as the rule's live scores are saved: under the same IDs, so a turn
+    /// already scored live is not saved twice.
+    pub save: bool,
+}
+
+/// How one check did over the turns [`Observability::check_past`] checked.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PastCheck {
+    pub name: String,
+    pub passed: usize,
+    pub failed: usize,
+    pub undecided: usize,
+    pub errored: usize,
+}
+
+/// One check that did not pass on one past turn.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PastFailure {
+    pub session_id: String,
+    pub turn_id: String,
+    pub check: String,
+    pub outcome: openworker_observability::scorers::ScoreOutcome,
+    pub reason: String,
+    /// The start of the user's message, as far as checks may read it, to tell turns apart.
+    pub asked: Option<String>,
+}
+
+/// What [`Observability::check_past`] found.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PastReport {
+    pub rule: String,
+    /// Turns checked, and how their verdicts came out (`errored`: a check could not
+    /// decide because something failed, such as the judge model).
+    pub turns: usize,
+    pub passed: usize,
+    pub failed: usize,
+    pub undecided: usize,
+    pub errored: usize,
+    /// Turns that could not be checked at all, such as a turn whose journal was deleted.
+    pub not_checked: usize,
+    /// Turns the engine looked at, and of them how many `sample` left out.
+    pub turns_read: usize,
+    pub not_sampled: usize,
+    /// True when every turn that matched was checked; false when `limit` stopped it.
+    pub complete: bool,
+    pub checks: Vec<PastCheck>,
+    /// Checks that did not pass, newest turn first; at most 200.
+    pub failures: Vec<PastFailure>,
+    /// Turns that could not be checked, and why; at most 50.
+    pub errors: Vec<(String, String, String)>,
+    /// With `save`: scores saved now, already saved the same, and already saved with
+    /// another result (kept as they were).
+    pub saved: usize,
+    pub already_saved: usize,
+    pub saved_differently: usize,
+}
+
+const MAX_PAST_FAILURES: usize = 200;
+const MAX_PAST_ERRORS: usize = 50;
+
 impl Observability {
+    /// Checks past turns with a live rule's turn checks, as if they had just ended: the
+    /// turns of `agent` that the rule's `when` and `sample` cover, narrowed by `options`,
+    /// newest first. Gives a report; with `save`, saves the scores as live checks would.
+    ///
+    /// Each judge check is a model call per turn. Conversation checks are not made here:
+    /// [`Observability::score_conversation`] makes them on one conversation.
+    pub async fn check_past(
+        &self,
+        agent: &str,
+        rule: &crate::evaluate::EvalRule,
+        options: &PastOptions,
+    ) -> crate::Result<PastReport> {
+        let wrong = |m: &str| Err(crate::Error::InvalidInput(m.into()));
+        let checks = rule.turn_checks();
+        if checks.is_empty() {
+            return wrong("the rule has no turn checks to make on past turns");
+        }
+        if checks.iter().any(Scorer::is_file_check) {
+            return wrong("a file check needs folder listings from before the turn, which a past turn does not have");
+        }
+        let limit = options.limit.unwrap_or(100);
+        if !(1..=MAX_SCORED_TURNS).contains(&limit) {
+            return wrong("`limit` is 1 to 1000 turns");
+        }
+        let mut filter = options.filter.clone();
+        match &filter.agent {
+            Some(other) if other != agent => {
+                return wrong("the filter names another agent than the rule's")
+            }
+            _ => filter.agent = Some(agent.to_owned()),
+        }
+        let (labels, tool) = rule.when();
+        for (k, v) in labels {
+            match filter.labels.get(k) {
+                Some(given) if given != v => {
+                    return wrong("the filter asks for a label the rule's `when` does not")
+                }
+                _ => {
+                    filter.labels.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        if let Some(tool) = tool {
+            if filter.tool_called.as_deref().is_some_and(|t| t != tool) {
+                return wrong("the filter asks for another tool than the rule's `when`");
+            }
+            // A live rule's `when` counts a call however it went.
+            filter.tool_called = Some(tool.to_owned());
+            filter.tool_outcome.get_or_insert_with(|| "attempted".into());
+        }
+        if let Some(share) = options.sample {
+            filter.sample = Some(crate::recording::RunSample {
+                rule: rule.name().to_owned(),
+                share,
+            });
+        }
+        filter.preview = true;
+        let mut report = PastReport {
+            rule: rule.name().to_owned(),
+            complete: true,
+            ..PastReport::default()
+        };
+        let mut turns = vec![];
+        let mut before = None;
+        loop {
+            let page = self.runs(&filter, before, 500).await?;
+            report.turns_read += page.turns_read;
+            report.not_sampled += page.not_sampled;
+            for run in page.runs.iter().filter(|r| r.status != "running") {
+                if turns.len() == limit {
+                    report.complete = false;
+                    break;
+                }
+                turns.push((
+                    TraceQuery::turn(&run.session_id, &run.turn_id),
+                    run.preview.as_ref().and_then(|p| p.input.clone()),
+                ));
+            }
+            match page.next_before {
+                Some(next) if report.complete => before = Some(next),
+                _ => break,
+            }
+        }
+        for (turn, asked) in turns {
+            let verdict = match self.run_record(turn.clone()).await {
+                Ok(record) => self.run_scorers(&record, None, checks, None).await,
+                Err(e) => Err(e),
+            };
+            let verdict = match verdict {
+                Ok(v) => v,
+                Err(e) => {
+                    report.not_checked += 1;
+                    if report.errors.len() < MAX_PAST_ERRORS {
+                        report.errors.push((turn.session_id, turn.turn_id, e.to_string()));
+                    }
+                    continue;
+                }
+            };
+            report.tally(&verdict, asked);
+            if options.save {
+                let answer = self
+                    .client
+                    .request(
+                        "observability/rule-save",
+                        json!({"agent":agent,"rule":rule.name(),"verdict":verdict}),
+                    )
+                    .await?;
+                let answer = refused_in_words(answer)?;
+                let n = |k: &str| answer[k].as_u64().unwrap_or(0) as usize;
+                report.saved += n("saved");
+                report.already_saved += n("already_saved");
+                report.saved_differently += n("saved_differently") + n("not_saved");
+            }
+        }
+        Ok(report)
+    }
+
     /// Deletes one session's journal: its messages, replies, tool results and attachments.
     /// Returns how many journal entries went. A session that is running, in an agent team
     /// or under compliance capture is kept, and the error says why. Not undone.
@@ -79,6 +273,9 @@ impl Observability {
         }
         if let Some(expected) = &options.expected {
             wire["expected"] = expected.clone().into();
+        }
+        if options.only_this_turn {
+            wire["only_this_turn"] = true.into();
         }
         let answer = refused_in_words(
             self.client
@@ -314,4 +511,96 @@ fn append_case(file: &Path, id: &str, line: &str) -> crate::Result<()> {
     };
     out.write_all(format!("{start}{line}\n").as_bytes())
         .map_err(io)
+}
+
+impl PastReport {
+    /// The report in words, to print.
+    pub fn text(&self) -> String {
+        use std::fmt::Write;
+        let mut out = format!(
+            "Rule {}: {} turns checked: {} passed, {} failed, {} undecided, {} errored\n",
+            self.rule, self.turns, self.passed, self.failed, self.undecided, self.errored
+        );
+        if self.not_checked > 0 {
+            let _ = writeln!(out, "  {} turns could not be checked", self.not_checked);
+        }
+        if !self.complete {
+            out.push_str("  (stopped at the limit: older turns were not checked)\n");
+        }
+        if self.not_sampled > 0 {
+            let _ = writeln!(out, "  {} turns left out by the sample", self.not_sampled);
+        }
+        for check in &self.checks {
+            let _ = writeln!(
+                out,
+                "  {}: passed {} of {}",
+                check.name,
+                check.passed,
+                check.passed + check.failed + check.undecided + check.errored
+            );
+        }
+        if !self.failures.is_empty() {
+            out.push_str("Did not pass:\n");
+            for f in &self.failures {
+                let asked = f.asked.as_deref().map(|a| format!(" \"{a}\"")).unwrap_or_default();
+                let _ = writeln!(
+                    out,
+                    "  {} ({:?}) session {} turn {}{asked}: {}",
+                    f.check, f.outcome, f.session_id, f.turn_id, f.reason
+                );
+            }
+        }
+        for (session, turn, why) in &self.errors {
+            let _ = writeln!(out, "  could not check session {session} turn {turn}: {why}");
+        }
+        if self.saved + self.already_saved + self.saved_differently > 0 {
+            let _ = writeln!(
+                out,
+                "Saved {} scores ({} were already saved, {} already saved with another result and kept)",
+                self.saved, self.already_saved, self.saved_differently
+            );
+        }
+        out
+    }
+
+    /// Counts one turn's verdict.
+    fn tally(&mut self, verdict: &Verdict, asked: Option<String>) {
+        use openworker_observability::scorers::ScoreOutcome::*;
+        self.turns += 1;
+        match verdict.outcome {
+            Pass => self.passed += 1,
+            Fail => self.failed += 1,
+            InsufficientEvidence => self.undecided += 1,
+            Error => self.errored += 1,
+        }
+        for result in &verdict.results {
+            let at = match self.checks.iter().position(|c| c.name == result.criterion) {
+                Some(at) => at,
+                None => {
+                    self.checks.push(PastCheck {
+                        name: result.criterion.clone(),
+                        ..PastCheck::default()
+                    });
+                    self.checks.len() - 1
+                }
+            };
+            let check = &mut self.checks[at];
+            match result.outcome {
+                Pass => check.passed += 1,
+                Fail => check.failed += 1,
+                InsufficientEvidence => check.undecided += 1,
+                Error => check.errored += 1,
+            }
+            if result.outcome != Pass && self.failures.len() < MAX_PAST_FAILURES {
+                self.failures.push(PastFailure {
+                    session_id: verdict.session_id.clone(),
+                    turn_id: verdict.turn_id.clone(),
+                    check: result.criterion.clone(),
+                    outcome: result.outcome,
+                    reason: result.reason.clone(),
+                    asked: asked.clone(),
+                });
+            }
+        }
+    }
 }

@@ -167,6 +167,9 @@ struct FromTurn {
     tags: Vec<String>,
     #[serde(default)]
     expected: Option<String>,
+    /// Save the turn's request alone, even when the session had turns before it.
+    #[serde(default)]
+    only_this_turn: bool,
 }
 
 #[cfg(feature = "evaluations")]
@@ -210,6 +213,46 @@ impl Host {
                 "The journal does not have this turn's request text",
             ));
         };
+        // A turn later in a conversation is replayed with the messages before it, so the
+        // agent has what the user said earlier.
+        let mut messages = vec![];
+        if !q.only_this_turn {
+            let rows = store.list_runs(&openworker_runtime::store::RunQuery {
+                before: None,
+                since_ms: None,
+                until_ms: None,
+                agent: None,
+                session_id: Some(q.session_id.clone()),
+                status: None,
+                limit: openworker_runtime::store::MAX_RUN_PAGE,
+            })?;
+            let Some(at) = rows.iter().position(|r| r.turn_id == q.turn_id) else {
+                return Ok(invalid(
+                    "This turn is too far into its session to save with the turns before it; save it with `only_this_turn`",
+                ));
+            };
+            // Newest first: this turn and the ones before it, oldest first.
+            let earlier: Vec<_> = rows[at..].iter().rev().collect();
+            if earlier.len() > dataset::MAX_MESSAGES {
+                return Ok(invalid(format!(
+                    "The conversation had {} messages up to this turn; a case holds at most {}. Save it with `only_this_turn`",
+                    earlier.len(),
+                    dataset::MAX_MESSAGES
+                )));
+            }
+            if earlier.len() > 1 {
+                for row in earlier {
+                    match store.turn_request(&q.session_id, &row.turn_id)? {
+                        Some(text) => messages.push(text),
+                        None => {
+                            return Ok(invalid(
+                                "The journal does not have the request of an earlier turn of this session; save the turn with `only_this_turn`",
+                            ))
+                        }
+                    }
+                }
+            }
+        }
         drop(store);
         let id = q.id.unwrap_or_else(|| {
             let digest = openworker_runtime::bundle::digest(
@@ -217,9 +260,15 @@ impl Host {
             );
             format!("turn-{}", &digest[..12])
         });
-        let mut line = json!({"id":id,"input":input,
+        let mut line = json!({"id":id,
             "checks":q.checks.unwrap_or_else(|| vec![json!({"type":"finished"})]),
             "source":{"session_id":q.session_id,"turn_id":q.turn_id}});
+        // A case has `input` (one message) or `messages` (a conversation), not both.
+        if messages.is_empty() {
+            line["input"] = json!(input);
+        } else {
+            line["messages"] = json!(messages);
+        }
         if !q.tags.is_empty() {
             line["tags"] = json!(q.tags);
         }
@@ -228,7 +277,7 @@ impl Host {
         }
         let text = line.to_string();
         match dataset::parse(&format!("{text}\n")) {
-            Ok(_) => Ok(json!({"version":1,"line":text})),
+            Ok(_) => Ok(json!({"version":1,"line":text,"messages":messages.len().max(1)})),
             Err(problems) => Ok(invalid(
                 problems
                     .iter()

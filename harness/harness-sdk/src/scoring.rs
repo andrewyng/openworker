@@ -307,13 +307,6 @@ impl Scorer {
         }
         Ok(self)
     }
-    /// The version given to a check written as code.
-    pub(crate) fn custom_version(&self) -> Option<&str> {
-        match &self.kind {
-            Kind::Custom { version, .. } => version.as_deref(),
-            _ => None,
-        }
-    }
 }
 
 /// How long one check written as code may take before its result is `error`.

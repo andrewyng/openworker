@@ -651,6 +651,14 @@ pub struct TurnPage {
     pub next_cursor: Option<i64>,
     pub through: i64,
 }
+/// See [`RunFilter::sample`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RunSample {
+    pub rule: String,
+    /// More than 0, at most 1.
+    pub share: f64,
+}
+
 /// Where the live checks stand. See [`crate::easy_evals::Evals::idle`].
 #[cfg(feature = "evaluations")]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -711,6 +719,10 @@ pub struct RunFilter {
     /// `contains` looks at most at 5000 turns; `next_before` goes on from there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contains: Option<String>,
+    /// Only the sessions a live rule with this name and sample share covers: the same
+    /// sessions live checks score.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample: Option<RunSample>,
     /// For [`Observability::runs`]: give each turn the first 80 characters of its request
     /// and of its last reply, as far as checks may read them, so a person can tell turns
     /// apart. A summary does not take it.
@@ -776,6 +788,9 @@ pub struct RunPage {
     /// How many turns the engine looked at for this page.
     #[serde(default)]
     pub turns_read: usize,
+    /// Of those, how many were left out by `sample`.
+    #[serde(default)]
+    pub not_sampled: usize,
 }
 /// Past turns added up.
 #[cfg(feature = "evaluations")]

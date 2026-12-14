@@ -47,6 +47,10 @@ struct Filter {
     /// Only turns whose request or replies contain this text, without regard to case.
     #[serde(default)]
     contains: Option<String>,
+    /// Only the sessions a live rule with this name and `sample` share would cover: the
+    /// same draw as live checks, so a past check and a live one cover the same sessions.
+    #[serde(default)]
+    sample: Option<Sample>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,6 +83,10 @@ struct List {
     /// Only turns whose request or replies contain this text, without regard to case.
     #[serde(default)]
     contains: Option<String>,
+    /// Only the sessions a live rule with this name and `sample` share would cover: the
+    /// same draw as live checks, so a past check and a live one cover the same sessions.
+    #[serde(default)]
+    sample: Option<Sample>,
     /// Give each turn the start of its request and of its last reply, so a person can tell
     /// turns apart.
     #[serde(default)]
@@ -86,6 +94,24 @@ struct List {
     #[serde(default)]
     before: Option<i64>,
     limit: usize,
+}
+
+/// A rule's sample: its name and the share of sessions it covers.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sample {
+    rule: String,
+    share: f64,
+}
+impl Sample {
+    fn keeps(&self, session_id: &str) -> bool {
+        let rule = openworker_observability::watch::Rule {
+            name: self.rule.clone(),
+            sample: Some(self.share),
+            ..Default::default()
+        };
+        openworker_observability::watch::sampled(&rule, session_id)
+    }
 }
 
 /// How many characters a preview keeps of a request and of a reply.
@@ -153,6 +179,16 @@ impl Filter {
             self.tool_outcome.is_none() || self.tool_called.is_some(),
             "`tool_outcome` says how a call of `tool_called` went; give the tool too".into(),
         )?;
+        if let Some(sample) = &self.sample {
+            check(
+                sample.share > 0.0 && sample.share <= 1.0,
+                "`sample.share` is more than 0 and at most 1".into(),
+            )?;
+            check(
+                !sample.rule.is_empty() && sample.rule.len() <= 64,
+                "`sample.rule` is the rule's name".into(),
+            )?;
+        }
         Ok(())
     }
     /// Whether a turn must be read to know if it is kept: the filters on its tools, scores
@@ -377,6 +413,7 @@ impl Host {
             tool_outcome: q.tool_outcome,
             failed_check: q.failed_check,
             contains: q.contains,
+            sample: q.sample,
         };
         if let Err(message) = filter.validate() {
             return Ok(invalid(message));
@@ -399,6 +436,7 @@ impl Host {
         let mut runs = vec![];
         let mut before = q.before;
         let mut read = 0usize;
+        let mut not_sampled = 0usize;
         let next = loop {
             let rows = self
                 .store
@@ -415,6 +453,10 @@ impl Host {
                 before = Some(row.cursor);
                 let kind = self.run_kind(row, &mut sub_runs);
                 if !filter.keeps(kind) {
+                    continue;
+                }
+                if filter.sample.as_ref().is_some_and(|s| !s.keeps(&row.session_id)) {
+                    not_sampled += 1;
                     continue;
                 }
                 let labels = self.turn_labels(&row.session_id, &row.turn_id);
@@ -447,7 +489,7 @@ impl Host {
                 break before;
             }
         };
-        Ok(json!({"version":1,"runs":runs,"next_before":next,"turns_read":read}))
+        Ok(json!({"version":1,"runs":runs,"next_before":next,"turns_read":read,"not_sampled":not_sampled}))
     }
 
     /// `observability/run-summary`: turns of a time window added up, by agent, model and
@@ -488,6 +530,9 @@ impl Host {
                 }
                 let kind = self.run_kind(row, &mut sub_runs);
                 read += 1;
+                if filter.sample.as_ref().is_some_and(|s| !s.keeps(&row.session_id)) {
+                    continue;
+                }
                 if !filter.labels.is_empty() {
                     let labels = self.turn_labels(&row.session_id, &row.turn_id);
                     if !filter.labels.iter().all(|(k, v)| labels.get(k) == Some(v)) {

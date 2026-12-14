@@ -103,6 +103,68 @@ pub struct Judge {
     /// The reference answer. A dataset case fills it from its `expected`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected: Option<String>,
+    /// Ask the judge this many times (1 to 5) and keep the majority: a steadier verdict
+    /// from a model that does not always answer the same. Each ask is a model call that
+    /// counts against the judge limits. The result's `settings.agreement` says how many
+    /// answers agreed, such as `2/3`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trials: Option<u8>,
+}
+
+/// The most times one judge check asks the model.
+pub const MAX_TRIALS: u8 = 5;
+
+/// The verdict of several asks of one judge: the outcome most answers gave, and how many
+/// agreed (`2/3`). A tie between pass and fail, or no outcome with more answers than any
+/// other, is undecided. An ask that failed counts in the total, not for any outcome; when
+/// every ask failed, the last error is the answer.
+pub fn majority(answers: Vec<Result<Reading, String>>) -> (Result<Reading, String>, String) {
+    let asked = answers.len();
+    let mut readings = vec![];
+    let mut last_error = None;
+    for answer in answers {
+        match answer {
+            Ok(reading) => readings.push(reading),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    if readings.is_empty() {
+        let error = last_error.unwrap_or_else(|| "The judge was not asked".into());
+        return (Err(error), format!("0/{asked}"));
+    }
+    let order = [
+        ScoreOutcome::Pass,
+        ScoreOutcome::Fail,
+        ScoreOutcome::InsufficientEvidence,
+        ScoreOutcome::Error,
+    ];
+    let count = |o: ScoreOutcome| readings.iter().filter(|r| r.outcome == o).count();
+    let most = order.iter().map(|o| count(*o)).max().unwrap_or(0);
+    let top: Vec<ScoreOutcome> = order.into_iter().filter(|o| count(*o) == most).collect();
+    let agreement = format!("{most}/{asked}");
+    if top.len() > 1 {
+        let (pass, fail) = (count(ScoreOutcome::Pass), count(ScoreOutcome::Fail));
+        let grades: Vec<f64> = readings.iter().filter_map(|r| r.grade).collect();
+        return (
+            Ok(Reading {
+                outcome: ScoreOutcome::InsufficientEvidence,
+                reason: format!(
+                    "The judge was split: {pass} of {asked} answers passed and {fail} failed"
+                ),
+                grade: (!grades.is_empty()).then(|| grades.iter().sum::<f64>() / grades.len() as f64),
+            }),
+            agreement,
+        );
+    }
+    let winner = top[0];
+    let agreeing: Vec<&Reading> = readings.iter().filter(|r| r.outcome == winner).collect();
+    let grades: Vec<f64> = agreeing.iter().filter_map(|r| r.grade).collect();
+    let reading = Reading {
+        outcome: winner,
+        reason: agreeing[0].reason.clone(),
+        grade: (!grades.is_empty()).then(|| grades.iter().sum::<f64>() / grades.len() as f64),
+    };
+    (Ok(reading), agreement)
 }
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
@@ -133,6 +195,11 @@ pub fn validate(judge: &Judge) -> Result<(), Invalid> {
                 && model.model.len() <= 256,
             || "a judge's `model` needs a `connection` and a `model`".into(),
         )?;
+    }
+    if let Some(trials) = judge.trials {
+        need((1..=MAX_TRIALS).contains(&trials), || {
+            format!("a judge's `trials` is 1 to {MAX_TRIALS}")
+        })?;
     }
     need(judge.expected.is_none() || judge.reference, || {
         "a judge reads `expected` only with `reference: true`".into()
@@ -173,6 +240,10 @@ pub fn rule_digest(judge: &Judge) -> String {
     // from case to case, as the conversation does.
     if judge.reference {
         value["reference"] = json!(true);
+    }
+    // A majority of several asks is another way of judging than one ask.
+    if let Some(trials) = judge.trials.filter(|t| *t > 1) {
+        value["trials"] = json!(trials);
     }
     let mut text = String::new();
     crate::run_record::canonical(&value, &mut text);
@@ -396,6 +467,10 @@ pub struct Made {
     pub calls: u32,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    /// With `trials`: how many answers agreed, such as `2/3`. Saved in the result's
+    /// settings, not here.
+    #[serde(skip)]
+    pub agreement: Option<String>,
 }
 
 /// Who made a saved score: the judge model and its cost for a judge's score; for a check
@@ -460,6 +535,9 @@ pub fn result(
     }
     if !judge.include.is_empty() {
         settings["include"] = json!(judge.include);
+    }
+    if let Some(agreement) = &made.agreement {
+        settings["agreement"] = json!(agreement);
     }
     Given {
         criterion: name.to_owned(),

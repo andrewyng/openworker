@@ -205,7 +205,7 @@ impl Host {
             }
         };
         match self
-            .ask_judge(
+            .ask_judge_trials(
                 runtime, &prompt, written, model, budget, max_output, &mut made,
             )
             .await
@@ -229,6 +229,37 @@ impl Host {
                 &made,
             ),
         }
+    }
+
+    /// Asks the judge model as many times as the judge's `trials` says and keeps the
+    /// majority; `made` gains the agreement when it asked more than once.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn ask_judge_trials(
+        &self,
+        runtime: &openworker_runtime::runtime::Runtime,
+        prompt: &judge::Prompt,
+        written: &Judge,
+        model: &judge::Model,
+        budget: &Budget,
+        max_output: usize,
+        made: &mut Made,
+    ) -> Result<judge::Reading, String> {
+        let trials = written.trials.unwrap_or(1).clamp(1, judge::MAX_TRIALS);
+        if trials == 1 {
+            return self
+                .ask_judge(runtime, prompt, written, model, budget, max_output, made)
+                .await;
+        }
+        let mut answers = Vec::with_capacity(trials as usize);
+        for _ in 0..trials {
+            answers.push(
+                self.ask_judge(runtime, prompt, written, model, budget, max_output, made)
+                    .await,
+            );
+        }
+        let (reading, agreement) = judge::majority(answers);
+        made.agreement = Some(agreement);
+        reading
     }
 
     /// Asks the judge model once (once more when the call fails or its answer cannot be

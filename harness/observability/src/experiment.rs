@@ -2151,6 +2151,7 @@ mod tests {
             calls: 1,
             input_tokens: Some(9),
             output_tokens: Some(3),
+            agreement: None,
         });
         let by_judge = &evaluations_of("baseline", &judged, 1_000).unwrap()[0];
         assert_eq!(by_judge.evaluator.source, crate::evaluations::Source::Model);

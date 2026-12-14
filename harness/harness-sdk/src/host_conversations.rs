@@ -798,7 +798,7 @@ impl Host {
         let mut answers = Vec::with_capacity(plan.pieces.len());
         for piece in &plan.pieces {
             let answer = self
-                .ask_judge(
+                .ask_judge_trials(
                     &setup.runtime,
                     &piece.prompt,
                     written,
