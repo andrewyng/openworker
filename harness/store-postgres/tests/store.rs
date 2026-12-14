@@ -80,6 +80,75 @@ fn exercise_memory(store: &mut dyn StateStore) {
         .unwrap()
         .entries
         .is_empty());
+    use openworker_runtime::compaction::{outbound, State};
+    let context = openworker_runtime::turn_options::Context::from_request(&json!({
+        "retained_context":{"board:guide":{"label":"Guide","text":"Keep this guide"}}
+    }))
+    .unwrap();
+    let accept = |store: &mut dyn StateStore, key: &str| {
+        store
+            .accept_with_context("lead", key, "Hello", None, None, context.clone())
+            .unwrap()
+    };
+    let finish = |store: &mut dyn StateStore, mut s: Session| {
+        s.turn.as_mut().unwrap().status = "completed".into();
+        store
+            .save(&s, "turn_completed", json!({"status":"completed"}))
+            .unwrap();
+    };
+    let (first, _, _) = accept(store, "first");
+    assert!(json!(outbound(&first.history, None))
+        .to_string()
+        .contains("Second"));
+    finish(store, first);
+    let (same, _, _) = accept(store, "unchanged");
+    assert_eq!(
+        same.history
+            .iter()
+            .filter(|v| v["_context_key"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("memory/")))
+            .count(),
+        1
+    );
+    let change = |store: &mut dyn StateStore, text: &str, include: bool| {
+        let revision = store.manage_memory("next", list()).unwrap().entries[&item.id].revision;
+        store.manage_memory("next",command(json!({"action":"update","id":item.id,"content":text,"alwaysInclude":include,"expectedRevision":revision}))).unwrap();
+    };
+    change(store, "Third", true);
+    let (retry, fresh, _) = accept(store, "unchanged");
+    assert!(!fresh);
+    assert_eq!(same.history, retry.history);
+    finish(store, same);
+    for (key, expected) in [
+        ("edited", true),
+        ("disabled", false),
+        ("restored", true),
+        ("cleared", false),
+    ] {
+        if key != "edited" {
+            change(store, if key == "cleared" { "" } else { "Third" }, expected);
+        }
+        let (s, _, _) = accept(store, key);
+        let compact = State {
+            version: 1,
+            boundary: s.history.len() - 1,
+            source_items: s.history.len(),
+            summary: String::new(),
+            users: vec![],
+            dropped: 0,
+            working_state: String::new(),
+            trimmed: false,
+            model: "test".into(),
+        };
+        for state in [None, Some(&compact)] {
+            let model = json!(outbound(&s.history, state)).to_string();
+            assert_eq!(model.contains("Third"), expected);
+            assert!(!model.contains("Second"));
+            assert!(model.contains("Keep this guide"));
+        }
+        finish(store, s);
+    }
 }
 
 #[test]
