@@ -599,7 +599,10 @@ export const scorers = {
   },
   /** No tool call was denied, by the reviewer, a person or a rule, in the main agent or a sub-agent. */
   noDenials(): Scorer { return data({ type: "no_denials" }); },
-  /** The run ended on its own: status `completed`, and no limit cut it off. */
+  /**
+   * The run ended on its own: status `completed`, and no limit cut it off. A reply that was stopped (`cancelled`, or
+   * `interrupted` by a shutdown) is undecided, not failed: the record does not say who stopped it.
+   */
   finished(): Scorer { return data({ type: "finished" }); },
   /**
    * Input plus output tokens stay within `max`, counting the main agent, its sub-agents and

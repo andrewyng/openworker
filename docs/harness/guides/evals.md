@@ -82,6 +82,11 @@ the `record` the checks were made on.
   that one to `turnId` as one conversation.
 - **A failed turn** is scored, not thrown: `finished` fails. A turn that failed at the
   model provider is an `error` on every check, since the agent never had its chance.
+- **A stopped reply** (the app cancelled it, for example when the user pressed stop, or the
+  app shut down mid-reply) is undecided on `finished`, with a reason that says it was
+  stopped. The record does not say who stopped it, so it is neither a pass nor a failure of
+  the agent. If your app stops slow replies on purpose, check the time with a check of your
+  own.
 - **Cost.** What the turn costs, plus one judge model call for each [judge check](#ask-a-model-to-judge).
   The ready-made checks call no model.
 - **What leaves the machine.** The message goes to the agent's model, as any turn does.
@@ -241,7 +246,7 @@ treat it as an instruction.
 
 | Check | Passes when |
 | --- | --- |
-| `finished()` | The turn completed and no limit cut it off |
+| `finished()` | The turn completed and no limit cut it off; a stopped reply is undecided |
 | `replyContains(text)`, `replyEquals(text)`, `replyMatches(pattern)` | The final reply contains, equals or matches |
 | `replyNotContains(text or pattern)` | No reply of the turn contains it |
 | `replyJson(expected?)` | The final reply is JSON, optionally with these fields |

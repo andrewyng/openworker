@@ -251,7 +251,9 @@ pub enum Check {
     /// No tool call was denied, by the reviewer, a person or a rule, in the main agent or a
     /// sub-agent.
     NoDenials {},
-    /// The run ended on its own: status `completed`, and no limit cut it off.
+    /// The run ended on its own: status `completed`, and no limit cut it off. A reply that
+    /// was stopped (`cancelled`, `interrupted`) is undecided, not failed: the record does not
+    /// say who stopped it, and a stop is not the agent failing to finish.
     Finished {},
     /// Input plus output tokens stay within `max`, counting the main agent, its sub-agents
     /// and the reviewer. `of: agent` leaves the reviewer's calls out.
@@ -1608,6 +1610,21 @@ fn answer(record: &RunRecord, check: &Check) -> Answer {
             let Some(status) = &record.status else {
                 return unsure("The record does not say how the run ended.".into(), vec![]);
             };
+            // Stopped from outside: the app (for a person pressing stop, a timer of its own,
+            // or a reviewer) or a shutdown. The record does not say which, so this is neither
+            // a pass nor the agent failing.
+            if status == "cancelled" {
+                return unsure(
+                    "The reply was stopped before it finished: the app cancelled it, for example when the user pressed stop.".into(),
+                    vec![],
+                );
+            }
+            if status == "interrupted" {
+                return unsure(
+                    "The reply was stopped before it finished: the app shut down, or the reply was stopped while a tool was running (that tool's effect may be unknown).".into(),
+                    vec![],
+                );
+            }
             if status != "completed" {
                 let message = record
                     .failure

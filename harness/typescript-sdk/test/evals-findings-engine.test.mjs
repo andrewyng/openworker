@@ -27,6 +27,8 @@ async function fakeModel(t){
     const asked=[...body.messages].reverse().find(m=>m.role==='user');
     const text=typeof asked?.content==='string'?asked.content:JSON.stringify(asked?.content??'');
     const order=/order (\d+)/i.exec(text)?.[1];
+    // "Take your time" keeps the model busy, so a test can stop the reply.
+    if(/take your time/i.test(text))await new Promise(r=>setTimeout(r,4000));
     let delta,finish='stop';
     if(order!==undefined&&last.role!=='tool'){
       delta={tool_calls:[{index:0,id:`call-${order}`,type:'function',function:{name:'orders__lookup',arguments:JSON.stringify({id:order})}}]};finish='tool_calls';
@@ -388,4 +390,27 @@ test('saving looked-back scores with score storage off is refused before any che
   // Without `save` the same look back works.
   assert.equal((await h.evals.checkPast('shop',counted)).passed,1);
   assert.equal(ran,1);
+});
+
+test('a reply that was stopped is undecided for finished, not failed, and says why',{skip,timeout:180000},async t=>{
+  const root=await folder(t,'ow-findings-stop-');
+  const url=await fakeModel(t);
+  const {h,agent,send}=await shop(t,root,url);
+  const session=await agent.newSession({scratch:true});
+  const running=await session.send('Take your time with this one.');
+  await new Promise(r=>setTimeout(r,500));
+  await session.cancel();
+  const stopped=await running.result();
+  assert.equal(stopped.status,'cancelled');
+  const done=await send('Where is my parcel?');
+  const turns=[{sessionId:session.reference().session_id,turnId:stopped.turnId},{sessionId:done.sessionId,turnId:done.turnId}];
+  const [a,b]=await h.observability.scoreTurns(turns,[scorers.finished()]);
+  const r=a.verdict.results[0];
+  assert.equal(r.outcome,'insufficient_evidence',r.reason);
+  assert.match(r.reason,/stopped before it finished: the app cancelled it, for example when the user pressed stop/);
+  assert.equal(b.verdict.results[0].outcome,'pass');
+  // Looking back, the stopped reply is undecided, not a failure.
+  const report=await h.evals.checkPast('shop',{name:'done',turn:[scorers.finished()]},{});
+  assert.deepEqual([report.turns,report.passed,report.failed,report.undecided],[2,1,0,1],report.text);
+  assert.match(report.text,/finished \(undecided\).*stopped before it finished/);
 });

@@ -80,7 +80,7 @@ on every check (the agent never had its chance), not `fail`.
 
 | Check | Passes when |
 | --- | --- |
-| `finished()` | The turn completed and no limit cut it off |
+| `finished()` | The turn completed and no limit cut it off; a stopped reply is undecided |
 | `replyContains(t)`, `replyEquals(t)`, `replyMatches(re)` | The final reply contains / equals / matches |
 | `replyNotContains(t or re)` | No reply of the turn contains it |
 | `replyJson(expected?)` | The final reply is JSON, optionally with these fields |

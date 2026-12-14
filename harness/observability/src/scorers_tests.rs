@@ -1580,11 +1580,18 @@ fn finished_completed_is_not_enough_the_limit_flag_decides() {
         one(&failed, finished.clone()).reason,
         "The run ended with status failed."
     );
+    // A stopped reply is undecided, with a reason that says so; a broken one still fails.
+    for (status, said) in [
+        ("cancelled", "the app cancelled it, for example when the user pressed stop"),
+        ("interrupted", "the app shut down, or the reply was stopped while a tool was running"),
+    ] {
+        let stopped = one(&record(json!({ "status": status }), &[]), finished.clone());
+        assert_eq!(stopped.outcome, Unsure, "{status}");
+        assert!(stopped.reason.contains("stopped before it finished"), "{}", stopped.reason);
+        assert!(stopped.reason.contains(said), "{}", stopped.reason);
+    }
     assert_eq!(
-        outcome(
-            &record(json!({"status": "interrupted"}), &[]),
-            finished.clone()
-        ),
+        outcome(&record(json!({"status": "truncated"}), &[]), finished.clone()),
         Fail
     );
     let stored = one(
