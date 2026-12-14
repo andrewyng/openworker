@@ -1230,6 +1230,9 @@ impl StateStore for Store {
     fn settle_observer(&mut self, sid: &str, receipt: &Value, success: bool) -> Result<()> {
         Store::settle_observer(self, sid, receipt, success)
     }
+    fn compliance_sessions(&self, after: &str) -> Result<Vec<Session>> {
+        Store::compliance_sessions(self, after)
+    }
     fn claim_compliance_export(
         &mut self,
         sid: &str,
