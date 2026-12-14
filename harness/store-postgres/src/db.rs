@@ -979,7 +979,7 @@ impl Database {
             .unwrap_or_default();
         if s.package.memory {
             let scope = openworker_runtime::assistant_tools::scope(&s);
-            let bank = crate::assistant::locked_bank(&mut tx, &scope)?;
+            let bank = crate::assistant::load_bank(&mut tx, &scope)?;
             openworker_runtime::turn_options::reconcile_memory(&mut s, &bank);
         }
         s.history.push(input);
