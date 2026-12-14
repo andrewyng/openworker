@@ -20,6 +20,78 @@ fn fixture() -> (Config, PostgresStore) {
 fn session(id: &str) -> Session {
     serde_json::from_value(json!({"id":id,"name":"Test","workspace":"/work","coworker":"test","bundle_digest":"bundle","schema_digest":null,"interactions":[],"turn":null,"sandbox":null,"closed":false,"resource_policy":openworker_runtime::resource_policy::Resolved::default()})).unwrap()
 }
+
+fn exercise_memory(store: &mut dyn StateStore) {
+    use openworker_runtime::assistant_tools::operate;
+    let command = |v| serde_json::from_value(v).unwrap();
+    for (id, scope) in [("lead", "team"), ("next", "team"), ("worker", "other")] {
+        let mut s = session(id);
+        s.package.memory = true;
+        s.package.memory_scope = Some(scope.into());
+        store.save(&s, "session_created", json!({})).unwrap();
+    }
+    let mut bank = store
+        .manage_memory(
+            "lead",
+            command(json!({"action":"initialize","entries":[
+                {"key":"plan","summary":"Plan","content":"First","alwaysInclude":true}
+            ]})),
+        )
+        .unwrap();
+    let item = bank.entries.values().next().unwrap().clone();
+    let mut s = store.get("lead").unwrap();
+    let call = json!({"name":"memory_update","call_id":"test"});
+    let mut args = json!({"id":item.id,"expected_revision":item.revision,"summary":"Plan","content":"Changed","alwaysInclude":false});
+    assert!(operate(&mut s, &mut bank, &call, &args, 0).is_err());
+    args.as_object_mut().unwrap().remove("alwaysInclude");
+    operate(&mut s, &mut bank, &call, &args, 0).unwrap();
+    assert!(bank.entries[&item.id].always_include);
+    assert_eq!(bank.entries[&item.id].key.as_deref(), Some("plan"));
+    assert!(operate(
+        &mut s,
+        &mut bank,
+        &json!({"name":"memory_remember"}),
+        &json!({"key":"plan","summary":"x","content":"x"}),
+        0
+    )
+    .is_err());
+    let revision = bank.revision;
+    assert!(operate(
+        &mut s,
+        &mut bank,
+        &json!({"name":"memory_forget"}),
+        &json!({"id":item.id,"expected_revision":revision}),
+        0
+    )
+    .is_err());
+    let update =
+        json!({"action":"update","id":item.id,"expectedRevision":item.revision,"content":"Second"});
+    store
+        .manage_memory("next", command(update.clone()))
+        .unwrap();
+    assert!(store.manage_memory("lead", command(update)).is_err());
+    let list = || command(json!({"action":"list"}));
+    assert_eq!(
+        store.manage_memory("lead", list()).unwrap().entries[&item.id].content,
+        "Second"
+    );
+    assert!(store
+        .manage_memory("worker", list())
+        .unwrap()
+        .entries
+        .is_empty());
+}
+
+#[test]
+fn sqlite_memory_management() {
+    exercise_memory(&mut Store::memory().unwrap());
+}
+
+#[test]
+#[ignore = "requires isolated OW_PG_TEST_URL"]
+fn postgres_memory_management() {
+    exercise_memory(&mut fixture().1);
+}
 fn admin(c: &Config) -> postgres::Client {
     let mut db = postgres::Client::connect(&c.connection, postgres::NoTls).unwrap();
     db.batch_execute(&format!(

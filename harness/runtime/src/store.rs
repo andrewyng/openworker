@@ -333,6 +333,16 @@ pub trait StateStore: Send {
     ) -> Result<Value> {
         bail!("Agent team storage unavailable")
     }
+    fn supports_memory_management(&self) -> bool {
+        false
+    }
+    fn manage_memory(
+        &mut self,
+        _sid: &str,
+        _command: crate::assistant_tools::MemoryCommand,
+    ) -> Result<crate::assistant_tools::MemoryBank> {
+        bail!("This storage adapter does not support application memory management")
+    }
     fn assistant_call(
         &mut self,
         _sid: &str,
@@ -1177,6 +1187,16 @@ impl Store {
 }
 
 impl StateStore for Store {
+    fn supports_memory_management(&self) -> bool {
+        true
+    }
+    fn manage_memory(
+        &mut self,
+        sid: &str,
+        command: crate::assistant_tools::MemoryCommand,
+    ) -> Result<crate::assistant_tools::MemoryBank> {
+        self.manage_session_memory(sid, command)
+    }
     fn supports_input_attachments(&self) -> bool {
         cfg!(feature = "attachments")
     }
