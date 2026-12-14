@@ -89,7 +89,8 @@ def test_a_turn_with_tools_is_recorded(tmp_path):
     assert turn["reviewer"] == {"active": False, "shadow": False, "kind": None, "model": None}
     assert turn["duration_ms"] is not None
 
-    tools = [s for s in d["steps"] if s["kind"] == "tool"]
+    # Parallel reads can start in either order. call_index preserves model order.
+    tools = sorted((s for s in d["steps"] if s["kind"] == "tool"), key=lambda s: s["call_index"])
     assert [(s["call_id"], s["call_index"], s["status"]) for s in tools] == [
         ("c1", 0, "ok"), ("c2", 1, "ok")]
     by_call = {m.get("tool_call_id"): m["mid"] for m in engine.messages if m["role"] == "tool"}

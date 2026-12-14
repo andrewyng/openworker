@@ -1521,7 +1521,9 @@ impl Host {
             let bank = rt.store.lock().unwrap().manage_memory(sid, command)?;
             let mut entries: Vec<_> = bank.entries.into_values().collect();
             entries.sort_by_key(|entry| entry.revision);
-            return Ok(json!({"initialized": bank.initialized, "revision": bank.revision, "entries": entries}));
+            return Ok(
+                json!({"initialized": bank.initialized, "revision": bank.revision, "entries": entries}),
+            );
         }
         if method == "session/approval-mode" {
             let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
