@@ -108,6 +108,9 @@ pub enum Error {
     Remote(String),
     Provider(openworker_runtime::provider::Diagnostic),
     AgentDefinitionConflict(AgentDefinitionConflict),
+    /// Another program uses the state folder: one harness at a time can. Close that
+    /// program (`pid`, when it said), or start with another state folder.
+    StateInUse(openworker_runtime::store::StateInUse),
     SessionExecutionMismatch,
     Setup(String),
     Unavailable,
@@ -121,6 +124,7 @@ impl std::fmt::Display for Error {
             Self::InvalidInput(s) | Self::Remote(s) | Self::Setup(s) => f.write_str(s),
             Self::Provider(diagnostic) => std::fmt::Display::fmt(diagnostic, f),
             Self::AgentDefinitionConflict(diagnostic) => std::fmt::Display::fmt(diagnostic, f),
+            Self::StateInUse(in_use) => std::fmt::Display::fmt(in_use, f),
             Self::SessionExecutionMismatch => std::fmt::Display::fmt(&openworker_runtime::runtime::SessionExecutionMismatch, f),
             Self::Unavailable => f.write_str("Harness unavailable or recovering; request not sent"),
             Self::OutcomeUnknown => f.write_str("Harness response lost; execution outcome unknown. Reconcile saved session before retrying."),

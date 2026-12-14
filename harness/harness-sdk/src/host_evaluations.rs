@@ -118,9 +118,13 @@ impl Host {
                     } else {
                         result.created_ms
                     };
+                    // The reason is a note on the verdict, not the verdict: the same score
+                    // in other words (a judge asked again, a trial resumed from its file)
+                    // is the same score, and the first reason is kept.
                     let candidate = Evaluation {
                         result: Input {
                             created_ms,
+                            explanation: old.result.explanation.clone(),
                             ..result
                         },
                         ..old.clone()

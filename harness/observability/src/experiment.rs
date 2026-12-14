@@ -273,6 +273,15 @@ pub struct CheckedReport {
     /// has none, so the report stays short.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// What made the result: the check's type, `judge` or `custom`, as the result said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The version a check written as code was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// For a judge: its model, the rule's fingerprint, and the calls and tokens it took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judge: Option<crate::judge::Made>,
     /// The same for the same experiment, case, trial and check, however often it is run.
     pub evaluation_id: String,
 }
@@ -889,6 +898,9 @@ pub fn report(input: Input) -> Result<Report, Invalid> {
                     CheckedReport {
                         value: result.value.filter(|v| v.is_finite()),
                         reason,
+                        kind: result.kind,
+                        version: result.version,
+                        judge: result.judge,
                         evaluation_id: evaluation_id(
                             &input.experiment,
                             id,

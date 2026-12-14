@@ -592,12 +592,12 @@ impl crate::recording::Observability {
                                 criterion: r.criterion.clone(),
                                 outcome: r.outcome,
                                 optional: r.optional,
-                                judge: None,
+                                judge: r.judge.clone(),
                                 // The report keeps the reason only of what did not pass.
                                 reason: r.reason.clone(),
                                 value: r.value,
-                                kind: None,
-                                version: None,
+                                kind: r.kind.clone(),
+                                version: r.version.clone(),
                             })
                             .collect(),
                         ..TrialResult::default()

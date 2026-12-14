@@ -16,6 +16,9 @@ fn provider_error(error: anyhow::Error) -> Error {
     if let Some(diagnostic) = error.downcast_ref::<crate::AgentDefinitionConflict>() {
         return Error::AgentDefinitionConflict(diagnostic.clone());
     }
+    if let Some(in_use) = error.downcast_ref::<openworker_runtime::store::StateInUse>() {
+        return Error::StateInUse(in_use.clone());
+    }
     match error.downcast_ref::<openworker_runtime::provider::Error>() {
         Some(error) => Error::Provider(error.diagnostic()),
         None => Error::Remote(error.to_string()),
@@ -120,7 +123,12 @@ impl Backend {
     }
     pub(crate) fn host(config: &HostConfig, registry: ToolRegistry) -> Result<Self> {
         let host =
-            crate::host::Host::open(config, registry).map_err(|e| Error::Setup(e.to_string()))?;
+            crate::host::Host::open(config, registry).map_err(|e| {
+                match e.downcast_ref::<openworker_runtime::store::StateInUse>() {
+                    Some(in_use) => Error::StateInUse(in_use.clone()),
+                    None => Error::Setup(e.to_string()),
+                }
+            })?;
         let events = host.events.subscribe();
         let gaps = host.gaps.subscribe();
         let application = host.callbacks.events.subscribe();
@@ -401,6 +409,21 @@ impl Backend {
                             }
                             if let Some(words) = v["error"]["refused"].as_str() {
                                 return Err(Error::InvalidInput(words.to_owned()));
+                            }
+                            if let Some(in_use) = v["error"]["state_in_use"].as_object() {
+                                return Err(Error::StateInUse(
+                                    openworker_runtime::store::StateInUse {
+                                        dir: in_use
+                                            .get("dir")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or_default()
+                                            .to_owned(),
+                                        pid: in_use
+                                            .get("pid")
+                                            .and_then(Value::as_u64)
+                                            .and_then(|p| u32::try_from(p).ok()),
+                                    },
+                                ));
                             }
                             if let Ok(diagnostic) =
                                 serde_json::from_value::<crate::AgentDefinitionConflict>(
