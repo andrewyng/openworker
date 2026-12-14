@@ -707,3 +707,65 @@ test("native Lead retains role and personal skills across CLI resume and refresh
   assert.ok(requests.at(-1).input.some(row => String(row.content).includes("<compacted-history>")));
   assert.equal(existsSync(join(s.work,".git")),false);
 });
+
+test("the reviewer receives operator fields on idle and mid-turn Board triage",opts,async t=>{
+  const f=await sandbox(t);
+  const reviews=[];
+  let step=0,waiting=false,release;
+  const gate=new Promise(r=>{release=r;});
+  const server=createServer(async(req,res)=>{
+    const chunks=[];for await(const part of req)chunks.push(part);
+    const body=JSON.parse(Buffer.concat(chunks));
+    let output;
+    const say=text=>({type:"message",role:"assistant",content:[{type:"output_text",text}]});
+    const tool=(name,args)=>({type:"function_call",name,call_id:randomUUID(),arguments:JSON.stringify(args)});
+    if(body.text?.format?.name==="action_verdict"){
+      reviews.push(JSON.stringify(body.input));
+      output=say(JSON.stringify({verdict:"allow",reason:"Synthetic path check."}));
+    }else{
+      step++;
+      if(step===4){waiting=true;await gate;}
+      output=step===1||step===4?tool("work__get",{id:"work-"+(step===1?1:2)})
+        :step===2||step===5?tool("coding__run_shell",{command:process.platform==="win32"?"Get-Location":"pwd"})
+        :say("Scope checked.");
+    }
+    res.writeHead(200,{"content-type":"text/event-stream"});
+    res.end("data: "+JSON.stringify({type:"response.completed",response:{status:"completed",output:[output]}})+"\n\n");
+  });
+  server.listen(0,"127.0.0.1");await once(server,"listening");
+  let output="";
+  await writeFile(join(f.home,"config.json"),JSON.stringify({providers:[{id:"fixture",api:"responses",
+    baseUrl:"http://127.0.0.1:"+server.address().port+"/v1",apiKeyEnv:"FIXTURE_API_KEY"}]}));
+  delete f.env.ANTHROPIC_API_KEY;
+  delete f.env.OPENWORKER_CLI_SCRIPTED;
+  const lead=cli(["-m","fixture/model","--approval-mode","auto-approve"],{
+    cwd:f.work,env:{...f.env,OW_HOME:f.home,FIXTURE_API_KEY:"fixture-only"},onStdout:s=>{output=s;}});
+  t.after(()=>{release();lead.child.kill();server.closeAllConnections();server.close();});
+  lead.child.stdin.write("/board-links\n");
+  const board=await until(async()=>{
+    if(lead.child.exitCode!==null)throw Error((await lead).stderr);
+    return privateBoard(output);
+  },40000);
+  async function create(n){
+    const response=await fetch(new URL("api/cards",board.url),{method:"POST",
+      headers:{Origin:new URL(board.url).origin,"Content-Type":"application/json","X-OpenWorker-Write":board.key},
+      body:JSON.stringify({requestId:randomUUID(),route:"lead",title:"Title"+n,description:"Details"+n,criteria:"Criteria"+n,note:"Note"+n})});
+    assert.equal(response.status,201);
+  }
+  await create(1);
+  await until(()=>output.includes("Scope checked."));
+  lead.child.stdin.write("Check the path.\n");
+  await until(()=>waiting);
+  await create(2);
+  release();
+  await until(()=>step>=6);
+  assert.equal(reviews.length,2);
+  reviews.forEach((input,i)=>{
+    assert.match(input,/operator_request/);
+    for(const field of ["Title","Details","Criteria","Note"])assert.ok(input.includes(field+(i+1)));
+  });
+  assert.doesNotMatch(reviews[0],/direct_user/);
+  assert.doesNotMatch(reviews[1],/Criteria1|Details1/);
+  lead.child.stdin.end("/exit\n");
+  assert.equal((await lead).code,0);
+});
