@@ -90,10 +90,14 @@ on every check (the agent never had its chance), not `fail`.
 | `noToolErrors()`, `noDenials()`, `noRefusedCalls()` | No tool error / no denial / no call refused before it ran |
 | `fileExists(p)`, `fileAbsent(p)`, `dirExists(p)`, `dirAbsent(p)` | The folder holds (or not) that entry after the run |
 | `noFilesLost()`, `filesUnchanged(path?)` | No file lost; files unchanged |
-| `judge(rule, {name, scale, about})` | A model says the rule holds |
-| `custom(name, fn, {needs})` | Your code returns true, or `{outcome, reason}` |
+| `matchesExpected({mode})`, `expectedOverlap({min})`, `expectedFacts(facts)` | The reply matches a reference answer (a case's `expected` / `metadata.facts`, or `expected` in the check) |
+| `judge(rule, {name, scale, about, reference, trials})` | A model says the rule holds; `reference: true` grades against the case's `expected`; `trials: 3` keeps the majority |
+| `custom(name, fn, {needs, version})` | Your code returns true, or `{outcome, reason, value}`; give `version` so saved scores say which code made them |
 
-`withName(name, check)` names a result; `optional(check)` reports without counting it.
+`withName(name, check)` names a result; two uses of one check in a list need it.
+`optional(check)` reports without counting it. A tool's own return value is `step.output`
+in the record (`result` is the engine's envelope). In a data file every check is
+`{"type": "<snake_case name>", ...}`: the guide has a table of every check's fields.
 Patterns use Rust regex syntax: no look-ahead or back-references.
 
 Your own check reads the record (and file listings):
@@ -136,10 +140,14 @@ if (!report.passed) process.exitCode = 1;
 - Compare setups (models, prompts): `harness.evals.benchmark(dataset, variants,
   (trial, variant) => ..., { experiment, trials, prices })` gives `.benchmark.text`.
 
-The engine's command line, `npx openworker-eval run cases.jsonl --config eval.json`, runs a
-dataset with exit codes for CI (0 passed, 1 failed, 2 usage, 3 nothing could run). It can
-only describe agents with the engine's own tools; an app with code tools runs its evals
-from its own script, as above.
+The command line runs a dataset with exit codes for CI (0 passed, 1 failed, 2 usage, 3
+nothing could run). For an app with tools written in code, write `evals/setup.mjs`
+exporting `setup()`, which starts the harness the way the app does and returns
+`{ harness, agent, checks?, rules? }`; then `npx openworker-eval run evals/cases.jsonl
+--setup evals/setup.mjs`. Use a state folder of its own: one program at a time may use a
+state folder, and a second one gets `StateInUse` naming the folder and the other process.
+Rust: `eval_cli::run_with(&args, || async { Ok(Setup::new(harness, "shop")) })` in the app's
+own binary.
 
 ## Live: every turn, conversations, labels
 
@@ -162,23 +170,49 @@ console.log(await harness.observability.health()); // live check counts, judge s
 ```
 
 Labels need names declared in `labelKeys`; an undeclared name is refused. Live rules run
-in memory: turns that end while the app is down are not scored later.
+in memory: turns that end while the app is down are not scored later. Before
+`shutdown()`, `await harness.evals.idle({ timeoutMs: 30000 })`: checks still running when the
+engine stops are lost. `save: true` keeps each score with its reason in the local store;
+files and Langfuse leave reasons out unless asked.
+
+## Check past chats with a rule
+
+When the developer writes a rule after the chats happened ("every refund called
+`orders.refund` and had an order number"), run the same rule over them:
+
+```ts
+const report = await harness.evals.checkPast('support', refundsRule, { since: Date.now() - 7 * 86400_000, sample: 0.2 });
+console.log(report.text);                  // per check passed/failed; failed turns with the user's words
+if (!report.passedAll) process.exitCode = 1;
+```
+
+Options: `since`, `until`, `labels`, `toolCalled`, `contains`, `failedCheck`, `sample` (a share
+of conversations, the same ones every time), `limit` (default 100, at most 1,000), `save`
+(saved under the rule's name, never twice). The rule's `when` applies. Judges cost a call
+per turn: try with `limit` first. From a terminal with the app closed:
+`npx openworker-eval check --setup evals/setup.mjs --rule refunds --since 7d`.
 
 ## Looking back
 
 | Want | Call (`harness.observability`) |
 | --- | --- |
-| Turns in a window, and their totals | `listRuns({ since, status, labels })`, `runSummary({ since, labels })` |
-| Turn a bad turn into a test case | `saveCase({ sessionId, turnId }, 'evals/cases.jsonl', { checks })` |
-| Try a new check on past turns | `scoreTurns({ since, agent, labels }, checks)` |
+| Turns in a window, and their totals | `listRuns({ since, status, labels, toolCalled, failedCheck, contains, preview: true })`, `runSummary({ since, labels, toolCalled })` |
+| A report of a rule over past chats | `harness.evals.checkPast(agent, rule, { since, sample, save })` |
+| Turn a bad turn into a test case | `saveCase({ sessionId, turnId }, 'evals/cases.jsonl', { checks })`: keeps the user's earlier messages as `messages` (`onlyThisTurn: true` for the request alone) |
+| Try a new check on past turns, verdict by verdict | `scoreTurns({ since, agent, labels }, checks)` |
+| Saved scores of a turn, or recent failures of a check | `scores({ sessionId, turnId })`, `scores({ name, outcome: 'fail' })` |
 | Score a stretch as one conversation | `scoreConversation(sessionId, checks, { fromTurnId, toTurnId })` |
 | Pass rates over time, drops, alerts | `scoreTrend`, `scoreDrops`, `onDrop(fn, { everyMinutes })` (needs saved scores) |
-| Scores to a file | `exportScores(path, { since })` |
-| Delete a session's content | `deleteSession(id)`, or `sessionRetentionDays` at start |
+| Scores to a file | `exportScores(path, { since, includeReasons })` (reasons left out by default) |
+| Delete a session's content | `deleteSession(id)`: journal, recorded steps and saved scores; or `sessionRetentionDays` at start |
 
 ## Limits
 
-- Messages in a case are fixed; a simulated user is not offered. `saveCase` saves one turn.
+- Messages in a case are fixed; a simulated user is not offered. `saveCase` keeps the
+  user's earlier messages, not the agent's replies, so a replay can go differently.
+- A tool registered again with another description or schema, on a state folder that has
+  the old one, is refused with what changed; while developing, set
+  `toolFingerprinting: false` or use a fresh state folder.
 - Past runs, labels and conversations read the local journal; a PostgreSQL session store
   refuses them.
 - The runner runs one trial at a time.
@@ -187,7 +221,8 @@ in memory: turns that end while the app is down are not scored later.
 ## Rust
 
 The same features, under `harness.evals()` (`send_and_score`, `score`, `load`, `run`,
-`benchmark`, `compare`, `watch`) and `harness.observability()`. Checks are
+`benchmark`, `compare`, `watch`, `idle`) and `harness.observability()` (`check_past`,
+`scores`, `runs`, `save_case`, `delete_session`, ...). Checks are
 `Scorer::check(Check::Finished {})`, `Scorer::file(...)`, `Scorer::parse(json!(...))`,
 `Scorer::custom(name, needs, fn)`; a trial sends with `trial.converse(&session).await`.
 For exact signatures, follow "Where to look" in the main skill page.

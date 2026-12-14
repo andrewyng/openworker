@@ -75,6 +75,14 @@ Callbacks use the application's privileges. For scoped filesystem operations,
 see the complete [file-organizer tools](../../../skills/openworker-harness-builder/assets/local-script/file-tools.mjs)
 and [Node example](../../../skills/openworker-harness-builder/references/local-script.md).
 
+**Changing a tool.** A saved session keeps the exact tools it started with, so it can be
+resumed and audited as it ran. When your app registers a tool under a name the state folder
+already has, with another description or input schema, the registration is refused with the
+tool's name, what changed, and the ways out: register it under a new name (and give the agent
+a new name if it must use it), start with a new state folder, or set
+`toolFingerprinting: false` while developing. A new `version` alone does not allow the change.
+The same tool registered twice on one harness is refused by the SDK first.
+
 ## Report a failure from an application callback
 
 A callback can fail in two ways, and the harness treats them differently.

@@ -188,7 +188,7 @@ call, the recorded count is used. Otherwise the total is labelled a lower bound.
 | --- | --- |
 | `status`, `limit`, `failure` | How the turn ended. `limit.reached` is true when a limit cut it off, also when `status` is `completed` |
 | `input`, `replies`, `finalOutput` | The user's message and the agent's replies |
-| `steps` | Every tool call in order: tool, arguments, result, outcome, duration |
+| `steps` | Every tool call in order: tool, arguments, result, outcome, duration. `output` is what your tool returned, taken out of the engine's envelope (`result` keeps the envelope): `{ status: "shipped" }`, not `{ content: [{ type: "text", text: "..." }] }` |
 | `approvals` | Each approval decision: tool, who decided, the verdict and its reason |
 | `usage`, `wallMs` | Tokens for the agent, the reviewer and other model calls; elapsed time |
 | `subRuns` | The record of each sub-agent run, in the same shape |
@@ -254,6 +254,9 @@ treat it as an instruction.
 | `fileExists(path)`, `fileAbsent(path)`, `dirExists(path)`, `dirAbsent(path)` | The folder holds, or does not hold, that entry after the run |
 | `noFilesLost()` | Every file from before the run still exists, at any path, by content |
 | `filesUnchanged(path?)` | The files from before the run are at the same path with the same content |
+| `matchesExpected({mode})` | The final reply matches the reference answer: `exact`, `contains`, `number` (within `tolerance`) or `fields` (JSON) |
+| `expectedOverlap({min})` | The final reply shares enough words with the reference answer (a score from 0 to 1, passing at `min`, default 0.5) |
+| `expectedFacts(facts, {min})` | The final reply states the facts: the share found passes at `min` (default 1, every fact) |
 
 Tool names match in either form, `files.move_file` or `files__move_file`. In place of
 an argument value give a pattern or `samePath('docs')`, which accepts any spelling of
@@ -265,6 +268,25 @@ A model that asks for a tool the agent does not have, or gives arguments that do
 fit, is told so and the run goes on. Such a run can finish with every tool call
 successful: `finished` and `noToolErrors` pass. `noRefusedCalls` reports it, and names
 each refused call with the reason.
+
+**Reference answers.** The last three compare the reply with an answer you wrote down. In
+a dataset case the reference is the case's `expected`, and the facts its `metadata.facts`,
+so one check line serves every case:
+
+```json
+{"id": "refund-amount", "input": "How much was refunded on order 42?", "expected": "$42.50",
+ "metadata": {"facts": ["42.50", "order 42"]},
+ "checks": [{"type": "matches_expected", "mode": "number"}, {"type": "expected_facts"}]}
+```
+
+Outside a dataset (`sendAndScore`, live rules) give the reference in the check:
+`scorers.matchesExpected({ mode: "contains", expected: "ships today" })`. `exact` ignores
+spaces at the ends and between words; `ignoreCase` / `ignore_case` ignores case too. `number`
+takes the first number in the reply (`1,250.50` reads as 1250.5). `fields` reads the reply
+as JSON and wants every field of the reference, itself JSON. `expectedOverlap` and
+`expectedFacts` give their score as the result's `value`, and the report gives each such
+check's mean, lowest and highest over the trials. For answers that can be right in other
+words, use a judge with `reference: true` (below).
 
 `scorers.withName(name, check)` / `.named(name)` gives a result its own name, which two
 uses of one check in a list need. `scorers.optional(check)` / `.optional()` reports a
@@ -327,6 +349,32 @@ and load it with `scorers.fromData` or `Scorer::parse`:
 
 A check that is written wrongly is refused with `InvalidInput` and a message when the
 list is scored; nothing is scored in that case.
+
+Every check's data form. Fields in brackets are optional; `tool` takes either spelling,
+`orders.refund` or `orders__refund`.
+
+| `type` | Fields |
+| --- | --- |
+| `finished`, `no_denials`, `no_files_lost` | none |
+| `reply_contains` | `text` (one text or a list: every one must be in the reply), [`ignore_case`] |
+| `reply_equals` | `text` |
+| `reply_matches` | `pattern`, [`ignore_case`] |
+| `reply_not_contains` | `text` (one or a list) and/or `patterns` (a list), [`ignore_case`] |
+| `reply_json` | [`expected`: an object of fields] |
+| `tool_called`, `tool_not_called` | `tool`, [`arguments`], [`count`: `succeeded`, `ran` or `attempted`; default `succeeded` for `tool_called`, `attempted` for `tool_not_called`], [`agents`: `all` (default) or `main`] |
+| `tool_order` | `tools` (a list), [`mode`: `in_order` (default), `exact` or `any_order`] |
+| `max_tool_calls` | `max`, [`tool`], [`agents`] |
+| `no_tool_errors`, `no_refused_calls` | [`tool`], [`agents`] |
+| `max_tokens` | `max`, [`of`: `all` (default) or `agent`] |
+| `max_duration` | `max_ms` |
+| `matches_expected` | [`mode`: `exact` (default), `contains`, `number`, `fields`], [`tolerance`], [`ignore_case`], [`expected`] |
+| `expected_overlap` | [`min`], [`expected`] |
+| `expected_facts` | [`facts`], [`min`] |
+| `file_exists`, `file_absent`, `dir_exists`, `dir_absent` | `path` or `pattern`, [`ignore_case`] |
+| `files_unchanged` | [`path` or `pattern`] |
+| `judge` | `rule`, [`name`], [`scale`], [`include`], [`model`], [`about`], [`reference`], [`expected`], [`trials`] |
+
+Any check also takes `name` (its result's name) and `optional: true`.
 
 ## Keep cases in a dataset file
 
@@ -892,8 +940,67 @@ jobs:
   go to the model provider, as in any run. The key is read from the environment and passed
   to the engine in memory; it is never written or printed.
 - **Not for every agent.** An agent that needs tools written in code, MCP servers, or
-  settings this file does not have cannot be described here: run those from your own
-  program with `harness.evals.run(...)` and set the exit code from `report.passed`.
+  settings this file does not have cannot be described in the config file: give the
+  command your app's own setup instead, below.
+
+### Your app's own setup: `--setup`
+
+An agent with tools written in code is described by your app's code, not a file. Give the
+TypeScript command a module whose `setup()` starts the harness the way your app does and
+names the agent; every option above works the same, and the harness is shut down at the end.
+
+```ts
+// evals/setup.mjs
+import { Harness } from "@openworker/sdk";
+import { registerShopTools, createShopAgent } from "../src/shop.js";
+
+export async function setup() {
+  const harness = await Harness.start({ stateDir: ".openworker-eval", /* your options */ });
+  await registerShopTools(harness);        // the same code the app runs
+  await createShopAgent(harness);
+  return {
+    harness,
+    agent: "shop",
+    checks: { polite: { check: ({ record }) => !/stupid/i.test(record.finalOutput ?? "") } },   // checks the dataset names
+    rules: [everyReply],                    // live rules, for `check` below
+  };
+}
+```
+
+```sh
+npx openworker-eval run evals/cases.jsonl --setup evals/setup.mjs --baseline evals/main-report.json
+```
+
+`setup()` may also return `session: trial => ...`, to make each trial's session your own way;
+by default it is `harness.session(agent, { workspace: trial.dir })`. Use a state folder of
+its own for evals, not the app's: the app's folder is in use while the app runs.
+
+In Rust, your own binary calls `eval_cli::run_with(&args, || async { Ok(Setup::new(harness,
+"shop")) })` with the same arguments and exit codes; `Setup` has `checks` and `rules` too.
+
+### Check past chats: `check`
+
+`check` runs one of `setup()`'s live rules over the agent's past turns, as `checkPast` does
+([Look back at past turns](#look-back-at-past-turns)), and prints which turns failed and why.
+It reads the state folder the app writes to, so close the app first; while it runs, the
+command says the folder is in use rather than waiting.
+
+```sh
+npx openworker-eval check --setup evals/setup.mjs --rule every_reply --since 7d --sample 20% --save
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--rule NAME` | Required | The rule whose turn checks are made |
+| `--since TIME` | `7d` | `7d`, `24h`, `30m`, or a time in milliseconds since 1970 |
+| `--sample SHARE` | Every turn | Check this share of the conversations found: `20%` or `0.2` |
+| `--limit N` | 100 | The most turns checked, newest first: 1 to 1,000 |
+| `--label KEY=VALUE` | None | Only turns with this label; may be given more than once |
+| `--tool NAME` | None | Only turns in which this tool was called |
+| `--save` | Off | Save the scores under the rule's name, as live scores; a turn already saved is not saved again |
+
+Exit codes: 0 every turn passed, 1 one did not (or could not be decided), 2 a mistake in
+the command, 3 it could not run. In Rust, `eval check` works the same through `run_with`.
 
 ## Ask a model to judge
 
@@ -973,6 +1080,9 @@ The options of one judge check:
 | `scale` | pass or fail | `{ grade: N, passAt: M }`: a grade from 1 to N (2 to 10) that passes from M. The grade is the result's `value`. |
 | `include` | none | `["tools"]`: the judge also reads the tool calls. |
 | `model` | the harness's judge model | A connection and model for this check only. |
+| `reference` | off | Give the judge a reference answer to grade against: in a dataset case, the case's `expected`; elsewhere, `expected` here. Write the rule about it: "The reply gives the same refund amount as the reference." |
+| `expected` | none | The reference answer, with `reference: true`, outside a dataset. |
+| `trials` | 1 | Ask the judge this many times (1 to 5) and keep the majority, for a steadier verdict. `settings.agreement` says how many agreed, such as `2/3`. A tie is `insufficient_evidence`. Each ask is a model call, within the limits. |
 
 The judge settings of the harness (`evals.judge`):
 
@@ -1055,7 +1165,7 @@ back to be saved and counted.
 | `name` | required | Names the rule in counts and in saved scores. 1 to 64 letters, digits, `.`, `_` or `-`. |
 | `turn` | required | The checks. Any check except file checks: a live turn has no folder listing from before it. |
 | `sample` | 1 | The share of sessions scored, more than 0 to 1. Chosen from the session ID, so a session's turns are all scored or none are. |
-| `save` | off | Save each score in the recording's evaluation store (recording with `evaluations` on). The reason is not saved: it can quote the conversation. |
+| `save` | off | Save each score in the recording's evaluation store (recording with `evaluations` on), with its reason. The reason can quote the conversation, so it stays in your store: the scores file and Langfuse leave it out unless you ask, and deleting the session deletes it. |
 | `onFail` / `on_fail` | none | Called with the verdict of each turn that fails. Your own code; keep it short. |
 
 The rules replace the agent's earlier rules; an empty list stops them. At most 16 rules per
@@ -1069,6 +1179,22 @@ Which turns are not scored:
   by its folder: create the trial's session in `trial.dir`, as the runner examples do.
 - Turns of sub-agents. A sub-agent's run is part of its parent's turn (`subRuns`).
 - Sessions outside the rule's sample.
+
+**Before you close the harness**, wait for the checks: turns are scored in the background,
+and a check still running when the engine stops is lost.
+
+```ts
+await harness.evals.idle({ timeoutMs: 30_000 });   // { idle, waiting, running, withApp }
+await harness.shutdown();
+```
+
+```rust
+harness.evals().idle(Duration::from_secs(30)).await?;
+```
+
+It answers when no turn is waiting or being scored and every turn handed to your checks
+written as code was reported on, or when the time is up (`idle` is then false). A
+conversation that has not ended is not waited for: end it first.
 
 `observability.health().evals` says what each rule did since the harness started, so a
 rule that matches nothing is seen:
@@ -1343,14 +1469,22 @@ Every option narrows; with none, every turn of real use is read.
 | `sessionId` / `session_id` | none | Turns of one session. |
 | `includeTrials` / `include_trials` | off | Also the turns of `runEvals` / `run_evals` trials. Without it they are counted in `trials` and left out of the totals. |
 | `includeSubRuns` / `include_sub_runs` | off | Also the turns of agent-team members that another agent started. Without it they are counted in `sub_runs`. |
+| `labels` | none | Turns that carry every one of these labels. |
+| `toolCalled` / `tool_called` | none | Turns in which this tool was called, by its name (`orders.refund`) or the name the model used (`orders__refund`). |
+| `toolOutcome` / `tool_outcome` | `succeeded` | With `toolCalled`: `succeeded` (it ran and did not fail), `ran` (failed or not), or `attempted` (the model asked for it, whatever happened). |
+| `failedCheck` / `failed_check` | none | Turns with a saved score of this check that failed. Needs saved scores. |
+| `contains` | none | Turns whose user message or replies contain this text, case ignored. Needs the evidence switches `userInput` or `assistantOutput`: it searches only what checks may read. |
+| `sample` | none | `{ rule, share }`: the sessions a live rule with this name and sample would score. |
+| `preview` (list only) | off | Each turn also gets `preview`: the first 80 characters of its request and last reply, keys and tokens masked, so a person can tell turns apart. Empty where checks may not read the text. |
 | `limit` (list only) | 50 | 1 to 500 turns per page. |
 | `before` (list only) | none | `next_before` of the page before, for the next page. |
 
 A listed turn has its session and turn IDs, agent, the session's model, status, start and
 end times, duration, and `kind`: `real`, `trial` or `sub_run`. Pass the IDs to
 `runRecord` / `run_record` to see the turn in full, or to `score` to check it. A page can
-hold fewer turns than `limit` when trials or sub-runs were left out; go on while
-`next_before` is set.
+hold fewer turns than `limit` when trials or sub-runs were left out, or when `toolCalled`,
+`failedCheck` or `contains` read 5,000 turns without filling it; go on while `next_before` is
+set. `turns_read` says how many turns the page looked at.
 
 The summary has the same totals for all turns (`all`), per agent, per model and per tool:
 
@@ -1373,14 +1507,80 @@ nothing.
 
 ## Look back at past turns
 
-Three calls work on turns that already happened, with recording off as well as on.
+Four calls work on turns that already happened, with recording off as well as on.
 
+- **Check past chats with a rule.** You wrote a rule today ("every refund calls
+  `orders.refund`, and the order number was given"); run it over last week's chats and get a
+  report of what passed and what failed, with the turns to look at.
 - **Save a turn as a case.** A try-out that went wrong, or a real turn a user complained
   about, becomes a line of your dataset file, so every later version is tested on it.
 - **Score past turns again.** Try a new check on last week's turns before you put it on the
   agent, or check old turns after you changed a check.
 - **Delete a session.** Remove a session's messages, replies and tool results, on a user's
   request or after a number of days.
+
+### Check past chats with a rule
+
+The same rule you give `evaluate` for live turns checks turns that already ended. The rule
+need not be registered.
+
+```ts
+const refunds = {
+  name: "refunds",
+  when: { toolCalled: "orders.refund" },          // only turns that tried a refund
+  turn: [
+    scorers.toolCalled("orders.refund"),           // and it finished without an error
+    scorers.custom("order_number_given", ({ record }) => /\b\d{4,}\b/.test(record.input ?? "")),
+  ],
+};
+const report = await harness.evals.checkPast("support", refunds, { since: Date.now() - 7 * 24 * 3600_000 });
+console.log(report.text);
+if (!report.passedAll) process.exitCode = 1;
+```
+
+```rust
+use openworker_sdk::look_back::PastOptions;
+
+let week = RunFilter::last_hours(24 * 7);
+let report = harness.observability()
+    .check_past("support", &refunds, &PastOptions { filter: week, ..PastOptions::default() })
+    .await?;
+println!("{}", report.text());
+```
+
+The report, printed:
+
+```text
+Rule refunds: 12 turns checked: 10 passed, 2 failed, 0 undecided, 0 errored
+  tool_called: passed 12 of 12
+  order_number_given: passed 10 of 12
+Did not pass:
+  order_number_given (fail) session 7f3a0c... turn 19c2e4... "I want my money back": The check failed
+  order_number_given (fail) session 2b91d0... turn 8e07aa... "refund please": The check failed
+```
+
+A rule that found no turns reports `0 turns checked` and passes: look at the count before
+you trust a pass in CI.
+
+As an object: `turns`, `passed`, `failed`, `undecided`, `errored`; `checks` (each check's
+counts); `failures` (each with session, turn, check, reason, and the start of the user's
+message); `errors` (turns that could not be checked, such as one deleted meanwhile); `complete`
+(false when `limit` stopped it); and `passedAll` / `passed_all()`, true when every turn
+passed every check and none was left out. Use it as an exit code.
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `since`, `until`, `labels`, `toolCalled`, `toolOutcome`, `contains`, `failedCheck`, `sessionId` | none | As in `listRuns`; each narrows. Rust: the fields of `filter`. The rule's own `when` always applies; an option that asks for another label or tool than the rule's is refused. |
+| `sample` | every turn | Check this share of the conversations found, more than 0 to 1. Drawn from the rule's name and each session's ID: the same call checks the same chats, and a conversation is checked whole or not at all. The rule's live `sample` is not used: looking back, you choose. |
+| `limit` | 100 | The most turns checked, newest first: 1 to 1,000. |
+| `save` | off | Save the scores under the rule's name, with the IDs live checks use: a turn the rule already scored live is not saved twice, and the report says how many were new (`saved`), already there, or already there with another result (kept as it was). Needs recording with `evaluations` on; without it the call is refused before any check is made. |
+
+Turns still running are left out. Ready-made checks and judges run in the engine; checks
+written as code run in your app. A judge is a model call per turn, within the daily limits,
+so try a judge rule with `limit` or `sample` first. File checks are refused: a past turn has
+no listing of its folder from before it. Conversation checks are not made here; score one
+conversation with `scoreConversation`. From the command line: `openworker-eval check`
+([above](#check-past-chats-check)).
 
 ### TypeScript
 
@@ -1425,26 +1625,38 @@ let harness = Harness::builder().session_retention_days(30) /* ... */ .start().a
 
 **Saving a case.** The line holds the turn's request as `input`, the checks, the tags,
 `expected` if you give it, and `source`: the session and turn it came from (the runner does
-not read it). The file is created when there is none; an ID the file already has, a line
+not read it). A turn later in a conversation is saved with what the user said before it:
+the case gets `messages` (the user's earlier messages of the conversation, at most 50, then
+this one) instead of `input`, so a replay gives the agent the same context, and the case's
+checks score the whole replayed conversation. `onlyThisTurn: true` / `only_this_turn` saves
+the request alone. The file is created when there is none; an ID the file already has, a line
 that is not a case, or a check written as code (no form in a file) is refused and the file
 is left as it is. The turn must have ended. The starting folder is not saved: the journal
 holds what the agent did, not the files it started from, so add `workspace` to the line
 when the turn depended on files. For a turn of a real user, the file holds that user's
 message: keep it only where you may keep their data.
 
-**Scoring again.** Turns come from a list, or from a filter as in `listRuns` (ended turns,
+**Scoring again.** `scoreTurns` / `score_turns` takes a list of checks rather than a rule
+and gives each turn's verdict, for your own code to go through; for a report, use
+`checkPast`. Turns come from a list, or from a filter as in `listRuns` (ended turns,
 newest first, `limit` default 100, at most 1,000). They are scored one after another; each
 gets a verdict or the reason it has none. Nothing is saved; to keep a result, save it with
 `recordEvaluation`. File checks are refused: a past turn has no listing of its folder from
 before it. A judge costs one model call per turn, within the daily limits.
 
 **Deleting.** `deleteSession` deletes the session's journal entries, conversation, attempts,
-submissions and attachments; it cannot be undone. A session is kept, with the reason in
+submissions and attachments and, with recording on, the session's recorded steps and saved
+scores (a score's reason can quote the conversation); it cannot be undone. It answers what
+went: `entries`, `recordedSteps` and `scores` (Rust: a `Deleted`). When the recording's store
+could not be reached, `recordingKept` says why: the journal's part is deleted all the same,
+so delete again once the store is back. A session is kept, with the reason in
 the error, when a turn of it has not ended, when it belongs to an agent team, or when it is
 under compliance capture, whose records have their own retention. `sessionRetentionDays`
 (1 to 3650) deletes, once an hour from the start, sessions whose last journal entry is
-older; `health().journal` counts what it deleted and kept, and why. The session's folder,
-the recording's steps and saved scores (kept by their own retention) are not touched.
+older; `health().journal` counts what it deleted and kept, and why. Retention does not touch
+the session's folder, or the recording's steps and saved scores: they are kept by their own
+retention (`retentionDays`, `evaluationRetentionDays`), with the session's ID turned into a
+fingerprint once the journal no longer holds it.
 
 ## Follow scores over time
 
@@ -1468,7 +1680,12 @@ const alerts = harness.observability.onDrop(
 );
 // alerts.stop() when the app shuts down
 
-await harness.observability.exportScores("scores.jsonl", { since: week });
+await harness.observability.exportScores("scores.jsonl", { since: week });   // add includeReasons: true to keep the reasons
+
+// The scores of one turn, or the latest failures of one check.
+const { scores } = await harness.observability.scores({ sessionId, turnId });
+for (const s of scores) console.log(s.name, s.outcome, s.explanation, s.evaluator.kind, s.evaluator.version);
+const failing = await harness.observability.scores({ name: "order_number_given", outcome: "fail", limit: 20 });
 
 // A person's thumbs down on a reply, kept with the turn's own scores.
 await harness.observability.recordEvaluation({ sessionId, turnId }, {
@@ -1517,7 +1734,24 @@ drop; again only after it recovered. It runs in your app while the harness runs;
 
 The file has one JSON object per line, oldest first: `{"recorded_ms": ..., "evaluation":
 {...}}`, the score as saved, with hashes of the session and turn IDs, not the IDs. It replaces
-the file at that path.
+the file at that path. A score's reason can quote the conversation, so the file leaves it out
+unless you ask with `includeReasons: true` / `include_reasons`.
+
+**Reading scores back.** `scores` / `scores(&ScoreQuery)` reads saved scores, newest first,
+by `sessionId`, `turnId` (with `sessionId`), `name`, `outcome`, `since`, `until` and `limit`
+(1 to 500, default 100). Each row has:
+
+| Field | Meaning |
+| --- | --- |
+| `name`, `outcome` | The check, and how it went in a word: `pass`, `fail`, `skipped` (could not decide), `error`, or `scored` for a number or text |
+| `score` | The value as saved: a boolean, a number or a text |
+| `explanation` | The check's reason, keys and tokens masked |
+| `evaluator` | What made it: `kind` (the check's type, `judge` or `custom`), `version` (a check written as code gives its own with `version`; without one it is `unversioned`), `source` (`code`, `model`, `human`), and a judge's model |
+| `sessionId`, `turnId` | The turn, while the journal holds it; empty after the session was deleted or retention removed it |
+| `sessionHash`, `turnHash` | SHA-256 of the session and turn IDs, as the store keeps them and the file and Langfuse show them |
+| `datasetCase`, `experiment` | For a runner's scores |
+
+It reads at most 20,000 scores of the window; `complete` says whether that was all.
 
 Times are when the score was saved, to the second. Cost: no model calls; a trend or drop
 check reads at most 50,000 scores (`complete` says whether that was all). What leaves the
@@ -1535,6 +1769,20 @@ a reason, the IDs of the steps it rests on and a measured value.
 Code that throws, or does not answer within the timeout (30 seconds by default), gives
 an `error` result for that check, and the other checks still run.
 
+## Two errors you may meet
+
+**The state folder is in use.** One harness at a time can use a state folder. A second
+program on the same folder, such as the eval command while the app runs, gets `StateInUse`
+(Rust: `Error::StateInUse`) with the folder and the other program's process ID: "The state
+folder ... is in use by another program (process 4120)". Close that program, or give the
+second one a state folder of its own.
+
+**A tool changed.** A saved session keeps the exact tools it started with. When the app
+registers a tool under the same name with another description or input schema, on a state
+folder that has the old one, it is refused with the tool's name, what changed, and the ways
+out: register it under a new name, use a new state folder, or set `toolFingerprinting: false`
+while developing. A new `version` alone does not allow it.
+
 ## Limits
 
 - A verdict is returned to your application and not stored. To keep a result or send
@@ -1543,8 +1791,8 @@ an `error` result for that check, and the other checks still run.
 - One scoring call scores one turn, or one stretch of a session's turns as a conversation
   (at most 200 turns). The runner scores one turn per trial, or a case's whole conversation.
 - The runner does not store its report. It returns it; write it to a file to keep it.
-  A results file keeps the trials, not the report. Saved scores are kept by turn; listing
-  them by experiment, across turns, is not offered yet.
+  A results file keeps the trials, not the report. `scores` reads saved scores by session,
+  turn, check and outcome; reading them by experiment is not offered yet.
 - The runner runs one trial at a time, and a benchmark one variant at a time.
 - `onTrial` is told the outcome of the trial's own checks. The report can still count the
   trial as an error, when it answered with a turn that an earlier trial already used.
@@ -1583,9 +1831,13 @@ an `error` result for that check, and the other checks still run.
   `conversation_record`; live conversation rules (`evaluate`) still take ready-made checks and
   judges only. A judge with `about` inside one turn's checks gives `insufficient_evidence`.
 - A case's messages are fixed in advance; a user that answers what the agent says is not
-  offered. `saveCase` saves one turn, not a conversation, as a case.
-- The command line describes one agent with the engine's own tools; for tools written in
-  code, run the evals from your own program. It runs one trial at a time.
+  offered. `saveCase` keeps the user's earlier messages, not the agent's earlier replies: a
+  replay can go differently from the original conversation.
+- The command line runs one agent, from a config file or your app's `--setup`, one trial
+  at a time. `check` needs the app closed: one program at a time uses a state folder.
+- `checkPast` checks at most 1,000 turns per call; a filter by tool, failed check or text
+  looks at most at 5,000 turns per page. A report lists at most 200 failures and 50 turns that
+  could not be checked; the counts cover them all.
 - Conversations are found in sessions of up to 10,000 turns, from the local journal only.
 - Labels are kept in the local journal: a harness that keeps its sessions in PostgreSQL
   refuses them, in words. A turn the engine starts itself (an inbox or scheduled turn) and a
