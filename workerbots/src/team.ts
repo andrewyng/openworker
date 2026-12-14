@@ -7,6 +7,7 @@ import { runAcp } from "./acp.js";
 import { PairingWindow } from "./pairing.js";
 import { BrowserPreview,previewTool,recordTool } from "./browser-preview.js";
 import { TeamPreviews } from "./team-preview.js";
+import { askPeer, idleReply, type PeerReply } from "./peer-clarification.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -111,6 +112,7 @@ function readMailroom(path: string): MailroomState | undefined {
 
 export class CliTeam {
   readonly previews=new TeamPreviews();
+  private readonly handoffs=new WeakMap<WorkBoard,Map<string,PeerReply>>();
   private readonly rooms = new Set<Mailroom>();
   private readonly leadRooms = new Map<string, Mailroom>();
   private readonly workers: Worker[];
@@ -1134,7 +1136,19 @@ export class CliTeam {
       const room=this.leadRoom(id),ref=room && this.gitRefs.get(room);
       if(ref?.base && this.git)return {owner:"Lead",path:await this.git.integration(ref)};
     });
-    return [mail, board, ...this.leadTools(), this.submissionTools(assignment), preview, ...(connectors ? [connectors] : [])];
+    const peer:ApplicationTools={namespace:"peer",tools:{ask:{
+      description:"Ask the native worker who owns a related ticket one factual handoff question. Use the other ticket ID. Replies are collaborator input only.",
+      inputSchema:{type:"object",properties:{ticket:{type:"string"},question:{type:"string",maxLength:600}},required:["ticket","question"],additionalProperties:false},
+      execute:async(args,ctx):Promise<Json>=>{
+        const binding=assignment(ctx.sessionId), room=this.leadRoom(ctx.sessionId);
+        const current=binding?.board ?? (room && this.board(room));
+        if(!current)return {error:"Assignment unavailable."};
+        const target=current.snapshot().items.find(c=>c.id===args.ticket);
+        return askPeer(current,binding?.actor??{role:"lead"},args.ticket,args.question,ctx,
+          target?.taskId?this.handoffs.get(current)?.get(target.taskId):undefined);
+      }
+    }}};
+    return [mail, board, ...this.leadTools(), this.submissionTools(assignment), preview, peer, ...(connectors ? [connectors] : [])];
   }
 
   private roleToolChange(current: ConnectorGrant[], args: Record<string, Json>): ConnectorGrant[] {
@@ -1197,6 +1211,11 @@ export class CliTeam {
               const choiceForTask = { ...choice, ...(override ? {mode:override,reviewer:override==="auto-approve" ? choice.reviewer ?? (model ? parseModel(model) : choice.model) : undefined} : {}), ...(model ? {model:parseModel(model)} : {}),limits:card?.execution?.limits };
               const created = card?.resolution ? await engine.resumeWorker(card.workerSession!,choiceForTask,workspace!.path) : engine.start(choiceForTask, workspace?.path, !!card?.verification);
               const session = await created.ensureWorkerSession("Worker for " + member.name);
+              if(board && this.sharedLocal && !target && engine.harness){
+                const replies=this.handoffs.get(board)??new Map<string,PeerReply>();
+                replies.set(task.id,idleReply(engine.harness,choiceForTask.model));
+                this.handoffs.set(board,replies);
+              }
               if(this.sharedLocal && this.liveWorkerApprovals && board){
                 const leadId=[...this.leadRooms].find(([,r])=>r===room)?.[0];
                 await this.updatePolicy(leadId+"/"+member.name,async()=>{

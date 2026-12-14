@@ -159,7 +159,7 @@ function cliAgentDefinition(engine:Engine,choice:SessionChoice,hasGitTeam:boolea
   const extraTools = options.mcp?.flatMap(({ server, tools }) => tools.map((tool) => `${server.name}.${tool}`)) ?? [];
   if(options.invitedWorkerEvidence)extraTools.push("evidence.attach");
   if(options.localPreview || (options.localWorkerPaths && options.boardRoles && options.git && !options.openshell && !options.leadRuntime))
-    extraTools.push("preview.start","preview.stop");
+    extraTools.push("preview.start","preview.stop","peer.ask");
   const mailroomRole = options.workerRole ? "worker" : engine.team ? "lead" : undefined;
   return buildAgent({
     mode: choice.mode, reviewer: choice.reviewer, extraTools, mailroomRole, subagents: options.subagents,
@@ -804,7 +804,7 @@ export class Conversation {
       .filter(name => name !== "report_usage")
       .map(name => "work." + name);
     callbacks.push("mailroom.inbox", "mailroom.send");
-    if(this.engine.options.localPreview || this.engine.options.localWorkerPaths && !this.engine.options.leadRuntime)callbacks.push("preview.stop");
+    if(this.engine.options.localPreview || this.engine.options.localWorkerPaths && !this.engine.options.leadRuntime)callbacks.push("preview.stop","peer.ask");
     if (boardRoles) callbacks.push("team.personas", "team.spawn", "mailroom.send_to",
       "workspace.prepare", "workspace.checkout", "workspace.lead_stage", "workspace.integrate");
     else callbacks.push("workspace.submit", "workspace.finish_merge");

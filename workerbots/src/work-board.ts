@@ -569,9 +569,12 @@ export class WorkBoard {
     return { ...this.snapshot(), sandboxTeam:!!this.leadSandbox, denialWatches:this.watches.tickets, templates:this.templates(),published:this.publishedProcedure,procedureRequested:this.state.procedureRequested, assignments:this.state.assignments, leadActivity:this.state.leadActivity ?? [], agentMessages, telemetry:this.journal.snapshot(), channels:this.journal.history(), rooms:this.journal.rooms(),screenshots:this.journal.ticketImages(),artifacts:this.journal.ticketArtifacts(),screenshotActivity:this.journal.screenshotActivity(),videos:this.journal.ticketVideos(),updateBatchSeconds:this.state.updateBatchSeconds ?? defaultBatchSeconds };
   }
 
+  deliverPeerQuestions(){
+    for (const ref of this.channelListeners.keys()) this.flushChannel(ref);
+  }
   private postChannel(sender:string, channel:string, text:string, operation:string) {
     const post=this.journal.post(sender,channel,text,operation);
-    for (const ref of this.channelListeners.keys()) this.flushChannel(ref);
+    this.deliverPeerQuestions();
     return post;
   }
   watchChannel(ref:string, listener:(text:string,id:string)=>Promise<{accepted:boolean;delivered:boolean}>|undefined) {

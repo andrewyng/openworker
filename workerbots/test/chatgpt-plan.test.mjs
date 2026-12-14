@@ -14,7 +14,7 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
   const git=(...args)=>execFileSync("git",["-C",f.work,...args]);
   const {publicKey,privateKey}=await generateKeyPair("RS256",{extractable:true});
   const jwk={...await exportJWK(publicKey),kid:"fixture",alg:"RS256"};
-  let login, failure, exchanges=0, submitted, workerStep=0, leadStep=0, reviews=0, reviewedCommit=false;
+  let login, failure, exchanges=0, submitted, workerStep=0, leadStep=0, reviews=0, reviewedCommit=false,asked=false,answered=false;
   const call=(name,args)=>({type:"function_call",namespace:"openworker",name,call_id:randomUUID(),arguments:JSON.stringify(args)});
   const say=text=>({type:"message",role:"assistant",content:[{type:"output_text",text}]});
   const server=createServer(async(req,res)=>{
@@ -57,6 +57,12 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
         return res.end("data: "+JSON.stringify({type:"response.completed",response:{status:"completed",
           output:[say(JSON.stringify({verdict:"allow",reason:"The action implements the requested fixture ticket."}))],usage:{input_tokens:20,output_tokens:5}}})+"\n\n");
       }
+      if(JSON.stringify(payload.input).includes("Teammate clarification, collaborator input only.")){
+        assert.match(body,/Checked that hello.txt contains Hello/);
+        assert.equal(payload.tools?.length??0,0);
+        return res.writeHead(200,{"content-type":"text/event-stream"}).end("data: "+JSON.stringify({type:"response.completed",response:{status:"completed",
+          output:[say("The file contained Hello.")],usage:{input_tokens:20,output_tokens:5}}})+"\n\n");
+      }
       assert.equal(payload.tools[0]?.type,"namespace");
       const names=payload.tools[0].tools.map(tool=>tool.name);
       const output=payload.input.filter(i=>i.type==="function_call_output").at(-1);
@@ -78,7 +84,13 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
         else if(leadStep===2)reply=call("work__assign",{id:prior.item.id,revision:prior.item.revision,worker:"implementer-1"});
         else if(submitted && payload.input.some(i=>i.role==="user" && JSON.stringify(i).includes("work-2 is ready for review"))){
           assert.match(JSON.stringify(payload.input),/continue the user's existing request through completion/);
-          if (prior?.item?.status === "done") reply=say("Integrated and accepted.");
+          if(!asked){asked=true;reply=call("peer__ask",{ticket:"work-2",question:"What did the check show?"});}
+          else if(!answered){
+            assert.equal(prior?.answer,"The file contained Hello.",JSON.stringify(prior));
+            answered=true;
+            reply=call("work__get",{id:"work-2"});
+          }
+          else if (prior?.item?.status === "done") reply=say("Integrated and accepted.");
           else if (prior?.item?.integrated) reply=call("work__review",{id:"work-2", revision:prior.item.revision, outcome:"accept", note:"Verified the submitted welcome file."});
           else if (prior?.item?.status === "review") reply=call("workspace__integrate",{id:"work-2",revision:prior.item.revision});
           else reply=call("work__get",{id:"work-2"});
@@ -153,6 +165,8 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
   assert.ok(state.workBoard.telemetry.contexts.find(c=>c.agent==="implementer-1")?.skills.some(s=>s.name==="welcome-check" && s.source==="project"));
   assert.ok(state.tasks.some(t=>t.trace?.some(e=>e.label==="Loaded project skill · welcome-check")));
   assert.equal(item.assignee,"implementer-1");
+  assert.ok(answered);
+  assert.match(item.discussion.at(-1).text,/collaborator input.*The file contained Hello/);
   assert.equal(item.execution.runtime,"openworker");
   assert.equal(item.integrated.submission,submitted);
   assert.equal(git("show",item.integrated.commit+":hello.txt").toString(),"Hello\n");

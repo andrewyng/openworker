@@ -92,6 +92,31 @@ test("verification retries keep their ID and only an accepted exact replacement 
   assert.equal(f.review(other).status,"done");
 });
 
+test("clarification routes a busy DM once, bounds idle replies and keeps handoff evidence after restart", async t=>{
+  const {askPeer}=await import("../dist/peer-clarification.js");
+  const f=await fixture(t),id=f.create();
+  await f.finish(id);
+  const ctx=()=>({signal:AbortSignal.timeout(3000),sessionId:"lead",turnId:randomUUID(),callId:randomUUID()});
+  const ask=(context,reply,ms)=>askPeer(f.board,{role:"lead"},id,"Which file?",context,reply,ms);
+  let attempts=0;
+  const context=ctx(),answer=async()=>{attempts++;return "index.html";};
+  assert.equal((await ask(context,answer)).answer,"index.html");
+  assert.ok((await ask(context,answer)).error);
+  assert.equal(attempts,1);
+  assert.ok((await ask(ctx(),()=>new Promise(()=>{}),10)).error);
+  assert.ok((await ask(ctx(),undefined)).error);
+  f.restart();
+  assert.match(f.get(id).discussion.at(-1).text,/collaborator input.*index.html/);
+  const busy={id,assignee:"dev",revision:3,status:"running"};
+  let delivered=0;
+  const board={acceptingWorker:()=>true,snapshot:()=>({items:[busy]}),journal:f.board.journal,deliverPeerQuestions:()=>delivered++};
+  const sent=await askPeer(board,{role:"lead"},id,"Where?",ctx(),answer);
+  assert.equal(sent.status,"sent");
+  assert.equal(delivered,1);
+  assert.equal(attempts,1);
+  assert.match(board.journal.readChannel("dev",sent.channel).at(-1).text,/Where/);
+});
+
 test("nested completion, replay, durable notification and recursive reopen", async t=>{
   const f=await fixture(t);
   const root=f.create(), middle=f.create({parentId:root,autoCompleteOnSubtasksDone:true});
