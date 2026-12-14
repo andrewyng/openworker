@@ -502,12 +502,6 @@ async fn check_own(args: CheckArgs, setup: &Setup) -> Result<i32, Failure> {
             other => (BROKEN, format!("The check stopped: {other}")),
         })?;
     print!("{}", report.text());
-    if report.turns + report.not_checked == 0 {
-        // A pass over nothing is worth a second look: a misspelt tool or label finds nothing.
-        eprintln!(
-            "No turn matched, so nothing was checked. Check the rule's `when` and the options."
-        );
-    }
     Ok(if report.passed_all() { PASSED } else { FAILED })
 }
 

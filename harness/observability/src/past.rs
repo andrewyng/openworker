@@ -168,6 +168,14 @@ impl PastReport {
         if self.not_sampled > 0 {
             let _ = writeln!(out, "  {} turns left out by the sample", self.not_sampled);
         }
+        // A pass over nothing is worth a second look; say why there was nothing.
+        if self.turns + self.not_checked == 0 {
+            if self.not_sampled > 0 {
+                out.push_str("Nothing was checked: the sample left out every turn found (it picks whole conversations); use a larger sample.\n");
+            } else {
+                out.push_str("Nothing was checked: no turn matched the rule's `when` and the options (time, labels, tool, text).\n");
+            }
+        }
         for check in &self.checks {
             let _ = writeln!(
                 out,
@@ -435,6 +443,38 @@ mod tests {
             ..Checked::default()
         })
         .is_err());
+    }
+
+    #[test]
+    fn a_report_over_nothing_says_why_nothing_was_checked() {
+        let empty = report(Checked { rule: "r".into(), ..Checked::default() }).unwrap();
+        assert!(empty.passed_all());
+        assert!(empty.text().contains("no turn matched"), "{}", empty.text());
+        let sampled = report(Checked {
+            rule: "r".into(),
+            turns_read: 45,
+            not_sampled: 45,
+            ..Checked::default()
+        })
+        .unwrap();
+        let text = sampled.text();
+        assert!(text.contains("45 turns left out by the sample"), "{text}");
+        assert!(text.contains("the sample left out every turn found"), "{text}");
+        // With something checked, no such line.
+        let checked = report(Checked {
+            rule: "r".into(),
+            turns: vec![CheckedTurn {
+                session_id: "s".into(),
+                turn_id: "t".into(),
+                asked: None,
+                verdict: Some(verdict("t", &[("finished", ScoreOutcome::Pass)])),
+                error: None,
+            }],
+            not_sampled: 3,
+            ..Checked::default()
+        })
+        .unwrap();
+        assert!(!checked.text().contains("Nothing was checked"), "{}", checked.text());
     }
 
     #[test]

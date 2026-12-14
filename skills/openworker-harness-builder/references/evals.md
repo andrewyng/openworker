@@ -189,8 +189,8 @@ if (!report.passedAll) process.exitCode = 1;
 Options: `since`, `until`, `labels`, `toolCalled`, `contains`, `failedCheck`, `sample` (a share
 of conversations, the same ones every time), `limit` (default 100, at most 1,000), `save`
 (saved under the rule's name, never twice). The rule's `when` applies. Judges cost a call
-per turn: try with `limit` first. A check that found no turn passes, so the command warns
-when nothing matched: check the tool name and labels. Looking back, `toolCalled` sees your
+per turn: try with `limit` first. A check that found no turn passes; its report then says
+why (nothing matched, or the sample, which picks whole conversations, left every turn out). Looking back, `toolCalled` sees your
 tools, MCP tools and the file and shell tools, not the engine's own agent-team tools.
 From a terminal with the app closed:
 `npx openworker-eval check --setup evals/setup.mjs --rule refunds --since 7d`.

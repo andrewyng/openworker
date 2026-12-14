@@ -1562,7 +1562,9 @@ Did not pass:
 ```
 
 A rule that found no turns reports `0 turns checked` and passes: look at the count before
-you trust a pass in CI.
+you trust a pass in CI. The text then says why: no turn matched the rule's `when` and the
+options, or the sample left out every turn found. The sample picks whole conversations, so a
+small sample of a few conversations can pick none; use a larger one.
 
 As an object: `turns`, `passed`, `failed`, `undecided`, `errored`; `checks` (each check's
 counts); `failures` (each with session, turn, check, reason, and the start of the user's

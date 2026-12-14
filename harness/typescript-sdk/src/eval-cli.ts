@@ -60,7 +60,7 @@ export interface EvalSetup {
       load(path: string, options?: { checks?: EvalChecks }): Promise<unknown>;
       run(dataset: never, run: (trial: EvalTrial) => Promise<unknown>, options: Record<string, unknown>): Promise<EvalReport>;
       compare(before: EvalReport, after: EvalReport): Promise<{ worse: number; text: string }>;
-      checkPast(agent: string, rule: EvalRule, options: Record<string, unknown>): Promise<{ text: string; passedAll: boolean; turns: number; notChecked: number }>;
+      checkPast(agent: string, rule: EvalRule, options: Record<string, unknown>): Promise<{ text: string; passedAll: boolean }>;
     };
     session(agent: string, options: { workspace: string; scratch?: boolean }): Promise<unknown>;
     shutdown(): Promise<void>;
@@ -207,8 +207,6 @@ async function checkWithSetup(p: Parsed, setup: EvalSetup): Promise<number> {
     ...(p.flags.has("--save") ? { save: true } : {}),
   });
   process.stdout.write(report.text);
-  // A pass over nothing is worth a second look: a misspelt tool or label finds nothing.
-  if (report.turns + report.notChecked === 0) console.error("No turn matched, so nothing was checked. Check the rule's `when` and the options.");
   return report.passedAll ? PASSED : FAILED;
 }
 
