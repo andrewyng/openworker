@@ -3766,10 +3766,17 @@ function refreshRouting(): void {
   saveWork.disabled = sending || (!pendingCommand && needsTarget && !targetSelect.value);
 }
 
-function openEditor(card?: WorkItem): void {
+function canParent(card:WorkItem) {
+  return !card.verifies && !card.closes && card.status!=="done" && card.status!=="cancelled";
+}
+function openEditor(card?: WorkItem, parentId?:string): void {
   if (!writeKey) return;
   if (!editor.hidden) { (editor.querySelector("input:enabled") as HTMLInputElement | null)?.focus(); return; }
   editor.reset();
+  const parents = find<HTMLSelectElement>("work-parent");
+  parents.replaceChildren(new Option("None",""), ...(data.workBoard?.items ?? []).filter(canParent)
+    .map(item=>new Option(item.id+" · "+item.title,item.id)));
+  parents.value=parentId ?? "";
   find<HTMLInputElement>("mute-channels").checked=card?.muteChannels ?? false;
   for (const control of editor.querySelectorAll<HTMLInputElement>("input,textarea,select,button")) control.disabled = false;
   pendingCommand = undefined;
@@ -3810,6 +3817,8 @@ editor.addEventListener("submit", async event => {
       requestId: crypto.randomUUID(), muteChannels:find<HTMLInputElement>("mute-channels").checked, revision: editing?.revision, route,
       target: route === "role" || route === "person" ? targetSelect.value : undefined,
       title: editing ? undefined : workTitle.value.trim(),
+      parentId: editing ? undefined : find<HTMLSelectElement>("work-parent").value || undefined,
+      autoCompleteOnSubtasksDone: editing ? undefined : find<HTMLInputElement>("work-auto-complete").checked,
       criteria: editing ? undefined : find<HTMLTextAreaElement>("work-criteria").value.trim(),
       description: editing ? undefined : find<HTMLTextAreaElement>("work-description").value.trim(),
       note: route === "none" ? undefined : find<HTMLTextAreaElement>("work-note").value.trim(),
@@ -3885,6 +3894,8 @@ function restorePendingCommand(): void {
     find("editor-title").textContent = id ? "Recover routing for " + id : "Recover task creation";
     find<HTMLInputElement>("mute-channels").checked=args.muteChannels===true;
     workTitle.value = args.title ?? "";
+    find<HTMLSelectElement>("work-parent").value=args.parentId ?? "";
+    find<HTMLInputElement>("work-auto-complete").checked=!!args.autoCompleteOnSubtasksDone;
     workTitle.required = !id;
     find("create-fields").hidden = !!id;
     find<HTMLTextAreaElement>("work-description").value = args.description ?? "";
@@ -3904,9 +3915,67 @@ function restorePendingCommand(): void {
 }
 
 function assignmentLabel(item: WorkItem): string {
+  if (item.subtaskGroup) return "Subtasks";
   if (item.triage) return "Awaiting Lead assignment";
   if (item.assignee && item.status === "assigned") return "Waiting for " + item.assignee;
   return item.assignee ?? item.role ?? "Unassigned";
+}
+
+function subtaskProgress(card: WorkItem) {
+  const children=card.subtasks ?? [];
+  const done=children.filter(child=>child.status==="done").length;
+  const indicator=element("span",undefined,"subtask-progress");
+  const bar=element("progress");
+  bar.max=children.length;
+  bar.value=done;
+  bar.setAttribute("aria-label","Completed subtasks");
+  indicator.append(bar, done+"/"+children.length);
+  return indicator;
+}
+
+function taskRelationships(card:WorkItem, items:WorkItem[]) {
+  const section=element("section",undefined,"subtasks");
+  const heading=element("header");
+  const children=items.filter(item=>item.parentId===card.id);
+  if (children.length) heading.append(element("h3","Subtasks"),subtaskProgress(card));
+  if (writeKey && canParent(card)) {
+    const add=element("button","＋ Add subtask","task-action");
+    add.onclick=()=>openEditor(undefined,card.id);
+    heading.append(add);
+  }
+  section.append(heading);
+  for (const child of children) {
+    const row=routeLink("","task/"+child.id,"subtask-row");
+    row.append(element("small",child.id),element("span",child.title),element("small",workLabels[child.status]));
+    section.append(row);
+  }
+  if (children.length || card.autoCompleteOnSubtasksDone) {
+    const label=element("label"), toggle=element("input");
+    toggle.type="checkbox";
+    toggle.checked=!!card.autoCompleteOnSubtasksDone;
+    toggle.disabled=!writeKey || !canParent(card);
+    label.append(toggle,"Mark Done once all subtasks are Done");
+    const hint=element("small",card.subtaskGroup || !children.length
+      ? "Leave unchecked for the Lead to review the combined result." : "This task also needs its own review and integration.");
+    section.append(label,hint);
+    toggle.onchange=async()=>{
+      if (!writeKey) return;
+      toggle.disabled=true;
+      try {
+        const response=await fetch("api/cards/"+card.id+"/completion",{method:"POST",
+          headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey},
+          body:JSON.stringify({revision:card.revision,requestId:crypto.randomUUID(),autoCompleteOnSubtasksDone:toggle.checked})});
+        if (!response.ok) throw Error((await response.json()).error);
+        await refresh(false);
+      } catch(error) {
+        toggle.checked=!!card.autoCompleteOnSubtasksDone;
+        toggle.disabled=!writeKey;
+        hint.setAttribute("role","alert");
+        hint.textContent=(error as Error).message || "Could not save completion settings.";
+      }
+    };
+  }
+  return section;
 }
 
 function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
@@ -3928,6 +3997,8 @@ function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
     badge.title="Includes video";badge.setAttribute("aria-label","Includes video");title.append(badge);
   }
   button.append(title);
+  if (item.subtasks?.length) button.append(subtaskProgress(item));
+  if (item.parentId && !list) button.append(element("span","↳ "+item.parentId,"task-id"));
   const meta = element("span", undefined, "card-meta");
   const agentRole = !list && item.assignee ? data.workBoard?.roles[item.assignee] : undefined;
   const role = showField("role") ? item.role ?? agentRole : undefined;
@@ -3940,7 +4011,7 @@ function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
     }
     if (role) meta.append(element("span",role,"role-pill"));
   } else {
-    const owner = showField("owner") ? item.assignee ?? (item.triage ? "Awaiting Lead assignment" : "Unassigned") : undefined;
+    const owner = showField("owner") && !item.subtaskGroup ? item.assignee ?? (item.triage ? "Awaiting Lead assignment" : "Unassigned") : undefined;
     if (role || owner) {
       const pill = element("span", undefined, "agent-pill");
       if (item.assignee || role) {
@@ -4567,7 +4638,7 @@ function renderWork(): void {
   workView.classList.toggle("full-task",fullTask);
   const enteringBoard = !workColumns.querySelector("section.work-column");
   const list = workView.dataset.layout === "list";
-  const key = JSON.stringify([board, selectedWork, taskId,fullTask,list]);
+  const key = JSON.stringify([board, selectedWork, taskId,fullTask,list,!!writeKey]);
   if (workRevision === key || (fullTask && workDetail.dataset.card===card?.id && [...workDetail.querySelectorAll("video")].some(v=>!v.paused))) return;
   workDetail.dataset.card=card?.id ?? "";
   workRevision = key;
@@ -4594,6 +4665,9 @@ function renderWork(): void {
     element("h2", card.title),
   ];
   if (card.description) content.push(ticketDescription(card, board));
+  const parent=board.items.find(item=>item.id===card.parentId);
+  if (parent) content.unshift(routeLink("← "+parent.id+" · "+parent.title,"task/"+parent.id));
+  if (card.subtasks?.length || (writeKey && canParent(card))) content.push(taskRelationships(card,board.items));
   const acceptance = card.criteria ? [element("h3", "Acceptance criteria"), ticketMarkdown(card.criteria, {card:card.id, board})]
     : [element("p", "No acceptance criteria yet.", "ticket-empty")];
   const activity: HTMLElement[] = [];

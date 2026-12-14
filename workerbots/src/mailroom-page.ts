@@ -346,6 +346,8 @@ export const page = `<!doctype html>
               <label>Title<input id="work-title" maxlength="200" required></label>
               <label>Description <small>optional</small><textarea id="work-description" rows="3"></textarea></label>
               <label>Acceptance criteria <small>defaults to the title</small><textarea id="work-criteria" rows="2"></textarea></label>
+              <label>Parent task <small>optional</small><select id="work-parent"></select></label>
+              <label><input type="checkbox" id="work-auto-complete"> Mark Done once all subtasks are Done</label>
             </div>
             <fieldset class="route-choices"><legend>Assign to</legend>
               <label><input type="radio" name="route" value="none" checked> Unassigned</label>
@@ -826,6 +828,18 @@ input, select, textarea { accent-color: var(--accent); }
 .work-detail { flex:1; min-width:0; min-height:0; overflow:hidden }
 .inspect-body { overflow:auto; height:100%; display:grid; grid-template-columns:minmax(0,720px) minmax(145px,220px); justify-content:start; align-content:start; align-items:start; gap:clamp(24px,5vw,90px); padding:var(--content-top) var(--content-gutter) 36px; scrollbar-gutter:stable; overflow-wrap:anywhere }
 .issue-content { min-width:0; }
+.subtasks { margin:20px 0; font-size:var(--section-size); }
+.subtasks header { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px }
+.subtasks header h3 { margin:0 }
+.subtasks header button { margin-left:auto }
+.subtask-progress { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap }
+.subtask-progress progress { accent-color:var(--accent); width:56px; height:6px }
+.subtask-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:baseline; gap:10px; border-top:1px solid var(--line); padding:10px 0; color:var(--ink); text-decoration:none; overflow-wrap:anywhere }
+.subtask-row:hover { color:var(--accent-ink); background:var(--surface-muted) }
+.subtask-row small,.subtasks small { color:var(--muted); font-size:var(--metadata-size) }
+.subtasks label { border-top:1px solid var(--line); display:block; padding:12px 0 4px }
+.subtasks input,#work-auto-complete { accent-color:var(--accent); vertical-align:middle; margin:0 5px 1px 0 }
+.subtasks label + small { display:block; margin-left:22px }
 .issue-content h2 { font-size:21px; font-weight:600; line-height:1.28; letter-spacing:-.02em; margin:0 0 22px; }
 .issue-content h3,.task-properties h3 { font-size:var(--section-size); line-height:var(--body-line); font-weight:600; margin:22px 0 6px; }
 .issue-content p,.issue-content li { font-size:var(--body-size); line-height:1.6; color:var(--text); }
