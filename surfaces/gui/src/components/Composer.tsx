@@ -413,29 +413,40 @@ export function Composer(props: Props) {
         /* offline settings fetch — fall back to defaults */
       }
     }
+    // Each rejection shows at once, together with earlier ones from the same drop (a notice per
+    // file would overwrite the others).
+    const notices: string[] = [];
+    const reject = (message: string) => {
+      notices.push(message);
+      showAttachNotice(notices.join(" · "));
+    };
     const accepted: File[] = [];
     for (const file of list) {
       if (isPdfFile(file) && file.size > maxMb * 1024 * 1024) {
-        showAttachNotice(
+        reject(
           t("composer.pdf_too_big", { name: file.name, mb: (file.size / 1024 / 1024).toFixed(1), limit: maxMb }),
         );
         continue;
       }
       accepted.push(file);
     }
-    const read = (await Promise.all(accepted.map(readFile))).filter(Boolean) as Attachment[];
+    const results = await Promise.all(accepted.map(readFile));
+    // readFile returns null for a type it can't attach, a file over its size cap, or a read error: say so (#316).
+    const skipped = accepted.filter((_, i) => !results[i]).map((f) => f.name);
+    if (skipped.length) reject(t("composer.attach_unsupported", { name: skipped.join(", ") }));
+    const read = results.filter(Boolean) as Attachment[];
     const next: Attachment[] = [];
     for (const a of read) {
       if (a.kind === "pdf" && a.data_url) {
         const info = await inspectPdf(a.data_url).catch(() => null);
         if (info?.ok && (info.pages ?? 0) > maxPages) {
-          showAttachNotice(
+          reject(
             t("composer.pdf_too_many_pages", { name: a.name, pages: info.pages, limit: maxPages }),
           );
           continue;
         }
         if (info && !info.ok) {
-          showAttachNotice(t("composer.pdf_unreadable", { name: a.name, error: info.error || t("composer.pdf_could_not_read") }));
+          reject(t("composer.pdf_unreadable", { name: a.name, error: info.error || t("composer.pdf_could_not_read") }));
           continue;
         }
       }
@@ -656,7 +667,7 @@ export function Composer(props: Props) {
         </div>
       )}
 
-      {/* Rejected-attachment notice (PDF over the user's Token-savings thresholds). */}
+      {/* Rejected-attachment notice (unsupported file, or PDF over the user's Token-savings thresholds). */}
       {attachNotice && (
         <div
           data-testid="attach-notice"
