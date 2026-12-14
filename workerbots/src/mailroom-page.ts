@@ -172,9 +172,16 @@ export const page = `<!doctype html>
           <div class="approvals-inner"><h2>Pending requests</h2><div id="approval-inbox"></div><section id="active-grants" hidden><h2>Active permissions</h2><div id="grant-list"></div></section></div>
         </section>
         <section id="settings-page" aria-label="Settings" hidden>
-          <section id="procedure-editor" aria-label="Operating procedures"></section>
+          <nav class="settings-nav" aria-label="Settings sections">
+            <a href="#settings/procedure" data-settings-link="procedure">Operating procedure</a>
+            <a href="#settings/models" data-settings-link="models">Models &amp; keys</a>
+            <a href="#settings/connections" data-settings-link="connections">MCP connections</a>
+            <a href="#settings/approvals" data-settings-link="approvals">Approvals &amp; updates</a>
+            <a href="#settings/appearance" data-settings-link="appearance">Appearance</a>
+          </nav>
           <div class="settings-panel">
-            <section id="aesthetics" aria-labelledby="aesthetics-title"><h2 id="aesthetics-title">Aesthetics</h2>
+            <section id="procedure-editor" data-settings-pane="procedure" aria-label="Operating procedure" hidden></section>
+            <section id="aesthetics" data-settings-pane="appearance" aria-labelledby="aesthetics-title" hidden><h2 id="aesthetics-title">Appearance</h2>
             <div class="setting-row">
               <label for="appearance">Theme</label>
               <select id="appearance">
@@ -195,17 +202,19 @@ export const page = `<!doctype html>
               </div>
             </div>
             <div id="avatar-roster"><h3>Roster preview</h3><p id="avatar-roster-note"></p><div id="avatar-roster-grid"></div><div id="avatar-variants" aria-label="Implementer background shades"></div></div></section>
-            <section id="provider-settings" hidden><h2>Models &amp; keys</h2>
+            <section id="provider-settings" data-settings-pane="models" hidden><h2>Models &amp; keys</h2>
               <nav class="model-tabs" aria-label="Model settings"><button id="connections-tab" aria-pressed="true">Connections</button><button id="defaults-tab" aria-pressed="false">Agent defaults</button></nav>
               <div id="connections-pane"><div class="provider-toolbar"><input type="search" id="provider-search" placeholder="Search providers…" aria-label="Search providers"><button id="provider-add">＋ Add provider</button></div><div id="provider-connections"></div></div>
               <div id="defaults-pane" hidden><h3>Model for new assignments</h3><div class="provider-toolbar"><label>Role <select id="default-role"></select></label><label>Runtime <select id="default-runtime"></select></label></div>
               <div class="provider-toolbar"><strong id="role-model-current"></strong><button id="choose-role-model">Change model</button><button id="choose-role-skills">Manage skills</button><button id="choose-role-tools" hidden>Manage tools</button></div><small id="default-feedback" role="status"></small></div>
               </section>
-            <section id="connector-settings" hidden aria-labelledby="connector-settings-title">
+            <section id="connector-settings" data-settings-pane="connections" hidden aria-labelledby="connector-settings-title">
               <h2 id="connector-settings-title">MCP connections</h2>
               <div class="provider-toolbar"><button id="add-connector" type="button">＋ Add connection</button><button id="refresh-connectors" type="button">Refresh</button></div>
               <div id="connector-list"></div><small id="connector-settings-status" role="status"></small>
             </section>
+            <section data-settings-pane="approvals" aria-labelledby="approval-settings-title" hidden>
+            <h2 id="approval-settings-title">Approvals &amp; updates</h2>
             <form id="lead-approval-settings" class="setting-row" hidden>
               <div><label for="lead-approval-mode">Lead approval mode</label><small id="lead-approval-help"></small></div>
               <div class="setting-control"><select id="lead-approval-mode">
@@ -225,6 +234,7 @@ export const page = `<!doctype html>
               </div>
               <p id="board-update-status" class="setting-status" role="status" hidden></p>
             </form>
+            </section>
           </div>
         </section>
         <section class="thread agent-overview" id="agent-view" aria-label="Agent overview" hidden>
@@ -910,20 +920,56 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
 #worker-model-form input {display:block;width:100%;margin:6px 0;padding:8px;color:var(--ink);background:var(--surface-muted);border:1px solid var(--line);border-radius:6px}
 #room-navigation { margin-top:16px }
 #settings-link { margin-top:auto; text-decoration:none }
-#settings-page { overflow:auto; padding:var(--content-top) var(--content-gutter); background:var(--surface) }
-#procedure-editor {max-width:820px;margin:0 0 40px}
-#procedure-editor h2,#procedure-question h2 {font-size:20px;margin:0 0 14px}
-.procedure-modes,.procedure-owners,.procedure-actions {display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}
-.procedure-modes button {flex:1;min-width:125px;text-align:left;padding:10px 14px}
-.procedure-modes button[aria-pressed=true]{border-color:var(--accent);background:var(--surface-alt)}
-.procedure-modes small,.procedure-owners label,.procedure-note {display:block;color:var(--muted);font-size:13px}
-.procedure-owners select,.procedure-note textarea {display:block;margin-top:5px;width:100%}
-.procedure-note {margin:12px 0}.procedure-note textarea{padding:8px;min-height:52px}
-.procedure-diagram {margin:16px 0}.procedure-lane{padding:8px;margin:4px 0;display:flex;align-items:baseline;gap:16px;flex-wrap:wrap}
-.procedure-lane.shared{outline:1px dashed var(--line);outline-offset:-1px;border-radius:6px}
-.procedure-lane strong{min-width:100px;color:var(--accent)}.procedure-lane small{display:block;color:var(--muted)}
+#settings-page { display:grid; grid-template-columns:174px minmax(0,800px); align-items:start; gap:clamp(16px,3vw,44px); overflow:auto; padding:var(--content-top) var(--content-gutter); background:var(--surface) }
+.settings-nav { position:sticky; top:0; display:grid; gap:4px; padding-block:2px 8px }
+.settings-nav a { padding:8px 10px; border-radius:7px; color:var(--muted); font-size:13px; text-decoration:none; white-space:nowrap }
+.settings-nav a:hover { background:var(--surface-muted); color:var(--ink) }
+.settings-nav a[aria-current=page] { background:var(--accent-soft); color:var(--accent-ink); font-weight:650 }
+.settings-panel { min-width:0; padding-bottom:24px }
+.settings-panel>section>h2,#procedure-question h2 { font-size:22px; letter-spacing:-.025em; margin:0 0 12px }
+.procedure-intro,.procedure-actions p,.procedure-note small { color:var(--muted); font-size:13px; line-height:1.45 }
+.procedure-intro { margin:0 0 16px }
+.procedure-current { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 12px; border:1px solid var(--line); border-left:3px solid var(--accent-edge); background:var(--surface-subtle); border-radius:8px; padding:11px 13px; margin-bottom:16px }
+.procedure-current>small { color:var(--muted) }
+.procedure-current details { flex-basis:100%; font-size:13px; margin-top:2px }
+.procedure-current summary { width:fit-content; cursor:pointer; color:var(--accent-ink) }
+.procedure-current p { margin:8px 0; white-space:pre-wrap; overflow-wrap:anywhere }
+.procedure-templates-title { margin:0 0 8px; font-size:13px }
+.procedure-modes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin:0 0 18px }
+.procedure-modes button { display:flex; flex-direction:column; align-items:flex-start; gap:4px; text-align:left; min-width:0; padding:10px; color:var(--ink); background:var(--surface); border:1px solid var(--control-border); border-radius:8px; font:inherit; cursor:pointer }
+.procedure-modes button[aria-pressed=true] { border-color:var(--accent-edge); background:var(--accent-soft) }
+.procedure-modes strong,.procedure-step strong { font-size:13px }
+.procedure-modes small,.procedure-step small { color:var(--muted); font-size:12px; line-height:1.4 }
+.procedure-modes .procedure-default { margin-top:auto; color:var(--accent-ink); font-weight:620 }
+.procedure-form fieldset { margin:0; padding:0; border:0; min-inline-size:0 }
+.procedure-steps { list-style:none; padding:0; margin:0 0 14px; border:1px solid var(--line); border-radius:9px; overflow:hidden }
+.procedure-step { display:grid; grid-template-columns:auto minmax(0,1fr) minmax(118px,205px); align-items:center; gap:9px; padding:10px; background:var(--surface-subtle) }
+.procedure-step+.procedure-step { border-top:1px solid var(--line) }
+.procedure-step .step-label { display:grid; gap:2px }
+.procedure-step .step-number { display:grid; place-items:center; min-width:21px; min-height:21px; border-radius:50%; color:var(--muted); background:var(--surface-muted); font-size:11px; font-weight:600 }
+.procedure-step .step-owner { font-size:12px; font-weight:600; color:var(--text); padding-left:8px }
+.procedure-form :is(select,textarea),.settings-panel .provider-toolbar :is(input,select) { min-width:0; max-width:100%; color:var(--ink); background:var(--surface); border:1px solid var(--control-border); border-radius:6px; font:inherit; font-size:13px; padding:6px 8px }
+.procedure-form select,.procedure-form textarea { width:100%; box-sizing:border-box }
+.procedure-form textarea { min-height:66px; resize:vertical }
+.procedure-field { display:grid; align-items:center; grid-template-columns:minmax(0,1fr) minmax(118px,205px); gap:8px; margin:10px 0; font-size:13px; font-weight:550 }
+.procedure-note { display:grid; gap:5px; margin:10px 0; font-size:13px; font-weight:550 }
+.procedure-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding-top:12px; margin-top:16px; border-top:1px solid var(--line) }
+.procedure-actions p { flex-basis:100%; margin:2px 0 0 }
+.procedure-feedback { min-height:20px; margin:5px 0 0; color:var(--muted); font-size:12px }
+#settings-page .settings-button,#settings-page .provider-toolbar button,#procedure-question .settings-button { border:1px solid var(--control-border); border-radius:7px; background:var(--surface-subtle); color:var(--ink); padding:6px 10px; font:inherit; font-size:12px; font-weight:550; cursor:pointer }
+#settings-page .settings-button:hover,#settings-page .provider-toolbar button:hover,#procedure-question .settings-button:hover { background:var(--surface-hover) }
+#settings-page .settings-button.primary,#procedure-question .settings-button.primary { border-color:var(--accent-edge); background:var(--accent-soft); color:var(--accent-ink) }
+#settings-page button:disabled,#procedure-question button:disabled { opacity:.55; cursor:default }
 #procedure-question:not([hidden]) {margin:10px 20px;padding:12px;border:1px solid var(--line);overflow:auto;max-height:40vh}
-.settings-panel { max-width:540px; border-block-start:1px solid var(--line) }
+@media(max-width:950px) {
+ #settings-page { grid-template-columns:minmax(0,1fr); gap:14px }
+ .settings-nav { position:static; display:flex; flex-wrap:wrap; border-bottom:1px solid var(--line) }
+}
+@media(max-width:490px) {
+ .procedure-modes { grid-template-columns:minmax(0,1fr) }
+ .procedure-step { grid-template-columns:auto minmax(0,1fr) }
+ .procedure-step :is(select,.step-owner) { grid-column:2 }
+}
 .setting-row { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; padding:14px 0; border-block-end:1px solid var(--line) }
 .setting-row label { font-size:13px; font-weight:550 }
 .setting-row small { display:block; color:var(--muted); font-size:12px; margin-top:3px }

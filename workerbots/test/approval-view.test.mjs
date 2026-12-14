@@ -9,6 +9,65 @@ import { openMailroomView } from "../dist/ui.js";
 import { WorkBoard } from "../dist/work-board.js";
 import { SessionTrace } from "../dist/trace.js";
 
+test("procedure settings keep the saved template, workspace default and active procedure separate", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "ow-procedure-settings-"));
+  const room = new Mailroom();
+  const board = new WorkBoard(join(dir, "board.json"), room, { qa: "verifier" }, () => false, () => {}, true, undefined, undefined, [], true);
+  const view = await openMailroomView(room, new SessionTrace(), () => board, undefined, () => "s_test");
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(async () => {
+    await browser.close();
+    await view.close();
+    board.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const old = board.execute({ role: "lead" }, "create", { title: "Existing ticket", criteria: "Check it" },
+    { sessionId: "s_test", turnId: "test", callId: "existing" }).item;
+  const page = await browser.newPage();
+  await page.goto(view.url + "#write=" + view.writeKey + "&view=settings%2Fprocedure");
+  await page.waitForURL(/#settings\/procedure$/);
+  const editor = page.locator("#procedure-editor");
+  const active = editor.locator(".procedure-current");
+  await active.getByText("Local worktrees", { exact: true }).waitFor();
+  assert.deepEqual(await editor.locator("form .procedure-step .step-label strong").allTextContents(), ["Assign", "Implement", "Review", "Merge and close"]);
+  const templates = editor.getByRole("group", { name: "Procedure templates" });
+  const github = templates.getByRole("button", { name: /GitHub branches/ });
+  const publish = editor.getByRole("button", { name: "Use for new tickets" });
+  await github.click();
+  const notes = editor.getByLabel("Additional instructions");
+  await notes.fill("Attach the GitHub Actions run.");
+  assert.equal(await publish.isDisabled(), true);
+  await templates.getByRole("button", { name: /Local worktrees/ }).click();
+  await editor.getByLabel("Additional instructions").waitFor();
+  assert.equal(await notes.inputValue(), "");
+  await github.click();
+  assert.equal(await notes.inputValue(), "Attach the GitHub Actions run.");
+  await editor.getByRole("button", { name: "Save template" }).click();
+  await editor.getByText("Template saved.", { exact: true }).waitFor();
+  assert.equal(board.templates().profiles[2].extra, "Attach the GitHub Actions run.");
+  assert.equal(board.templates().defaultMode, 0);
+  assert.equal(board.publishedProcedure.mode, 0);
+  await editor.getByRole("button", { name: "Make workspace default" }).click();
+  await editor.getByText("Workspace default saved.", { exact: true }).waitFor();
+  assert.equal(board.templates().defaultMode, 2);
+  assert.equal(board.publishedProcedure.mode, 0);
+  await publish.click();
+  await active.getByText("GitHub branches", { exact: true }).waitFor();
+  assert.equal(board.publishedProcedure.mode, 2);
+  assert.equal(board.snapshot().items.find(item => item.id === old.id).procedure.mode, 0);
+
+  await page.getByRole("link", { name: "Appearance" }).click();
+  await page.getByRole("heading", { name: "Appearance" }).waitFor();
+  assert.equal(await editor.isVisible(), false);
+  await page.goBack();
+  await active.getByText("GitHub branches", { exact: true }).waitFor();
+  const viewer = await browser.newPage();
+  await viewer.goto(view.url + "#settings/procedure");
+  await viewer.getByText("Active on this Board", { exact: true }).waitFor();
+  assert.equal(await viewer.getByRole("combobox", { name: "Review" }).isDisabled(), true);
+  assert.equal(await viewer.getByRole("button", { name: "Use for new tickets" }).isDisabled(), true);
+});
+
 test("approval cards describe the action and open the requesting agent's chat", async t => {
   const dir = await mkdtemp(join(tmpdir(),"ow-approval-view-"));
   t.after(() => rm(dir,{recursive:true,force:true}));
@@ -82,10 +141,10 @@ test("operator can select a timed approval and a task receipt clears on navigati
   t.after(()=>browser.close());
   const context=await browser.newContext();
   const page=await context.newPage();
-  await page.goto(view.url+"#settings");
+  await page.goto(view.url+"#settings/approvals");
   await page.locator("#lead-approval-mode").waitFor();
   assert.equal(await page.locator("#lead-approval-mode").isDisabled(),true);
-  await page.goto(view.url+"#write="+view.writeKey+"&view=settings");
+  await page.goto(view.url+"#write="+view.writeKey+"&view=settings%2Fapprovals");
   await page.locator("#lead-approval-mode").selectOption("ask");
   await page.locator("#lead-approval-settings button").click();
   await page.getByText("Saved for the next turn.").waitFor();
