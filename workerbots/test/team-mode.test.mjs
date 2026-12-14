@@ -7,7 +7,7 @@ import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { sandbox, until } from "./helpers.mjs";
 import { CliTeam } from "../dist/team.js";
-import { GitTeam, gitRepository, inspectLeadFile } from "../dist/git-team.js";
+import { GitTeam, commitReviewPaths, gitRepository, inspectLeadFile } from "../dist/git-team.js";
 import { loadConfig } from "../dist/config.js";
 import { TeamConnectors } from "../dist/team-connectors.js";
 import { openMailroomView } from "../dist/ui.js";
@@ -16,6 +16,23 @@ import { SessionTrace } from "../dist/trace.js";
 import { Mailroom } from "@openworkerai/harness-sdk";
 import { defaultLeadPreferences, verificationChoices } from "../dist/lead-preferences.js";
 import { initializeLeadMemory, leadMemoryScope, starterMemories } from "../dist/lead-memory.js";
+
+test("commit review separates staged and unstaged paths without exposing file contents or untracked names", async t => {
+  const {work} = await sandbox(t);
+  const git = (...args) => execFileSync("git", ["-C", work, ...args]);
+  git("init", "-q");
+  const name = "two versions.txt";
+  await writeFile(join(work,name), "staged");
+  git("add","--",name);
+  await writeFile(join(work,name), "edited after staging");
+  await writeFile(join(work,"untracked.txt"), "private");
+  const controller = new AbortController();
+  assert.deepEqual(await commitReviewPaths(work,controller.signal), {
+    stagedPathsBeforeCommand:[name], unstagedTrackedPathsBeforeCommand:[name],
+  });
+  controller.abort();
+  await assert.rejects(commitReviewPaths(work,controller.signal), {name:"AbortError"});
+});
 
 test("Lead memory seeds once, preserving explicit empty preferences and multilingual drafts", async t => {
   const f = await sandbox(t);

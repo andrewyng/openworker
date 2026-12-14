@@ -38,7 +38,7 @@ export function saveOperatingGuide(workspace: string, text: string): void {
 }
 
 export const codingWorkflow = [
-  "Use git_status, git_diff and git_log for inspection when available. Stage only the intended paths. Keep local Git commits separate from browser discovery, tests, installs and network operations so each action can be reviewed on its own.",
+  "Use git_status, git_diff and git_log for inspection when available. Stage only the intended paths. Check the staged diff and commit it in a separate command. Preserve unrelated staged and unstaged edits. Keep local Git commits separate from browser discovery, tests, installs and network operations so each action can be reviewed on its own.",
   "For a preview, check readiness with a bounded HTTP request to the intended URL. Use process_status for liveness and process_logs for diagnosis. If output is unchanged, stop polling logs and investigate the failing check. Give short tests time to finish with run_shell yield_ms up to 10000.",
 ].join(" ");
 

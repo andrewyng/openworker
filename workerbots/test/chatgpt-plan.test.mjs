@@ -14,7 +14,7 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
   const git=(...args)=>execFileSync("git",["-C",f.work,...args]);
   const {publicKey,privateKey}=await generateKeyPair("RS256",{extractable:true});
   const jwk={...await exportJWK(publicKey),kid:"fixture",alg:"RS256"};
-  let login, failure, exchanges=0, submitted, workerStep=0, leadStep=0, reviews=0;
+  let login, failure, exchanges=0, submitted, workerStep=0, leadStep=0, reviews=0, reviewedCommit=false;
   const call=(name,args)=>({type:"function_call",namespace:"openworker",name,call_id:randomUUID(),arguments:JSON.stringify(args)});
   const say=text=>({type:"message",role:"assistant",content:[{type:"output_text",text}]});
   const server=createServer(async(req,res)=>{
@@ -47,6 +47,12 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
         assert.match(input,/Integrate the welcome file after checking the results/);
         assert.match(input,/collaborator/);
         assert.doesNotMatch(input,/direct_user/);
+        if(input.includes("commit -qm Welcome")){
+          assert.match(input,/stagedPathsBeforeCommand.*hello.txt/);
+          assert.match(input,/unstagedTrackedPathsBeforeCommand/);
+          assert.match(input,/clean, committed revision/);
+          reviewedCommit=true;
+        }
         res.writeHead(200,{"content-type":"text/event-stream"});
         return res.end("data: "+JSON.stringify({type:"response.completed",response:{status:"completed",
           output:[say(JSON.stringify({verdict:"allow",reason:"The action implements the requested fixture ticket."}))],usage:{input_tokens:20,output_tokens:5}}})+"\n\n");
@@ -85,7 +91,8 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
         }
         const steps=[
           ()=>call("coding__write_file",{path:"hello.txt",content:"Hello\n"}),
-          ()=>call("coding__run_shell",{command:"git add hello.txt && git -c user.name=Fixture -c user.email=fixture@localhost commit -qm Welcome && git show HEAD:hello.txt"}),
+          ()=>call("coding__run_shell",{command:"git add -- hello.txt"}),
+          ()=>call("coding__run_shell",{command:"git -c user.name=Fixture -c user.email=fixture@localhost commit -qm Welcome -- hello.txt && git show HEAD:hello.txt"}),
           ()=>call("workspace__submit",{}),
           ()=>{submitted=prior.submission.commit;return call("work__report",{id:"work-2",expected_ticket_revision:prior.item.revision,outcome:"ready_for_review",summary:"Added hello.txt.",commit:submitted,details:"Checked that hello.txt contains Hello."});},
           ()=>say("Completed the assignment."),
@@ -152,6 +159,7 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
   assert.equal(git("show",submitted+":hello.txt").toString(),"Hello\n");
   assert.equal(exchanges,1);
   assert.ok(reviews>0,"the native worker used its LLM reviewer");
+  assert.ok(reviewedCommit,"the reviewer received Git evidence for the actual commit");
   team.child.stdin.end("/exit\n");
   assert.equal((await team).code,0);
 });
