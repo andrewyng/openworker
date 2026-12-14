@@ -65,7 +65,14 @@ struct LocalToolPolicy {
     owned_processes: Option<HashSet<String>>,
 }
 
+pub type ReviewContextProvider = Arc<
+    dyn Fn(Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send>>
+        + Send
+        + Sync,
+>;
+
 pub struct Runtime {
+    review_providers: Mutex<HashMap<String, ReviewContextProvider>>,
     #[cfg(not(windows))]
     pub sandbox_loop: Option<crate::loop_channel::Driver>,
     pub workspaces: crate::workspaces::Registry,
@@ -522,6 +529,7 @@ impl Runtime {
             events,
             jobs: Mutex::new(HashMap::new()),
             local_tool_policies: Mutex::default(),
+            review_providers: Mutex::default(),
             finalizing: Mutex::new(HashSet::new()),
             images: Mutex::new(crate::tool_images::Images::default()),
             clients: AsyncMutex::new(HashMap::new()),
@@ -2037,6 +2045,7 @@ impl Runtime {
                 .map_or(self.model.provider, |s| s.provider),
             model_selection,
             reviewer_selection,
+            review_context_required: false,
             auto_approver_context: p
                 .get("auto_approver_context")
                 .filter(|v| !v.is_null())
@@ -2731,6 +2740,46 @@ impl Runtime {
         }
         self.jobs.lock().unwrap().remove(sid);
         result
+    }
+
+    /// Persist the requirement, never the handler or its return value.
+    pub fn bind_review_context(&self, sid: &str, provider: ReviewContextProvider) -> Result<()> {
+        let required = self.store.lock().unwrap().get(sid)?.review_context_required;
+        if !required {
+            self.update(sid, "review_context_enabled", json!({}), |s| {
+                ensure!(
+                    !s.closed && !self.is_busy(sid),
+                    "Cannot enable review context while running"
+                );
+                s.review_context_required = true;
+                Ok(())
+            })?;
+        }
+        self.review_providers
+            .lock()
+            .unwrap()
+            .insert(sid.to_owned(), provider);
+        Ok(())
+    }
+
+    async fn action_review_context(&self, s: &Session, call: &Value) -> Result<String> {
+        let base = permissions::review_context(s, &self.bundle, call)?;
+        if !s.review_context_required {
+            return Ok(base);
+        }
+        let provider = self
+            .review_providers
+            .lock()
+            .unwrap()
+            .get(&s.id)
+            .cloned()
+            .context("Missing review context provider")?;
+        let t = s.turn.as_ref().context("No active turn")?;
+        let request = json!({"sessionId":s.id,"turnId":t.id,"submissionId":t.submission_id,"tool":call["name"],"callId":call["call_id"],
+            "arguments":serde_json::from_str::<Value>(call["arguments"].as_str().context("Missing arguments")?)?});
+        let entries =
+            tokio::time::timeout(std::time::Duration::from_secs(5), provider(request)).await??;
+        permissions::with_review_evidence(&base, entries)
     }
 
     /// Bound by the SDK host to application callbacks in this runtime generation only.
@@ -3920,7 +3969,7 @@ impl Runtime {
                     let verdict = if t.reviewer_denials >= 2 {
                         Verdict::unsure("Reviewer paused after two consecutive denials; human approval required.")
                     } else {
-                        match permissions::review_context(&s, &self.bundle, call) {
+                        match self.action_review_context(&s, call).await {
                             Ok(input) => match reviewer {
                                 Some(mut model) => {
                                     model.agent_context =

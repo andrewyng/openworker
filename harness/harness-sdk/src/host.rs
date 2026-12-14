@@ -162,6 +162,7 @@ pub(crate) struct Host {
     tools: RwLock<ToolRegistry>,
     pub callbacks: Arc<crate::callbacks::Bridge>,
     pub provider_callbacks: Arc<crate::provider_callbacks::Bridge>,
+    pub review_callbacks: Arc<crate::review_callbacks::Bridge>,
     pub safety_callbacks: Arc<crate::safety_callbacks::Bridge>,
     catalog: catalog::Catalog,
     integrations: Arc<crate::integrations::Configured>,
@@ -365,6 +366,7 @@ impl Host {
         let catalog = catalog::Catalog::open(&config.state_dir)?;
         let callbacks = crate::callbacks::Bridge::new();
         let provider_callbacks = crate::provider_callbacks::Bridge::new(callbacks.events.clone());
+        let review_callbacks = crate::review_callbacks::Bridge::new(callbacks.events.clone());
         let safety_callbacks = crate::safety_callbacks::Bridge::new(callbacks.events.clone());
         let mut servers = catalog.servers()?;
         for server in &config.desktop.mcp_servers {
@@ -594,6 +596,7 @@ impl Host {
             tools: RwLock::new(registry),
             callbacks,
             provider_callbacks,
+            review_callbacks,
             safety_callbacks,
             catalog,
             integrations,
@@ -1127,6 +1130,9 @@ impl Host {
             model.probe().await?;
             return Ok(json!({"connected":true}));
         }
+        if method == "review/context/result" {
+            return self.review_callbacks.respond(p);
+        }
         if method == "safety/result" {
             return self.safety_callbacks.respond(p);
         }
@@ -1230,6 +1236,7 @@ impl Host {
                 c.insert("memory_management".into(), json!(supported));
                 c.insert("turn_context".into(), json!(true));
                 c.insert("application_guidance".into(), json!(true));
+                c.insert("review_context_provider".into(), json!(true));
                 c.insert(
                     "integrations".into(),
                     json!(self.integrations.catalog.catalog()),
@@ -1509,6 +1516,12 @@ impl Host {
                 .context("No agent registered; create an agent first")?
         };
         let rt = self.runtime(&coworker)?;
+        if method == "session/review-context" {
+            let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
+            let owner = openworker_runtime::runtime::text(&p, "owner", 100)?;
+            rt.bind_review_context(sid, self.review_callbacks.provider(owner))?;
+            return Ok(json!({"bound":true}));
+        }
         if method == "session/local-tool-policy" {
             let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
             let names: Vec<String> = serde_json::from_value(p["callbacks"].clone())?;

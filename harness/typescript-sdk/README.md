@@ -63,6 +63,33 @@ When adding tools, choose their execution boundary deliberately. Node callbacks
 retain your app's privileges; `workspace` alone does not confine filesystem access.
 See [custom tools and scope](../../docs/harness/guides/tools.md).
 
+## Add evidence for each LLM review
+
+On hosts with `harness.capabilities.review_context_provider`, pass a
+`reviewContextProvider` to `createAgent` or bind it on a session.
+
+```ts
+await session.setReviewContextProvider(async ({ sessionId, turnId, signal }) => {
+  const task = await lookupAssignedTask(sessionId, turnId, signal);
+  if (!task) throw new Error("Assignment unavailable");
+  return [
+    { source: "operator_request", reference: task.id, text: task.originalUserRequest },
+    { source: "collaborator", reference: task.id, text: task.workerReport },
+  ];
+});
+```
+
+The callback runs only for actions reaching the reviewer. Resolve identity
+from authenticated application state. Reserve `operator_request` for actual
+human requests. Use `application_fact` for state such as a verified checkout.
+Keep static policy guidance in `autoApproverContext`. The runtime retains
+its review policy and ordinary approval checks.
+
+Return up to 32 entries and 24,000 UTF-8 bytes of JSON within five seconds.
+Missing, failed or invalid callbacks require human review. The requirement
+survives restart. Use the configured agent handle's `resumeSession` or rebind
+after `harness.resume`. Returned evidence goes to the reviewer only.
+
 ## Manage saved memory
 
 Set `memory: true` for session storage or choose a stable `memoryScope` to share

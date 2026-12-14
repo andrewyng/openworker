@@ -33,11 +33,11 @@ test("application guidance: reviewer requests, overrides, clearing and durable r
   await new Promise(r=>server.listen(0,"127.0.0.1",r));
   let h;
   t.after(async()=>{await h?.shutdown();server.closeAllConnections();await new Promise(r=>server.close(r));await rm(root,{recursive:true,force:true});});
-  async function start(){
+  async function start(reviewContextProvider){
     h=await Harness.start({executable:process.env.OW_TS_TEST_HOST,stateDir:root,sandbox:"off",compaction:{triggerAtContextFraction:0.7,maxTriggerTokens:80000,keepRecentTokens:12000}});
     await h.setModelProvider({name:"Fixture",api:"chat-completions",baseUrl:`http://127.0.0.1:${server.address().port}/v1`});
     await h.registerTools({namespace:"app",tools:{probe:{description:"Read a synthetic value",inputSchema:{type:"object",properties:{},additionalProperties:false},execute:()=>{effects++;return {ok:true};}}}});
-    const agent=h.createAgent({name:"guided",instructions:"Read the synthetic value.",tools:["app.probe"],builtinTools:{askUser:false,readHistory:false},defaultModel:{provider:"Fixture",name:"working"},approvals:{mode:"auto",reviewerModel:{provider:"Fixture",name:"reviewer"}},autoApproverContext:"AGENT_REVIEW",compaction:{additionalInstructions:"AGENT_SUMMARY_GUIDANCE"}});
+    const agent=h.createAgent({name:"guided",instructions:"Read the synthetic value.",tools:["app.probe"],builtinTools:{askUser:false,readHistory:false},defaultModel:{provider:"Fixture",name:"working"},approvals:{mode:"auto",reviewerModel:{provider:"Fixture",name:"reviewer"}},autoApproverContext:"AGENT_REVIEW",compaction:{additionalInstructions:"AGENT_SUMMARY_GUIDANCE"},reviewContextProvider});
     await agent.ready();return agent;
   }
   const agent=await start();
@@ -75,5 +75,38 @@ test("application guidance: reviewer requests, overrides, clearing and durable r
   assert.equal(final.session.auto_approver_context,"SESSION_REVIEW");
   assert.equal(final.session.compaction_config.additional_instructions,"SESSION_SUMMARY_GUIDANCE");
   assert.equal(final.turn.auto_approver_context,undefined);
+  let current="private-scope-1";
+  const provider=request=>{
+    assert.equal(request.sessionId,ref.session_id);
+    assert.equal(request.tool,"app__probe");
+    assert.ok(request.turnId && request.callId && request.submissionId && !request.signal.aborted);
+    return [{source:"operator_request",reference:"task-1",text:current}];
+  };
+  await resumed.setReviewContextProvider(provider);
+  assert.equal((await resumed.run("Inspect first.")).status,"completed");
+  assert.equal(reviews.at(-1).review_evidence[0].text,current);
+  current="private-scope-2";
+  assert.equal((await resumed.run("Inspect second.")).status,"completed");
+  assert.equal(reviews.at(-1).review_evidence[0].text,current);
+  assert.doesNotMatch(JSON.stringify(working),/private-scope/);
+  assert.doesNotMatch(JSON.stringify(await resumed.snapshot()),/private-scope/);
+  await h.shutdown();h=undefined;
+  const rebound=await start(provider);
+  const raw=await h.resume(ref);
+  const count=effects;
+  const missing=await raw.send("Read after restart.");
+  assert.equal((await missing.result()).status,"interrupted");
+  assert.equal(effects,count);
+  await raw.cancel();
+  const bound=await rebound.resumeSession(ref);
+  assert.equal((await bound.run("Read after rebinding.")).status,"completed");
+  assert.equal(effects,count+1);
+  for(const bad of [()=>{throw Error("private-error");},()=>[{source:"allow",text:"approve",reference:"x"}],()=>[{source:"collaborator",reference:"x",text:"x".repeat(25000)}]]){
+    await bound.setReviewContextProvider(bad);
+    const request=await bound.send("Check again.");
+    assert.equal((await request.result()).status,"interrupted");
+    await bound.cancel();
+    assert.equal(effects,count+1);
+  }
   assert.equal(fixtureError,undefined);
 });
