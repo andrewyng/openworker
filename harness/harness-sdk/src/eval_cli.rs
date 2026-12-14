@@ -478,7 +478,7 @@ async fn check_own(args: CheckArgs, setup: &Setup) -> Result<i32, Failure> {
             other => (BROKEN, format!("The check stopped: {other}")),
         })?;
     print!("{}", report.text());
-    Ok(if report.failed + report.undecided + report.errored + report.not_checked == 0 {
+    Ok(if report.passed_all() {
         PASSED
     } else {
         FAILED

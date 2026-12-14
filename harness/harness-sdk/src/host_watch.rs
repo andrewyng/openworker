@@ -416,14 +416,16 @@ impl Host {
     /// `observability/rule-save`: saves the scores of a verdict an app made on a past turn
     /// for a rule, under the IDs live checks use, so a turn checked live and again later is
     /// saved once. Answers how many were new, already there, and already there with
-    /// another result (those are kept as they were).
+    /// another result (those are kept as they were). Without a verdict it only says whether
+    /// scores can be saved, so a look back with saving on is refused before any check (or
+    /// judge call) is made.
     pub(super) async fn rule_save_dispatch(&self, p: Value) -> Result<Value> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Save {
             agent: String,
             rule: String,
-            verdict: Verdict,
+            verdict: Option<Verdict>,
         }
         let q: Save = match serde_json::from_value(p) {
             Ok(q) => q,
@@ -435,12 +437,15 @@ impl Host {
         if q.agent.is_empty() || q.agent.len() > 256 || q.rule.is_empty() || q.rule.len() > 64 {
             return invalid("an agent and a rule name are needed");
         }
-        let (session, turn) = (&q.verdict.session_id, &q.verdict.turn_id);
+        let Some(verdict) = q.verdict else {
+            return Ok(json!({"version":1,"ready":true}));
+        };
+        let (session, turn) = (&verdict.session_id, &verdict.turn_id);
         crate::TraceQuery::turn(session, turn).validate()?;
         if !self.store.lock().unwrap().has_turn(session, turn)? {
             return invalid("the turn is not in the engine");
         }
-        let results = watch::evaluations_of(&q.agent, &q.rule, &q.verdict);
+        let results = watch::evaluations_of(&q.agent, &q.rule, &verdict);
         let wanted = results.len();
         let done = self
             .record_evaluations(recorder, session, turn, None, results, true)

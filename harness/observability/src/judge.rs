@@ -467,8 +467,9 @@ pub struct Made {
     pub calls: u32,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
-    /// With `trials`: how many answers agreed, such as `2/3`. Saved in the result's
-    /// settings, not here.
+    /// With `trials`: how many answers agreed, such as `2/3`; for a long conversation read
+    /// in pieces, one per piece read, in order (`3/3, 2/3`). Saved in the result's settings,
+    /// not here.
     #[serde(skip)]
     pub agreement: Option<String>,
 }

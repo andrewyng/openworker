@@ -1153,6 +1153,10 @@ pub fn summary(report: &Report) -> String {
                     word(result.outcome),
                     clean(&result.criterion, 200)
                 ));
+                // Why, when the check said: the reason is what a developer acts on.
+                if let Some(reason) = result.reason.as_deref().filter(|r| !r.trim().is_empty()) {
+                    text.push_str(&format!(": {}", clean(reason, 200)));
+                }
             }
         }
     }

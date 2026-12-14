@@ -148,6 +148,16 @@ export interface EvalCheckResult {
   optional: boolean;
   /** The same for the same experiment, case, trial and check, however often it is run. */
   evaluationId: string;
+  /** The number the check measured, when it measures one (a grade, an overlap score, a share of facts). */
+  value?: number;
+  /** Why the check did not pass, keys and tokens masked; a pass has none, so the report stays short. */
+  reason?: string;
+  /** What made the result: the check's type, `judge` or `custom`. */
+  kind?: string;
+  /** The version a check written as code was given. */
+  version?: string;
+  /** For a judge: its model, the rule's fingerprint, and the calls and tokens it took, as the engine wrote them. */
+  judge?: Record<string, unknown>;
 }
 export interface EvalTrialReport {
   trial: number;
@@ -171,8 +181,11 @@ export interface EvalTrialReport {
   /** True when the trial was taken from the results file of an earlier run. */
   resumed: boolean;
 }
-/** How one check did over the trials of one case. */
-export interface EvalCheckTally { criterion: string; optional: boolean; passed: number; failed: number; undecided: number; errored: number }
+/**
+ * How one check did over the trials of one case, or of the whole run. `values`: for a check that measures a number,
+ * how many trials measured one and their mean, lowest and highest.
+ */
+export interface EvalCheckTally { criterion: string; optional: boolean; passed: number; failed: number; undecided: number; errored: number; values?: { count: number; mean: number; min: number; max: number } }
 export interface EvalCaseReport {
   id: string;
   /** Trials whose outcome is `pass`. */
@@ -226,6 +239,8 @@ export interface EvalReport {
     trialsResumed: number;
   };
   cases: EvalCaseReport[];
+  /** Each check over every trial of the run. */
+  checks: EvalCheckTally[];
   /** When the experiment began and ended, in milliseconds since 1970. */
   startedMs?: number;
   finishedMs?: number;
@@ -255,6 +270,8 @@ export interface EvalComparison {
   setupUnknown: boolean;
   /** The cases both ran, in the order of the later report. */
   cases: { id: string; change: "worse" | "better" | "same"; beforePassed: number; beforeTrials: number; beforePassRate: number; afterPassed: number; afterTrials: number; afterPassRate: number }[];
+  /** Each check over the cases both ran: passed and counted trials before and after, and the mean of a measured value. */
+  checks: { criterion: string; change: "worse" | "better" | "same"; beforePassed: number; beforeResults: number; afterPassed: number; afterResults: number; beforeMean?: number; afterMean?: number }[];
   worse: number; better: number; same: number;
   /** Cases only one of the two ran. They are not compared. */
   onlyBefore: string[];
@@ -387,6 +404,11 @@ export function usageWire(usage: RunRecord["usage"]): Record<string, unknown> {
 }
 
 const malformed = (): HarnessError => new HarnessError("Remote", "The engine returned a malformed report");
+/** One check's tally, in this SDK's field names. */
+const tally = (k: Record<string, unknown>): EvalCheckTally => ({
+  criterion: String(k.criterion), optional: k.optional === true, passed: Number(k.passed), failed: Number(k.failed), undecided: Number(k.undecided), errored: Number(k.errored),
+  ...(isObject(k.values) ? { values: { count: Number(k.values.count), mean: Number(k.values.mean), min: Number(k.values.min), max: Number(k.values.max) } } : {}),
+});
 /** The engine's report, in this SDK's field names. */
 export function reportFromWire(wire: unknown, text: unknown): EvalReport {
   if (!isObject(wire) || wire.schema_version !== 1 || !isObject(wire.totals) || !Array.isArray(wire.cases) || typeof text !== "string") throw malformed();
@@ -412,14 +434,14 @@ export function reportFromWire(wire: unknown, text: unknown): EvalReport {
           resumed: trial.resumed === true,
           results: (Array.isArray(trial.results) ? trial.results as Record<string, unknown>[] : []).map(r => ({
             criterion: String(r.criterion), outcome: r.outcome as ScoreOutcome, optional: r.optional === true, evaluationId: String(r.evaluation_id),
+            ...given({ value: typeof r.value === "number" ? r.value : undefined, reason: typeof r.reason === "string" ? r.reason : undefined, kind: typeof r.kind === "string" ? r.kind : undefined, version: typeof r.version === "string" ? r.version : undefined, judge: isObject(r.judge) ? r.judge : undefined }),
           })),
         }) as EvalTrialReport),
-        checks: (c.checks as Record<string, unknown>[]).map(k => ({
-          criterion: String(k.criterion), optional: k.optional === true, passed: Number(k.passed), failed: Number(k.failed), undecided: Number(k.undecided), errored: Number(k.errored),
-        })),
+        checks: (c.checks as Record<string, unknown>[]).map(tally),
         ...given({ inputTokens: c.input_tokens, outputTokens: c.output_tokens, durationMs: c.duration_ms }),
       };
     }),
+    checks: (Array.isArray(wire.checks) ? wire.checks as Record<string, unknown>[] : []).map(tally),
     ...given({ startedMs: wire.started_ms, finishedMs: wire.finished_ms }),
     labels: isObject(wire.labels) ? wire.labels as Record<string, string> : {},
     rulesVersion: String(wire.rules_version),
@@ -459,5 +481,5 @@ export function benchmarkFromWire(wire: unknown, text: unknown): EvalBenchmark {
 export function comparisonFromWire(wire: unknown, text: unknown): EvalComparison {
   if (!isObject(wire) || wire.schema_version !== 1 || !Array.isArray(wire.cases) || !Array.isArray(wire.differences) || typeof text !== "string") throw malformed();
   const made = renamed(wire, camel) as Record<string, unknown>;
-  return { ...made, setupUnknown: made.setupUnknown === true, onlyBefore: (made.onlyBefore as string[] | undefined) ?? [], onlyAfter: (made.onlyAfter as string[] | undefined) ?? [], text } as EvalComparison;
+  return { ...made, checks: (made.checks as EvalComparison["checks"] | undefined) ?? [], setupUnknown: made.setupUnknown === true, onlyBefore: (made.onlyBefore as string[] | undefined) ?? [], onlyAfter: (made.onlyAfter as string[] | undefined) ?? [], text } as EvalComparison;
 }

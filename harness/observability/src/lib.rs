@@ -18,6 +18,8 @@ pub mod experiment;
 pub mod file_scorers;
 #[cfg(feature = "evaluations")]
 pub mod judge;
+#[cfg(feature = "evaluations")]
+pub mod past;
 #[cfg(feature = "postgres")]
 pub mod postgres;
 pub mod query;

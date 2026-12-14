@@ -796,6 +796,8 @@ impl Host {
             }
         };
         let mut answers = Vec::with_capacity(plan.pieces.len());
+        // Asked several times, each piece has its own agreement; all are kept, in order.
+        let mut agreements = vec![];
         for piece in &plan.pieces {
             let answer = self
                 .ask_judge_trials(
@@ -808,12 +810,16 @@ impl Host {
                     &mut made,
                 )
                 .await;
+            agreements.extend(made.agreement.take());
             // A fail is enough: the rest need not be read.
             let failed = matches!(&answer, Ok(r) if r.outcome == ScoreOutcome::Fail);
             answers.push(answer);
             if failed {
                 break;
             }
+        }
+        if !agreements.is_empty() {
+            made.agreement = Some(agreements.join(", "));
         }
         let read = conversation::Plan {
             pieces: plan.pieces[..answers.len()].to_vec(),

@@ -12,7 +12,7 @@ use openworker_sdk::{
     evaluate::EvalRule,
     look_back::{CaseOptions, PastOptions},
     recording::EvidencePolicy,
-    scorers::{Check, ScoreOutcome as O},
+    scorers::Check,
     scoring::{Answer, Scorer},
     trends::{ScoreFilter, ScoreQuery},
     Approvals, RecordingConfig, RunFilter, Tool, ToolFailure, TraceQuery,
@@ -597,4 +597,137 @@ fn an_apps_own_eval_program_checks_past_chats_from_the_command_line() {
     assert_eq!(program(&["check", "--rule", "basic", "--since", "yesterday"]), USAGE);
     assert_eq!(program(&["run", "cases.jsonl", "--config", "x.json"]), USAGE);
     assert_eq!(program(&["--help"]), PASSED);
+}
+
+// Enterprise: privacy switched off, and tenants kept apart.
+
+#[tokio::test]
+async fn with_no_message_text_kept_search_is_refused_and_reply_checks_are_undecided() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let h = shop(&root, None).await;
+    let live = EvalRule::new("basic", [acknowledged(), Scorer::check(Check::Finished {})]).save();
+    h.evaluate("shop", [live.clone()]).await.unwrap();
+    turn(&h, ANSWERED).await;
+    turn(&h, &calls(&["7"])).await;
+    assert!(h.evals().idle(Duration::from_secs(20)).await.unwrap().idle);
+    let o = h.observability();
+    let words = refused(
+        o.runs(&RunFilter { contains: Some("inbox".into()), ..RunFilter::default() }, None, 10)
+            .await
+            .unwrap_err(),
+    );
+    assert!(words.contains("userInput or assistantOutput"), "{words}");
+    let page = o
+        .runs(&RunFilter { preview: true, ..RunFilter::default() }, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(page.runs.len(), 2);
+    for run in &page.runs {
+        let preview = run.preview.as_ref().expect("asked for");
+        assert_eq!((preview.input.as_deref(), preview.reply.as_deref()), (None, None));
+    }
+    // Tool names and outcomes are not message text: finding turns by tool still works.
+    let by_tool = RunFilter { tool_called: Some("orders.lookup".into()), ..RunFilter::default() };
+    assert_eq!(o.runs(&by_tool, None, 10).await.unwrap().runs.len(), 1);
+    let report = o.check_past("shop", &live, &PastOptions::default()).await.unwrap();
+    assert_eq!((report.turns, report.failed, report.undecided), (2, 0, 2), "{report:?}");
+    assert!(!report.passed_all());
+    assert!(report.failures.iter().all(|f| f.asked.is_none()));
+    let saved = o
+        .scores(&ScoreQuery { name: Some("acknowledged".into()), ..ScoreQuery::default() })
+        .await
+        .unwrap();
+    assert!(saved.scores.iter().all(|s| s.outcome == "skipped"), "{saved:?}");
+    assert_eq!(saved.scores.len(), 2);
+    h.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn one_tenants_chats_are_checked_and_deleted_apart_from_anothers() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let h = shop(&root, Some(all_evidence())).await;
+    h.declare_labels("shop", ["tenant"], [] as [(&str, &str); 0]).await.unwrap();
+    let live = EvalRule::new("basic", [acknowledged()]).save();
+    h.evaluate("shop", [live.clone()]).await.unwrap();
+    let mut sessions = vec![];
+    for (tenant, text) in [("acme", ANSWERED), ("acme", UNANSWERED), ("globex", ANSWERED)] {
+        let session = h.session("shop", workspace(&h)).await.unwrap();
+        session.set_labels([("tenant", tenant)]).await.unwrap();
+        session.send(text).await.unwrap().result().await.unwrap();
+        sessions.push(session.id().to_owned());
+    }
+    assert!(h.evals().idle(Duration::from_secs(20)).await.unwrap().idle);
+    let o = h.observability();
+    let of = |tenant: &str| PastOptions {
+        filter: RunFilter {
+            labels: [("tenant".to_owned(), tenant.to_owned())].into(),
+            ..RunFilter::default()
+        },
+        ..PastOptions::default()
+    };
+    let acme = o.check_past("shop", &live, &of("acme")).await.unwrap();
+    assert_eq!((acme.turns, acme.passed, acme.failed), (2, 1, 1));
+    let globex_rule = live.clone().when_labels([("tenant", "globex")]);
+    let globex = o.check_past("shop", &globex_rule, &PastOptions::default()).await.unwrap();
+    assert_eq!((globex.turns, globex.passed), (1, 1));
+    // A rule for one tenant is never turned to another by the options.
+    refused(o.check_past("shop", &globex_rule, &of("acme")).await.unwrap_err());
+    // Deleting a tenant's chats takes their saved scores, and leaves the other tenant's.
+    for id in &sessions[..2] {
+        let deleted = o.delete_session(id).await.unwrap();
+        assert_eq!(deleted.scores, Some(1), "{deleted:?}");
+        assert!(deleted.recorded_steps.unwrap() > 0);
+        assert_eq!(deleted.recording_kept, None);
+    }
+    let left = o.scores(&ScoreQuery::default()).await.unwrap();
+    let ids: Vec<_> = left.scores.iter().map(|s| s.session_id.clone()).collect();
+    assert_eq!(ids, vec![Some(sessions[2].clone())]);
+    assert_eq!(o.check_past("shop", &live, &of("acme")).await.unwrap().turns, 0);
+    h.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn saving_looked_back_scores_with_score_storage_off_is_refused_before_any_check() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let mut no_scores = recording(&root, Some(all_evidence()));
+    no_scores.evaluations = false;
+    let h = Harness::builder()
+        .state_dir(root.join("state"))
+        .executable(HOST)
+        .session_dir(root.join("sessions"))
+        .scratch_dir(root.join("scratch"))
+        .sandbox(Sandbox::Off)
+        .scripted(true)
+        .recording(no_scores)
+        .start()
+        .await
+        .unwrap();
+    h.create_agent(Agent::new("shop").instructions("Help.").approvals(Approvals::Never))
+        .await
+        .unwrap();
+    turn(&h, ANSWERED).await;
+    let ran = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = ran.clone();
+    let counted = EvalRule::new(
+        "counted",
+        [Scorer::custom("counted", &[], move |_, _| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok::<_, std::convert::Infallible>(Answer::pass("counted"))
+        })],
+    );
+    let o = h.observability();
+    let words = refused(
+        o.check_past("shop", &counted, &PastOptions { save: true, ..PastOptions::default() })
+            .await
+            .unwrap_err(),
+    );
+    assert!(words.contains("evaluations"), "{words}");
+    assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let report = o.check_past("shop", &counted, &PastOptions::default()).await.unwrap();
+    assert_eq!(report.passed, 1);
+    assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 1);
+    h.shutdown().await.unwrap();
 }

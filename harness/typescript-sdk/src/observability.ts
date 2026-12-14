@@ -8,7 +8,7 @@ import { appendFile, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { benchmarkFromWire, pricesToWire, type EvalBenchmark, type EvalVariant, type ModelPrice } from "./evals.js";
 import { caseScorers, checkNames, comparisonFromWire, linkIn, reportFromWire, reportToWire, trialFolder, usageWire, type EvalChecks, type EvalComparison, type EvalOptions, type EvalRan, type EvalReport, type EvalTrial } from "./evals.js";
 import { FILE_CHECKS, snapshotFiles } from "./scorers.js";
-import { engineItem } from "./evaluate.js";
+import { engineItem, type EvalRule } from "./evaluate.js";
 import { dirname, extname, join, resolve } from "node:path";
 import { DatasetError, datasetFromWire, type Dataset, type EvalCase } from "./dataset.js";
 /** Snapshots up to this size, as JSON text, travel inside the scoring call; larger ones go first, in pieces of this size. */
@@ -58,9 +58,105 @@ export interface RunFilter {
   includeSubRuns?:boolean;
   /** Only turns carrying every one of these labels. */
   labels?:Record<string,string>;
+  /**
+   * Only turns in which this tool was called, by its registered name (`orders.refund`) or the
+   * name the model called (`orders__refund`). How the call went is `toolOutcome`: `succeeded`
+   * (the default: it ran and did not fail), `ran` (it ran, failed or not), or `attempted`
+   * (the model asked for it, whatever happened, refused and denied calls too).
+   */
+  toolCalled?:string;
+  toolOutcome?:"succeeded"|"ran"|"attempted";
+  /** Only turns with a saved score of this check that failed (needs recording with `evaluations: true`). */
+  failedCheck?:string;
+  /**
+   * Only turns whose user message or replies contain this text, without regard to case. It searches only
+   * what checks may read (the evidence switches `userInput` and `assistantOutput`). A page with `toolCalled`,
+   * `failedCheck` or `contains` looks at most at 5,000 turns; `next_before` goes on from there.
+   */
+  contains?:string;
+  /**
+   * Only the sessions a live rule with this name and `sample` share covers: the same draw as live checks,
+   * so a session is in or out for good and a conversation is taken whole.
+   */
+  sample?:{rule:string;share:number};
 }
-export interface PastRun {session_id:string;turn_id:string;agent:string|null;model:string|null;status:string;started_ms:number|null;ended_ms:number|null;duration_ms:number|null;kind:"real"|"trial"|"sub_run";labels:Record<string,string>}
-export interface RunPage {runs:PastRun[];next_before:number|null}
+/** What `observability.health()` answers. Counts are since the engine started. */
+export interface HealthReport {
+  scope:string;
+  /** The journal: how long sessions are kept, and what retention deleted. */
+  journal:{session_retention_days?:number|null;retention?:Record<string,unknown>}&Record<string,unknown>;
+  recording_enabled:boolean;
+  /** Recording's counts (steps written, dropped, queue), or null with recording off. */
+  recording:Record<string,unknown>|null;
+  telemetry:Record<string,unknown>;
+  exporter_enabled:boolean;
+  /** Delivery of saved scores to sinks such as Langfuse, or null without one. */
+  evaluation_export:Record<string,unknown>|null;
+  /** Judge calls: judged, could not judge, errored, over the daily limits, and tokens. */
+  judge?:Record<string,number>;
+  /** Live checks: each rule's counts, and the queue (`waiting`, `running`, `with_app`). */
+  evals?:{rules:{agent:string;rule:string;active:boolean;counts:Record<string,number>}[];waiting:number;running:number;with_app:number;missed_streams:number;trial_folders_open:number;conversations?:Record<string,unknown>};
+}
+/** With `preview: true`: the first 80 characters of the turn's request and last reply, keys and tokens masked; null where checks may not read it. */
+export interface RunPreview {input:string|null;reply:string|null}
+export interface PastRun {session_id:string;turn_id:string;agent:string|null;model:string|null;status:string;started_ms:number|null;ended_ms:number|null;duration_ms:number|null;kind:"real"|"trial"|"sub_run";labels:Record<string,string>;preview?:RunPreview}
+/** `turns_read`: turns the engine looked at for this page; `not_sampled`: of those, left out by `sample`. */
+export interface RunPage {runs:PastRun[];next_before:number|null;turns_read?:number;not_sampled?:number}
+/** One saved score, as `scores()` gives it. */
+export interface SavedScore {
+  id:string; name:string;
+  /** `pass`, `fail`, `skipped`, `error`, or `scored` for a number, category or text. */
+  outcome:"pass"|"fail"|"skipped"|"error"|"scored";
+  score:unknown;
+  /** The check's reason, keys and tokens masked. Kept in the local store; files and sinks leave it out unless asked. */
+  explanation:string|null;
+  /** What made it: `kind` (a check's type, `judge`, `custom`), `version`, `source`, and a judge's model and tokens. */
+  evaluator:{name:string;version:string;source:"code"|"model"|"human";kind?:string;model?:string;usage?:Record<string,number|null>};
+  createdMs:number; recordedMs:number;
+  /** The turn it is about, while the journal holds that turn; else null, and the hashes (SHA-256 of the IDs) remain. */
+  sessionId:string|null; turnId:string|null; sessionHash:string; turnHash:string;
+  datasetCase:string|null; experiment:string|null;
+}
+/** How one check did over the past turns `checkPast` checked. */
+export interface PastCheck {name:string;passed:number;failed:number;undecided:number;errored:number}
+/** What `checkPast` found. `text` is the report in words, to print. */
+export interface PastReport {
+  rule:string;
+  /** Turns checked, and how their verdicts came out. */
+  turns:number; passed:number; failed:number; undecided:number; errored:number;
+  /** Turns that could not be checked at all, such as one whose journal was deleted. */
+  notChecked:number;
+  turnsRead:number; notSampled:number;
+  /** False when `limit` stopped it before the oldest turn that matched. */
+  complete:boolean;
+  checks:PastCheck[];
+  /** Checks that did not pass, newest turn first, at most 200: which turn, why, and how the user's message started. */
+  failures:{sessionId:string;turnId:string;check:string;outcome:"pass"|"fail"|"insufficient_evidence"|"error";reason:string;asked?:string}[];
+  /** Turns that could not be checked, at most 50. */
+  errors:{sessionId:string;turnId:string;why:string}[];
+  /** With `save`: scores saved now, already saved the same, and already saved with another result (kept). */
+  saved:number; alreadySaved:number; savedDifferently:number;
+  /** Every turn passed every check that counts, and none was left out. */
+  passedAll:boolean;
+  text:string;
+}
+/** What `checkPast` looks at and does. Every filter narrows, on top of the rule's own `when`. */
+export interface PastOptions {
+  since?:Date|number; until?:Date|number;
+  labels?:Record<string,string>;
+  toolCalled?:string; toolOutcome?:"succeeded"|"ran"|"attempted";
+  failedCheck?:string; contains?:string; sessionId?:string;
+  /**
+   * Check only this share of the sessions found, more than 0 to 1: a draw seeded by the rule's name and each
+   * session's ID, so the same call checks the same sessions and a conversation is checked whole or not at all.
+   * The rule's live `sample` is not used: looking back, you say how much to check.
+   */
+  sample?:number;
+  /** The most turns checked, newest first: 1 to 1000. Default 100. */
+  limit?:number;
+  /** Save the scores as the rule's live scores are saved, under the same IDs: a turn already scored live is not saved twice. */
+  save?:boolean;
+}
 export interface RunSummaryTokens {input:number|null;output:number|null;cache_read:number|null;reasoning:number|null}
 export interface RunSummaryDurations {measured:number;total_ms:number;p50_ms:number|null;p95_ms:number|null;max_ms:number|null}
 export interface RunSummaryTotals {runs:number;running:number;by_status:Record<string,number>;not_completed:number;duration:RunSummaryDurations;model_calls:number;tokens:RunSummaryTokens;other_model_calls:number;other_tokens:RunSummaryTokens;tool_calls:number;tool_errors:number;tools_denied:number}
@@ -96,7 +192,8 @@ function runFilterWire(f:RunFilter):Record<string,unknown> {
     if(!Number.isSafeInteger(ms)||ms<0)throw new HarnessError("InvalidInput",`\`${name}\` must be a date or milliseconds since 1970`);
     return ms;
   };
-  const wire:Record<string,unknown>={since_ms:time(f.since,"since"),until_ms:time(f.until,"until"),agent:f.agent,status:f.status,session_id:f.sessionId,include_trials:f.includeTrials??false,include_sub_runs:f.includeSubRuns??false,labels:f.labels};
+  const wire:Record<string,unknown>={since_ms:time(f.since,"since"),until_ms:time(f.until,"until"),agent:f.agent,status:f.status,session_id:f.sessionId,include_trials:f.includeTrials??false,include_sub_runs:f.includeSubRuns??false,labels:f.labels,
+    tool_called:f.toolCalled,tool_outcome:f.toolOutcome,failed_check:f.failedCheck,contains:f.contains,sample:f.sample};
   for(const k of Object.keys(wire))if(wire[k]===undefined)delete wire[k];
   return wire;
 }
@@ -191,7 +288,16 @@ function wire(q:TraceQuery):Record<string,unknown> {
 export class Observability implements ObservabilityAdapter {
   constructor(private readonly request:(method:string,args:Record<string,unknown>)=>Promise<unknown>){}
   async flush(timeoutMs=5000):Promise<Record<string,unknown>> {if(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>5000)throw new HarnessError("InvalidInput","Flush budget must be 1..5000ms");return await this.request("observability/flush",{timeout_ms:timeoutMs}) as Record<string,unknown>;}
-  async health():Promise<Record<string,unknown>> {return await this.request("observability/health",{}) as Record<string,unknown>;}
+  /** How the engine's recording, journal, judge and live checks are doing. */
+  async health():Promise<HealthReport> {return await this.request("observability/health",{}) as HealthReport;}
+  /**
+   * Where live checks stand now: turns waiting to be scored, being scored, and handed to this app's checks written
+   * as code and not reported on yet. `idle` is all three at zero. `harness.evals.idle()` waits for it.
+   */
+  async evalsStatus():Promise<{idle:boolean;waiting:number;running:number;withApp:number}> {
+    const a=refusedInWords(await this.request("observability/evals-status",{})) as {idle:boolean;waiting:number;running:number;with_app:number};
+    return {idle:a.idle,waiting:a.waiting,running:a.running,withApp:a.with_app};
+  }
   async evidence(q:{sessionId:string;turnId:string;afterEventId?:number}):Promise<Record<string,unknown>> {
     checked({sessionId:q.sessionId,turnId:q.turnId});
     return await this.request("observability/evidence",{session_id:q.sessionId,turn_id:q.turnId,after_event_id:q.afterEventId??0}) as Record<string,unknown>;
@@ -240,6 +346,10 @@ export class Observability implements ObservabilityAdapter {
    * not the turn's current record (the turn went on, or the record was not read from this engine).
    */
   async runScorers(run:ScoredRun,list:Scorer[],options:{timeoutMs?:number}={}):Promise<RunVerdict> {
+    return (await this.scoreRaw(run,list,options)).verdict;
+  }
+  /** `runScorers`, with the verdict also as the engine wrote it, to send back. */
+  private async scoreRaw(run:ScoredRun,list:Scorer[],options:{timeoutMs?:number}={}):Promise<{verdict:RunVerdict;wire:unknown}> {
     const items=await scoreItems(run,list,options);
     checked({sessionId:run.record.sessionId,turnId:run.record.turnId});
     const files=run.files===undefined?{}:await this.sendFiles(run.files);
@@ -248,7 +358,7 @@ export class Observability implements ObservabilityAdapter {
     if (answer?.changed===true) throw new HarnessError("Remote","The run record is not the turn's current record: the turn went on after it was read, or the record was not read from this engine. Read it again with runRecord() and score that.");
     const verdict=verdictFromWire(answer?.verdict);
     if (verdict.recordDigest!==run.record.digest) throw new HarnessError("Remote","The engine returned a verdict for another run record");
-    return verdict;
+    return {verdict,wire:answer?.verdict};
   }
   /**
    * How the snapshots reach the engine. Small ones travel inside the scoring call. Larger
@@ -386,7 +496,8 @@ export class Observability implements ObservabilityAdapter {
       // writing a trial's line and before saving its scores. Scores already there count as the same.
       for (const c of plan.cases) for (const t of c.trials) {
         if (!t.resumed||t.error!==undefined) continue;
-        await this.saveScores(options.experiment,{case_id:c.id,trial:t.trial,session_id:t.sessionId,turn_id:t.turnId,results:t.results.map(r=>({criterion:r.criterion,outcome:r.outcome,...(r.optional?{optional:true}:{})}))});
+        await this.saveScores(options.experiment,{case_id:c.id,trial:t.trial,session_id:t.sessionId,turn_id:t.turnId,results:t.results.map(r=>({criterion:r.criterion,outcome:r.outcome,...(r.optional?{optional:true}:{}),
+          ...(r.value!==undefined?{value:r.value}:{}),...(r.reason!==undefined?{reason:r.reason}:{}),...(r.kind!==undefined?{kind:r.kind}:{}),...(r.version!==undefined?{version:r.version}:{}),...(r.judge!==undefined?{judge:r.judge}:{})}))});
       }
     }
     const said=(e:unknown):string=>e instanceof Error?e.message:String(e);
@@ -430,7 +541,9 @@ export class Observability implements ObservabilityAdapter {
           if (record.config) result.setup={agent:record.config.agent,model:record.config.model,bundle_digest:record.config.bundleDigest,tool_schema_digest:record.config.toolSchemaDigest};
           const verdict=await stage("The run could not be scored",()=>this.runScorers({record,files:{before,after}},lists[n]!,options.timeoutMs===undefined?{}:{timeoutMs:options.timeoutMs}));
           // A judge's result keeps who judged, so its saved score names the judge model.
-          result.results=verdict.results.map(r=>({criterion:r.criterion,outcome:r.outcome,...(r.optional?{optional:true}:{}),...(r.scoredBy==="model"&&r.settings?.judge?{judge:r.settings.judge}:{})}));
+          // Each result keeps its reason, its measured value and what made it, so the report and saved scores have them.
+          result.results=verdict.results.map(r=>({criterion:r.criterion,outcome:r.outcome,...(r.optional?{optional:true}:{}),...(r.scoredBy==="model"&&r.settings?.judge?{judge:r.settings.judge}:{}),
+            ...(r.reason?{reason:r.reason}:{}),...(r.value!==undefined?{value:r.value}:{}),...(r.kind!==undefined?{kind:r.kind}:{}),...(r.version!==undefined?{version:r.version}:{})}));
           outcome=verdict.outcome;
         } catch (e) { delete result.results; result.error=said(e).slice(0,4000); outcome="error"; }
         // Closed before the folder is removed: a session can hold files in it open. A session
@@ -562,11 +675,100 @@ export class Observability implements ObservabilityAdapter {
     if(!Number.isSafeInteger(q.after??0)||(q.after??0)<0||!Number.isSafeInteger(q.limit??25)||(q.limit??25)<1||(q.limit??25)>100)throw new HarnessError("InvalidInput","Invalid turn page");
     return await this.request("observability/turns",{session_id:q.sessionId,after:q.after??0,limit:q.limit??25}) as TurnPage;
   }
-  /** Past turns across sessions, newest first, from the journal; works with recording off. A page can hold fewer than `limit` turns when trials or sub-runs were left out. */
-  async listRuns(q:RunFilter&{before?:number;limit?:number}={}):Promise<RunPage> {
+  /**
+   * Past turns across sessions, newest first, from the journal; works with recording off. A page can hold fewer than
+   * `limit` turns when trials or sub-runs were left out, or when a filter looked at its most turns: go on with
+   * `next_before`. `preview: true` gives each turn the start of its request and last reply, to tell turns apart.
+   */
+  async listRuns(q:RunFilter&{before?:number;limit?:number;preview?:boolean}={}):Promise<RunPage> {
     const limit=q.limit??50;
     if(!Number.isSafeInteger(limit)||limit<1||limit>500||(q.before!==undefined&&!Number.isSafeInteger(q.before)))throw new HarnessError("InvalidInput","`limit` is 1 to 500, and `before` a cursor from an earlier page");
-    return refusedInWords(await this.request("observability/runs",{...runFilterWire(q),limit,...(q.before!==undefined?{before:q.before}:{})})) as RunPage;
+    return refusedInWords(await this.request("observability/runs",{...runFilterWire(q),limit,...(q.before!==undefined?{before:q.before}:{}),...(q.preview?{preview:true}:{})})) as RunPage;
+  }
+  /**
+   * Saved scores, newest first: each with its outcome in a word, its reason and what made it, and the session and
+   * turn it is about while the journal holds them. `turnId` needs `sessionId`. `limit` is 1 to 500 (default 100).
+   * Reads at most 20,000 scores of the window; `complete` says whether that was all of them. Needs recording with
+   * `evaluations: true`.
+   */
+  async scores(q:{sessionId?:string;turnId?:string;name?:string;outcome?:SavedScore["outcome"];since?:Date|number;until?:Date|number;limit?:number}={}):Promise<{scores:SavedScore[];complete:boolean}> {
+    const since=msOf(q.since,"since"), until=msOf(q.until,"until");
+    const answer=refusedInWords(await this.request("observability/scores",{
+      ...(q.sessionId!==undefined?{session_id:q.sessionId}:{}),...(q.turnId!==undefined?{turn_id:q.turnId}:{}),
+      ...(q.name!==undefined?{name:q.name}:{}),...(q.outcome!==undefined?{outcome:q.outcome}:{}),
+      ...(since!==undefined?{since_ms:since}:{}),...(until!==undefined?{until_ms:until}:{}),...(q.limit!==undefined?{limit:q.limit}:{}),
+    })) as {scores:Record<string,unknown>[];complete:boolean};
+    const textOrNull=(v:unknown)=>typeof v==="string"?v:null;
+    return {complete:answer.complete,scores:answer.scores.map(s=>({
+      id:String(s.id),name:String(s.name),outcome:s.outcome as SavedScore["outcome"],score:s.score??null,explanation:textOrNull(s.explanation),
+      evaluator:s.evaluator as SavedScore["evaluator"],createdMs:Number(s.created_ms),recordedMs:Number(s.recorded_ms),
+      sessionId:textOrNull(s.session_id),turnId:textOrNull(s.turn_id),sessionHash:String(s.session_hash),turnHash:String(s.turn_hash),
+      datasetCase:textOrNull(s.dataset_case),experiment:textOrNull(s.experiment),
+    }))};
+  }
+  /**
+   * Checks past turns with a live rule's turn checks, as if they had just ended: the turns of `agent` that the rule's
+   * `when` covers, narrowed by `options`, newest first. Ready-made checks and judges run in the engine; checks written
+   * as code run here. Gives a report (`text` to print); with `save`, saves the scores as the rule's live scores.
+   *
+   * Each judge check is a model call per turn. Conversation checks are not made here: `scoreConversation` makes them
+   * on one conversation. The rule need not be registered with `evaluate`.
+   */
+  async checkPast(agent:string,rule:EvalRule,options:PastOptions={}):Promise<PastReport> {
+    if(typeof agent!=="string"||agent==="")throw new HarnessError("InvalidInput","checkPast needs the agent whose turns to check");
+    if(rule===null||typeof rule!=="object"||typeof rule.name!=="string")throw new HarnessError("InvalidInput","checkPast needs a rule with a `name`");
+    const checks=rule.turn??[];
+    if(!checks.length)throw new HarnessError("InvalidInput","the rule has no turn checks to make on past turns");
+    if(checks.some(s=>s.spec&&FILE_CHECKS.has(s.spec.type)))throw new HarnessError("InvalidInput","a file check needs folder listings from before the turn, which a past turn does not have");
+    const limit=options.limit??100;
+    if(!Number.isSafeInteger(limit)||limit<1||limit>1000)throw new HarnessError("InvalidInput","`limit` is 1 to 1000 turns");
+    if(options.sample!==undefined&&!(options.sample>0&&options.sample<=1))throw new HarnessError("InvalidInput","`sample` is more than 0 and at most 1");
+    const labels={...(options.labels??{})};
+    for(const [k,v] of Object.entries(rule.when?.labels??{})){
+      if(labels[k]!==undefined&&labels[k]!==v)throw new HarnessError("InvalidInput","the options ask for a label the rule's `when` does not");
+      labels[k]=v;
+    }
+    const tool=rule.when?.toolCalled;
+    if(tool!==undefined&&options.toolCalled!==undefined&&options.toolCalled!==tool)throw new HarnessError("InvalidInput","the options ask for another tool than the rule's `when`");
+    const filter:RunFilter={
+      agent,since:options.since,until:options.until,sessionId:options.sessionId,failedCheck:options.failedCheck,contains:options.contains,
+      ...(Object.keys(labels).length?{labels}:{}),
+      // A live rule's `when` counts a call however it went.
+      ...(tool!==undefined?{toolCalled:tool,toolOutcome:options.toolOutcome??"attempted"}:options.toolCalled!==undefined?{toolCalled:options.toolCalled,toolOutcome:options.toolOutcome}:{}),
+      ...(options.sample!==undefined?{sample:{rule:rule.name,share:options.sample}}:{}),
+    };
+    // Refused now, not after every check (and judge call) has been made.
+    if(options.save)refusedInWords(await this.request("observability/rule-save",{agent,rule:rule.name}));
+    const picked:{sessionId:string;turnId:string;asked?:string}[]=[];
+    let before:number|undefined, complete=true, turnsRead=0, notSampled=0;
+    for(;;){
+      const page=await this.listRuns({...filter,limit:500,preview:true,...(before!==undefined?{before}:{})});
+      turnsRead+=page.turns_read??0; notSampled+=page.not_sampled??0;
+      for(const r of page.runs.filter(r=>r.status!=="running")){
+        if(picked.length===limit){complete=false;break;}
+        picked.push({sessionId:r.session_id,turnId:r.turn_id,...(typeof r.preview?.input==="string"?{asked:r.preview.input}:{})});
+      }
+      if(!complete||page.next_before===null)break;
+      before=page.next_before;
+    }
+    const turns:Record<string,unknown>[]=[];
+    let saved=0, alreadySaved=0, savedDifferently=0;
+    for(const turn of picked){
+      let wire:unknown;
+      try { wire=(await this.scoreRaw({record:await this.runRecord(turn)},checks)).wire; }
+      catch(e) { turns.push({session_id:turn.sessionId,turn_id:turn.turnId,error:e instanceof Error?e.message:String(e)}); continue; }
+      turns.push({session_id:turn.sessionId,turn_id:turn.turnId,verdict:wire,...(turn.asked!==undefined?{asked:turn.asked}:{})});
+      if(options.save){
+        const answer=refusedInWords(await this.request("observability/rule-save",{agent,rule:rule.name,verdict:wire})) as Record<string,number>;
+        saved+=answer.saved??0; alreadySaved+=answer.already_saved??0; savedDifferently+=(answer.saved_differently??0)+(answer.not_saved??0);
+      }
+    }
+    const made=refusedInWords(await this.request("observability/past-report",{rule:rule.name,turns,turns_read:turnsRead,not_sampled:notSampled,complete,saved,already_saved:alreadySaved,saved_differently:savedDifferently})) as {report:Record<string,unknown>;text:string;passed_all:boolean};
+    const r=made.report as {rule:string;turns:number;passed:number;failed:number;undecided:number;errored:number;not_checked:number;turns_read:number;not_sampled:number;complete:boolean;
+      checks:PastCheck[];failures:{session_id:string;turn_id:string;check:string;outcome:PastReport["failures"][number]["outcome"];reason:string;asked?:string}[];errors:{session_id:string;turn_id:string;why:string}[];saved:number;already_saved:number;saved_differently:number};
+    return {rule:r.rule,turns:r.turns,passed:r.passed,failed:r.failed,undecided:r.undecided,errored:r.errored,notChecked:r.not_checked,turnsRead:r.turns_read,notSampled:r.not_sampled,complete:r.complete,
+      checks:r.checks,failures:r.failures.map(f=>({sessionId:f.session_id,turnId:f.turn_id,check:f.check,outcome:f.outcome,reason:f.reason,...(f.asked!==undefined?{asked:f.asked}:{})})),
+      errors:r.errors.map(e=>({sessionId:e.session_id,turnId:e.turn_id,why:e.why})),saved:r.saved,alreadySaved:r.already_saved,savedDifferently:r.saved_differently,passedAll:made.passed_all,text:made.text};
   }
   /** Saved scores per check, by hour or day (UTC), from `since` to `until` (now by default). At most 90 days. */
   async scoreTrend(q:ScoreFilter&{since:Date|number;until?:Date|number;bucket?:"hour"|"day"}):Promise<ScoreTrend> {
@@ -577,8 +779,12 @@ export class Observability implements ObservabilityAdapter {
   async scoreDrops(q:ScoreFilter&DropRule={}):Promise<ScoreDrops> {
     return refusedInWords(await this.request("observability/score-drops",{...dropRuleWire(q),...scoreFilterWire(q)})) as ScoreDrops;
   }
-  /** Writes the saved scores of a window to `path`, one JSON object per line, oldest first: `{"recorded_ms":…,"evaluation":{…}}`. Replaces the file. Returns how many. */
-  async exportScores(path:string,q:ScoreFilter&{since:Date|number;until?:Date|number}):Promise<number> {
+  /**
+   * Writes the saved scores of a window to `path`, one JSON object per line, oldest first: `{"recorded_ms":…,"evaluation":{…}}`.
+   * Replaces the file. Returns how many. Each score's reason (`explanation`) can quote the conversation, so it is left out
+   * unless `includeReasons: true`.
+   */
+  async exportScores(path:string,q:ScoreFilter&{since:Date|number;until?:Date|number;includeReasons?:boolean}):Promise<number> {
     const {open,rename,rm}=await import("node:fs/promises");
     const since=msOf(q.since,"since"), until=msOf(q.until,"until");
     const beside=`${path}.part`;
@@ -587,7 +793,7 @@ export class Observability implements ObservabilityAdapter {
     try {
       let after:unknown=null;
       for(;;){
-        const page=refusedInWords(await this.request("observability/score-export",{since_ms:since,...(until!==undefined?{until_ms:until}:{}),...(after!==null?{after}:{}),...scoreFilterWire(q)})) as {scores:unknown[];next_after:unknown};
+        const page=refusedInWords(await this.request("observability/score-export",{since_ms:since,...(until!==undefined?{until_ms:until}:{}),...(after!==null?{after}:{}),...(q.includeReasons?{include_reasons:true}:{}),...scoreFilterWire(q)})) as {scores:unknown[];next_after:unknown};
         if(page.scores.length)await file.write(page.scores.map(s=>JSON.stringify(s)+"\n").join(""));
         written+=page.scores.length;
         if(page.next_after===null||page.next_after===undefined)break;
@@ -629,25 +835,31 @@ export class Observability implements ObservabilityAdapter {
     return {stop(){stopped=true;if(timer)clearTimeout(timer);}};
   }
   /**
-   * Deletes one session's journal: its messages, replies, tool results and attachments. Not undone.
-   * A session that is running, in an agent team or under compliance capture is kept, and the error says why.
+   * Deletes one session's journal: its messages, replies, tool results and attachments, and, with recording on, its
+   * recorded steps and saved scores (a score's reason can quote the conversation). Not undone. A session that is running,
+   * in an agent team or under compliance capture is kept, and the error says why. `recordingKept` says why the
+   * recording's part could not be deleted, when it could not; the journal's part is gone either way.
    */
-  async deleteSession(sessionId:string):Promise<{entries:number}> {
-    const answer=refusedInWords(await this.request("observability/journal-delete",{session_id:sessionId})) as {entries:number};
-    return {entries:answer.entries};
+  async deleteSession(sessionId:string):Promise<{entries:number;recordedSteps?:number;scores?:number;recordingKept?:string}> {
+    const answer=refusedInWords(await this.request("observability/journal-delete",{session_id:sessionId})) as {entries:number;recorded_steps?:number;scores?:number;recording_kept?:string};
+    return {entries:answer.entries,...(answer.recorded_steps!==undefined?{recordedSteps:answer.recorded_steps}:{}),...(answer.scores!==undefined?{scores:answer.scores}:{}),...(answer.recording_kept!==undefined?{recordingKept:answer.recording_kept}:{})};
   }
   /**
    * Adds an ended turn to a dataset file as a case: its request as `input`, the checks (default `finished`),
    * and `source` naming the turn. Creates the file when there is none; refuses an ID it already has. Returns the
    * case's ID. The starting folder is not saved: add `workspace` to the line when the turn depended on files.
+   *
+   * A turn later in a conversation is saved with the user's messages before it, as `messages`, so a replay gives the
+   * agent what the user said earlier; the case's checks then score the whole conversation. `onlyThisTurn: true` saves
+   * the turn's request alone.
    */
-  async saveCase(turn:{sessionId:string;turnId:string},file:string,options:{id?:string;checks?:Scorer[];tags?:string[];expected?:string}={}):Promise<string> {
+  async saveCase(turn:{sessionId:string;turnId:string},file:string,options:{id?:string;checks?:Scorer[];tags?:string[];expected?:string;onlyThisTurn?:boolean}={}):Promise<string> {
     const checks=(options.checks??[]).map(s=>{
       if(!s.spec)throw new HarnessError("InvalidInput","a check written as code has no form in a dataset file; name it there with a registered `type` instead");
       return {...s.spec,...(s.renamed?{name:s.criterion}:{}),...(s.optional?{optional:true}:{})};
     });
     const answer=refusedInWords(await this.request("observability/case-from-turn",{session_id:turn.sessionId,turn_id:turn.turnId,tags:options.tags??[],
-      ...(checks.length?{checks}:{}),...(options.id!==undefined?{id:options.id}:{}),...(options.expected!==undefined?{expected:options.expected}:{})})) as {line:string};
+      ...(checks.length?{checks}:{}),...(options.id!==undefined?{id:options.id}:{}),...(options.expected!==undefined?{expected:options.expected}:{}),...(options.onlyThisTurn?{only_this_turn:true}:{})})) as {line:string};
     const id=(JSON.parse(answer.line) as {id:string}).id;
     let existing="";
     try { existing=await readFile(file,"utf8"); } catch(e) { if((e as NodeJS.ErrnoException).code!=="ENOENT")throw e; }

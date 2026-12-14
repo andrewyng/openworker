@@ -11,6 +11,7 @@ import {
   ResolvedHarnessOptions,
   record,
   providerDiagnostic,
+  stateInUse,
   agentDefinitionConflict,
   type ConnectionState,
 } from "./types.js";
@@ -362,6 +363,13 @@ export class Transport {
             if (typeof frame.error === "object" && "refused" in frame.error && typeof frame.error.refused === "string") {
               // The engine's own words for a request written wrongly.
               p.reject(new HarnessError("InvalidInput", frame.error.refused));
+              continue;
+            }
+            const inUse = stateInUse(
+              typeof frame.error === "object" && "state_in_use" in frame.error ? frame.error.state_in_use : undefined,
+            );
+            if (inUse) {
+              p.reject(inUse);
               continue;
             }
             const diagnostic = providerDiagnostic(

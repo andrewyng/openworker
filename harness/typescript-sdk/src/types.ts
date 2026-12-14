@@ -536,7 +536,9 @@ export type ErrorCode =
   | "OutcomeUnknown"
   | "Closed"
   | "Aborted"
-  | "Protocol";
+  | "Protocol"
+  /** Another program uses the state folder: one harness at a time can. */
+  | "StateInUse";
 export class HarnessError extends Error {
   constructor(
     public readonly code: ErrorCode,
@@ -550,11 +552,31 @@ export class HarnessError extends Error {
       reason?: "agent_definition_conflict";
       agentId?: string;
       conflictingFields?: string[];
+      /** With `StateInUse`: the state folder, and the process that holds it when it said. */
+      stateDir?: string;
+      pid?: number;
     },
   ) {
     super(message);
     this.name = "HarnessError";
   }
+}
+
+/**
+ * The engine's answer when another program holds the state folder, as an error that says
+ * which folder and which process. Only the folder and a process number are read from it.
+ */
+export function stateInUse(value: unknown): HarnessError | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const v = value as Record<string, unknown>;
+  if (typeof v.dir !== "string" || v.dir.length === 0 || v.dir.length > 4096) return undefined;
+  const pid = typeof v.pid === "number" && Number.isInteger(v.pid) && v.pid > 0 ? v.pid : undefined;
+  const held = pid === undefined ? "" : ` (process ${pid})`;
+  return new HarnessError(
+    "StateInUse",
+    `The state folder ${v.dir} is in use by another program${held}: one harness at a time can use a state folder. Close that program, or start this one with another state folder.`,
+    { stateDir: v.dir, ...(pid === undefined ? {} : { pid }) },
+  );
 }
 
 /** Accept only identity/field metadata, never arbitrary remote error messages or values. */
@@ -651,16 +673,35 @@ export interface JudgeOptions {
   /** The most a judge may answer, in tokens: 64 to 4,096; 512 by default. */
   maxOutputTokens?: number;
 }
-/** Optional diagnostics storage, independent from execution storage. */
+/**
+ * Recording: what the engine writes down about each turn (its steps, timings and tokens) and, with
+ * `evaluations: true`, the scores your checks save. It is kept apart from the journal the sessions live in.
+ * Values out of range are refused when the harness starts.
+ */
 export interface RecordingOptions {
-  maxPendingEvaluations?:number;
-  evaluationRetentionDays?:number;
-  evaluationSinks?: {name:string;url:string;authorizationEnv:string;includeExplanation?:boolean}[];
-  evidence?: EvidenceOptions;
-  /** Enable acknowledged evaluation-result storage (requires runtime capability). */
-  evaluations?: boolean;
+  /** Where it is kept. SQLite: an absolute file path. PostgreSQL: the environment variable holding the connection, and a schema of its own. */
   database: { type: "sqlite"; path: string } | { type: "postgres"; connectionEnv: string; schema: string; caFile?: string; loopbackPlaintext?: boolean };
+  /** Keep saved scores (a rule's `save`, the runner's `saveScores`, `recordEvaluation`). Off by default. */
+  evaluations?: boolean;
+  /**
+   * What run records, checks and judges may read of the conversation: the user's messages, the agent's replies,
+   * tool arguments and tool results. All off by default: checks then see names, outcomes and timings only.
+   */
+  evidence?: EvidenceOptions;
+  /** Names this app's data in a shared store, so two apps' scores and steps stay apart. 1 to 64 characters; `sdk` by default. */
   deployment?: string;
+  /** Days recorded steps are kept: 1 to 365; 30 by default. */
   retentionDays?: number;
+  /** Days saved scores are kept: 1 to 3,650; 30 by default. */
+  evaluationRetentionDays?: number;
+  /** Steps waiting to be written before the oldest are dropped (and counted in health): 1 to 2,048; 1,024 by default. */
   queueCapacity?: number;
+  /** Saved scores waiting for delivery to the sinks, before new ones are refused: 1 to 1,000,000; 10,000 by default. */
+  maxPendingEvaluations?:number;
+  /**
+   * Where saved scores are sent, such as Langfuse: at most 8. `authorizationEnv` names the environment variable
+   * holding the header value; the key itself is never in the options. A score's reason can quote the conversation,
+   * so it is sent only with `includeExplanation: true`.
+   */
+  evaluationSinks?: {name:string;url:string;authorizationEnv:string;includeExplanation?:boolean}[];
 }

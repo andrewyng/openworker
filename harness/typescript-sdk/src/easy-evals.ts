@@ -1,7 +1,7 @@
 // `harness.evals`: one place to start testing an agent. Every method here is a short way to an
 // `Observability` method or a helper; the rules stay in the engine.
 import { HarnessError } from "./types.js";
-import type { Observability } from "./observability.js";
+import type { Observability, PastOptions, PastReport } from "./observability.js";
 import { FILE_CHECKS, scorers, snapshotFiles, type FileSnapshot, type RunVerdict, type Scorer } from "./scorers.js";
 import type { RunRecord } from "./run-record.js";
 import type { Dataset } from "./dataset.js";
@@ -77,6 +77,34 @@ export class Evals {
   compare(before: EvalReport, after: EvalReport): Promise<EvalComparison> { return this.observability.compareReports(before, after); }
   /** Scores an agent's turns as they end, with the rules given. Same as `harness.evaluate`. */
   watch(agent: string, rules: EvalRule[]): Promise<void> { return this.register(agent, rules); }
+
+  /**
+   * Waits until live checks have no work left, at most `timeoutMs` (default 30 seconds): no turn waiting to be
+   * scored, none being scored, and every turn handed to your checks written as code reported on. Call it before
+   * `close()`, after the last turn (and after `endConversation()` for conversation checks): checks still running
+   * when the engine stops are lost. A conversation that has not ended is not waited for.
+   *
+   * Answers where the checks stand; `idle` is false when the time ran out. Idle means the same answer twice,
+   * 100 ms apart, so a turn that has just ended is seen first.
+   */
+  async idle(options: { timeoutMs?: number } = {}): Promise<{ idle: boolean; waiting: number; running: number; withApp: number }> {
+    const timeoutMs = options.timeoutMs ?? 30_000;
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 3_600_000) throw new HarnessError("InvalidInput", "`timeoutMs` is 0 to 3,600,000");
+    const until = Date.now() + timeoutMs;
+    let quiet = 0;
+    for (;;) {
+      const status = await this.observability.evalsStatus();
+      quiet = status.idle ? quiet + 1 : 0;
+      if (quiet >= 2 || Date.now() >= until) return status;
+      await new Promise(done => setTimeout(done, Math.max(0, Math.min(100, until - Date.now()))));
+    }
+  }
+
+  /**
+   * Checks past turns of `agent` with a rule's turn checks, as if they had just ended, and reports what passed and
+   * failed (`text` to print). The same as `observability.checkPast`; see there for the options.
+   */
+  checkPast(agent: string, rule: EvalRule, options: PastOptions = {}): Promise<PastReport> { return this.observability.checkPast(agent, rule, options); }
 
   private needChecks(checks: Scorer[], dir: string | undefined, name: string): void {
     if (!Array.isArray(checks) || checks.length === 0) throw new HarnessError("InvalidInput", `${name} needs at least one check, such as checks.finished()`);

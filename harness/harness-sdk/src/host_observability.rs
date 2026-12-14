@@ -249,6 +249,18 @@ impl Host {
             return self.trend_dispatch(method, p).await;
         }
         #[cfg(feature = "evaluations")]
+        if method == "observability/past-report" {
+            use openworker_observability::past;
+            let checked: past::Checked = match serde_json::from_value(p) {
+                Ok(c) => c,
+                Err(e) => return Ok(json!({"version":1,"invalid":e.to_string()})),
+            };
+            return Ok(match past::report(checked) {
+                Ok(report) => json!({"version":1,"text":report.text(),"passed_all":report.passed_all(),"report":report}),
+                Err(message) => json!({"version":1,"invalid":message}),
+            });
+        }
+        #[cfg(feature = "evaluations")]
         if method == "observability/rule-save" {
             return self.rule_save_dispatch(p).await;
         }

@@ -64,10 +64,10 @@ test('a check that runs here cannot change the record or hang the run, and a fai
   assert.deepEqual(items.map(i=>i.result?.outcome??'for the engine'),['error','error','error','error','for the engine']);
   assert.deepEqual([items[2].result.reason,items[3].result.reason],['The scorer failed: no such table','The scorer failed: a custom check must return true, false, or an object with an outcome']);
   const stuck=await one(scorers.custom('stuck',()=>new Promise(()=>{})),record(),{timeoutMs:50});
-  assert.deepEqual(stuck,{criterion:'stuck',scored_by:'rule',outcome:'error',reason:'The scorer failed: it did not answer within 50 ms',evidence_ids:[]});
+  assert.deepEqual(stuck,{criterion:'stuck',scored_by:'rule',outcome:'error',reason:'The scorer failed: it did not answer within 50 ms',evidence_ids:[],kind:'custom'});
   // Only code or a model can be named as the one who decided; what is not text or a number is dropped.
   const claimed=await one({criterion:'signed_off',scoredBy:'human',score:()=>({outcome:'pass',reason:'Approved.',evidenceIds:['tool:call-1',7],value:'high'})},record());
-  assert.deepEqual(claimed,{criterion:'signed_off',scored_by:'rule',outcome:'pass',reason:'Approved.',evidence_ids:['tool:call-1']});
+  assert.deepEqual(claimed,{criterion:'signed_off',scored_by:'rule',outcome:'pass',reason:'Approved.',evidence_ids:['tool:call-1'],kind:'custom'});
   assert.equal((await one({criterion:'judge',scoredBy:'model',score:()=>({outcome:'pass'})},record())).scored_by,'model');
   for(const list of [[null],['finished'],[{criterion:'x'}],[{criterion:'x',spec:{type:'finished'},score:()=>true}],[{criterion:'',spec:{type:'finished'}}]])
     await assert.rejects(scoreItems({record:record()},list),invalid,JSON.stringify(list));
@@ -76,13 +76,13 @@ test('a check that runs here cannot change the record or hang the run, and a fai
 
 test('custom: true or false, or a full result; the parts it needs go to the engine',async()=>{
   const moves=scorers.custom('at_least_two_moves',({record})=>record.steps.filter(s=>s.tool==='files__move_file').length>=2);
-  assert.deepEqual(await one(moves,record()),{criterion:'at_least_two_moves',scored_by:'rule',outcome:'pass',evidence_ids:[]});
+  assert.deepEqual(await one(moves,record()),{criterion:'at_least_two_moves',scored_by:'rule',outcome:'pass',evidence_ids:[],kind:'custom'});
   assert.equal(await outcome(scorers.custom('never',()=>false),record()),'fail');
   // The engine turns this pass into "not enough evidence" when the record's tool calls are incomplete.
   const careful=await one(scorers.custom('no_overwrites',()=>true,{needs:['toolCalls','subAgents']}),record());
   assert.deepEqual([careful.outcome,careful.needs],['pass',['tool_calls','sub_agents']]);
   const detailed=await one(scorers.custom('efficiency',({files})=>({outcome:'pass',reason:'4 of 5 calls changed something.',value:0.8,evidenceIds:['tool:call-1']})),record());
-  assert.deepEqual(detailed,{criterion:'efficiency',scored_by:'rule',outcome:'pass',reason:'4 of 5 calls changed something.',evidence_ids:['tool:call-1'],value:0.8});
+  assert.deepEqual(detailed,{criterion:'efficiency',scored_by:'rule',outcome:'pass',reason:'4 of 5 calls changed something.',evidence_ids:['tool:call-1'],value:0.8,kind:'custom'});
   assert.equal(await outcome(scorers.custom('async',async()=>({outcome:'insufficient_evidence',reason:'no data'})),record()),'insufficient_evidence');
   // Custom code sees the snapshots too.
   const listing=files=>({files:files.map(path=>({path,size:1,sha256:null})),dirs:[],truncated:false,unreadable:[],ignored:[]});

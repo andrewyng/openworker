@@ -209,3 +209,41 @@ test('a dataset names a judge, and the runner asks it',{skip,timeout:120000},asy
   assert.equal(state.asked.length,1);
   await assert.rejects(h.observability.parseDataset('{"id":"a","input":"x","checks":[{"type":"judge"}]}'),e=>/rule/.test(e.message));
 });
+
+test('a judge asked three times keeps the majority and says how many agreed; a split is undecided',{skip,timeout:120000},async t=>{
+  const {state,open}=await fixture(t);
+  const {h,run}=await open();
+  const ran=await run();
+  state.answers.push(verdict('pass','Says when.'),verdict('fail','Too short.'),verdict('pass','Answers it.'));
+  let v=await h.observability.runScorers(ran,[scorers.judge('The reply answers the question.',{name:'answers',trials:3})]);
+  assert.equal(state.asked.length,3);
+  assert.equal(v.results[0].outcome,'pass');
+  assert.equal(v.results[0].settings.agreement,'2/3');
+  assert.equal(v.results[0].reason,'Says when.');
+  // One ask failed: it counts in the total and for no outcome, so pass and fail tie.
+  state.answers.push(verdict('pass','Yes.'),verdict('fail','No.'),'HTTP500');
+  v=await h.observability.runScorers(ran,[scorers.judge('The reply answers the question.',{name:'answers',trials:3})]);
+  assert.equal(v.results[0].outcome,'insufficient_evidence');
+  assert.match(v.results[0].reason,/split: 1 of 3 answers passed and 1 failed/);
+  // One ask, as before: no agreement is given, and trials of 1 is the same rule as none.
+  state.answers.push(verdict('pass','Fine.'));
+  v=await h.observability.runScorers(ran,[scorers.judge('The reply answers the question.',{name:'answers'})]);
+  assert.equal(v.results[0].settings.agreement,undefined);
+  for(const trials of [0,6,2.5])assert.throws(()=>scorers.judge('x',{trials}),e=>e.code==='InvalidInput',String(trials));
+});
+
+test('a judge grades against a reference answer given in the check',{skip,timeout:120000},async t=>{
+  const {state,open}=await fixture(t);
+  const {h,run}=await open();
+  const ran=await run();
+  state.answers.push(verdict('pass','Same date as the reference.'));
+  const v=await h.observability.runScorers(ran,[scorers.judge('The reply gives the same shipping date as the reference.',{name:'same_date',reference:true,expected:'It ships today.'})]);
+  assert.equal(v.results[0].outcome,'pass');
+  const asked=JSON.stringify(state.asked.at(-1));
+  assert.ok(asked.includes('REFERENCE ANSWER'),asked);
+  assert.ok(asked.includes('It ships today.'));
+  // A reference answer without `reference: true`, or `reference: true` with none, is refused or undecided, never guessed.
+  assert.throws(()=>scorers.judge('x',{expected:'y'}),e=>e.code==='InvalidInput');
+  const none=await h.observability.runScorers(ran,[scorers.judge('x',{name:'no_ref',reference:true})]);
+  assert.notEqual(none.results[0].outcome,'pass');
+});

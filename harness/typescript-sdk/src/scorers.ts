@@ -63,6 +63,13 @@ export interface ScoreResult {
   optional?: boolean;
   /** The limits and expectations the check was made with. */
   settings?: Record<string, unknown>;
+  /**
+   * What made the result: a ready-made check's type (such as `tool_called`), `judge`, or
+   * `custom` for a check written as code. Saved with the score as `evaluator.kind`.
+   */
+  kind?: string;
+  /** The version a check written as code was given (`scorers.custom(..., { version })`). */
+  version?: string;
 }
 
 /** A list of the files under a folder at one moment. Take one before the run and one after. */
@@ -115,6 +122,8 @@ export interface Scorer {
   needs?: RunPart[];
   /** Set by `scorers.withName`: the name is yours, not the check's own. */
   renamed?: boolean;
+  /** A check written as code: its version, saved with its scores. */
+  version?: string;
   /**
    * A check of your own that a dataset file names: the name it is registered under and the
    * settings written next to it. `runEvals` runs its code; `runScorers` does not take it
@@ -215,6 +224,7 @@ export async function scoreItems(run: ScoredRun, list: Scorer[], options: { time
       result: {
         criterion: scorer.criterion, scored_by: scorer.scoredBy === "model" ? "model" : "rule", ...(await here(scorer, frozen, timeoutMs)),
         ...given({ settings: scorer.settings && Object.keys(scorer.settings).length ? scorer.settings : undefined, needs: scorer.needs?.length ? scorer.needs.map(part => WIRE_PART[part]) : undefined }),
+        kind: "custom", ...given({ version: scorer.version }),
       },
       ...flag(scorer.optional, "optional"),
     });
@@ -234,6 +244,7 @@ export function verdictFromWire(wire: unknown): RunVerdict {
       reason: String(r.reason ?? ""), evidenceIds: Array.isArray(r.evidence_ids) ? r.evidence_ids as string[] : [],
       ...(typeof r.value === "number" ? { value: r.value } : {}), ...(r.optional === true ? { optional: true } : {}),
       ...(r.settings !== null && typeof r.settings === "object" ? { settings: r.settings as Record<string, unknown> } : {}),
+      ...(typeof r.kind === "string" ? { kind: r.kind } : {}), ...(typeof r.version === "string" ? { version: r.version } : {}),
     })),
   };
 }
@@ -429,19 +440,87 @@ export const scorers = {
    * pieces, and any piece that fails fails it; `outcome` ("solved in the end") reads its first
    * turns and as many of its last as fit. Without it, a conversation too long for one call is
    * `insufficient_evidence`. A turn's judge takes no `about`.
+   *
+   * `reference: true` gives the judge a reference answer to grade against: in a dataset case,
+   * the case's `expected`; elsewhere, `expected` given here. The rule then says how to use
+   * it, such as "The reply gives the same refund amount and date as the reference".
+   *
+   * `trials: 3` asks the judge 3 times (1 to 5) and keeps the majority: a steadier verdict
+   * from a model that does not always answer the same. A tie between pass and fail is
+   * `insufficient_evidence`. Each ask is a model call that counts against the judge limits;
+   * the result's `settings.agreement` says how many answers agreed, such as `2/3`.
    */
-  judge(rule: string, options: { name?: string; scale?: { grade: number; passAt: number }; include?: "tools"[]; model?: { connection: string; model: string }; about?: "every_turn" | "outcome" } = {}): Scorer {
+  judge(rule: string, options: { name?: string; scale?: { grade: number; passAt: number }; include?: "tools"[]; model?: { connection: string; model: string }; about?: "every_turn" | "outcome"; reference?: boolean; expected?: string; trials?: number } = {}): Scorer {
     words(rule, "a judge's rule");
     need(options.about === undefined || options.about === "every_turn" || options.about === "outcome", "a judge's `about` is \"every_turn\" or \"outcome\"");
+    need(options.expected === undefined || options.reference === true, "a judge reads `expected` only with `reference: true`");
+    need(options.expected === undefined || (typeof options.expected === "string" && options.expected.trim() !== ""), "a judge's `expected` must be a non-empty text");
+    need(options.trials === undefined || (Number.isInteger(options.trials) && options.trials >= 1 && options.trials <= 5), "a judge's `trials` is 1 to 5");
     const spec: CheckData = {
       type: "judge", rule,
       ...(options.about ? { about: options.about } : {}),
+      ...(options.reference ? { reference: true } : {}),
+      ...(options.expected !== undefined ? { expected: options.expected } : {}),
+      ...(options.trials !== undefined && options.trials > 1 ? { trials: options.trials } : {}),
       ...(options.scale ? { scale: { type: "grade", max: options.scale.grade, pass_at: options.scale.passAt } } : {}),
       ...(options.include?.length ? { include: options.include } : {}),
       ...(options.model ? { model: { connection: options.model.connection, model: options.model.model } } : {}),
     };
     const made = data(spec);
     return options.name === undefined ? made : scorers.withName(options.name, made);
+  },
+
+  /**
+   * The final reply matches a reference answer. In a dataset case the reference is the
+   * case's `expected`; elsewhere give it as `expected`.
+   *
+   * `mode`: `exact` (default: the same text, after trimming and folding spaces; `ignoreCase`),
+   * `contains` (the reference is in the reply), `number` (the first number in the reply equals
+   * the reference's, within `tolerance`), or `fields` (the reply is JSON holding every field
+   * of the reference, itself JSON).
+   */
+  matchesExpected(options: { mode?: "exact" | "contains" | "number" | "fields"; tolerance?: number; ignoreCase?: boolean; expected?: string } = {}): Scorer {
+    need(options.mode === undefined || ["exact", "contains", "number", "fields"].includes(options.mode), "mode is exact, contains, number or fields");
+    need(options.tolerance === undefined || (Number.isFinite(options.tolerance) && options.tolerance >= 0), "tolerance must be a number of 0 or more");
+    need(options.tolerance === undefined || options.mode === "number", "tolerance is for mode `number`");
+    need(options.expected === undefined || typeof options.expected === "string", "expected must be a text");
+    return data({
+      type: "matches_expected",
+      ...(options.mode && options.mode !== "exact" ? { mode: options.mode } : {}),
+      ...(options.tolerance !== undefined ? { tolerance: options.tolerance } : {}),
+      ...flag(options.ignoreCase, "ignore_case"),
+      ...(options.expected !== undefined ? { expected: options.expected } : {}),
+    });
+  },
+  /**
+   * How many words the final reply shares with the reference answer, as a score from 0 to 1
+   * (the balance of "the reply's words are in the reference" and "the reference's words are
+   * in the reply"; case and punctuation ignored). It passes at `min` (default 0.5); the score
+   * is the result's `value`. The reference is as for `matchesExpected`.
+   */
+  expectedOverlap(options: { min?: number; expected?: string } = {}): Scorer {
+    need(options.min === undefined || (Number.isFinite(options.min) && options.min >= 0 && options.min <= 1), "min is 0 to 1");
+    need(options.expected === undefined || typeof options.expected === "string", "expected must be a text");
+    return data({
+      type: "expected_overlap",
+      ...(options.min !== undefined ? { min: options.min } : {}),
+      ...(options.expected !== undefined ? { expected: options.expected } : {}),
+    });
+  },
+  /**
+   * The share of the facts the final reply states, each fact a short text found in it (case
+   * and spacing ignored). It passes at `min` (default 1: every fact); the share is the
+   * result's `value`. In a dataset case the facts can be given once as `metadata.facts`;
+   * then call it with no facts.
+   */
+  expectedFacts(facts: string[] = [], options: { min?: number } = {}): Scorer {
+    need(Array.isArray(facts) && facts.every(f => typeof f === "string" && f.trim() !== ""), "facts must be a list of non-empty texts");
+    need(options.min === undefined || (Number.isFinite(options.min) && options.min > 0 && options.min <= 1), "min is more than 0, at most 1");
+    return data({
+      type: "expected_facts",
+      ...(facts.length ? { facts } : {}),
+      ...(options.min !== undefined ? { min: options.min } : {}),
+    });
   },
 
   /** The final reply contains the text (or every text of a list). */
@@ -569,13 +648,18 @@ export const scorers = {
    * `needs` names the parts of the record a pass depends on. When one of them is incomplete,
    * the engine turns a pass into `insufficient_evidence`; a fail stands, because it was found.
    * The run you are given is frozen: changing it throws.
+   *
+   * `version` names this version of your check, such as `"2"` or a date, and is saved with
+   * its scores, so a trend or a comparison can tell the scores of a changed check apart.
+   * Without it the scores are saved as `unversioned`.
    */
-  custom(criterion: string, check: (run: ScoredRun) => boolean | Answer | Promise<boolean | Answer>, options: { needs?: RunPart[] } = {}): Scorer {
+  custom(criterion: string, check: (run: ScoredRun) => boolean | Answer | Promise<boolean | Answer>, options: { needs?: RunPart[]; version?: string } = {}): Scorer {
     words(criterion, "the name");
     need(typeof check === "function", "custom needs a function");
     need(options.needs === undefined || (Array.isArray(options.needs) && options.needs.every(part => Object.hasOwn(WIRE_PART, part))), `needs must be a list of record parts: ${Object.keys(WIRE_PART).join(", ")}`);
+    need(options.version === undefined || (typeof options.version === "string" && /^[A-Za-z0-9_.:\/-]{1,128}$/.test(options.version)), "a version is 1 to 128 letters, digits, `_`, `-`, `.`, `/` or `:`");
     return {
-      criterion, ...given({ needs: options.needs }),
+      criterion, ...given({ needs: options.needs, version: options.version }),
       score: async run => {
         const answer = await check(run);
         const result = typeof answer === "boolean" ? { outcome: answer ? "pass" as const : "fail" as const } : answer;

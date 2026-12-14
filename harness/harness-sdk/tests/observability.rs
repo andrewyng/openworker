@@ -2585,8 +2585,8 @@ async fn past_turns_become_cases_are_scored_again_and_sessions_are_deleted() {
         .unwrap();
     assert_eq!(listed[0].verdict.as_ref().unwrap().outcome, O::Pass);
 
-    let entries = o.delete_session(&turns[1].session_id).await.unwrap();
-    assert!(entries > 0);
+    let deleted = o.delete_session(&turns[1].session_id).await.unwrap();
+    assert!(deleted.entries > 0);
     let left = o.runs(&RunFilter::default(), None, 10).await.unwrap();
     assert_eq!(left.runs.len(), 1);
     // A handle the app still holds does not bring the session back.

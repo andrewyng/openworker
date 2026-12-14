@@ -177,7 +177,8 @@ test('experiments, counted by the engine',{skip:!process.env.OW_TS_TEST_HOST,tim
     assert.equal(broken.passed,1);
     assert.deepEqual([broken.trials[1].outcome,broken.trials[1].error,broken.trials[1].results],['error','The app\'s code failed: the model could not be reached',[]]);
     assert.ok(report.text.startsWith('Experiment scripted-baseline: 1 of 3 case(s) passed every trial. Trials: 3 passed, 2 failed, 0 undecided, 1 error(s); pass rate 50%'),report.text);
-    assert.ok(report.text.includes('  FAIL folder: 0 of 2 (fail, fail)\n      trial 1: fail five_files\n      trial 2: fail five_files'),report.text);
+    // Each failed check's line ends with its reason, when it gave one.
+    assert.match(report.text,/  FAIL folder: 0 of 2 \(fail, fail\)\n      trial 1: fail five_files[^\n]*\n      trial 2: fail five_files/);
 
     // The same experiment again gives the same IDs; another name gives others.
     const again=await h.observability.runEvals(dataset,run([]),{experiment:'scripted-baseline',checks});
