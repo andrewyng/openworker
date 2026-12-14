@@ -60,7 +60,7 @@ export interface EvalSetup {
       load(path: string, options?: { checks?: EvalChecks }): Promise<unknown>;
       run(dataset: never, run: (trial: EvalTrial) => Promise<unknown>, options: Record<string, unknown>): Promise<EvalReport>;
       compare(before: EvalReport, after: EvalReport): Promise<{ worse: number; text: string }>;
-      checkPast(agent: string, rule: EvalRule, options: Record<string, unknown>): Promise<{ text: string; passedAll: boolean }>;
+      checkPast(agent: string, rule: EvalRule, options: Record<string, unknown>): Promise<{ text: string; passedAll: boolean; turns: number; notChecked: number }>;
     };
     session(agent: string, options: { workspace: string; scratch?: boolean }): Promise<unknown>;
     shutdown(): Promise<void>;
@@ -136,7 +136,12 @@ async function loadSetup(file: string): Promise<EvalSetup> {
   if (typeof module.setup !== "function") throw new Mistake(`The setup module ${file} must export a function \`setup()\``);
   let made: EvalSetup;
   try { made = await module.setup(); }
-  catch (e) { throw Object.assign(new Error(`The setup failed: ${e instanceof Error ? e.message : String(e)}`), { code: BROKEN }); }
+  catch (e) {
+    // A mistake in what setup() asked for (an option out of range, say) is a usage mistake, as in Rust.
+    const words = `The setup failed: ${e instanceof Error ? e.message : String(e)}`;
+    if ((e as { code?: unknown })?.code === "InvalidInput") throw new Mistake(words);
+    throw new Error(words);
+  }
   if (made === null || typeof made !== "object" || typeof made.agent !== "string" || typeof made.harness?.shutdown !== "function") {
     // A harness it started is shut down all the same, or the command would never end.
     await (made as { harness?: { shutdown?: () => Promise<void> } } | null)?.harness?.shutdown?.().catch(() => {});
@@ -202,6 +207,8 @@ async function checkWithSetup(p: Parsed, setup: EvalSetup): Promise<number> {
     ...(p.flags.has("--save") ? { save: true } : {}),
   });
   process.stdout.write(report.text);
+  // A pass over nothing is worth a second look: a misspelt tool or label finds nothing.
+  if (report.turns + report.notChecked === 0) console.error("No turn matched, so nothing was checked. Check the rule's `when` and the options.");
   return report.passedAll ? PASSED : FAILED;
 }
 

@@ -282,7 +282,9 @@ so one check line serves every case:
 Outside a dataset (`sendAndScore`, live rules) give the reference in the check:
 `scorers.matchesExpected({ mode: "contains", expected: "ships today" })`. `exact` ignores
 spaces at the ends and between words; `ignoreCase` / `ignore_case` ignores case too. `number`
-takes the first number in the reply (`1,250.50` reads as 1250.5). `fields` reads the reply
+passes when a number in the reply is within `tolerance` of the reference (`1,250.50` reads as
+1250.5); any number of the reply counts, so a reply that lists several can pass on one of
+them. `fields` reads the reply
 as JSON and wants every field of the reference, itself JSON. `expectedOverlap` and
 `expectedFacts` give their score as the result's `value`, and the report gives each such
 check's mean, lowest and highest over the trials. For answers that can be right in other
@@ -1082,7 +1084,7 @@ The options of one judge check:
 | `model` | the harness's judge model | A connection and model for this check only. |
 | `reference` | off | Give the judge a reference answer to grade against: in a dataset case, the case's `expected`; elsewhere, `expected` here. Write the rule about it: "The reply gives the same refund amount as the reference." |
 | `expected` | none | The reference answer, with `reference: true`, outside a dataset. |
-| `trials` | 1 | Ask the judge this many times (1 to 5) and keep the majority, for a steadier verdict. `settings.agreement` says how many agreed, such as `2/3`. A tie is `insufficient_evidence`. Each ask is a model call, within the limits. |
+| `trials` | 1 | Ask the judge this many times (1 to 5) and keep the answer more than half of the asks gave, for a steadier verdict. `settings.agreement` says how many agreed, such as `2/3`. Without such a majority the answers were split (`insufficient_evidence`), or, when at least half the asks failed, the judge could not decide (`error`). Each ask is a model call, within the limits. |
 
 The judge settings of the harness (`evals.judge`):
 
@@ -1751,7 +1753,10 @@ by `sessionId`, `turnId` (with `sessionId`), `name`, `outcome`, `since`, `until`
 | `sessionHash`, `turnHash` | SHA-256 of the session and turn IDs, as the store keeps them and the file and Langfuse show them |
 | `datasetCase`, `experiment` | For a runner's scores |
 
-It reads at most 20,000 scores of the window; `complete` says whether that was all.
+It reads newest first, at most 20,000 scores of the window; `complete` is false when it
+stopped there without finding `limit` that match, or when the answer reached its size limit
+(about 600 KB, so a page of long reasons can be shorter than `limit`). A page of
+`exportScores` with reasons stays under that size too and goes on in the next page.
 
 Times are when the score was saved, to the second. Cost: no model calls; a trend or drop
 check reads at most 50,000 scores (`complete` says whether that was all). What leaves the
@@ -1835,6 +1840,9 @@ while developing. A new `version` alone does not allow it.
   replay can go differently from the original conversation.
 - The command line runs one agent, from a config file or your app's `--setup`, one trial
   at a time. `check` needs the app closed: one program at a time uses a state folder.
+- `toolCalled` looking back finds the calls the journal holds: your tools, MCP tools and the
+  engine's file and shell tools. The agent-team tools the engine runs itself (starting or
+  waiting for a sub-agent) are seen by a live rule's `when` but not by a look back.
 - `checkPast` checks at most 1,000 turns per call; a filter by tool, failed check or text
   looks at most at 5,000 turns per page. A report lists at most 200 failures and 50 turns that
   could not be checked; the counts cover them all.

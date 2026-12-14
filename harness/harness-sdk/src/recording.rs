@@ -709,8 +709,8 @@ pub struct RunFilter {
     /// refused, denied or never ran).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_outcome: Option<String>,
-    /// Only turns with a saved score of this check name that did not pass. Needs saved
-    /// scores (`evaluations` on in recording).
+    /// Only turns with a saved score of this check name that failed (outcome `fail`; not
+    /// `skipped` or `error`). Needs saved scores (`evaluations` on in recording).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed_check: Option<String>,
     /// Only turns whose user message or replies contain this text, compared without

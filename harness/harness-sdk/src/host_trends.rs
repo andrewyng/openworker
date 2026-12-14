@@ -78,6 +78,8 @@ struct Scores {
 
 /// The most scores one `observability/scores` request gives, and reads.
 const MAX_SCORES: u16 = 500;
+/// The most bytes of scores one answer carries, well inside the 1 MiB message limit.
+const MAX_ANSWER_BYTES: usize = 600_000;
 const MAX_SCORES_READ: usize = 20_000;
 
 impl Options {
@@ -161,7 +163,10 @@ impl Host {
         }
         if let Some(o) = &q.outcome {
             if !OUTCOMES.contains(&o.as_str()) {
-                return Ok(invalid(format!("`outcome` is one of {}", OUTCOMES.join(", "))));
+                return Ok(invalid(format!(
+                    "`outcome` is one of {}",
+                    OUTCOMES.join(", ")
+                )));
             }
         }
         for id in [&q.session_id, &q.turn_id].into_iter().flatten() {
@@ -172,7 +177,9 @@ impl Host {
         let since = q.since_ms.unwrap_or(0);
         let until = q.until_ms.unwrap_or_else(|| now_ms() + 1);
         if since >= until || until > i64::MAX as u64 {
-            return Ok(invalid("`since_ms` must be before `until_ms`, both in milliseconds since 1970"));
+            return Ok(invalid(
+                "`since_ms` must be before `until_ms`, both in milliseconds since 1970",
+            ));
         }
         let hash = |id: &str| openworker_runtime::bundle::digest(id.as_bytes());
         let session_hash = q.session_id.as_deref().map(hash);
@@ -184,44 +191,52 @@ impl Host {
             .try_acquire_owned()
             .context("Recording readers busy")?;
         let stop = self.stop.clone();
-        // Read oldest first, as the store pages, and keep the newest `limit`.
-        let (found, complete) = tokio::task::spawn_blocking(move || -> Result<(Vec<Saved>, bool)> {
-            let _permit = permit;
-            let mut store = recorder.options.open()?;
-            let deployment = &recorder.options.deployment;
-            let mut kept: std::collections::VecDeque<Saved> = Default::default();
-            let (mut after, mut read) = ((0, 0), 0usize);
-            loop {
-                anyhow::ensure!(!stop.is_cancelled(), "Host stopped");
-                let page = store.scores_between(deployment, since, until, after, PAGE)?;
-                let last = page.len() < PAGE as usize;
-                read += page.len();
-                for row in page {
-                    after = (row.recorded_ms, row.cursor);
-                    let (target, result) = (&row.evaluation.target, &row.evaluation.result);
-                    if session_hash.as_ref().is_some_and(|h| *h != target.session_hash)
-                        || turn_hash.as_ref().is_some_and(|h| *h != target.turn_hash)
-                        || name.as_ref().is_some_and(|n| *n != result.name)
-                        || wanted.as_deref().is_some_and(|o| o != outcome(result))
-                    {
-                        continue;
+        // Read newest first, and stop at `limit` matching scores, or after reading
+        // MAX_SCORES_READ (then `complete` is false: older ones were not looked at).
+        let (found, complete) =
+            tokio::task::spawn_blocking(move || -> Result<(Vec<Saved>, bool)> {
+                let _permit = permit;
+                let mut store = recorder.options.open()?;
+                let deployment = &recorder.options.deployment;
+                let mut kept: Vec<Saved> = vec![];
+                let (mut before, mut read) = (None, 0usize);
+                loop {
+                    anyhow::ensure!(!stop.is_cancelled(), "Host stopped");
+                    let page = store.scores_newest(deployment, since, until, before, PAGE)?;
+                    let last = page.len() < PAGE as usize;
+                    read += page.len();
+                    for row in page {
+                        before = Some((row.recorded_ms, row.cursor));
+                        let (target, result) = (&row.evaluation.target, &row.evaluation.result);
+                        if session_hash
+                            .as_ref()
+                            .is_some_and(|h| *h != target.session_hash)
+                            || turn_hash.as_ref().is_some_and(|h| *h != target.turn_hash)
+                            || name.as_ref().is_some_and(|n| *n != result.name)
+                            || wanted.as_deref().is_some_and(|o| o != outcome(result))
+                        {
+                            continue;
+                        }
+                        kept.push(row);
+                        if kept.len() == limit as usize {
+                            return Ok((kept, true));
+                        }
                     }
-                    kept.push_back(row);
-                    if kept.len() > limit as usize {
-                        kept.pop_front();
+                    if last {
+                        return Ok((kept, true));
+                    }
+                    if read >= MAX_SCORES_READ {
+                        return Ok((kept, false));
                     }
                 }
-                if last {
-                    return Ok((kept.into_iter().rev().collect(), true));
-                }
-                if read >= MAX_SCORES_READ {
-                    return Ok((kept.into_iter().rev().collect(), false));
-                }
-            }
-        })
-        .await??;
+            })
+            .await??;
         // Saved scores name turns by hash. The journal's turns give back the IDs.
-        let ids = self.ids_of(&found, q.session_id.as_deref(), since, until);
+        let ids = self.ids_of(&found, q.session_id.as_deref(), until);
+        // An answer stays well inside one message: past the budget, the older scores of the
+        // page are left out and `complete` is false.
+        let mut size = 0usize;
+        let mut complete = complete;
         let scores: Vec<Value> = found
             .into_iter()
             .map(|row| {
@@ -235,17 +250,24 @@ impl Host {
                     "session_hash":e.target.session_hash,"turn_hash":e.target.turn_hash,
                     "dataset_case":e.result.dataset_case,"experiment":e.result.experiment})
             })
+            .take_while(|row| {
+                size += row.to_string().len();
+                let fits = size <= MAX_ANSWER_BYTES;
+                complete &= fits;
+                fits
+            })
             .collect();
         Ok(json!({"version":1,"scores":scores,"complete":complete}))
     }
 
-    /// Session and turn IDs by their hashes, for the scores found, from the journal's turns
-    /// in the window. A turn the journal no longer holds stays a hash.
+    /// Session and turn IDs by their hashes, for the scores found, from the journal's turns,
+    /// newest first, at most 5,000 of them (one session's, when it is named). A score can be
+    /// saved long after its turn (a look back), so no time bound is set below. A turn the
+    /// journal no longer holds stays a hash.
     fn ids_of(
         &self,
         found: &[Saved],
         session: Option<&str>,
-        since: u64,
         until: u64,
     ) -> std::collections::BTreeMap<String, String> {
         let mut ids = std::collections::BTreeMap::new();
@@ -254,28 +276,30 @@ impl Host {
         }
         let wanted: std::collections::BTreeSet<&str> = found
             .iter()
-            .flat_map(|r| [r.evaluation.target.session_hash.as_str(), r.evaluation.target.turn_hash.as_str()])
+            .flat_map(|r| {
+                [
+                    r.evaluation.target.session_hash.as_str(),
+                    r.evaluation.target.turn_hash.as_str(),
+                ]
+            })
             .collect();
         let hash = |id: &str| openworker_runtime::bundle::digest(id.as_bytes());
-        // A score is saved after its turn started; a turn of the window or a little before.
-        let from = found
-            .iter()
-            .map(|r| r.evaluation.result.created_ms)
-            .min()
-            .unwrap_or(since)
-            .saturating_sub(7 * 86_400_000);
         let mut before = None;
         let mut read = 0usize;
         while read < super::past_runs::MAX_SUMMARY_TURNS {
-            let rows = self.store.lock().unwrap().list_runs(&openworker_runtime::store::RunQuery {
-                before,
-                since_ms: Some(from as i64),
-                until_ms: Some(until.min(i64::MAX as u64) as i64),
-                agent: None,
-                session_id: session.map(str::to_owned),
-                status: None,
-                limit: openworker_runtime::store::MAX_RUN_PAGE,
-            });
+            let rows = self
+                .store
+                .lock()
+                .unwrap()
+                .list_runs(&openworker_runtime::store::RunQuery {
+                    before,
+                    since_ms: None,
+                    until_ms: Some(until.min(i64::MAX as u64) as i64),
+                    agent: None,
+                    session_id: session.map(str::to_owned),
+                    status: None,
+                    limit: openworker_runtime::store::MAX_RUN_PAGE,
+                });
             let Ok(rows) = rows else { break };
             read += rows.len();
             for row in &rows {
@@ -430,6 +454,9 @@ impl Host {
                     // Scores the filter leaves out are skipped; read on, up to ten pages, so a
                     // page is not short only because of them.
                     let mut kept = vec![];
+                    // A page stays well inside one message: past the budget it ends early,
+                    // and `next_after` goes on from the last score given.
+                    let mut size = 0usize;
                     for _ in 0..10 {
                         let page = store.scores_between(deployment, since, until, after, limit)?;
                         let last = page.len() < limit as usize;
@@ -437,14 +464,24 @@ impl Host {
                             if kept.len() == limit as usize {
                                 return Ok(json!({"version":1,"scores":kept,"next_after":after}));
                             }
-                            after = (row.recorded_ms, row.cursor);
+                            let cursor = (row.recorded_ms, row.cursor);
                             if filter.keeps(&row.evaluation) {
                                 let mut evaluation = row.evaluation;
                                 if !reasons {
                                     evaluation.result.explanation = None;
                                 }
-                                kept.push(json!({"recorded_ms":row.recorded_ms,"evaluation":evaluation}));
+                                let item =
+                                    json!({"recorded_ms":row.recorded_ms,"evaluation":evaluation});
+                                let length = item.to_string().len();
+                                if !kept.is_empty() && size + length > MAX_ANSWER_BYTES {
+                                    return Ok(
+                                        json!({"version":1,"scores":kept,"next_after":after}),
+                                    );
+                                }
+                                size += length;
+                                kept.push(item);
                             }
+                            after = cursor;
                         }
                         if last {
                             return Ok(json!({"version":1,"scores":kept,"next_after":null}));

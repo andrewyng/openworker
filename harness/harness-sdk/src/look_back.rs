@@ -78,8 +78,8 @@ pub use openworker_observability::past::{NotChecked, PastCheck, PastFailure, Pas
 
 impl Observability {
     /// Checks past turns with a live rule's turn checks, as if they had just ended: the
-    /// turns of `agent` that the rule's `when` and `sample` cover, narrowed by `options`,
-    /// newest first. Gives a report; with `save`, saves the scores as live checks would.
+    /// turns of `agent` that the rule's `when` covers, narrowed by `options`, newest first.
+    /// The rule's live `sample` is not used: `options.sample` says how much to check. Gives a report; with `save`, saves the scores as live checks would.
     ///
     /// Each judge check is a model call per turn. Conversation checks are not made here:
     /// [`Observability::score_conversation`] makes them on one conversation.
@@ -125,7 +125,9 @@ impl Observability {
             }
             // A live rule's `when` counts a call however it went.
             filter.tool_called = Some(tool.to_owned());
-            filter.tool_outcome.get_or_insert_with(|| "attempted".into());
+            filter
+                .tool_outcome
+                .get_or_insert_with(|| "attempted".into());
         }
         if let Some(share) = options.sample {
             filter.sample = Some(crate::recording::RunSample {
@@ -483,4 +485,3 @@ fn append_case(file: &Path, id: &str, line: &str) -> crate::Result<()> {
     out.write_all(format!("{start}{line}\n").as_bytes())
         .map_err(io)
 }
-

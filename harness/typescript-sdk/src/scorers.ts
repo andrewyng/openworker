@@ -445,10 +445,12 @@ export const scorers = {
    * the case's `expected`; elsewhere, `expected` given here. The rule then says how to use
    * it, such as "The reply gives the same refund amount and date as the reference".
    *
-   * `trials: 3` asks the judge 3 times (1 to 5) and keeps the majority: a steadier verdict
-   * from a model that does not always answer the same. A tie between pass and fail is
-   * `insufficient_evidence`. Each ask is a model call that counts against the judge limits;
-   * the result's `settings.agreement` says how many answers agreed, such as `2/3`.
+   * `trials: 3` asks the judge 3 times (1 to 5) and keeps the answer more than half of the asks
+   * gave: a steadier verdict from a model that does not always answer the same. Without such a
+   * majority the answers were split (`insufficient_evidence`), or, when at least half the asks
+   * failed, the judge could not decide (`error`, never a fail). Each ask is a model call that
+   * counts against the judge limits; the result's `settings.agreement` says how many answers
+   * agreed, such as `2/3`.
    */
   judge(rule: string, options: { name?: string; scale?: { grade: number; passAt: number }; include?: "tools"[]; model?: { connection: string; model: string }; about?: "every_turn" | "outcome"; reference?: boolean; expected?: string; trials?: number } = {}): Scorer {
     words(rule, "a judge's rule");
@@ -475,9 +477,9 @@ export const scorers = {
    * case's `expected`; elsewhere give it as `expected`.
    *
    * `mode`: `exact` (default: the same text, after trimming and folding spaces; `ignoreCase`),
-   * `contains` (the reference is in the reply), `number` (the first number in the reply equals
-   * the reference's, within `tolerance`), or `fields` (the reply is JSON holding every field
-   * of the reference, itself JSON).
+   * `contains` (the reference is in the reply), `number` (the reference is a number, and a
+   * number in the reply is within `tolerance` of it; any number of the reply counts), or
+   * `fields` (the reply is JSON holding every field of the reference, itself JSON).
    */
   matchesExpected(options: { mode?: "exact" | "contains" | "number" | "fields"; tolerance?: number; ignoreCase?: boolean; expected?: string } = {}): Scorer {
     need(options.mode === undefined || ["exact", "contains", "number", "fields"].includes(options.mode), "mode is exact, contains, number or fields");
@@ -515,7 +517,7 @@ export const scorers = {
    */
   expectedFacts(facts: string[] = [], options: { min?: number } = {}): Scorer {
     need(Array.isArray(facts) && facts.every(f => typeof f === "string" && f.trim() !== ""), "facts must be a list of non-empty texts");
-    need(options.min === undefined || (Number.isFinite(options.min) && options.min > 0 && options.min <= 1), "min is more than 0, at most 1");
+    need(options.min === undefined || (Number.isFinite(options.min) && options.min >= 0 && options.min <= 1), "min is 0 to 1");
     return data({
       type: "expected_facts",
       ...(facts.length ? { facts } : {}),

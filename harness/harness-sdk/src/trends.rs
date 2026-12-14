@@ -83,7 +83,9 @@ pub struct SavedScore {
 pub struct SavedScores {
     /// Newest first.
     pub scores: Vec<SavedScore>,
-    /// `false` when more than 20,000 scores were in the window: narrow it to read the rest.
+    /// `false` when it stopped after reading 20,000 scores of the window without finding
+    /// `limit` that match, or when the answer reached its size limit (about 600 KB): narrow
+    /// the query to read the rest.
     pub complete: bool,
 }
 

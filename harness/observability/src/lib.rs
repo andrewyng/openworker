@@ -447,6 +447,20 @@ pub trait Store: Send + 'static {
         anyhow::bail!("Evaluation storage unsupported")
     }
 
+    /// Saved scores of one deployment saved in `[since_ms, until_ms)`, newest first, before
+    /// the `(recorded_ms, cursor)` of the last one read (none: from the newest).
+    #[cfg(feature = "evaluations")]
+    fn scores_newest(
+        &mut self,
+        _deployment: &str,
+        _since_ms: u64,
+        _until_ms: u64,
+        _before: Option<(u64, u64)>,
+        _limit: u16,
+    ) -> Result<Vec<trend::Saved>> {
+        anyhow::bail!("Evaluation storage unsupported")
+    }
+
     /// Deletes everything recorded about one session: its steps and, with evaluations, its
     /// saved scores. Returns how many steps and scores were deleted.
     fn forget_session(&mut self, _deployment: &str, _session_hash: &str) -> Result<(u64, u64)> {

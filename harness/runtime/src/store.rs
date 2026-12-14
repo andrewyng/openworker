@@ -716,7 +716,20 @@ impl std::error::Error for StateInUse {}
 /// process in `runtime.owner` so a program refused later can say who holds it.
 pub fn lock_state(root: &Path, lock: &std::fs::File) -> Result<()> {
     let owner = root.join("runtime.owner");
-    if lock.try_lock_exclusive().is_err() {
+    if let Err(error) = lock.try_lock_exclusive() {
+        // Only "another program holds it" is in use; a folder whose lock cannot be taken at
+        // all (a network drive without locks, say) says so in its own words.
+        let contended = fs2::lock_contended_error();
+        let same = match (error.raw_os_error(), contended.raw_os_error()) {
+            (Some(a), Some(b)) => a == b,
+            _ => error.kind() == contended.kind(),
+        };
+        if !same {
+            return Err(anyhow::Error::new(error).context(format!(
+                "The state folder {} could not be locked",
+                root.display()
+            )));
+        }
         let pid = crate::bundle::read_limited(&owner, 64)
             .ok()
             .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
@@ -728,8 +741,12 @@ pub fn lock_state(root: &Path, lock: &std::fs::File) -> Result<()> {
         }
         .into());
     }
-    // Only a note: a folder whose owner cannot be written is still locked.
-    let _ = std::fs::write(&owner, json!({"pid": std::process::id()}).to_string());
+    // Only a note: a folder whose owner cannot be written is still locked. A link in its
+    // place is not followed: the note is written in the folder, or not at all.
+    let linked = std::fs::symlink_metadata(&owner).is_ok_and(|m| crate::platform::linked(&m));
+    if !linked {
+        let _ = std::fs::write(&owner, json!({"pid": std::process::id()}).to_string());
+    }
     Ok(())
 }
 

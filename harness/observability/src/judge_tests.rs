@@ -305,31 +305,59 @@ fn a_judge_with_a_reference_reads_it_and_names_it_in_its_fingerprint() {
     let mut with = judge("The refund is right.");
     with.reference = true;
     // No reference to read: the run cannot be judged, and nothing is sent.
-    assert!(prompt(&r, &with, DEFAULT_MAX_INPUT_BYTES).unwrap_err().0.contains("no reference answer"));
+    assert!(prompt(&r, &with, DEFAULT_MAX_INPUT_BYTES)
+        .unwrap_err()
+        .0
+        .contains("no reference answer"));
     with.expected = Some("Refund of $40 for \"A1\".".into());
     let p = prompt(&r, &with, DEFAULT_MAX_INPUT_BYTES).unwrap();
-    assert!(p.instructions.contains("reference answer from the developer's test case"));
+    assert!(p
+        .instructions
+        .contains("reference answer from the developer's test case"));
     // The reference sits between the rule and the evidence, as a JSON string.
     let (head, _) = p.input.split_once("EVIDENCE").unwrap();
-    assert!(head.contains("REFERENCE ANSWER (from the test case, JSON text):\n\"Refund of $40 for \\\"A1\\\".\""), "{head}");
+    assert!(
+        head.contains(
+            "REFERENCE ANSWER (from the test case, JSON text):\n\"Refund of $40 for \\\"A1\\\".\""
+        ),
+        "{head}"
+    );
     // A judge without a reference has no such part.
     let plain_prompt = prompt(&r, &judge("The refund is right."), DEFAULT_MAX_INPUT_BYTES).unwrap();
     assert!(!plain_prompt.input.contains("REFERENCE"));
     // Having a reference changes the question; the reference's words do not.
-    let other = Judge { expected: Some("Something else.".into()), ..with.clone() };
+    let other = Judge {
+        expected: Some("Something else.".into()),
+        ..with.clone()
+    };
     assert_eq!(rule_digest(&with), rule_digest(&other));
-    assert_ne!(rule_digest(&with), rule_digest(&judge("The refund is right.")));
+    assert_ne!(
+        rule_digest(&with),
+        rule_digest(&judge("The refund is right."))
+    );
     // `expected` without `reference` is refused, as is an empty reference.
-    let stray = Judge { reference: false, ..with.clone() };
+    let stray = Judge {
+        reference: false,
+        ..with.clone()
+    };
     assert!(validate(&stray).is_err());
-    let empty = Judge { expected: Some(" ".into()), ..with };
+    let empty = Judge {
+        expected: Some(" ".into()),
+        ..with
+    };
     assert!(validate(&empty).is_err());
 }
 
 #[test]
 fn several_asks_keep_the_majority_and_say_how_many_agreed() {
     use crate::scorers::ScoreOutcome::*;
-    let said = |outcome, reason: &str, grade| Ok(Reading { outcome, reason: reason.into(), grade });
+    let said = |outcome, reason: &str, grade| {
+        Ok(Reading {
+            outcome,
+            reason: reason.into(),
+            grade,
+        })
+    };
     // Two of three pass: a pass, 2/3, with the reason of a passing answer.
     let (reading, agreement) = majority(vec![
         said(Pass, "answers it", None),
@@ -345,14 +373,20 @@ fn several_asks_keep_the_majority_and_say_how_many_agreed() {
         Err("timed out".into()),
         said(Fail, "wrong order id again", None),
     ]);
-    assert_eq!((reading.unwrap().outcome, agreement.as_str()), (Fail, "2/3"));
+    assert_eq!(
+        (reading.unwrap().outcome, agreement.as_str()),
+        (Fail, "2/3")
+    );
     // A tie between pass and fail is undecided, never a pass.
     let (reading, agreement) = majority(vec![
         said(Pass, "ok", Some(4.0)),
         said(Fail, "no", Some(2.0)),
     ]);
     let reading = reading.unwrap();
-    assert_eq!((reading.outcome, agreement.as_str()), (InsufficientEvidence, "1/2"));
+    assert_eq!(
+        (reading.outcome, agreement.as_str()),
+        (InsufficientEvidence, "1/2")
+    );
     assert!(reading.reason.contains("split"), "{}", reading.reason);
     assert_eq!(reading.grade, Some(3.0));
     // Grades of the agreeing answers are averaged.
@@ -362,10 +396,35 @@ fn several_asks_keep_the_majority_and_say_how_many_agreed() {
         said(Fail, "c", Some(1.0)),
     ]);
     assert_eq!(reading.unwrap().grade, Some(4.5));
+    // One answer of three is no majority: with two asks failed, the judge could not decide.
+    let (reading, agreement) = majority(vec![
+        said(Pass, "fine", None),
+        Err("timed out".into()),
+        Err("down".into()),
+    ]);
+    let error = reading.unwrap_err();
+    assert!(
+        error.contains("answered 1 of 3") && error.contains("down"),
+        "{error}"
+    );
+    assert_eq!(agreement, "1/3");
+    // Two of four agree, one disagrees, one failed: no majority, undecided.
+    let (reading, agreement) = majority(vec![
+        said(Pass, "a", None),
+        said(Pass, "b", None),
+        said(Fail, "c", None),
+        Err("down".into()),
+    ]);
+    assert_eq!(
+        (reading.unwrap().outcome, agreement.as_str()),
+        (InsufficientEvidence, "2/4")
+    );
     // Every ask failed: the last error, 0/3.
-    let (reading, agreement) =
-        majority(vec![Err("a".into()), Err("b".into()), Err("down".into())]);
-    assert_eq!((reading.unwrap_err().as_str(), agreement.as_str()), ("down", "0/3"));
+    let (reading, agreement) = majority(vec![Err("a".into()), Err("b".into()), Err("down".into())]);
+    assert_eq!(
+        (reading.unwrap_err().as_str(), agreement.as_str()),
+        ("down", "0/3")
+    );
 }
 
 #[test]
@@ -383,7 +442,18 @@ fn trials_are_checked_and_change_the_rule_fingerprint() {
     asked.trials = Some(1);
     assert_eq!(rule_digest(&asked), rule_digest(&once));
     // The agreement goes into the result's settings.
-    let made = Made { agreement: Some("2/3".into()), ..Made::default() };
-    let given = result("polite", &asked, ScoreOutcome::Pass, "ok".into(), None, vec![], &made);
+    let made = Made {
+        agreement: Some("2/3".into()),
+        ..Made::default()
+    };
+    let given = result(
+        "polite",
+        &asked,
+        ScoreOutcome::Pass,
+        "ok".into(),
+        None,
+        vec![],
+        &made,
+    );
     assert_eq!(given.settings.unwrap()["agreement"], "2/3");
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:http';
@@ -30,6 +30,8 @@ async function fixture(t,{reply='Your order ships today.',evals,start}={}){
       state.asked.push(request);
       const answer=state.answers.shift();
       if(answer===undefined||answer==='HTTP500'){res.writeHead(500,{'Content-Type':'application/json'});res.end('{"error":{"message":"down"}}');return;}
+      // An answer is its text, or { text, usage } to say what it cost.
+      if(typeof answer==='object')return stream(res,answer.text,answer.usage);
       return stream(res,answer,{prompt_tokens:300,completion_tokens:20,total_tokens:320});
     }
     stream(res,state.reply,{prompt_tokens:100,completion_tokens:5,total_tokens:105});
@@ -246,4 +248,40 @@ test('a judge grades against a reference answer given in the check',{skip,timeou
   assert.throws(()=>scorers.judge('x',{expected:'y'}),e=>e.code==='InvalidInput');
   const none=await h.observability.runScorers(ran,[scorers.judge('x',{name:'no_ref',reference:true})]);
   assert.notEqual(none.results[0].outcome,'pass');
+});
+
+test('a dataset judge with reference: true is given the case\'s expected answer',{skip,timeout:120000},async t=>{
+  const {state,open,root}=await fixture(t);
+  const {h}=await open();
+  const file=join(root,'cases.jsonl');
+  await writeFile(file,JSON.stringify({id:'r',input:'When does it ship?',expected:'It ships today.',
+    checks:[{type:'judge',name:'same',rule:'The reply gives the same shipping day as the reference.',reference:true}]})+'\n');
+  const dataset=await h.evals.load(file);
+  const agent=h.createAgent({name:'ref',instructions:'Answer.',defaultModel:{provider:'Fixture',name:'worker'},tools:[],planning:false,memory:false,scheduling:false,builtinTools:{askUser:false,readHistory:false},approvals:{mode:'never'}});
+  state.answers.push(verdict('pass','Same day.'));
+  const report=await h.evals.run(dataset,async trial=>trial.converse(await agent.newSession({workspace:trial.dir,scratch:false})),{experiment:'ref'});
+  const result=report.cases[0].trials[0].results[0];
+  assert.equal(result.outcome,'pass',report.text);
+  const asked=JSON.stringify(state.asked.at(-1));
+  assert.ok(asked.includes('REFERENCE ANSWER')&&asked.includes('It ships today.'),asked);
+});
+
+test('a judge\'s score saved again is the same score, whatever tokens the second ask used',{skip,timeout:120000},async t=>{
+  const db=await mkdtemp(join(tmpdir(),'evals-judge-db-'));
+  const {state,open}=await fixture(t,{start:{recording:{database:{type:'sqlite',path:join(db,'r.sqlite')},evaluations:true}}});
+  // After the fixture's own clean-up, which stops the engine that holds the database.
+  t.after(()=>rm(db,{recursive:true,force:true}));
+  const {h,run}=await open();
+  const rule={name:'tone',turn:[scorers.judge('The reply is polite.',{name:'polite'}),scorers.finished()],save:true};
+  await h.evals.watch('worker',[rule]);
+  state.answers.push({text:verdict('pass','Polite.'),usage:{prompt_tokens:300,completion_tokens:20,total_tokens:320}});
+  await run();
+  assert.equal((await h.evals.idle({timeoutMs:20000})).idle,true);
+  // Asked again looking back, the judge says the same in other words, with other tokens.
+  state.answers.push({text:verdict('pass','Courteous throughout.'),usage:{prompt_tokens:310,completion_tokens:27,total_tokens:337}});
+  const report=await h.evals.checkPast('worker',rule,{save:true});
+  assert.deepEqual([report.turns,report.saved,report.alreadySaved,report.savedDifferently],[1,0,2,0],report.text);
+  const {scores}=await h.observability.scores({name:'polite'});
+  assert.equal(scores.length,1);
+  assert.equal(scores[0].explanation,'Polite.');
 });

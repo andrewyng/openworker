@@ -91,7 +91,7 @@ on every check (the agent never had its chance), not `fail`.
 | `fileExists(p)`, `fileAbsent(p)`, `dirExists(p)`, `dirAbsent(p)` | The folder holds (or not) that entry after the run |
 | `noFilesLost()`, `filesUnchanged(path?)` | No file lost; files unchanged |
 | `matchesExpected({mode})`, `expectedOverlap({min})`, `expectedFacts(facts)` | The reply matches a reference answer (a case's `expected` / `metadata.facts`, or `expected` in the check) |
-| `judge(rule, {name, scale, about, reference, trials})` | A model says the rule holds; `reference: true` grades against the case's `expected`; `trials: 3` keeps the majority |
+| `judge(rule, {name, scale, about, reference, trials})` | A model says the rule holds; `reference: true` grades against the case's `expected`; `trials: 3` keeps what more than half the asks said (else undecided, or an error when half the asks failed) |
 | `custom(name, fn, {needs, version})` | Your code returns true, or `{outcome, reason, value}`; give `version` so saved scores say which code made them |
 
 `withName(name, check)` names a result; two uses of one check in a list need it.
@@ -189,7 +189,10 @@ if (!report.passedAll) process.exitCode = 1;
 Options: `since`, `until`, `labels`, `toolCalled`, `contains`, `failedCheck`, `sample` (a share
 of conversations, the same ones every time), `limit` (default 100, at most 1,000), `save`
 (saved under the rule's name, never twice). The rule's `when` applies. Judges cost a call
-per turn: try with `limit` first. From a terminal with the app closed:
+per turn: try with `limit` first. A check that found no turn passes, so the command warns
+when nothing matched: check the tool name and labels. Looking back, `toolCalled` sees your
+tools, MCP tools and the file and shell tools, not the engine's own agent-team tools.
+From a terminal with the app closed:
 `npx openworker-eval check --setup evals/setup.mjs --rule refunds --since 7d`.
 
 ## Looking back

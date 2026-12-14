@@ -252,7 +252,9 @@ fn parse_run(args: &[String], own: bool) -> Result<Option<Args>, String> {
         let number = |what: &str| format!("{arg} takes {what}, not `{value}`");
         match arg.as_str() {
             "--config" if own => {
-                return Err("This program starts its own harness and agent: it takes no --config".into())
+                return Err(
+                    "This program starts its own harness and agent: it takes no --config".into(),
+                )
             }
             "--config" => config = Some(PathBuf::from(value)),
             "--experiment" => out.experiment = Some(value),
@@ -310,9 +312,11 @@ fn parse_check(args: &[String], now_ms: i64) -> Result<Option<CheckArgs>, String
             "--since" => out.since_ms = Some(since(&value, now_ms)?),
             "--sample" => out.sample = Some(share(&value)?),
             "--limit" => {
-                out.limit = Some(value.parse().map_err(|_| {
-                    format!("--limit takes a whole number, not `{value}`")
-                })?)
+                out.limit = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("--limit takes a whole number, not `{value}`"))?,
+                )
             }
             "--label" => {
                 let (key, text) = value
@@ -331,14 +335,26 @@ fn parse_check(args: &[String], now_ms: i64) -> Result<Option<CheckArgs>, String
 /// `7d`, `24h`, `30m` before now, or milliseconds since 1970.
 fn since(value: &str, now_ms: i64) -> Result<i64, String> {
     let wrong = || format!("--since takes 7d, 24h, 30m or milliseconds since 1970, not `{value}`");
-    let (number, unit) = value.split_at(value.len().saturating_sub(1));
+    // Split before the last character, not the last byte: `7é` is a mistake, not a panic.
+    let at = value.char_indices().last().map_or(0, |(at, _)| at);
+    let (number, unit) = value.split_at(at);
     let per = match unit {
         "d" => 86_400_000,
         "h" => 3_600_000,
         "m" => 60_000,
-        _ => return value.parse::<i64>().ok().filter(|v| *v >= 0).ok_or_else(wrong),
+        _ => {
+            return value
+                .parse::<i64>()
+                .ok()
+                .filter(|v| *v >= 0)
+                .ok_or_else(wrong)
+        }
     };
-    let n: i64 = number.parse().ok().filter(|n| (1..=3650).contains(n)).ok_or_else(wrong)?;
+    let n: i64 = number
+        .parse()
+        .ok()
+        .filter(|n| (1..=3650).contains(n))
+        .ok_or_else(wrong)?;
     Ok(now_ms - n * per)
 }
 
@@ -408,7 +424,11 @@ where
     };
     let outcome = runtime.block_on(async move {
         let setup = setup().await.map_err(|e| {
-            let code = if matches!(e, crate::Error::InvalidInput(_)) { USAGE } else { BROKEN };
+            let code = if matches!(e, crate::Error::InvalidInput(_)) {
+                USAGE
+            } else {
+                BROKEN
+            };
             (code, format!("The program's setup failed: {e}"))
         })?;
         let harness = setup.harness.clone();
@@ -429,8 +449,8 @@ where
 }
 
 async fn run_own(args: Args, setup: &Setup) -> Result<i32, Failure> {
-    let loaded =
-        crate::dataset::load_with(&args.dataset, &setup.checks).map_err(|e| usage(e.to_string()))?;
+    let loaded = crate::dataset::load_with(&args.dataset, &setup.checks)
+        .map_err(|e| usage(e.to_string()))?;
     let baseline = baseline(&args)?;
     let mut options = options(&args, None, None);
     options.checks = setup.checks.clone();
@@ -454,7 +474,11 @@ async fn check_own(args: CheckArgs, setup: &Setup) -> Result<i32, Failure> {
         return Err(usage(format!(
             "There is no rule `{}`; this program has {}",
             args.rule,
-            if names.is_empty() { "none".to_owned() } else { names.join(", ") }
+            if names.is_empty() {
+                "none".to_owned()
+            } else {
+                names.join(", ")
+            }
         )));
     };
     let options = crate::look_back::PastOptions {
@@ -478,11 +502,13 @@ async fn check_own(args: CheckArgs, setup: &Setup) -> Result<i32, Failure> {
             other => (BROKEN, format!("The check stopped: {other}")),
         })?;
     print!("{}", report.text());
-    Ok(if report.passed_all() {
-        PASSED
-    } else {
-        FAILED
-    })
+    if report.turns + report.not_checked == 0 {
+        // A pass over nothing is worth a second look: a misspelt tool or label finds nothing.
+        eprintln!(
+            "No turn matched, so nothing was checked. Check the rule's `when` and the options."
+        );
+    }
+    Ok(if report.passed_all() { PASSED } else { FAILED })
 }
 
 type Failure = (i32, String);
@@ -559,14 +585,14 @@ async fn run(args: Args) -> Result<i32, Failure> {
 fn baseline(args: &Args) -> Result<Option<Report>, Failure> {
     match &args.baseline {
         None => Ok(None),
-        Some(file) => Ok(Some(serde_json::from_str(&read(file, "baseline")?).map_err(
-            |e| {
+        Some(file) => Ok(Some(
+            serde_json::from_str(&read(file, "baseline")?).map_err(|e| {
                 usage(format!(
                     "The baseline {} is not a saved report: {e}",
                     file.display()
                 ))
-            },
-        )?)),
+            })?,
+        )),
     }
 }
 
@@ -690,4 +716,26 @@ fn agent(config: &AgentConfig, base: &Path) -> Result<Agent, Failure> {
         .planning(config.planning)
         .memory(config.memory)
         .scheduling(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn since_and_share_take_what_the_help_says_and_refuse_the_rest_in_words() {
+        let now = 10 * 86_400_000;
+        assert_eq!(since("7d", now), Ok(3 * 86_400_000));
+        assert_eq!(since("24h", now), Ok(now - 86_400_000));
+        assert_eq!(since("30m", now), Ok(now - 1_800_000));
+        assert_eq!(since("1234", now), Ok(1234));
+        for wrong in ["", "d", "0d", "7é", "é", "7 d", "-5", "99999d"] {
+            assert!(since(wrong, now).is_err(), "{wrong}");
+        }
+        assert_eq!(share("20%"), Ok(0.2));
+        assert_eq!(share("1"), Ok(1.0));
+        for wrong in ["0", "0%", "150%", "abc", "", "-0.5"] {
+            assert!(share(wrong).is_err(), "{wrong}");
+        }
+    }
 }

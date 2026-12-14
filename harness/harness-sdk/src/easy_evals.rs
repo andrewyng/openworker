@@ -167,7 +167,7 @@ impl Evals<'_> {
     pub fn compare(&self, before: &Report, after: &Report) -> Result<Comparison> {
         crate::evals::compare(before, after)
     }
-    /// Waits until live checks have no work left, at most `timeout`: no turn waiting to be
+    /// Waits until live checks have no work left, at most `timeout` (at most an hour): no turn waiting to be
     /// scored, none being scored, and every turn handed to your checks written as code
     /// reported on. Call it before shutting down, after the last turn and after ending the
     /// last conversation: checks still running when the engine stops are lost.
@@ -177,7 +177,8 @@ impl Evals<'_> {
     /// apart, so a turn that has just ended is seen first.
     pub async fn idle(&self, timeout: Duration) -> Result<crate::recording::LiveChecks> {
         let observability = self.harness.observability();
-        let until = tokio::time::Instant::now() + timeout;
+        // A wait longer than an hour is an hour, as in the TypeScript SDK (and no overflow).
+        let until = tokio::time::Instant::now() + timeout.min(Duration::from_secs(3600));
         let mut quiet = 0;
         loop {
             let status = observability.evals_status().await?;

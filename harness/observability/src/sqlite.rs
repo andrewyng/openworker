@@ -370,6 +370,65 @@ impl Store for Sqlite {
     }
 
     #[cfg(feature = "evaluations")]
+    fn scores_newest(
+        &mut self,
+        deployment: &str,
+        since_ms: u64,
+        until_ms: u64,
+        before: Option<(u64, u64)>,
+        limit: u16,
+    ) -> Result<Vec<crate::trend::Saved>> {
+        crate::query(deployment, None, 0, limit.max(1))?;
+        ensure!(
+            since_ms <= until_ms && until_ms <= i64::MAX as u64,
+            "Invalid time window"
+        );
+        let (before_ms, before_cursor) = before.unwrap_or((i64::MAX as u64, i64::MAX as u64));
+        ensure!(
+            before_ms <= i64::MAX as u64 && before_cursor <= i64::MAX as u64,
+            "Invalid cursor"
+        );
+        if self.db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='ow_observation_evaluations'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? == 0
+        {
+            return Ok(vec![]);
+        }
+        self.db.execute_batch("CREATE INDEX IF NOT EXISTS ow_evaluation_time ON ow_observation_evaluations(deployment,recorded_ms,cursor)")?;
+        let mut stmt = self.db.prepare(
+            "SELECT cursor,recorded_ms,data FROM ow_observation_evaluations WHERE deployment=?1 AND recorded_ms>=?2 AND recorded_ms<?3 AND (recorded_ms,cursor)<(?4,?5) ORDER BY recorded_ms DESC,cursor DESC LIMIT ?6",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                deployment,
+                since_ms as i64,
+                until_ms as i64,
+                before_ms as i64,
+                before_cursor as i64,
+                i64::from(limit)
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )?;
+        rows.map(|r| {
+            let (cursor, recorded_ms, data) = r?;
+            Ok(crate::trend::Saved {
+                cursor: cursor as u64,
+                recorded_ms: recorded_ms.max(0) as u64,
+                evaluation: serde_json::from_str(&data)?,
+            })
+        })
+        .collect()
+    }
+
+    #[cfg(feature = "evaluations")]
     fn scores_between(
         &mut self,
         deployment: &str,

@@ -257,4 +257,24 @@ fn scores_are_read_by_time_in_pages_and_old_stores_gain_the_index() {
         .scores_between("other", 0, now, (0, 0), 10)
         .unwrap()
         .is_empty());
+    // Newest first, in pages, is the same order turned round.
+    let mut newest = vec![];
+    let mut before = None;
+    loop {
+        let page = store.scores_newest("sdk", 0, now, before, 2).unwrap();
+        newest.extend(page.iter().map(|s| s.evaluation.result.id.clone()));
+        match page.last() {
+            Some(last) if page.len() == 2 => before = Some((last.recorded_ms, last.cursor)),
+            _ => break,
+        }
+    }
+    assert_eq!(newest, ["e2", "e1", "e0", "e4", "e3"]);
+    assert_eq!(
+        store.scores_newest("sdk", 0, 2000, None, 10).unwrap().len(),
+        2
+    );
+    assert!(store
+        .scores_newest("other", 0, now, None, 10)
+        .unwrap()
+        .is_empty());
 }

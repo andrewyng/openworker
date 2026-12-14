@@ -9,6 +9,16 @@ use std::fmt::Write;
 /// The most failures a report lists, and the most turns it says could not be checked.
 pub const MAX_FAILURES: usize = 200;
 pub const MAX_ERRORS: usize = 50;
+/// The most characters of a failure's reason the report keeps, so a report stays small
+/// enough to send whole whatever the checks said.
+pub const MAX_REASON: usize = 500;
+
+fn clipped(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => format!("{}...", &text[..at]),
+        None => text.to_owned(),
+    }
+}
 
 /// How one check did over the turns checked.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -85,7 +95,12 @@ impl PastReport {
         self.turns += 1;
         bump(
             verdict.outcome,
-            [&mut self.passed, &mut self.failed, &mut self.undecided, &mut self.errored],
+            [
+                &mut self.passed,
+                &mut self.failed,
+                &mut self.undecided,
+                &mut self.errored,
+            ],
         );
         for result in &verdict.results {
             let at = match self.checks.iter().position(|c| c.name == result.criterion) {
@@ -101,7 +116,12 @@ impl PastReport {
             let check = &mut self.checks[at];
             bump(
                 result.outcome,
-                [&mut check.passed, &mut check.failed, &mut check.undecided, &mut check.errored],
+                [
+                    &mut check.passed,
+                    &mut check.failed,
+                    &mut check.undecided,
+                    &mut check.errored,
+                ],
             );
             if result.outcome != ScoreOutcome::Pass && self.failures.len() < MAX_FAILURES {
                 self.failures.push(PastFailure {
@@ -109,7 +129,7 @@ impl PastReport {
                     turn_id: verdict.turn_id.clone(),
                     check: result.criterion.clone(),
                     outcome: result.outcome,
-                    reason: result.reason.clone(),
+                    reason: clipped(&result.reason, MAX_REASON),
                     asked: asked.clone(),
                 });
             }
@@ -123,7 +143,7 @@ impl PastReport {
             self.errors.push(NotChecked {
                 session_id: session_id.to_owned(),
                 turn_id: turn_id.to_owned(),
-                why: openworker_telemetry::redact(why),
+                why: clipped(&openworker_telemetry::redact(why), MAX_REASON),
             });
         }
     }
@@ -231,6 +251,11 @@ pub struct Checked {
     pub already_saved: usize,
     #[serde(default)]
     pub saved_differently: usize,
+    /// The report so far, as an earlier call answered it: an SDK that checked many turns
+    /// sends them in parts, each with the report of the parts before. The counts of the
+    /// turn list and of saving are then the totals so far.
+    #[serde(default)]
+    pub so_far: Option<PastReport>,
 }
 fn yes() -> bool {
     true
@@ -254,13 +279,19 @@ pub const MAX_TURNS: usize = 1_000;
 
 /// Makes the report of what an SDK checked.
 pub fn report(checked: Checked) -> Result<PastReport, String> {
-    if checked.turns.len() > MAX_TURNS {
-        return Err(format!("A report covers at most {MAX_TURNS} turns"));
-    }
     if checked.rule.is_empty() || checked.rule.len() > 64 {
         return Err("A report needs the rule's name".into());
     }
-    let mut report = PastReport::new(&checked.rule);
+    let mut report = match checked.so_far {
+        Some(so_far) if so_far.rule != checked.rule => {
+            return Err("The report so far is another rule's".into())
+        }
+        Some(so_far) => so_far,
+        None => PastReport::new(&checked.rule),
+    };
+    if report.turns + report.not_checked + checked.turns.len() > MAX_TURNS {
+        return Err(format!("A report covers at most {MAX_TURNS} turns"));
+    }
     for turn in checked.turns {
         match (turn.verdict, turn.error) {
             (Some(verdict), None) => report.add(&verdict, turn.asked),
@@ -348,8 +379,24 @@ mod tests {
             ..Checked::default()
         })
         .unwrap();
-        assert_eq!((report.turns, report.passed, report.failed, report.not_checked), (2, 1, 1, 1));
-        assert_eq!(report.checks[1], PastCheck { name: "order_id".into(), passed: 1, failed: 1, ..PastCheck::default() });
+        assert_eq!(
+            (
+                report.turns,
+                report.passed,
+                report.failed,
+                report.not_checked
+            ),
+            (2, 1, 1, 1)
+        );
+        assert_eq!(
+            report.checks[1],
+            PastCheck {
+                name: "order_id".into(),
+                passed: 1,
+                failed: 1,
+                ..PastCheck::default()
+            }
+        );
         assert_eq!(report.failures.len(), 1);
         assert_eq!(report.failures[0].asked.as_deref(), Some("Refund order 42"));
         assert!(!report.errors[0].why.contains("sk-a1B2c3D4a1B2"));
@@ -377,7 +424,70 @@ mod tests {
             verdict: Some(verdict("t", &[])),
             error: Some("x".into()),
         };
-        assert!(report(Checked { rule: "r".into(), turns: vec![both], ..Checked::default() }).is_err());
-        assert!(report(Checked { rule: String::new(), ..Checked::default() }).is_err());
+        assert!(report(Checked {
+            rule: "r".into(),
+            turns: vec![both],
+            ..Checked::default()
+        })
+        .is_err());
+        assert!(report(Checked {
+            rule: String::new(),
+            ..Checked::default()
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn a_report_made_in_parts_is_the_report_made_at_once_and_reasons_are_clipped() {
+        let turn = |id: &str, outcome| CheckedTurn {
+            session_id: format!("s-{id}"),
+            turn_id: id.into(),
+            asked: Some("hello".into()),
+            verdict: Some(verdict(id, &[("a", outcome)])),
+            error: None,
+        };
+        let all = || {
+            vec![
+                turn("1", ScoreOutcome::Pass),
+                turn("2", ScoreOutcome::Fail),
+                turn("3", ScoreOutcome::Pass),
+            ]
+        };
+        let whole = report(Checked {
+            rule: "r".into(),
+            turns: all(),
+            saved: 3,
+            ..Checked::default()
+        })
+        .unwrap();
+        let mut turns = all();
+        let last = turns.split_off(2);
+        let first = report(Checked {
+            rule: "r".into(),
+            turns,
+            ..Checked::default()
+        })
+        .unwrap();
+        let joined = report(Checked {
+            rule: "r".into(),
+            turns: last,
+            saved: 3,
+            so_far: Some(first.clone()),
+            ..Checked::default()
+        })
+        .unwrap();
+        assert_eq!(joined, whole);
+        assert!(report(Checked {
+            rule: "other".into(),
+            so_far: Some(first),
+            ..Checked::default()
+        })
+        .is_err());
+
+        let mut long = verdict("4", &[("a", ScoreOutcome::Fail)]);
+        long.results[0].reason = "é".repeat(MAX_REASON + 50);
+        let mut one = PastReport::new("r");
+        one.add(&long, None);
+        assert_eq!(one.failures[0].reason.chars().count(), MAX_REASON + 3);
     }
 }

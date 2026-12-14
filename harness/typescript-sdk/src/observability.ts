@@ -102,6 +102,8 @@ export interface RunPreview {input:string|null;reply:string|null}
 export interface PastRun {session_id:string;turn_id:string;agent:string|null;model:string|null;status:string;started_ms:number|null;ended_ms:number|null;duration_ms:number|null;kind:"real"|"trial"|"sub_run";labels:Record<string,string>;preview?:RunPreview}
 /** `turns_read`: turns the engine looked at for this page; `not_sampled`: of those, left out by `sample`. */
 export interface RunPage {runs:PastRun[];next_before:number|null;turns_read?:number;not_sampled?:number}
+/** How much of the verdicts one past-report request carries: well under the 1 MiB message limit. */
+const PAST_PART_BYTES=400_000;
 /** One saved score, as `scores()` gives it. */
 export interface SavedScore {
   id:string; name:string;
@@ -688,7 +690,8 @@ export class Observability implements ObservabilityAdapter {
   /**
    * Saved scores, newest first: each with its outcome in a word, its reason and what made it, and the session and
    * turn it is about while the journal holds them. `turnId` needs `sessionId`. `limit` is 1 to 500 (default 100).
-   * Reads at most 20,000 scores of the window; `complete` says whether that was all of them. Needs recording with
+   * Reads at most 20,000 scores of the window, newest first; `complete` is false when it stopped there without
+   * finding `limit` that match, or when the answer reached its size limit (about 600 KB): narrow the query. Needs recording with
    * `evaluations: true`.
    */
   async scores(q:{sessionId?:string;turnId?:string;name?:string;outcome?:SavedScore["outcome"];since?:Date|number;until?:Date|number;limit?:number}={}):Promise<{scores:SavedScore[];complete:boolean}> {
@@ -734,7 +737,7 @@ export class Observability implements ObservabilityAdapter {
       agent,since:options.since,until:options.until,sessionId:options.sessionId,failedCheck:options.failedCheck,contains:options.contains,
       ...(Object.keys(labels).length?{labels}:{}),
       // A live rule's `when` counts a call however it went.
-      ...(tool!==undefined?{toolCalled:tool,toolOutcome:options.toolOutcome??"attempted"}:options.toolCalled!==undefined?{toolCalled:options.toolCalled,toolOutcome:options.toolOutcome}:{}),
+      ...(tool!==undefined?{toolCalled:tool,toolOutcome:options.toolOutcome??"attempted"}:options.toolCalled!==undefined?{toolCalled:options.toolCalled,toolOutcome:options.toolOutcome}:options.toolOutcome!==undefined?{toolOutcome:options.toolOutcome}:{}),
       ...(options.sample!==undefined?{sample:{rule:rule.name,share:options.sample}}:{}),
     };
     // Refused now, not after every check (and judge call) has been made.
@@ -751,24 +754,39 @@ export class Observability implements ObservabilityAdapter {
       if(!complete||page.next_before===null)break;
       before=page.next_before;
     }
-    const turns:Record<string,unknown>[]=[];
+    // The engine makes the report from the verdicts, in parts that each fit one message:
+    // each part goes with the report of the parts before.
+    let turns:Record<string,unknown>[]=[], size=0, made:{report:Record<string,unknown>;text:string;passed_all:boolean}|undefined;
     let saved=0, alreadySaved=0, savedDifferently=0;
+    const send=async()=>{
+      made=refusedInWords(await this.request("observability/past-report",{rule:rule.name,turns,turns_read:turnsRead,not_sampled:notSampled,complete,saved,already_saved:alreadySaved,saved_differently:savedDifferently,
+        ...(made?{so_far:made.report}:{})})) as typeof made;
+      turns=[]; size=0;
+    };
+    const add=async(turn:Record<string,unknown>)=>{
+      const length=JSON.stringify(turn).length;
+      if(turns.length&&size+length>PAST_PART_BYTES)await send();
+      turns.push(turn); size+=length;
+    };
     for(const turn of picked){
       let wire:unknown;
       try { wire=(await this.scoreRaw({record:await this.runRecord(turn)},checks)).wire; }
-      catch(e) { turns.push({session_id:turn.sessionId,turn_id:turn.turnId,error:e instanceof Error?e.message:String(e)}); continue; }
-      turns.push({session_id:turn.sessionId,turn_id:turn.turnId,verdict:wire,...(turn.asked!==undefined?{asked:turn.asked}:{})});
+      catch(e) { await add({session_id:turn.sessionId,turn_id:turn.turnId,error:(e instanceof Error?e.message:String(e)).slice(0,2000)}); continue; }
       if(options.save){
         const answer=refusedInWords(await this.request("observability/rule-save",{agent,rule:rule.name,verdict:wire})) as Record<string,number>;
         saved+=answer.saved??0; alreadySaved+=answer.already_saved??0; savedDifferently+=(answer.saved_differently??0)+(answer.not_saved??0);
       }
+      // Only what the report reads goes to it: each check's name, outcome and reason.
+      const v=wire as {results?:Record<string,unknown>[]}&Record<string,unknown>;
+      await add({session_id:turn.sessionId,turn_id:turn.turnId,...(turn.asked!==undefined?{asked:turn.asked}:{}),
+        verdict:{...v,results:(v.results??[]).map(r=>({...r,reason:String(r.reason??"").slice(0,600),evidence_ids:[],settings:undefined}))}});
     }
-    const made=refusedInWords(await this.request("observability/past-report",{rule:rule.name,turns,turns_read:turnsRead,not_sampled:notSampled,complete,saved,already_saved:alreadySaved,saved_differently:savedDifferently})) as {report:Record<string,unknown>;text:string;passed_all:boolean};
-    const r=made.report as {rule:string;turns:number;passed:number;failed:number;undecided:number;errored:number;not_checked:number;turns_read:number;not_sampled:number;complete:boolean;
+    await send();
+    const r=made!.report as {rule:string;turns:number;passed:number;failed:number;undecided:number;errored:number;not_checked:number;turns_read:number;not_sampled:number;complete:boolean;
       checks:PastCheck[];failures:{session_id:string;turn_id:string;check:string;outcome:PastReport["failures"][number]["outcome"];reason:string;asked?:string}[];errors:{session_id:string;turn_id:string;why:string}[];saved:number;already_saved:number;saved_differently:number};
     return {rule:r.rule,turns:r.turns,passed:r.passed,failed:r.failed,undecided:r.undecided,errored:r.errored,notChecked:r.not_checked,turnsRead:r.turns_read,notSampled:r.not_sampled,complete:r.complete,
       checks:r.checks,failures:r.failures.map(f=>({sessionId:f.session_id,turnId:f.turn_id,check:f.check,outcome:f.outcome,reason:f.reason,...(f.asked!==undefined?{asked:f.asked}:{})})),
-      errors:r.errors.map(e=>({sessionId:e.session_id,turnId:e.turn_id,why:e.why})),saved:r.saved,alreadySaved:r.already_saved,savedDifferently:r.saved_differently,passedAll:made.passed_all,text:made.text};
+      errors:r.errors.map(e=>({sessionId:e.session_id,turnId:e.turn_id,why:e.why})),saved:r.saved,alreadySaved:r.already_saved,savedDifferently:r.saved_differently,passedAll:made!.passed_all,text:made!.text};
   }
   /** Saved scores per check, by hour or day (UTC), from `since` to `until` (now by default). At most 90 days. */
   async scoreTrend(q:ScoreFilter&{since:Date|number;until?:Date|number;bucket?:"hour"|"day"}):Promise<ScoreTrend> {

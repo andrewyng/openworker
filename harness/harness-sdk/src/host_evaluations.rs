@@ -95,6 +95,12 @@ impl Host {
         results: Vec<Input>,
         any_time: bool,
     ) -> Result<Vec<(Evaluation, Saved)>> {
+        // A check still running when its session was deleted does not bring its score (and
+        // the reason, which can quote the conversation) back.
+        ensure!(
+            self.store.lock().unwrap().has_turn(session_id, turn_id)?,
+            "The turn is no longer in the engine (its session was deleted), so its scores are not saved"
+        );
         let session_hash = openworker_runtime::bundle::digest(session_id.as_bytes());
         let turn_hash = openworker_runtime::bundle::digest(turn_id.as_bytes());
         let permit = self
@@ -120,11 +126,19 @@ impl Host {
                     };
                     // The reason is a note on the verdict, not the verdict: the same score
                     // in other words (a judge asked again, a trial resumed from its file)
-                    // is the same score, and the first reason is kept.
+                    // is the same score, and the first reason is kept. So are the tokens a
+                    // judge used (an ask again uses others), and a check's kind on a score
+                    // saved before kinds were kept.
+                    let mut evaluator = result.evaluator.clone();
+                    evaluator.usage = old.result.evaluator.usage.clone();
+                    if old.result.evaluator.kind.is_none() {
+                        evaluator.kind = None;
+                    }
                     let candidate = Evaluation {
                         result: Input {
                             created_ms,
                             explanation: old.result.explanation.clone(),
+                            evaluator,
                             ..result
                         },
                         ..old.clone()

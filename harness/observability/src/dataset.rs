@@ -513,11 +513,18 @@ fn fill_reference(
     expected: Option<&str>,
     metadata: Option<&Map<String, Value>>,
 ) -> Result<(), Invalid> {
-    if let Some(judge) = &item.judge {
-        need(!judge.reference || expected.is_some(), || {
-            "a judge with `reference: true` reads the case's `expected`, and this case has none"
-                .into()
-        })?;
+    if let Some(judge) = item.judge.as_mut() {
+        if judge.reference && judge.expected.is_none() {
+            let Some(expected) = expected else {
+                return Err(Invalid(
+                    "a judge with `reference: true` reads the case's `expected`, and this case has none"
+                        .into(),
+                ));
+            };
+            // The case's answer is the judge's reference, checked as one given in the check.
+            judge.expected = Some(expected.to_owned());
+            crate::judge::validate(judge).map_err(|e| Invalid(e.to_string()))?;
+        }
         return Ok(());
     }
     let Some(check) = item.check.as_mut() else {
@@ -585,8 +592,12 @@ fn case(written: Written, custom: &[String]) -> Result<Case, Invalid> {
     for (n, check) in written.checks.into_iter().enumerate() {
         let at = |Invalid(message): Invalid| Invalid(format!("check {}: {message}", n + 1));
         let mut item = check_item_with(check, custom).map_err(at)?;
-        fill_reference(&mut item, written.expected.as_deref(), written.metadata.as_ref())
-            .map_err(at)?;
+        fill_reference(
+            &mut item,
+            written.expected.as_deref(),
+            written.metadata.as_ref(),
+        )
+        .map_err(at)?;
         claim(&mut names, result_name(&item)).map_err(at)?;
         checks.push(item);
     }
@@ -1180,23 +1191,61 @@ mod tests {
         let dataset = parse(text).unwrap();
         let checks = &dataset.cases[0].checks;
         let expected = Some("Refund of $40 issued for A1.".to_owned());
-        assert!(matches!(&checks[0].check, Some(Check::MatchesExpected { expected: e, .. }) if *e == expected));
-        assert!(matches!(&checks[1].check, Some(Check::ExpectedOverlap { expected: e, .. }) if *e == expected));
-        assert!(matches!(&checks[2].check, Some(Check::ExpectedFacts { facts, .. }) if *facts == ["A1", "$40"]));
+        assert!(
+            matches!(&checks[0].check, Some(Check::MatchesExpected { expected: e, .. }) if *e == expected)
+        );
+        assert!(
+            matches!(&checks[1].check, Some(Check::ExpectedOverlap { expected: e, .. }) if *e == expected)
+        );
+        assert!(
+            matches!(&checks[2].check, Some(Check::ExpectedFacts { facts, .. }) if *facts == ["A1", "$40"])
+        );
         assert_eq!(checks[3].judge.as_ref().map(|j| j.reference), Some(true));
+        // The judge is given the case's answer as its reference, ready to ask.
+        assert_eq!(
+            checks[3].judge.as_ref().and_then(|j| j.expected.as_deref()),
+            Some("Refund of $40 issued for A1.")
+        );
+        let asked = crate::judge::rule_text(checks[3].judge.as_ref().unwrap()).unwrap();
+        assert!(asked.contains("Refund of $40 issued for A1."), "{asked}");
         // A reference written in the check is the check's own.
         let own = &dataset.cases[1].checks;
-        assert!(matches!(&own[0].check, Some(Check::MatchesExpected { expected: Some(e), .. }) if e == "check text"));
-        assert!(matches!(&own[1].check, Some(Check::ExpectedFacts { facts, .. }) if *facts == ["kept"]));
+        assert!(
+            matches!(&own[0].check, Some(Check::MatchesExpected { expected: Some(e), .. }) if e == "check text")
+        );
+        assert!(
+            matches!(&own[1].check, Some(Check::ExpectedFacts { facts, .. }) if *facts == ["kept"])
+        );
         // A case without what the check compares with is refused before anything runs.
         for (line, words) in [
-            (r#"{"id":"a","input":"x","checks":[{"type":"matches_expected"}]}"#, "case's `expected`"),
-            (r#"{"id":"a","input":"x","checks":[{"type":"expected_overlap"}]}"#, "case's `expected`"),
-            (r#"{"id":"a","input":"x","checks":[{"type":"expected_facts"}]}"#, "metadata.facts"),
-            (r#"{"id":"a","input":"x","metadata":{"facts":[1]},"checks":[{"type":"expected_facts"}]}"#, "list of texts"),
-            (r#"{"id":"a","input":"x","metadata":{"facts":[""]},"checks":[{"type":"expected_facts"}]}"#, "non-empty"),
-            (r#"{"id":"a","input":"x","checks":[{"type":"judge","rule":"r","reference":true}]}"#, "reads the case's `expected`"),
-            (r#"{"id":"a","input":"x","expected":"1 or 2","checks":[{"type":"matches_expected","mode":"number"}]}"#, "one number"),
+            (
+                r#"{"id":"a","input":"x","checks":[{"type":"matches_expected"}]}"#,
+                "case's `expected`",
+            ),
+            (
+                r#"{"id":"a","input":"x","checks":[{"type":"expected_overlap"}]}"#,
+                "case's `expected`",
+            ),
+            (
+                r#"{"id":"a","input":"x","checks":[{"type":"expected_facts"}]}"#,
+                "metadata.facts",
+            ),
+            (
+                r#"{"id":"a","input":"x","metadata":{"facts":[1]},"checks":[{"type":"expected_facts"}]}"#,
+                "list of texts",
+            ),
+            (
+                r#"{"id":"a","input":"x","metadata":{"facts":[""]},"checks":[{"type":"expected_facts"}]}"#,
+                "non-empty",
+            ),
+            (
+                r#"{"id":"a","input":"x","checks":[{"type":"judge","rule":"r","reference":true}]}"#,
+                "reads the case's `expected`",
+            ),
+            (
+                r#"{"id":"a","input":"x","expected":"1 or 2","checks":[{"type":"matches_expected","mode":"number"}]}"#,
+                "one number",
+            ),
         ] {
             let found = problems(line);
             assert!(found[0].message.contains(words), "{line}: {:?}", found);
