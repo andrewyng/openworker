@@ -31,6 +31,10 @@ test("managed preview facts refer only to the live owner and immutable public as
   await writeFile(join(work,"public/index.html"),"uncommitted");
   const {start,stop}=previews.tools(async()=>({owner:"Lead",path:work})).tools;
   const ctx={sessionId:"local",callId:"launch",signal:new AbortController().signal};
+  const proposed=previews.evidence("local",{directory:"public"},"preview__start");
+  assert.match(proposed[0].text,/only to 127\.0\.0\.1/);
+  assert.match(proposed[0].text,/No live listener/);
+  assert.deepEqual(previews.evidence("local",{directory:"public"},"coding__process_start"),[]);
   assert.ok((await start.execute({directory:"../public"},ctx)).error);
   const launch=await start.execute({directory:"public"},ctx);
   assert.ok(launch.url,launch.error);
@@ -41,6 +45,7 @@ test("managed preview facts refer only to the live owner and immutable public as
   assert.deepEqual(previews.evidence("local",{url:"http://example.invalid"}),[]);
   assert.ok(stop.execute({id:launch.id},{...ctx,sessionId:"other"}).error);
   const fact=previews.evidence("local",args)[0];
+  assert.match(previews.evidence("local",{id:launch.id},"preview__check")[0].text,/fresh installed Chrome/);
   assert.equal(JSON.parse(fact.text).commit,launch.commit);
   assert.doesNotMatch(fact.text,/secret|uncommitted/);
   assert.equal(stop.execute({id:launch.id},ctx).status,"stopped");

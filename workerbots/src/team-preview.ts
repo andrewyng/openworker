@@ -49,14 +49,19 @@ export class TeamPreviews {
     if(p && p.server.listening && addr && typeof addr!=="string" && addr.address==="127.0.0.1" &&
       p.url==="http://127.0.0.1:"+addr.port+"/")return p;
   }
-  evidence(session:string, args:unknown):ReviewEvidence[]{
+  evidence(session:string, args:unknown, tool?:string):ReviewEvidence[]{
+    if(tool==="preview__start")return [{
+      source:"application_fact",reference:"preview.start/contract",
+      text:"This local application tool binds only to 127.0.0.1 on an OS-selected port. It serves a snapshot of supported committed static assets from the requested subdirectory of this session’s integration or assignment checkout. It cannot launch commands, bind to other interfaces, follow symlinks or serve untracked files. This describes the proposed action. No live listener is asserted."
+    }];
     const p=this.current(session);
     if(!p)return [];
     const serialized=JSON.stringify(args)??"";
     if(!serialized.includes(p.url) && !serialized.includes(p.id))return [];
     return [{source:"application_fact",reference:"managed-preview/"+p.id,text:JSON.stringify({
       owner:p.owner,session,launchCall:p.launch,checkout:p.path,servedDirectory:p.directory,commit:p.commit,
-      url:p.url,status:"listening",source:"Live session-owned loopback socket serving only committed static assets. Applies only to this listener and origin."
+      url:p.url,status:"listening",source:"Live session-owned loopback socket serving only committed static assets. Applies only to this listener and origin.",
+      ...(tool==="preview__check" ? {check:"Uses a fresh installed Chrome context for this preview only. Restricted to GET requests to the preview origin, key presses, visible text clicks, reload and optional screenshot. No personal profile."} : {})
     })}];
   }
   stop(session:string){

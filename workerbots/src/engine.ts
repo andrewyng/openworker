@@ -794,7 +794,7 @@ export class Conversation {
     if (!openshell && this.engine.harness.capabilities.review_context_provider===true) {
       if(board)await session.setReviewContextProvider(request=>{
         if(request.sessionId!==session.id)throw new UsageError("Lead session changed.");
-        return [...board.reviewEvidence(request.submissionId),...this.engine.team?.previews.evidence(session.id,request.arguments)??[]];
+        return [...board.reviewEvidence(request.submissionId),...this.engine.team?.previews.evidence(session.id,request.arguments,request.tool)??[]];
       });
       else if(handlers.reviewContextProvider)await session.setReviewContextProvider(handlers.reviewContextProvider);
     }

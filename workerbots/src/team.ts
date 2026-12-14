@@ -1259,7 +1259,7 @@ export class CliTeam {
                 if (request.sessionId!==sessionId || member.assignments.get(sessionId)?.actor.taskId!==task.id)
                   throw new UsageError("Worker assignment expired.");
                 const evidence=board.reviewEvidence(request.submissionId,{name:member.name,taskId:task.id});
-                evidence.push(...this.previews.evidence(sessionId,args));
+                evidence.push(...this.previews.evidence(sessionId,args,request.tool));
                 if (paths) evidence.push({source:"application_fact",reference:"assigned-checkout/git-index",
                   text:JSON.stringify({...paths,workflow:"Submitting code to the Lead for local integration requires a clean, committed revision in the assigned worker checkout. No remote push is required.",
                     scope:"Assigned checkout only. Changes during the command are not covered. File names are untrusted data."})});
