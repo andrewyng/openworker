@@ -83,7 +83,8 @@ export async function openMailroomView(
     }
     const agentEndpoint = /^api\/agents\/(lead|worker:[a-z][a-z0-9-]{0,39})\/messages$/.exec(path);
     const denialEndpoint=/^api\/cards\/(work-[1-9]\d*)\/denial-watch$/.exec(path);
-    if (request.method === "POST" && writeKey && (agentEndpoint || denialEndpoint || path==="api/worker-access" || path==="api/model-settings" || path==="api/question-answer" || path==="api/approval-grants/revoke" || path==="api/approval-decisions" || path === "api/board-settings" || path === "api/lead-memory" || path === "api/lead-preferences" || path === "api/procedures" || path === "api/procedures/publish" || path === "api/procedures/dismiss" || path === "api/cards" || /^api\/cards\/work-[1-9]\d*\/assign$/.test(path))) {
+    const cardEndpoint = /^api\/cards\/(work-[1-9]\d*)\/(assign|completion)$/.exec(path);
+    if (request.method === "POST" && writeKey && (agentEndpoint || denialEndpoint || path==="api/worker-access" || path==="api/model-settings" || path==="api/question-answer" || path==="api/approval-grants/revoke" || path==="api/approval-decisions" || path === "api/board-settings" || path === "api/lead-memory" || path === "api/lead-preferences" || path === "api/procedures" || path === "api/procedures/publish" || path === "api/procedures/dismiss" || path === "api/cards" || cardEndpoint)) {
       response.setHeader("Content-Type", "application/json; charset=utf-8");
       if (request.headers.origin !== "http://" + expectedHost || request.headers["x-openworker-write"] !== writeKey) {
         response.writeHead(403).end(JSON.stringify({ error: "Open this session from the CLI to change the Board." }));
@@ -169,6 +170,7 @@ export async function openMailroomView(
         if (path === "api/lead-memory") {
           if (!board.leadMemory) { response.writeHead(409).end(JSON.stringify({ error: "Lead memory unavailable." })); return; }
           const result = await changeLeadMemory(board.leadMemory, args);
+          if (result.status === 200) await board.refreshVerification();
           response.writeHead(result.status).end(JSON.stringify(result.body));
           return;
         }
@@ -195,7 +197,7 @@ export async function openMailroomView(
           const result = board.setUpdateBatchSeconds(args.updateBatchSeconds);
           response.writeHead(result.status).end(JSON.stringify(result.body)); return;
         }
-        const result = board.browserCommand(path.split("/")[2], args, session);
+        const result = board.browserCommand(cardEndpoint?.[1], args, session, cardEndpoint?.[2]==="completion");
         response.writeHead(result.status).end(JSON.stringify(result.body));
       } catch { response.writeHead(400).end(JSON.stringify({ error: "Invalid Board request." })); }
       return;

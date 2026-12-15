@@ -20,6 +20,46 @@ async function until(fn, description, timeoutMs = 15_000) {
   }
   assert.fail("Timed out waiting for " + description);
 }
+test("local callback policy and process ownership are confined to the session", { timeout: 180000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), "ow-local-policy-"));
+  const workspace = join(root, "work");
+  await mkdir(workspace);
+  const h = await Harness.start({ executable: process.env.OW_TS_TEST_HOST, stateDir: join(root, "state"), sandbox:"off", scripted:true });
+  t.after(async () => { await h.shutdown(); await rm(root, { recursive:true, force:true }); });
+  const probe = { description:"Read fixture", inputSchema:{type:"object",properties:{},additionalProperties:false}, execute:()=>({ok:true}) };
+  await h.registerTools({namespace:"work",tools:{get:probe,other:probe}});
+  const agent = h.createAgent({ name:"lead", instructions:"Test", approvals:{mode:"always"},
+    tools:["work.get","work.other","coding.run_shell","coding.process_start","coding.process_stop"] });
+  const s = await agent.newSession({workspace});
+  await assert.rejects(s.setLocalToolPolicy(["coding.run_shell"]));
+  await s.setLocalToolPolicy(["work.get"], true);
+  const send = (session, name, args={}) => session.send(plan([call(name,args)]));
+  assert.equal((await (await send(s,"work__get")).result()).status,"completed");
+  for (const name of ["work__other","coding__run_shell"]) {
+    const run = await send(s,name,name.startsWith("coding") ? {command:"echo hello"} : {});
+    const {interruptions} = await run.result();
+    assert.equal(interruptions[0].kind,"approval");
+    await s.respond(interruptions[0],{decision:"deny"});
+    await run.result();
+  }
+  const command = process.platform === "win32" ? "Start-Sleep -Seconds 120" : "exec sleep 120";
+  const run = await send(s,"coding__process_start",{command});
+  const {interruptions} = await run.result();
+  await s.respond(interruptions[0],{decision:"once"});
+  await run.result();
+  const {process_id} = await output(h,s);
+  const other = await agent.newSession({workspace});
+  await other.setLocalToolPolicy(["work.get"], true);
+  const foreign = await send(other,"coding__process_stop",{process_id});
+  assert.equal((await foreign.result()).status,"interrupted");
+  await other.cancel();
+  await s.setLocalApprovalMode("auto-approve");
+  assert.equal((await (await send(s,"work__get")).result()).status,"completed");
+  assert.equal((await (await send(s,"coding__process_stop",{process_id})).result()).status,"completed");
+  assert.equal((await output(h,s)).status,"stopped");
+  const events = await h.request("event/read",{session_id:s.id,after:0});
+  assert.equal(JSON.stringify(events).includes("review_started"),false);
+});
 test("coding files, question policy and managed process lifecycle", {
   timeout:180000,
 }, async(t)=> {

@@ -7,14 +7,70 @@ import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { sandbox, until } from "./helpers.mjs";
 import { CliTeam } from "../dist/team.js";
-import { GitTeam, gitRepository, inspectLeadFile } from "../dist/git-team.js";
+import { GitTeam, commitReviewPaths, gitRepository, inspectLeadFile } from "../dist/git-team.js";
 import { loadConfig } from "../dist/config.js";
 import { TeamConnectors } from "../dist/team-connectors.js";
 import { openMailroomView } from "../dist/ui.js";
+import { WorkBoard } from "../dist/work-board.js";
 import { SessionTrace } from "../dist/trace.js";
 import { Mailroom } from "@openworkerai/harness-sdk";
-import { defaultLeadPreferences } from "../dist/lead-preferences.js";
+import { defaultLeadPreferences, verificationChoices } from "../dist/lead-preferences.js";
 import { initializeLeadMemory, leadMemoryScope, starterMemories } from "../dist/lead-memory.js";
+
+test("managed preview facts refer only to the live owner and immutable public assets", async t=>{
+  const {TeamPreviews}=await import("../dist/team-preview.js");
+  const {work}=await sandbox(t),previews=new TeamPreviews();
+  t.after(()=>previews.close());
+  const git=(...args)=>execFileSync("git",["-C",work,...args]);
+  git("init","-q");
+  await mkdir(join(work,"public"));
+  await writeFile(join(work,"public/index.html"),"original");
+  await writeFile(join(work,"public/.private.html"),"private");
+  git("add","public");
+  git("-c","user.name=Test","-c","user.email=test@localhost","commit","-qm","site");
+  await writeFile(join(work,"public/index.html"),"uncommitted");
+  const {start,stop}=previews.tools(async()=>({owner:"Lead",path:work})).tools;
+  const ctx={sessionId:"local",callId:"launch",signal:new AbortController().signal};
+  const proposed=previews.evidence("local",{directory:"public"},"preview__start");
+  assert.match(proposed[0].text,/only to 127\.0\.0\.1/);
+  assert.match(proposed[0].text,/No live listener/);
+  assert.deepEqual(previews.evidence("local",{directory:"public"},"coding__process_start"),[]);
+  assert.ok((await start.execute({directory:"../public"},ctx)).error);
+  const launch=await start.execute({directory:"public"},ctx);
+  assert.ok(launch.url,launch.error);
+  assert.equal(await (await fetch(launch.url)).text(),"original");
+  assert.equal((await fetch(launch.url+".private.html")).status,404);
+  const args={url:launch.url,token:"secret"};
+  assert.deepEqual(previews.evidence("other",args),[]);
+  assert.deepEqual(previews.evidence("local",{url:"http://example.invalid"}),[]);
+  assert.ok(stop.execute({id:launch.id},{...ctx,sessionId:"other"}).error);
+  const fact=previews.evidence("local",args)[0];
+  assert.match(previews.evidence("local",{id:launch.id},"preview__check")[0].text,/fresh installed Chrome/);
+  assert.equal(JSON.parse(fact.text).commit,launch.commit);
+  assert.doesNotMatch(fact.text,/secret|uncommitted/);
+  assert.equal(stop.execute({id:launch.id},ctx).status,"stopped");
+  const other=createServer().listen(Number(new URL(launch.url).port),"127.0.0.1");
+  t.after(()=>other.close());
+  await new Promise((yes,no)=>other.once("listening",yes).once("error",no));
+  assert.deepEqual(previews.evidence("local",args),[]);
+});
+
+test("commit review separates staged and unstaged paths without exposing file contents or untracked names", async t => {
+  const {work} = await sandbox(t);
+  const git = (...args) => execFileSync("git", ["-C", work, ...args]);
+  git("init", "-q");
+  const name = "two versions.txt";
+  await writeFile(join(work,name), "staged");
+  git("add","--",name);
+  await writeFile(join(work,name), "edited after staging");
+  await writeFile(join(work,"untracked.txt"), "private");
+  const controller = new AbortController();
+  assert.deepEqual(await commitReviewPaths(work,controller.signal), {
+    stagedPathsBeforeCommand:[name], unstagedTrackedPathsBeforeCommand:[name],
+  });
+  controller.abort();
+  await assert.rejects(commitReviewPaths(work,controller.signal), {name:"AbortError"});
+});
 
 test("Lead memory seeds once, preserving explicit empty preferences and multilingual drafts", async t => {
   const f = await sandbox(t);
@@ -47,7 +103,7 @@ test("Lead memory seeds once, preserving explicit empty preferences and multilin
   assert.equal(entries.find(m => m.key === "planning").content, "Updated in chat");
 });
 
-async function fixture(t, externalReview = false, seeded = false) {
+async function fixture(t, externalReview = false, seeded = false, concurrency = {}) {
   const f = await sandbox(t);
   const git = (...args) => execFileSync("git", ["-C", f.work, ...args]);
   git("init", "-q");
@@ -64,7 +120,7 @@ async function fixture(t, externalReview = false, seeded = false) {
     env = { PATH: f.root + ":" + process.env.PATH };
     routes.implementer = { runtime: "claude", model: "fixture" };
   }
-  const startTeam = () => new CliTeam([], f.home, {}, manager, () => { throw Error("unavailable"); }, true, {}, Object.values(routes).map(route => route.runtime), env, routes, "local/default", undefined, seeded, undefined, seeded);
+  const startTeam = () => new CliTeam([], f.home, {}, manager, () => { throw Error("unavailable"); }, true, concurrency, Object.values(routes).map(route => route.runtime), env, routes, "local/default", undefined, seeded, undefined, seeded);
   const team = startTeam();
   const room = team.createRoom({ model: { provider: "local", name: "lead" }, mode: "ask" });
   team.bindLead("s_test", room, ref);
@@ -292,6 +348,74 @@ test("a tagged and an untagged assignment resolve independently of the lead mode
   }
 });
 
+test("verification choice is shared, staffs a persistent Verifier and affects prospective assignments", async t => {
+  const {team,board,execute,startTeam,ref} = await fixture(t,false,true);
+  const entries = [];
+  const memory = {
+    list: async () => ({ initialized:true, entries }),
+    create: async entry => { entries.push(entry); },
+  };
+  await board.bindLeadMemory(memory);
+  let questions = 0;
+  board.askVerification = async () => { questions++; return verificationChoices[1]; };
+  const gate = execute("create",{title:"Gate",criteria:"Ready"}).item;
+  const create = () => execute("create",{title:"Feature",role:"implementer",criteria:"Tests",dependencies:[gate.id]}).item;
+  const first = create();
+  assert.equal(questions,0);
+  const signal = new AbortController().signal;
+  await Promise.all([board.beforeCoding(signal), board.beforeCoding(signal)]);
+  assert.equal(questions,1);
+  assert.equal(entries[0].alwaysInclude,true);
+  const assigned = execute("assign",{id:first.id,revision:1}).item;
+  assert.equal(assigned.owners.reviewer,"verifier-1");
+  assert.notEqual(assigned.owners.builder,assigned.owners.reviewer);
+  assert.equal(board.snapshot().staffing.managed["verifier-1"].approvalMode,"auto-approve");
+  const spawn = team.leadTools().find(group => group.namespace === "team").tools.spawn;
+  const context = {sessionId:"s_test",turnId:"turn",callId:randomUUID(),signal};
+  assert.equal((await spawn.execute({name:"verifier-2",preset:"verifier"},context)).role,"verifier");
+  assert.equal(board.snapshot().staffing.managed["verifier-2"].approvalMode,"auto-approve");
+  entries[0].content = verificationChoices[2];
+  await board.beforeCoding(signal);
+  assert.equal(create().procedure.reviewer,"Implementer evidence");
+  assert.equal(board.snapshot().items.find(item=>item.id===first.id).owners.reviewer,"verifier-1");
+  await team.close();
+  const resumed = startTeam();
+  t.after(()=>resumed.close());
+  const room=resumed.createRoom({model:{provider:"local",name:"lead"},mode:"ask"});
+  resumed.bindLead("s_test",room,ref);
+  const restored = resumed.board(room);
+  await restored.bindLeadMemory(memory);
+  restored.askVerification = async () => { throw Error("duplicate question"); };
+  await restored.beforeCoding(signal);
+  assert.equal(restored.snapshot().roles["verifier-1"],"verifier");
+  assert.equal(restored.snapshot().roles["verifier-2"],"verifier");
+});
+
+test("custom verification instructions, capacity and published procedures are respected", async t => {
+  const {team,board,execute}=await fixture(t,false,true,{verifier:1});
+  const entries=[];
+  await board.bindLeadMemory({
+    list:async()=>({initialized:true,entries}),
+    create:async entry=>{entries.push(entry);},
+  });
+  const signal=new AbortController().signal;
+  board.askVerification=async()=>"Independently verify database changes.";
+  await board.beforeCoding(signal);
+  assert.equal(board.verificationStrategy,"Independently verify database changes.");
+  assert.equal(board.snapshot().roles["verifier-1"],undefined);
+  entries[0].content=verificationChoices[1];
+  await board.refreshVerification();
+  const spawn=team.leadTools().find(group=>group.namespace==="team").tools.spawn;
+  const result=await spawn.execute({name:"verifier-2",preset:"verifier"},{sessionId:"s_test",turnId:"turn",callId:randomUUID(),signal});
+  assert.match(result.error,/capacity/);
+  const templates=board.templates();
+  const profile={...templates.profiles[0],reviewer:"Lead"};
+  const save=board.saveProcedure({revision:templates.revision,profile,makeDefault:false});
+  assert.equal(board.publishedProcedure.reviewer,"Fresh agent");
+  assert.equal(board.publishProcedure(0,save.body.revision).status,200);
+  assert.equal(execute("create",{title:"Manual review",criteria:"Lead checks it"}).item.procedure.reviewer,"Lead");
+});
+
 test("a new local roster is lazy, supports custom types, and resumes without reseeding", async t => {
   const {team,board,execute,startTeam,ref} = await fixture(t,false,true);
   assert.deepEqual(Object.keys(board.snapshot().roles),["implementer-1","implementer-2","implementer-3"]);
@@ -318,6 +442,40 @@ test("a new local roster is lazy, supports custom types, and resumes without res
   assert.equal(assigned.assignee,"journey-1");
   assert.equal(assigned.execution.model,"local/design");
   assert.deepEqual([assigned.owners.builder,assigned.owners.reviewer],["journey-1","journey-1"]);
+});
+
+test("Board defaults affect only future native workers and persist independently of Lead mode",async t=>{
+  const {team,board,startTeam,ref}=await fixture(t,false,true);
+  const access=(action,args)=>team.workerAccess("s_test",action,args);
+  const staff=()=>board.snapshot().staffing;
+  assert.equal(staff().defaultWorkerApproval,"auto-approve");
+  await assert.rejects(access("approval-default",{mode:"bypass-approvals",previous:"auto-approve"}),/Manual/);
+  await access("approval-default",{mode:"ask",previous:"auto-approve"});
+  await assert.rejects(access("approval-default",{mode:"ask",previous:"auto-approve"}),/changed/);
+  await assert.rejects(access("approval-mode",{name:"implementer-1",mode:"auto-approve",previous:"ask",applyDefault:true}),/default changed/);
+  assert.equal(staff().managed["implementer-1"].approvalMode,"auto-approve");
+  await access("duplicate",{source:"implementer-1",name:"implementer-4"});
+  await access("add",{name:"designer-1",role:"designer",runtime:"openworker"});
+  board.provisionVerifier();
+  const resumed=startTeam();t.after(()=>resumed.close());
+  const again=resumed.createRoom({model:{provider:"local",name:"lead"},mode:"bypass-approvals"});
+  resumed.bindLead("s_test",again,ref);
+  const snapshot=()=>resumed.board(again).snapshot().staffing;
+  assert.equal(snapshot().defaultWorkerApproval,"ask");
+  await resumed.workerAccess("s_test","approval-default",{mode:"auto-approve",previous:"ask"});
+  for(const name of ["implementer-4","verifier-1","designer-1"])assert.equal(snapshot().managed[name].approvalMode,"ask");
+  assert.equal(snapshot().managed["implementer-1"].approvalMode,"auto-approve");
+});
+
+test("a native Manual default does not control external workers",async t=>{
+  const {team,board}=await fixture(t);
+  const access=(action,args)=>team.workerAccess("s_test",action,args);
+  await access("approval-default",{mode:"ask",previous:"auto-approve"});
+  await access("add",{name:"qa",role:"verifier",runtime:"codex"});
+  const worker=board.snapshot().staffing.managed.qa;
+  assert.equal(worker.approvalMode,"auto-approve");
+  assert.equal(worker.editableApprovals,false);
+  await assert.rejects(access("approval-mode",{name:"qa",mode:"ask",previous:"auto-approve",applyDefault:true}),/runtime manages/);
 });
 
 test("duplicating a managed worker copies its configuration and starts fresh after resume",async t=>{
@@ -398,6 +556,54 @@ test("the Lead can integrate a self-verified submission with a comment and forma
   const workspace=team.leadTools().find(ns=>ns.namespace==="workspace");
   const receipt=await workspace.tools.integrate.execute({id:submitted.id,revision:submitted.revision},{sessionId:"s_test",turnId:"turn",callId:randomUUID(),signal:new AbortController().signal});
   assert.equal(receipt.commit,submitted.submission.commit,receipt.error);
+});
+
+test("a missing report can be recovered with exact evidence and integrated after restart", async t => {
+  const {team,board,execute,startTeam,ref:teamRef} = await fixture(t,true,true);
+  board.setUpdateBatchSeconds(0);
+  const source = execute("create",{title:"Interrupted handoff",role:"implementer",criteria:"Check game.txt"}).item;
+  execute("assign",{id:source.id,revision:source.revision});
+  const interrupted = await until(()=>board.snapshot().items.find(c=>c.id===source.id && c.status==="blocked"));
+  assert.ok(interrupted.submission,interrupted.result);
+  const notice = await until(()=>board.pendingNotices().find(n=>n.text.includes("work.recover_submission")));
+  assert.ok(notice.text.includes(interrupted.submission.commit));
+  const args = {id:source.id,revision:interrupted.revision,commit:interrupted.submission.commit,evidence:"Read game.txt in the submitted tree and verified the prompt."};
+  assert.ok(execute("recover_submission",{...args,revision:1}).error);
+  assert.ok(execute("recover_submission",{...args,commit:"b".repeat(40)}).error);
+  assert.ok(execute("recover_submission",{...args,evidence:" "}).error);
+  const recovered = execute("recover_submission",args);
+  assert.equal(recovered.item?.status,"review",recovered.error);
+  assert.equal(recovered.item.report.commit,args.commit);
+  await team.close();
+  const resumed = startTeam();
+  t.after(()=>resumed.close());
+  const room = resumed.createRoom({model:{provider:"local",name:"lead"},mode:"ask"});
+  resumed.bindLead("s_test",room,teamRef);
+  const workspace = resumed.leadTools().find(ns=>ns.namespace==="workspace");
+  const receipt = await workspace.tools.integrate.execute({id:args.id,revision:recovered.item.revision},
+    {sessionId:"s_test",turnId:"turn",callId:randomUUID(),signal:new AbortController().signal});
+  assert.equal(receipt.commit,args.commit,receipt.error);
+});
+
+test("report-only retries recover only the previous builder's submission and still require independent review", async t => {
+  const {home} = await sandbox(t);
+  const path = join(home,"board.json");
+  const commit = "a".repeat(40);
+  const previous = {from:"blocked",outcome:"reopen",assignee:"dev",result:"The worker finished without a Board report.",
+    submission:{id:"1".repeat(32),base:"b".repeat(40),commit}};
+  const card = {id:"work-1",revision:10,title:"Build",description:"",criteria:"Checks pass",dependencies:[],
+    assignee:"dev",status:"blocked",procedure:{mode:0,reviewer:"Fresh agent"},owners:{builder:"dev",reviewer:"qa",closer:"Lead"},
+    report:{verdict:"ready_for_review",outcome:"review",evidence:"Report only"},decisions:[previous],
+    result:"Implementation ended without a submitted revision."};
+  await writeFile(path,JSON.stringify({version:1,items:[card,{...card,id:"work-2",assignee:"other"}],notices:[],operations:{}}));
+  const board = new WorkBoard(path,new Mailroom(),{},()=>false,()=>{},true);
+  t.after(()=>board.close());
+  const recover = id=>board.execute({role:"lead"},"recover_submission",{id,revision:10,commit,evidence:"Inspected the submitted SHA and ran the checks."},
+    {sessionId:"s_test",turnId:"t",callId:id});
+  assert.ok(recover("work-2").error);
+  assert.equal(recover("work-1").item.submission.commit,commit);
+  assert.equal(recover("work-1").replayed,true);
+  assert.throws(()=>board.readyForIntegration("work-1",11),/passing review/);
 });
 
 test("invalid role configs fail at startup", async t => {
