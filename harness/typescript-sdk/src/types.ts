@@ -206,9 +206,26 @@ export interface Agent extends ApplicationGuidance {
 }
 /** Reusable desktop agent definition. Credentials are never part of a definition. */
 export interface AgentDefinition extends Omit<Agent, "id" | "name" | "model"> {
+  /** Called for each action that reaches the LLM reviewer. */
+  reviewContextProvider?: ReviewContextProvider;
   name: string;
   defaultModel?: Model;
 }
+export interface ReviewEvidence {
+  source: "operator_request" | "collaborator" | "application_fact";
+  reference: string;
+  text: string;
+}
+export interface ReviewRequest {
+  sessionId: string;
+  turnId: string;
+  submissionId: string;
+  callId: string;
+  tool: string;
+  arguments: Json;
+  signal: AbortSignal;
+}
+export type ReviewContextProvider = (request: ReviewRequest) => readonly ReviewEvidence[] | Promise<readonly ReviewEvidence[]>;
 export interface Model {
   notifyOnSessionState?: boolean;
   provider: string;
@@ -358,7 +375,7 @@ export interface RunResult {
 }
 export type Cursors = Record<string, number>;
 export interface RunOptions extends SafetyOptions, ApplicationGuidance {
-  /** Desired retained instructions, keyed by stable identity. Omit to preserve the set, or pass {} to clear it. */
+  /** @internal WorkerBots compatibility. */
   retainedContext?: Record<string, { label: string; text: string }>;
   /** Trusted application instructions for this turn only, separate from user text. */
   instructionAddendum?: string;

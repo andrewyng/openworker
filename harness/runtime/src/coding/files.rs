@@ -112,6 +112,10 @@ pub(super) fn write(root: &Path, relative: &str, content: &str, create_only: boo
         drop(file);
         crate::runner::path(root, relative)?;
         if create_only {
+            #[cfg(windows)]
+            crate::platform::windows::rename_new_file(&temp, &target)
+                .context("Publish new workspace file")?;
+            #[cfg(not(windows))]
             std::fs::hard_link(&temp, &target)?;
         } else {
             std::fs::rename(&temp, &target)?;
@@ -351,5 +355,21 @@ pub fn call(root: &Path, name: &str, args: &Value) -> Result<Value> {
             Ok(json!({"matches":matches,"truncated":truncated,"skipped_files":skipped}))
         }
         _ => bail!("Unknown file tool"),
+    }
+}
+
+#[cfg(all(test, windows))]
+mod create_only_tests {
+    use super::*;
+
+    #[test]
+    fn publishing_a_new_file_preserves_an_existing_destination() {
+        let root = tempfile::tempdir().unwrap();
+        write(root.path(), "receipt.txt", "approved", true).unwrap();
+        assert!(write(root.path(), "receipt.txt", "replacement", true).is_err());
+        assert_eq!(
+            std::fs::read(root.path().join("receipt.txt")).unwrap(),
+            b"approved"
+        );
     }
 }

@@ -22,6 +22,32 @@ fn postgres_memory_and_schedule_contract() {
 }
 #[test]
 #[ignore = "requires isolated OW_PG_TEST_URL"]
+fn listing_and_accepting_do_not_create_memory() {
+    let c = config();
+    PostgresStore::migrate(&c).unwrap();
+    let mut store = PostgresStore::open(c.clone()).unwrap();
+    store
+        .save(&contract::session("a", Some("scope")), "created", json!({}))
+        .unwrap();
+    let bank = store
+        .manage_memory(
+            "a",
+            openworker_runtime::assistant_tools::MemoryCommand::List,
+        )
+        .unwrap();
+    assert!(!bank.initialized && bank.entries.is_empty());
+    store.accept("a", "first", "Hello").unwrap();
+    let mut db = postgres::Client::connect(&c.connection, postgres::NoTls).unwrap();
+    db.batch_execute(&format!("SET search_path={},pg_catalog", c.schema))
+        .unwrap();
+    assert!(db
+        .query("SELECT scope FROM assistant_memories", &[])
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+#[ignore = "requires isolated OW_PG_TEST_URL"]
 fn postgres_atomic_memory_rollback() {
     let c = config();
     PostgresStore::migrate(&c).unwrap();

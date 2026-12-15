@@ -22,13 +22,13 @@ try {
  await writeFile(join(dir,'package.json'),JSON.stringify({name:'packed-sdk-consumer',private:true,type:'module'}));
  await withCandidateRegistry(archives,registry=>promisify(execFile)(npm,[
    ...npmArgs,'install','--registry',registry,'--@openworkerai:registry='+registry,'--cache',join(dir,'cache'),'--no-audit','--no-fund',
-   '@openworkerai/harness-sdk@'+version,'create-openworker@'+version,'@openworkerai/bots@'+version,builder.name+'@'+builder.version
+   '@openworkerai/harness-sdk@'+version,'create-openworker@'+version,'@openworkerai/agent-teams-cli@'+version,builder.name+'@'+builder.version
  ],{cwd:dir,env}));
- const cli=JSON.parse(await readFile(join(dir,'node_modules/@openworkerai/bots/package.json'),'utf8'));
+ const cli=JSON.parse(await readFile(join(dir,'node_modules/@openworkerai/agent-teams-cli/package.json'),'utf8'));
  assert.equal(cli.dependencies['@openworkerai/harness-sdk'],version);
  assert.equal(cli.dependencies['better-sqlite3'],lock.packages[''].dependencies['better-sqlite3']);
  execFileSync(process.execPath,['-e',"new (require('better-sqlite3'))(':memory:').close()"],{cwd:dir});
- assert.equal(cli.bin.bots,cli.bin.workerbots);
+ assert.deepEqual(cli.bin,{'owteams-cli':'dist/main.js',owteams:'dist/main.js'});
  await checkBuilder(dir,builder);
  execFileSync(process.execPath,[join(root,'release/check-examples.mjs'),dir],{stdio:'inherit'});
  execFileSync(process.execPath,[join(root,'typescript-sdk/node_modules/typescript/bin/tsc'),join(dir,'desktop.ts'),'--module','nodenext','--target','es2022','--strict','--skipLibCheck','--typeRoots',join(root,'typescript-sdk/node_modules/@types')],{cwd:dir,stdio:'inherit'});

@@ -6,7 +6,7 @@ import { loadProjectEndpoints } from "./providers.js";
 import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { delimiter, join, posix, resolve } from "node:path";
+import { delimiter, join, posix, win32, resolve } from "node:path";
 import { acpExecutable } from "./acp.js";
 import { isWorkerRuntime } from "./external-worker.js";
 import { PassThrough, Writable } from "node:stream";
@@ -35,30 +35,30 @@ import { interactive, tildePath } from "./interactive.js";
 import { EXIT, oneshot } from "./oneshot.js";
 import { Prompter } from "./prompter.js";
 import { pairLocalWorker, runInvitedWorker, workerInvite } from "./worker-client.js";
-import { connectChatGPT, registerProvider, listModels, parseModel, providerSpecs, resolveModel, savedProviderNames, saveProviderKey, usable, type ProviderSpec } from "./providers.js";
+import { connectChatGPT, environmentKey, registerProvider, listModels, parseModel, providerSpecs, resolveModel, savedProviderNames, saveProviderKey, usable, type ProviderSpec } from "./providers.js";
 import { blinkStartupEyes, makeStyle, startupHeader } from "./render.js";
 import { SessionIndex, ago, findSession, matchSession, shortId, type SessionEntry } from "./sessions.js";
 
 const VERSION = (createRequire(import.meta.url)("../package.json") as { version: string }).version;
 
-const HELP = `WorkerBots by OpenWorker — a coding agent and team Board in your terminal.
+const HELP = `OpenWorker Agent Teams CLI — a coding agent and team Board in your terminal.
 
-Usage
-  workerbots serve                             Serve the team Board in the foreground
-  workerbots [options] [message]         Start or resume this project’s team Board
-  workerbots team [--sandbox=openshell]  Explicit team launch (also mode=team)
-  workerbots solo [options] [message]    Chat directly with one coding agent
-  workerbots run [options] [message]           Do one task and exit
-  workerbots session list                      List this folder's saved sessions
-  workerbots models [provider]                 List the models a provider offers
-  workerbots providers                         Show which model providers have a key
-  workerbots providers setup                   Connect OpenRouter, Ollama, vLLM or an API provider
-  workerbots providers chatgpt                 Connect your ChatGPT plan for local native agents
-  workerbots providers add NAME                Save a key for this project using OS credential storage
-  workerbots providers remove NAME             Remove a saved provider key
-  workerbots mcp list                          List this project’s MCP servers
-  workerbots worker pair URL NAME              Show a pairing code and join a local team
-  workerbots worker join                       Join a running local Work board with an invitation
+Usage (also available as owteams)
+  owteams-cli serve                              Serve the team Board in the foreground
+  owteams-cli [options] [message]                Start or resume this project’s team Board
+  owteams-cli team [--sandbox=openshell]         Explicit team launch (also mode=team)
+  owteams-cli solo [options] [message]           Chat directly with one coding agent
+  owteams-cli run [options] [message]            Do one task and exit
+  owteams-cli session list                       List this folder's saved sessions
+  owteams-cli models [provider]                  List the models a provider offers
+  owteams-cli providers                          Show which model providers have a key
+  owteams-cli providers setup                    Connect OpenRouter, Ollama, vLLM or an API provider
+  owteams-cli providers chatgpt                  Connect your ChatGPT plan for local native agents
+  owteams-cli providers add NAME                 Save a key for this project using OS credential storage
+  owteams-cli providers remove NAME              Remove a saved provider key
+  owteams-cli mcp list                           List this project’s MCP servers
+  owteams-cli worker pair URL NAME               Show a pairing code and join a local team
+  owteams-cli worker join                        Join a running local Work board with an invitation
 
 Sessions
   -c, --continue            Continue the last session in this folder
@@ -86,7 +86,7 @@ For OpenShell
       --openshell-sandbox <name>   Attach to a ready sandbox, or use this name for explicit setup
       --openshell-gateway <name>   Local gateway (default: active gateway)
       --openshell-workspace <path> Existing folder in the sandbox (default: /sandbox/work)
-      --openshell-runtime <path>   Linux runtime path (default: /sandbox/openworker-harness)
+      --openshell-runtime <path>   Runtime path inside the sandbox (required for Windows MXC)
       --openshell-model-url <url>  API address as seen from the sandbox
       --openshell-keyless         Use a model server on the sandbox's loopback without a key
       --openshell-worker <name>    Ready worker sandbox on the same local gateway (repeatable)
@@ -109,9 +109,12 @@ Other
   -h, --help
 
 Approval modes
-  ask               Reading and searching run freely. Edits and commands ask first.
-  auto-approve      A reviewer model allows routine actions and asks you when unsure.
-  bypass-approvals  Nothing asks. The runtime's fixed safety rules still apply.
+  ask               Manual · Review edits and commands yourself.
+  auto-approve      LLM reviewer · A model reviews actions and asks you when unsure.
+  bypass-approvals  Bypass approvals · Fixed safety rules and owner merge approvals still apply.
+
+For local native teams, the Lead starts in Manual and new workers use LLM reviewer
+by default. Use Settings → Approvals on the Board or press Tab on a worker in /worker.
 
 New sessions default to --sandbox off. Continuing restores the saved sandbox settings.
 OpenShell is available on macOS and Linux.
@@ -228,7 +231,7 @@ function approvalMode(text: string | undefined, fallback: ApprovalMode): Approva
 
 function printProviders(specs: ProviderSpec[], env: NodeJS.ProcessEnv, out: NodeJS.WriteStream): void {
   for (const s of specs) {
-    const state = s.savedKey && !(s.keyEnv && env[s.keyEnv]) ? "ready (saved key)" : usable(s, env) ? "ready" : s.keyEnv ? `no key (set ${s.keyEnv})` : "no address";
+    const state = s.cloud && !s.baseUrl ? "no address (run providers setup)" : s.savedKey && !environmentKey(s, env) ? "ready (saved key)" : usable(s, env) ? "ready" : s.keyEnv ? `no key (set ${s.keyEnv})` : "no address";
     out.write(`  ${s.id.padEnd(12)} ${state}${s.baseUrl ? `  ${s.baseUrl}` : ""}\n`);
   }
   out.write("\nEnvironment keys take precedence over keys saved for this project.\n");
@@ -268,7 +271,7 @@ export async function main(argv: string[]): Promise<number> {
   const explicitTeam = serving || words[0] === "team" || words[0] === "mode=team";
   const solo = words[0] === "solo";
   if (explicitTeam || solo) words.shift();
-  if (solo && flags.board) throw new UsageError("Choose workerbots solo or --board.");
+  if (solo && flags.board) throw new UsageError("Choose owteams-cli solo or --board.");
   const commands = ["run", "session", "sessions", "models", "providers", "mcp", "worker"];
   const command = !solo && commands.includes(words[0] ?? "") ? words[0]! : "chat";
   // With -s or -c, the saved session determines the experience. --board also
@@ -280,13 +283,13 @@ export async function main(argv: string[]): Promise<number> {
     return EXIT.done;
   }
   if (flags.version || words[0] === "version") {
-    process.stdout.write(`bots ${VERSION}\n`);
+    process.stdout.write(`owteams-cli ${VERSION}\n`);
     return EXIT.done;
   }
   if (["join", "up", "machine", "auth", "tui"].includes(words[0] ?? ""))
     throw new UsageError(`Use the Python command \`openworker ${words[0]}\` for this action.`);
   if (command === "chat" && (flags.prompt !== undefined || flags["prompt-file"] !== undefined || flags.file || flags["auto-answer"] || flags.format !== undefined))
-    throw new UsageError("--prompt, --prompt-file, --file, --format and --auto-answer belong to `bots run`.");
+    throw new UsageError("--prompt, --prompt-file, --file, --format and --auto-answer belong to `owteams-cli run`.");
   if (flags.sandbox !== undefined && !["off", "openshell"].includes(flags.sandbox))
     throw new UsageError("Use --sandbox off or --sandbox openshell.");
   if(flags.board && !flags.sandbox && !flags.continue && !flags.session){
@@ -336,7 +339,7 @@ export async function main(argv: string[]): Promise<number> {
     loadEnvFile(file, env);
   }
   const config = loadConfig(home);
-  let specs = providerSpecs(config, requestingOpenShell ? {} : env);
+  let specs = providerSpecs(config, requestingOpenShell ? {} : env, !requestingOpenShell);
 
   const plan = new ChatGPTPlan(home);
   if (!requestingOpenShell && plan.model) {
@@ -351,11 +354,19 @@ export async function main(argv: string[]): Promise<number> {
   }
 
   if (command === "models") {
-    loadProjectEndpoints(projectPaths(home,resolve(flags.dir ?? process.cwd())).dir,specs);
+    const {dir} = projectPaths(home,resolve(flags.dir ?? process.cwd()));
+    loadProjectEndpoints(dir,specs);
     const wanted = words[0] ? specs.filter((s) => s.id === words[0]) : specs.filter((s) => usable(s, env));
     if (words[0] && !wanted.length) throw new UsageError(`Unknown provider "${words[0]}". Known providers: ${specs.map((s) => s.id).join(", ")}`);
     if (!wanted.length) throw new UsageError("Model listing requires a key from the environment or an env file. Use -m provider/model with a saved project key.");
-    for (const spec of wanted) for (const id of await listModels(spec, env)) process.stdout.write(`${spec.id}/${id}\n`);
+    for (const spec of wanted) {
+      const models = spec.cloud === "azure"
+        ? readJson<Record<string,string[]>>(join(dir,"model-catalogs.json"),{})[spec.id] ?? []
+        : await listModels(spec, env);
+      if (spec.cloud === "azure" && words[0] && !models.length)
+        throw new UsageError(`Use your Azure deployment name with -m ${spec.id}/DEPLOYMENT, or run providers setup.`);
+      for (const id of models) process.stdout.write(`${spec.id}/${id}\n`);
+    }
     return EXIT.done;
   }
 
@@ -365,7 +376,7 @@ export async function main(argv: string[]): Promise<number> {
     const allowed = ["dir", "model", "approval-mode", "reviewer-model", "sandbox", "env-file", "no-color", "thinking"];
     const pair = words[0] === "pair" && words.length === 3;
     if ((!pair && (words.length !== 1 || words[0] !== "join")) || requestingOpenShell || Object.keys(flags).some((key) => !allowed.includes(key)))
-      throw new UsageError("Use bots worker join --dir PROJECT for the lead's local Git project.");
+      throw new UsageError("Use owteams-cli worker join --dir PROJECT for the lead's local Git project.");
     let token: string;
     if (pair) {
       token = await pairLocalWorker(words[1]!,words[2]!,code => process.stderr.write("Team pairing code · " + code + "\nWaiting for the team owner…\n"));
@@ -394,18 +405,20 @@ export async function main(argv: string[]): Promise<number> {
   const localIndex = new SessionIndex(basePaths.indexFile);
   const explicitLeadName = flags["openshell-sandbox"];
   const leadName = explicitLeadName ?? (guided ? projectSandboxName(basePaths.workspace) : undefined);
+  const comparablePath = (value: string) => process.platform === "win32"
+    ? win32.normalize(value).toLowerCase().replace(/[\\/]$/, "") : posix.normalize(value).replace(/\/$/, "");
   const leadWorkspace = flags["openshell-workspace"];
   const gatewayName = flags["openshell-gateway"];
   const remote = (listing || selectingSession || (teamMode && requestingOpenShell)) && flags.sandbox !== "off"
     ? openShellSessions(home, basePaths).filter(({ openshell }) => openshell
       && (leadName === undefined || leadName === openshell.lead.name)
-      && (leadWorkspace === undefined || posix.normalize(leadWorkspace).replace(/\/$/, "") === openshell.lead.workspace)
+      && (leadWorkspace === undefined || comparablePath(leadWorkspace) === comparablePath(openshell.lead.workspace))
       && (gatewayName === undefined || gatewayName === openshell.lead.gateway)) : [];
   const available = (requestingOpenShell ? remote : [...localIndex.list(), ...remote])
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const legacyLookup = requestingOpenShell && explicitLeadName !== undefined;
   if (listing) {
-    if (words[0] && words[0] !== "list") throw new UsageError("Unknown session command " + JSON.stringify(words[0]) + ". Run bots session list.");
+    if (words[0] && words[0] !== "list") throw new UsageError("Unknown session command " + JSON.stringify(words[0]) + ". Run owteams-cli session list.");
     if (remote.length || !legacyLookup) {
       printSessions(available, flags.format === "json", process.stdout);
       return EXIT.done;
@@ -415,7 +428,7 @@ export async function main(argv: string[]): Promise<number> {
     (flags.continue && !flags.sandbox || Boolean(candidate.openshell) === requestingOpenShell));
   let entry = flags.session ? matchSession(available, flags.session)
     : teamMode ? teamEntries[0] : flags.continue ? available.find(candidate => !solo || !candidate.boardRoles) : undefined;
-  if (solo && entry?.boardRoles) throw new UsageError("This is a team session. Resume it with workerbots team -s " + shortId(entry.id) + ".");
+  if (solo && entry?.boardRoles) throw new UsageError("This is a team session. Resume it with owteams-cli team -s " + shortId(entry.id) + ".");
   if (flags.fork && (flags.board || entry?.boardRoles))
     throw new UsageError("A Board keeps its Lead session. Use /compact, or start a separate team in a fresh project folder.");
   if (!entry && selectingSession && !legacyLookup) {
@@ -426,14 +439,15 @@ export async function main(argv: string[]): Promise<number> {
   if (leadRuntime !== "claude" && leadRuntime !== "codex" && leadRuntime !== "openworker") throw new UsageError("Choose openworker, claude or codex for --lead-runtime.");
   if (entry && leadRuntime !== (entry.leadRuntime ?? "openworker")) throw new UsageError("This team already has a Lead. Choose its runtime when starting a fresh team.");
   if (flags["lead-runtime"] && !flags.board && !entry?.boardRoles) throw new UsageError("--lead-runtime requires a Work board.");
-  const harnessProtocol = flags["harness-protocol"] ?? entry?.harnessProtocol ?? "native";
+  const windowsMxc = process.platform==="win32" && (requestingOpenShell || !!entry?.openshell);
+  const harnessProtocol = flags["harness-protocol"] ?? entry?.harnessProtocol ?? (windowsMxc?"acp":"native");
   if (harnessProtocol !== "native" && harnessProtocol !== "acp") throw new UsageError("Choose native or acp for --harness-protocol.");
   if (entry && harnessProtocol !== (entry.harnessProtocol ?? "native")) throw new UsageError("Resume with the saved harness protocol.");
   if (harnessProtocol === "acp" && (leadRuntime !== "openworker" || !(requestingOpenShell || entry?.openshell) || !(flags.board || entry?.boardRoles)))
     throw new UsageError("--harness-protocol=acp requires a native OpenWorker Lead on an OpenShell team.");
   const newCodexSandbox = !entry && requestingOpenShell && flags.board &&
     (leadRuntime==="codex" || workerRuntimes.includes("codex") || Object.values(config.workerRoles??{}).some(r=>r.runtime==="codex"));
-  const protocol = flags["team-protocol"] ?? entry?.teamProtocol ?? (newCodexSandbox ? "app-server" : "native");
+  const protocol = flags["team-protocol"] ?? entry?.teamProtocol ?? (windowsMxc ? "acp" : newCodexSandbox ? "app-server" : "native");
   if (protocol !== "native" && protocol !== "acp" && protocol !== "app-server") throw new UsageError("Choose native, acp or app-server for --team-protocol.");
   if (protocol==="app-server" && !requestingOpenShell && !entry?.openshell) throw new UsageError("App-server teams require an OpenShell gateway.");
   if (flags["team-protocol"] && !flags.board && !entry?.boardRoles) throw new UsageError("--team-protocol requires a team.");
@@ -450,7 +464,7 @@ export async function main(argv: string[]): Promise<number> {
     ? await gitRepository(basePaths.workspace,false,deferLocalGit) ?? (deferLocalGit
         ? {root:basePaths.workspace,head:""} : undefined) : undefined;
   if ((entry?.gitTeam || (flags.board && !requestingOpenShell && !saved)) && !repository)
-    throw new UsageError("Open a Git checkout with an initial commit to use the local Work board team, or start workerbots solo in this folder.");
+    throw new UsageError("Open a Git checkout with an initial commit to use the local Work board team, or start owteams-cli solo in this folder.");
   let boardRoles: Record<string, string> | undefined;
   if (flags.board || entry?.boardRoles) {
     if ((requestingOpenShell || saved) && !workerNames.length && (!repository || !(guided || setup || saved?.setup)))
@@ -474,24 +488,33 @@ export async function main(argv: string[]): Promise<number> {
     throw new UsageError("--board-role needs --board.");
   }
   if (command === "run" && entry?.boardRoles)
-    throw new UsageError("Continue this team interactively with bots -c.");
+    throw new UsageError("Continue this team interactively with owteams-cli -c.");
   if (requestedWorkers && (new Set(requestedWorkers).size !== requestedWorkers.length
     || requestedWorkers.includes(leadName ?? saved?.lead?.name ?? "")))
     throw new UsageError("Choose a separate OpenShell sandbox for each worker.");
   if (saved) {
-    if ((flags["openshell-runtime"] !== undefined && posix.normalize(flags["openshell-runtime"]) !== saved.lead.executable)
+    if ((flags["openshell-runtime"] !== undefined && comparablePath(flags["openshell-runtime"]) !== comparablePath(saved.lead.executable))
       || (flags["openshell-keyless"] && !saved.keyless))
       throw new UsageError("Continue with the saved OpenShell runtime and provider settings.");
     if (requestedWorkers && !flags.fork
       && [...requestedWorkers].sort().join("\0") !== saved.workers.map((worker) => worker.name).sort().join("\0"))
       throw new UsageError("Add --fork to change this session's workers.");
     if (command === "run" && saved.workers.length)
-      throw new UsageError("Continue this OpenShell team interactively with bots -c.");
+      throw new UsageError("Continue this OpenShell team interactively with owteams-cli -c.");
+  }
+  if(windowsMxc && !listing){
+    if(leadRuntime!=="openworker" || harnessProtocol!=="acp" || protocol!=="acp" || guided || setup || saved?.setup || workerRuntimes.length)
+      throw new UsageError("For Windows MXC, attach a native Lead and native workers to named ready sandboxes with --openshell-sandbox and --openshell-worker.");
+    if (!saved && (!flags["openshell-runtime"] || !leadWorkspace))
+      throw new UsageError("Give the staged Windows harness .exe with --openshell-runtime and the Lead grant with --openshell-workspace.");
+    if (!repository) throw new UsageError("Open the host Git checkout with the team's GitHub origin to start Mode 3.");
+    if(loadTemplates(join(basePaths.dir,"operating-procedures.json")).defaultMode!==2 && !entry)
+      throw new UsageError("Select Mode 3 (GitHub branches) as the project procedure for this Windows MXC team.");
   }
   const gateway = requestingOpenShell || saved ? await LocalOpenShell.connect(saved?.lead.gateway ?? gatewayName, saved?.lead.gatewayWorkspace).catch((error) => {
     throw new UsageError((error as Error).message);
   }) : undefined;
-  if (gateway) specs = providerSpecs(config, {});
+  if (gateway) specs = providerSpecs(config, {}, false);
   else {
     const selected=readJson<string | null>(join(basePaths.dir,"default-model.json"),null);
     if (selected) config.model=selected;
@@ -527,7 +550,7 @@ export async function main(argv: string[]): Promise<number> {
       mcpCommand(paths, words, flags.tool ?? [], process.stdout);
       return EXIT.done;
     }
-    if (flags.tool) throw new UsageError("--tool belongs to `bots mcp add`.");
+    if (flags.tool) throw new UsageError("--tool belongs to `owteams-cli mcp add`.");
     if (command === "providers") {
       const [action = "list", provider] = words;
       if (action === "setup" && words.length === 1) {
@@ -537,11 +560,12 @@ export async function main(argv: string[]): Promise<number> {
         try {
           const manager = new BoardModelSettings(engine);
           const say = (value:string)=>process.stderr.write(value+"\n");
-          const id = await providerPicker(manager,prompt,say);
-          if (!id) return EXIT.interrupted;
+          const provider = await providerPicker(manager,prompt,say);
+          if (!provider) return EXIT.interrupted;
+          const { id, model } = provider;
           const models=manager.read().providers.find(p=>p.id===id)?.models ?? [];
-          say("Choose a model for new teams in this project");
-          const selected = await pickProviderModel(id, models, prompt);
+          if (!model) say("Choose a model for new teams in this project");
+          const selected = model ?? await pickProviderModel(id, models, prompt);
           if (!selected) return EXIT.interrupted;
           writeJsonAtomic(join(paths.dir,"default-model.json"),id+"/"+selected);
           say("Saved "+id+"/"+selected);
@@ -560,7 +584,7 @@ export async function main(argv: string[]): Promise<number> {
         throw new UsageError("Secure provider storage is available on macOS and Windows. Supply a key through the environment on this platform.");
       let key: string | undefined;
       if (action === "add") {
-        key = env[spec!.keyEnv!];
+        key = environmentKey(spec!, env);
         if (!key && !process.stdin.isTTY) key = (await readAll(process.stdin, 4100)).trim();
         if (!key) throw new UsageError(`Set ${spec!.keyEnv!} or pipe the key to standard input.`);
       }
@@ -593,7 +617,7 @@ export async function main(argv: string[]): Promise<number> {
     if (flags.format !== undefined && !["default", "json"].includes(flags.format)) throw new UsageError('--format must be "default" or "json"');
     if (!entry && flags.session) entry = index.find(flags.session);
     if (!entry && flags.continue && !teamMode) entry = index.list().find(candidate => !solo || !candidate.boardRoles);
-    if (solo && entry?.boardRoles) throw new UsageError("This is a team session. Resume it with workerbots team -s " + shortId(entry.id) + ".");
+    if (solo && entry?.boardRoles) throw new UsageError("This is a team session. Resume it with owteams-cli team -s " + shortId(entry.id) + ".");
     if (teamMode && !entry) entry = index.list().find(candidate => candidate.boardRoles);
     if (flags.continue && !entry) throw new UsageError("There is no session to continue in this folder yet.");
     const localCodexReview = leadRuntime==="codex" && !openshell && protocol!=="acp";
@@ -607,7 +631,7 @@ export async function main(argv: string[]): Promise<number> {
       if (!localCodexReview && !editableNativeBoard && flags["approval-mode"] && flags["approval-mode"] !== entry.mode)
         throw new UsageError(`This session uses approval mode ${entry.mode}. Add --fork to continue in a copy with ${flags["approval-mode"]}.`);
     }
-    if(serving && words.length)throw new UsageError("bots serve starts the Board without a prompt.");
+    if(serving && words.length)throw new UsageError("owteams-cli serve starts the Board without a prompt.");
     const workerProviderSpecs = specs;
     if (openshell) {
       const requested = flags.model ?? entry?.model ?? env.OPENWORKER_MODEL ?? config.model;
@@ -658,7 +682,7 @@ export async function main(argv: string[]): Promise<number> {
       else if (words.length) prompt = words.join(" ");
       else if (!process.stdin.isTTY) prompt = await readAll(process.stdin);
       if (prompt !== undefined && !prompt.trim()) throw new UsageError("The message is empty.");
-      if (prompt === undefined && !entry) throw new UsageError('Give a message: bots run "fix the failing test"');
+      if (prompt === undefined && !entry) throw new UsageError('Give a message: owteams-cli run "fix the failing test"');
     }
 
     const attachments: Attachment[] = [];
@@ -681,7 +705,7 @@ export async function main(argv: string[]): Promise<number> {
       for (const name of workerNames) {
         const previous = saved?.workers.find((item) => item.name === name);
         const workerWorkspace = flags["openshell-worker-workspace"];
-        if (previous && workerWorkspace !== undefined && posix.normalize(workerWorkspace).replace(/\/$/, "") !== previous.workspace)
+        if (previous && workerWorkspace !== undefined && comparablePath(workerWorkspace) !== comparablePath(previous.workspace))
           throw new UsageError("Continue worker " + name + " with its saved OpenShell workspace.");
         const mappedRole=boardRoles?.[name]?.toLowerCase();
         const codexAppServer=protocol==="app-server" && (mappedRole && config.workerRoles?.[mappedRole]?.runtime==="codex" ||
@@ -689,12 +713,20 @@ export async function main(argv: string[]): Promise<number> {
         const selected = await connectOpenShell(gateway, {
           name,
           codexAppServer:!!codexAppServer,
-          workspace: workerWorkspace ?? openshell.workspace,
+          workspace: workerWorkspace ?? previous?.workspace ?? (windowsMxc ? join(openshell.workspace,"..",name) : openshell.workspace),
           executable: openshell.executable,
           project: basePaths.workspace + "\0worker",
           keyless: openshell.keyless,
         }, setup && {...setup,codexAppServer:!!codexAppServer}, (ref) => lifecycle?.track(ref, true), previous);
         if (ids.has(selected.id)) throw new UsageError("Choose a separate OpenShell sandbox for each worker.");
+        if (windowsMxc) {
+          const root = comparablePath(selected.workspace) + win32.sep;
+          const overlaps = [openshell, ...workers.map(worker => worker.openshell)].some(other => {
+            const otherRoot = comparablePath(other.workspace) + win32.sep;
+            return root.startsWith(otherRoot) || otherRoot.startsWith(root);
+          });
+          if (overlaps) throw new UsageError("Give each Windows MXC sandbox a separate workspace directory.");
+        }
         ids.add(selected.id);
         workers.push({
           openshell: selected,
@@ -770,6 +802,7 @@ export async function main(argv: string[]): Promise<number> {
           process.stderr.write("\n");
           const say=(line:string)=>process.stderr.write(line+"\n");
           let id: string | undefined;
+          let verifiedModel: string | undefined;
           if (method === 1) {
             const model = await loginPlan();
             const connection = connectChatGPT(plan);
@@ -781,13 +814,15 @@ export async function main(argv: string[]): Promise<number> {
           } else if(method===2 || method===3){
             id=await connectLocalProvider(method===2?"vllm":"ollama",manager,prompt,say);
           } else {
-            id = await providerPicker(manager,prompt,say,true);
+            const provider = await providerPicker(manager,prompt,say,true);
+            id = provider?.id;
+            verifiedModel = provider?.model;
           }
           if(!id)return EXIT.interrupted;
           if(!flags.model && !config.model && !env.OPENWORKER_MODEL){
             const models=manager.read().providers.find(p=>p.id===id)?.models ?? [];
-            process.stderr.write("\nChoose your first model\n");
-            const selected = await pickProviderModel(id, models, prompt);
+            if (!verifiedModel) process.stderr.write("\nChoose your first model\n");
+            const selected = verifiedModel ?? await pickProviderModel(id, models, prompt);
             if (!selected) return EXIT.interrupted;
             flags.model=id+"/"+selected;
             writeJsonAtomic(join(paths.dir,"default-model.json"),flags.model);
@@ -799,7 +834,7 @@ export async function main(argv: string[]): Promise<number> {
       if (entry && !flags.fork && !entry.leadRuntime) {
         const resumedProvider = parseModel(entry.model).provider;
         const spec = specs.find((s) => s.id === resumedProvider);
-        if (!spec || !usable(spec, env)) throw new UsageError(`This session uses ${entry.model}, and there is no key for that provider. Run \`bots providers\`.`);
+        if (!spec || !usable(spec, env)) throw new UsageError(`This session uses ${entry.model}, and there is no key for that provider. Run \`owteams-cli providers\`.`);
       }
       let conversation: Conversation;
       if (localCodexReview && flags["reviewer-model"]) throw new UsageError("The managed Codex Lead uses its built-in reviewer.");
@@ -870,8 +905,8 @@ main(process.argv.slice(2)).then(
   },
   (error: unknown) => {
     const usage = error instanceof UsageError;
-    process.stderr.write(`${style.red(usage ? "bots:" : "bots failed:")} ${(error as Error).message ?? String(error)}\n`);
-    if (usage) process.stderr.write("Run `bots --help` for the options.\n");
+    process.stderr.write(`${style.red(usage ? "owteams-cli:" : "owteams-cli failed:")} ${(error as Error).message ?? String(error)}\n`);
+    if (usage) process.stderr.write("Run `owteams-cli --help` for the options.\n");
     process.exitCode = usage ? EXIT.usage : EXIT.crashed;
   },
 );

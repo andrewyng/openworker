@@ -22,7 +22,7 @@ await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const home=await mkdtemp(join(tmpdir(),'ow-docs-home-'));
 try {
  const programs=[['typescript',process.execPath,[join(resolve(consumer),'desktop.js')]]];
- if(rustExecutable==='-')programs.push(['cli',process.execPath,[join(resolve(consumer),'node_modules/@openworkerai/bots/dist/main.js'),'run','-m','openai/fixture','--format','json','Make a game.']]);
+ if(rustExecutable==='-')programs.push(['cli',process.execPath,[join(resolve(consumer),'node_modules/@openworkerai/agent-teams-cli/dist/main.js'),'run','-m','openai/fixture','--format','json','Make a game.']]);
  if(rustExecutable!=='-')programs.push(['rust',resolve(rustExecutable),[]]);
  for(const [name,exe,args]of programs) {
   const dir=join(home,name);await mkdir(dir);

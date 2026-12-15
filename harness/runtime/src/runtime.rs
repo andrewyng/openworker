@@ -59,7 +59,20 @@ fn read_history_result(result: Result<Value>) -> Result<Value> {
     }
 }
 
+#[derive(Default)]
+struct LocalToolPolicy {
+    callbacks: HashSet<String>,
+    owned_processes: Option<HashSet<String>>,
+}
+
+pub type ReviewContextProvider = Arc<
+    dyn Fn(Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send>>
+        + Send
+        + Sync,
+>;
+
 pub struct Runtime {
+    review_providers: Mutex<HashMap<String, ReviewContextProvider>>,
     #[cfg(not(windows))]
     pub sandbox_loop: Option<crate::loop_channel::Driver>,
     pub workspaces: crate::workspaces::Registry,
@@ -84,6 +97,7 @@ pub struct Runtime {
     pub sandbox: Sandbox,
     pub events: broadcast::Sender<Event>,
     jobs: Mutex<HashMap<String, CancellationToken>>,
+    local_tool_policies: Mutex<HashMap<String, LocalToolPolicy>>,
     finalizing: Mutex<HashSet<String>>,
     images: Mutex<crate::tool_images::Images>,
     clients: AsyncMutex<HashMap<String, Clients>>,
@@ -98,6 +112,12 @@ pub struct Runtime {
     shutting_down: AtomicBool,
     pub state_dir: PathBuf,
 }
+enum AfterTools {
+    Wait,
+    Summarize(String),
+    Sample,
+}
+
 enum CompactResult {
     Skipped,
     Applied,
@@ -508,6 +528,8 @@ impl Runtime {
             },
             events,
             jobs: Mutex::new(HashMap::new()),
+            local_tool_policies: Mutex::default(),
+            review_providers: Mutex::default(),
             finalizing: Mutex::new(HashSet::new()),
             images: Mutex::new(crate::tool_images::Images::default()),
             clients: AsyncMutex::new(HashMap::new()),
@@ -647,7 +669,7 @@ impl Runtime {
         }
         Ok(())
     }
-    async fn finish_budget(&self, sid: &str, reason: &str, _tools: &[Value]) -> Result<()> {
+    async fn finish_budget(&self, sid: &str, reason: &str) -> Result<()> {
         let s = self.store.lock().unwrap().get(sid)?;
         let turn = s.turn.as_ref().context("No turn")?;
         for call in &turn.queue {
@@ -2023,6 +2045,7 @@ impl Runtime {
                 .map_or(self.model.provider, |s| s.provider),
             model_selection,
             reviewer_selection,
+            review_context_required: false,
             auto_approver_context: p
                 .get("auto_approver_context")
                 .filter(|v| !v.is_null())
@@ -2717,6 +2740,124 @@ impl Runtime {
         }
         self.jobs.lock().unwrap().remove(sid);
         result
+    }
+
+    /// Persist the requirement, never the handler or its return value.
+    pub fn bind_review_context(&self, sid: &str, provider: ReviewContextProvider) -> Result<()> {
+        let required = self.store.lock().unwrap().get(sid)?.review_context_required;
+        if !required {
+            self.update(sid, "review_context_enabled", json!({}), |s| {
+                ensure!(
+                    !s.closed && !self.is_busy(sid),
+                    "Cannot enable review context while running"
+                );
+                s.review_context_required = true;
+                Ok(())
+            })?;
+        }
+        self.review_providers
+            .lock()
+            .unwrap()
+            .insert(sid.to_owned(), provider);
+        Ok(())
+    }
+
+    async fn action_review_context(&self, s: &Session, call: &Value) -> Result<String> {
+        let base = permissions::review_context(s, &self.bundle, call)?;
+        if !s.review_context_required {
+            return Ok(base);
+        }
+        let provider = self
+            .review_providers
+            .lock()
+            .unwrap()
+            .get(&s.id)
+            .cloned()
+            .context("Missing review context provider")?;
+        let t = s.turn.as_ref().context("No active turn")?;
+        let request = json!({"sessionId":s.id,"turnId":t.id,"submissionId":t.submission_id,"tool":call["name"],"callId":call["call_id"],
+            "arguments":serde_json::from_str::<Value>(call["arguments"].as_str().context("Missing arguments")?)?});
+        let entries =
+            tokio::time::timeout(std::time::Duration::from_secs(5), provider(request)).await??;
+        permissions::with_review_evidence(&base, entries)
+    }
+
+    /// Bound by the SDK host to application callbacks in this runtime generation only.
+    pub fn set_local_tool_policy(
+        &self,
+        sid: &str,
+        callbacks: HashSet<String>,
+        own_processes: bool,
+    ) -> Result<()> {
+        ensure!(self.backend == Backend::Off, "Requires a local session");
+        let session = self.store.lock().unwrap().metadata(sid)?;
+        ensure!(
+            !session.closed && session.environment.is_none() && session.workspace_id.is_none(),
+            "Requires a local workspace"
+        );
+        let mut policies = self.local_tool_policies.lock().unwrap();
+        let policy = policies.entry(sid.to_owned()).or_default();
+        policy.callbacks = callbacks;
+        if own_processes {
+            policy.owned_processes.get_or_insert_with(HashSet::new);
+        } else {
+            policy.owned_processes = None;
+        }
+        Ok(())
+    }
+
+    fn local_policy_allows(&self, sid: &str, alias: &str, args: &Value) -> bool {
+        let policies = self.local_tool_policies.lock().unwrap();
+        let Some(policy) = policies.get(sid) else {
+            return false;
+        };
+        let Some(binding) = self.bundle.tools.bindings.get(alias) else {
+            return false;
+        };
+        if self
+            .bundle
+            .tools
+            .servers
+            .get(&binding.server)
+            .is_some_and(|s| s.program == "$NATIVE")
+        {
+            return policy.callbacks.contains(&binding.tool);
+        }
+        matches!(
+            permissions::native_tool(&self.bundle, alias),
+            Some("process_status" | "process_logs" | "process_stop")
+        ) && args["process_id"].as_str().is_some_and(|id| {
+            policy
+                .owned_processes
+                .as_ref()
+                .is_some_and(|ids| ids.contains(id))
+        })
+    }
+
+    /// Upgrade an existing local session once without replacing its registered agent.
+    pub fn enable_local_memory(&self, sid: &str, scope: &str) -> Result<()> {
+        ensure!(
+            self.backend == Backend::Off && crate::package::valid_memory_scope(scope),
+            "Requires a local memory scope"
+        );
+        self.check_backend(sid)?;
+        self.update(sid, "memory_enabled", json!({}), |s| {
+            ensure!(
+                !s.closed
+                    && !self.is_busy(sid)
+                    && s.turn.as_ref().is_none_or(|t| terminal(&t.status)),
+                "Finish the current turn first"
+            );
+            ensure!(
+                s.agent_team.is_none() && s.package.team_role.is_none() && s.environment.is_none(),
+                "Requires an independent local session"
+            );
+            ensure!(!s.package.memory, "The session already has a memory scope");
+            s.package.memory = true;
+            s.package.memory_scope = Some(scope.to_owned());
+            Ok(())
+        })?;
+        Ok(())
     }
 
     /// Operator-only SDK host operation, between turns on an independent session.
@@ -3768,6 +3909,12 @@ impl Runtime {
             i.response = Some("deny".into());
             i.origin = Some("hard_policy".into());
         } else if !needs_fresh_approval
+            && s.permissions.mode != Mode::Bypass
+            && self.local_policy_allows(sid, alias, &args)
+        {
+            i.response = Some("once".into());
+            i.origin = Some("app_policy".into());
+        } else if !needs_fresh_approval
             && (cfg!(unix) || s.workspace_id.is_some() || s.environment.is_some())
             && permissions::native_tool(&self.bundle, alias) == Some("read_file")
             && args["path"]
@@ -3822,7 +3969,7 @@ impl Runtime {
                     let verdict = if t.reviewer_denials >= 2 {
                         Verdict::unsure("Reviewer paused after two consecutive denials; human approval required.")
                     } else {
-                        match permissions::review_context(&s, &self.bundle, call) {
+                        match self.action_review_context(&s, call).await {
                             Ok(input) => match reviewer {
                                 Some(mut model) => {
                                     model.agent_context =
@@ -3905,6 +4052,9 @@ impl Runtime {
         self.check_backend(sid)?; // policy may have changed during AI review
         let mut data = serde_json::to_value(&i)?;
         data["interaction_id"] = json!(i.id);
+        if i.origin.as_deref() == Some("app_policy") {
+            data["tool"] = json!(alias);
+        }
         if waiting {
             data["state_change"] = json!(if i.kind == "question" {
                 "waiting_user_response"
@@ -4035,15 +4185,15 @@ impl Runtime {
         }
         Ok(waiting)
     }
-    async fn drive(&self, sid: &str, clients: Clients, tools: Vec<Value>) -> Result<()> {
-        self.update(sid, "turn_started", json!({}), |s| {
-            let t = s.turn.as_mut().context("No turn")?;
-            if t.status == "cancelling" {
-                bail!("Turn cancelling");
-            }
-            t.status = "running".into();
-            Ok(())
-        })?;
+    // Drain queued calls before polling a provider. Tool dispatch and model sampling
+    // both have large debug-build poll frames; keeping them siblings bounds the
+    // stack even when sampling also needs the final budget summary.
+    async fn drain_tool_queue(
+        &self,
+        sid: &str,
+        clients: &Clients,
+        tools: &[Value],
+    ) -> Result<AfterTools> {
         loop {
             let s = self.store.lock().unwrap().get(sid)?;
             let t = s.turn.as_ref().context("Missing turn")?;
@@ -4053,11 +4203,11 @@ impl Runtime {
                 .clone()
                 .or_else(|| t.budget.reason().map(str::to_owned))
             {
-                return Box::pin(self.finish_budget(sid, &reason, &tools)).await;
+                return Ok(AfterTools::Summarize(reason));
             }
             if s.loop_environment.is_some() && t.queue.len() > 1 {
-                if self.prepare_batch(sid, &s, &tools).await? {
-                    return Ok(());
+                if self.prepare_batch(sid, &s, tools).await? {
+                    return Ok(AfterTools::Wait);
                 }
                 if self.store.lock().unwrap().metadata(sid)?.storage_revision != s.storage_revision
                 {
@@ -4221,12 +4371,12 @@ impl Runtime {
                             if interaction.is_none() {
                                 let decision = self.authorize_call(sid, call).await?;
                                 if decision.response.is_none() {
-                                    return Ok(());
+                                    return Ok(AfterTools::Wait);
                                 }
                                 continue;
                             }
                             if interaction.unwrap().response.is_none() {
-                                return Ok(());
+                                return Ok(AfterTools::Wait);
                             }
                         }
                         _ => {}
@@ -4257,12 +4407,12 @@ impl Runtime {
                     if interaction.is_none() {
                         let i = self.authorize_call(sid, call).await?;
                         if i.response.is_none() {
-                            return Ok(());
+                            return Ok(AfterTools::Wait);
                         }
                         continue;
                     }
                     if interaction.unwrap().response.is_none() {
-                        return Ok(());
+                        return Ok(AfterTools::Wait);
                     }
                     let mut observation =
                         self.internal_observation(sid, &t.id, alias, call["call_id"].as_str());
@@ -4311,7 +4461,7 @@ impl Runtime {
                             continue;
                         };
                         let Some(response) = &interaction.response else {
-                            return Ok(());
+                            return Ok(AfterTools::Wait);
                         };
                         if response == "deny" {
                             self.reject_unexecuted(sid,call,"team_handoff_denied","Action denied. Do not retry or vary this action to evade the decision.",false)?;
@@ -4340,7 +4490,7 @@ impl Runtime {
                             if alias == crate::subagents::CREATE && result["parked"] == true {
                                 observation.finish(Outcome::Waiting);
                                 self.progress(sid,"subagent_activity",json!({"operation":alias,"result":result,"call_id":call["call_id"]}))?;
-                                return Ok(());
+                                return Ok(AfterTools::Wait);
                             }
                             let (_, result) =
                                 self.release_internal_result(sid, call, result).await?;
@@ -4358,7 +4508,7 @@ impl Runtime {
                             observation.finish(Outcome::Denied);
                             if error.downcast_ref::<crate::coding_handoff::workflow::ApprovalInvalidated>().is_some() {
                                 let interaction=self.authorize_call(sid,call).await?;
-                                if interaction.response.is_none(){return Ok(())}
+                                if interaction.response.is_none(){return Ok(AfterTools::Wait)}
                                 continue;
                             }
                             self.reject_unexecuted(
@@ -4372,7 +4522,7 @@ impl Runtime {
                         }
                     }
                     if alias == "team_wait_agent" || alias == "wait_agent" {
-                        return Ok(());
+                        return Ok(AfterTools::Wait);
                     }
                     continue;
                 }
@@ -4407,12 +4557,12 @@ impl Runtime {
                 let Some(interaction) = interaction else {
                     let i = self.authorize_call(sid, call).await?;
                     if i.response.is_none() && !self.budget_exhausted(sid)? {
-                        return Ok(());
+                        return Ok(AfterTools::Wait);
                     }
                     continue;
                 };
                 let Some(response) = &interaction.response else {
-                    return Ok(());
+                    return Ok(AfterTools::Wait);
                 };
                 let output = if alias == "ask_user" {
                     if interaction.origin.as_deref() == Some("question_policy") {
@@ -4459,7 +4609,7 @@ impl Runtime {
                     } else {
                         backend.enforcement()
                     };
-                    if !self.start_tool(sid,interaction,json!({"interaction_id":interaction.id,"call_id":call["call_id"],"execution_kind":if workspace_tool{"workspace"}else if interaction.server.as_ref().is_some_and(|id|self.bundle.tools.servers.get(id).is_some_and(|s|s.program=="$NATIVE")){"native"}else if interaction.server.is_some(){"mcp"}else{"internal"},"name":alias,"server":interaction.server,"remote_tool":interaction.remote_tool,"policy_digest":interaction.policy_digest,"resource_policy_digest":s.resource_policy.digest,"arguments":args,"approval_origin":interaction.origin,"grant_id":interaction.grant_id,"enforcement":if alias=="read_history"{"session-read-only"}else if crate::skills::internal(alias){"bundle-read-only"}else{enforcement},"sandbox":if alias=="read_history"||crate::skills::internal(alias){"not-applicable"}else{tool_backend}}))? { return Ok(()); }
+                    if !self.start_tool(sid,interaction,json!({"interaction_id":interaction.id,"call_id":call["call_id"],"execution_kind":if workspace_tool{"workspace"}else if interaction.server.as_ref().is_some_and(|id|self.bundle.tools.servers.get(id).is_some_and(|s|s.program=="$NATIVE")){"native"}else if interaction.server.is_some(){"mcp"}else{"internal"},"name":alias,"server":interaction.server,"remote_tool":interaction.remote_tool,"policy_digest":interaction.policy_digest,"resource_policy_digest":s.resource_policy.digest,"arguments":args,"approval_origin":interaction.origin,"grant_id":interaction.grant_id,"enforcement":if alias=="read_history"{"session-read-only"}else if crate::skills::internal(alias){"bundle-read-only"}else{enforcement},"sandbox":if alias=="read_history"||crate::skills::internal(alias){"not-applicable"}else{tool_backend}}))? { return Ok(AfterTools::Wait); }
                     // A crash after this checkpoint is uncertain: never automatically replay.
                     if crate::assistant_tools::internal(alias) {
                         let mut span =
@@ -4629,7 +4779,11 @@ impl Runtime {
                 if let Some(name) = permissions::native_tool(&self.bundle, alias) {
                     if matches!(
                         name,
-                        "process_start" | "process_stop" | "process_status" | "process_logs"
+                        "process_start"
+                            | "process_stop"
+                            | "process_status"
+                            | "process_logs"
+                            | "run_shell"
                     ) {
                         let data = output["content"]
                             .as_array()
@@ -4637,6 +4791,24 @@ impl Runtime {
                             .and_then(|c| c["text"].as_str())
                             .and_then(|v| serde_json::from_str::<Value>(v).ok())
                             .unwrap_or_else(|| output.clone());
+                        if response != "deny"
+                            && output["isError"] != true
+                            && data["isError"] != true
+                            && matches!(name, "process_start" | "run_shell")
+                            && data["status"] == "running"
+                        {
+                            if let Some(id) = data["process_id"].as_str() {
+                                if let Some(ids) = self
+                                    .local_tool_policies
+                                    .lock()
+                                    .unwrap()
+                                    .get_mut(sid)
+                                    .and_then(|p| p.owned_processes.as_mut())
+                                {
+                                    ids.insert(id.to_owned());
+                                }
+                            }
+                        }
                         let op = if data["code"] == "process_outcome_unknown" {
                             Some(Op::UnknownOutcome)
                         } else if data["code"] == "stale_process_handle"
@@ -4681,6 +4853,27 @@ impl Runtime {
                     .lock()
                     .unwrap()
                     .agent_team(sid, "deliver", &json!({}), None)?;
+            }
+            return Ok(AfterTools::Sample);
+        }
+    }
+
+    async fn drive(&self, sid: &str, clients: Clients, tools: Vec<Value>) -> Result<()> {
+        self.update(sid, "turn_started", json!({}), |s| {
+            let t = s.turn.as_mut().context("No turn")?;
+            if t.status == "cancelling" {
+                bail!("Turn cancelling");
+            }
+            t.status = "running".into();
+            Ok(())
+        })?;
+        loop {
+            match Box::pin(self.drain_tool_queue(sid, &clients, &tools)).await? {
+                AfterTools::Wait => return Ok(()),
+                AfterTools::Summarize(reason) => {
+                    return Box::pin(self.finish_budget(sid, &reason)).await
+                }
+                AfterTools::Sample => {}
             }
             if matches!(
                 Box::pin(self.compact(sid, false)).await?,

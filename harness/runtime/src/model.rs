@@ -489,6 +489,11 @@ impl Model {
         } else {
             max_tokens
         };
+        #[cfg(windows)]
+        let sandbox_route =
+            crate::platform::windows::mxc_model_route(&endpoint, key, provider.key_env())?;
+        #[cfg(not(windows))]
+        let sandbox_route = false;
         self.request_endpoint(
             api,
             &endpoint,
@@ -500,7 +505,7 @@ impl Model {
             format,
             tx,
             key,
-            false,
+            sandbox_route,
         )
         .await
     }
