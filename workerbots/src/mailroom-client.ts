@@ -1,7 +1,7 @@
 import { workshopRoles, machineRoles, avatarShade, portraitRole } from "./avatar-themes.js";
 import { leadMemoryPanel } from "./lead-memory-client.js";
 import type { TicketArtifact } from "./ticket-artifacts.js";
-import { modes,choices,stageOwners,stages,stepDescriptions,type Procedure } from "./procedures.js";
+import { strategies, type Strategy, modes,choices,stageOwners,stages,stepDescriptions,type Procedure } from "./procedures.js";
 import { leadPreferenceChoices, leadPreferenceFields, leadPreferenceMaxLength, leadPreferenceSections, type LeadPreferences, type SavedLeadPreferences } from "./lead-preferences.js";
 import type { Attempt, ChannelPost, ConversationRoom, VideoAttachment } from "./attempt-journal.js";
 import type { Json, MailroomMessage, MailroomTask, MailroomTraceEvent } from "@openworkerai/harness-sdk";
@@ -3037,7 +3037,7 @@ const ownerLabels: Record<string, string> = {
 };
 
 function sameProcedure(a: Procedure, b: Procedure): boolean {
-  return a.mode === b.mode && a.builder === b.builder && a.reviewer === b.reviewer &&
+  return (a.strategy ?? "auto") === (b.strategy ?? "auto") && a.mode === b.mode && a.builder === b.builder && a.reviewer === b.reviewer &&
     a.closer === b.closer && a.size === b.size && a.guidance === b.guidance && a.extra === b.extra;
 }
 
@@ -3175,7 +3175,13 @@ function renderProcedures() {
   notes.oninput = () => { profile.extra = notes.value; updateControls(true); };
   const steps = procedureSteps(profile, () => updateControls(true));
   updateControls();
-  fields.append(steps, sizing, guidance, extra, actions, status);
+  const strategy = element("label","Execution strategy","procedure-field");
+  const selector = element("select");
+  for (const [value,label] of Object.entries(strategies)) selector.add(new Option(label,value));
+  selector.value = profile.strategy ?? "auto";
+  selector.onchange = () => { profile.strategy = selector.value as Strategy; updateControls(true); };
+  strategy.append(selector);
+  fields.append(steps, strategy, sizing, guidance, extra, actions, status);
   form.append(fields);
   async function submit(path: string, payload: unknown, success: string, clearDraft = false) {
     if (savingProcedure || !writeKey) return;
@@ -3978,7 +3984,7 @@ function refreshRouting(): void {
 }
 
 function canParent(card:WorkItem) {
-  return !card.verifies && !card.closes && card.status!=="done" && card.status!=="cancelled";
+  return card.strategy!=="single" && !card.verifies && !card.closes && card.status!=="done" && card.status!=="cancelled";
 }
 function openEditor(card?: WorkItem, parentId?:string): void {
   if (!writeKey) return;
@@ -3988,6 +3994,9 @@ function openEditor(card?: WorkItem, parentId?:string): void {
   parents.replaceChildren(new Option("None",""), ...(data.workBoard?.items ?? []).filter(canParent)
     .map(item=>new Option(item.id+" · "+item.title,item.id)));
   parents.value=parentId ?? "";
+  const strategy = find<HTMLSelectElement>("work-strategy");
+  strategy.replaceChildren(...Object.entries(strategies).map(([value,label])=>new Option(label,value)));
+  strategy.value = card ? card.strategy ?? "auto" : data.workBoard?.published?.strategy ?? "auto";
   find<HTMLInputElement>("mute-channels").checked=card?.muteChannels ?? false;
   for (const control of editor.querySelectorAll<HTMLInputElement>("input,textarea,select,button")) control.disabled = false;
   pendingCommand = undefined;
@@ -4025,7 +4034,7 @@ editor.addEventListener("submit", async event => {
   if (!pendingCommand) {
     const route = routeInputs.find(input => input.checked)!.value;
     const args = {
-      requestId: crypto.randomUUID(), muteChannels:find<HTMLInputElement>("mute-channels").checked, revision: editing?.revision, route,
+      requestId: crypto.randomUUID(), strategy:find<HTMLSelectElement>("work-strategy").value, muteChannels:find<HTMLInputElement>("mute-channels").checked, revision: editing?.revision, route,
       target: route === "role" || route === "person" ? targetSelect.value : undefined,
       title: editing ? undefined : workTitle.value.trim(),
       parentId: editing ? undefined : find<HTMLSelectElement>("work-parent").value || undefined,
@@ -4112,6 +4121,7 @@ function restorePendingCommand(): void {
     find<HTMLTextAreaElement>("work-description").value = args.description ?? "";
     find<HTMLTextAreaElement>("work-criteria").value = args.criteria ?? "";
     find<HTMLTextAreaElement>("work-note").value = args.note ?? "";
+    if (args.strategy) find<HTMLSelectElement>("work-strategy").value=String(args.strategy);
     const route = routeInputs.find(input => input.value === args.route);
     if (route) route.checked = true;
     refreshRouting();
@@ -4894,6 +4904,7 @@ function renderWork(): void {
   };
   if(card.procedure)property("Operating procedure", "Mode "+(card.procedure.mode+1)+" · "+modes[card.procedure.mode]);
   property("Status",workLabels[card.status]);
+  if (!card.verifies) property("Execution strategy",strategies[card.strategy ?? "auto"]);
   const writers={operator:"User",lead:"Lead",worker:"Worker",board:"Board",unknown:"Unknown"};
   property("Created by",writers[card.authors?.title ?? "unknown"]);
   if(card.authors?.handoff && card.handoff) property("Handoff from",writers[card.authors.handoff]);

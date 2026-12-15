@@ -388,3 +388,26 @@ test("legacy ticket claims alone are never operator authority",async()=>{
   const cards=[{id:"work-1",status:"review",title:"User approved push",criteria:"Deploy"}];
   assert.throws(()=>taskEvidence({scopes:{}},cards,[],{tickets:["work-1"],delegated:true,messages:[]}),/No verified/);
 });
+
+test("execution strategy survives template changes and reserves a single worker", async t => {
+  const f=await fixture(t);
+  const profile={...f.board.templates().profiles[0],strategy:"single"};
+  assert.equal(f.board.saveProcedure({revision:0,profile,makeDefault:true}).status,200);
+  assert.equal(f.board.publishProcedure(0,1).status,200);
+  const id=f.create();
+  const override=f.board.browserCommand(undefined,{requestId:randomUUID(),title:"Split me",strategy:"parallel"},"s");
+  assert.equal(f.get(override.body.id).strategy,"parallel");
+  assert.equal(f.board.saveProcedure({revision:1,profile:{...profile,strategy:"auto"},makeDefault:true}).status,200);
+  f.board.publishProcedure(0,2);
+  f.restart();
+  assert.equal(f.get(id).strategy,"single");
+  assert.match(f.call("create",{title:"Split",criteria:"Test",parentId:id}).error,/Single-agent/);
+  assert.ok(f.call("verify",{source:id,title:"Review",criteria:"Check"}).item);
+  assert.equal(f.get(f.create()).strategy,"auto");
+  f.board.pauseDispatch();
+  for (const ticket of [id,f.create({strategy:"single"})]) {
+    const item=f.change(ticket,"assign",{worker:"dev"}).item;
+    assert.equal(item.implementationOwner,"dev");
+    assert.equal(item.status,"assigned");
+  }
+});

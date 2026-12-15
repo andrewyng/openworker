@@ -382,6 +382,7 @@ export const page = `<!doctype html>
               <label><input type="radio" name="route" value="role"> Role</label>
               <label><input type="radio" name="route" value="person"> Named worker</label>
             </fieldset>
+            <label>Execution strategy<select id="work-strategy"></select></label>
             <label id="target-field" hidden>Assignment target<select id="work-target"></select></label>
             <label id="note-field" hidden>Handoff note <small>optional</small><textarea id="work-note" rows="2"></textarea></label>
             <p id="routing-preview" aria-live="polite"></p>

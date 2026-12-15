@@ -9,7 +9,7 @@ import { codingWorkflow } from "./operating-guide.js";
 import { addNotice, taskEvidence, type ReviewScope, type ReviewState } from "./review-context.js";
 import { completionChoice, completionError, reconcileParents, unfinishedSubtasks, validateParent } from "./subtasks.js";
 import type { SessionMemory } from "@openworkerai/harness-sdk";
-import { describeProcedure, validProfile, type Procedure, type Templates } from "./procedures.js";
+import { strategies, isStrategy, type Strategy, describeProcedure, validProfile, type Procedure, type Templates } from "./procedures.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import type { HistoryItem, Json, Mailroom, MailroomTask, ToolContext } from "@openworkerai/harness-sdk";
@@ -49,6 +49,8 @@ export type WorkItem = {
   createdInTurn?:string;
   requestRef?:string;
   operatorNotes?:string[];
+  strategy?: Strategy;
+  implementationOwner?: string;
   procedure?: Procedure;
   owners?: {builder:string; reviewer:string; closer:string};
   closes?: string;
@@ -180,6 +182,7 @@ export const workTools = {
   create: {
     roles: ["lead"], description: "Create a backlog card with acceptance criteria and optional dependencies. Use assign to start it.",
     properties: { mute_channels: muteChoice, role: { type: "string" }, title: { type: "string" }, description: ticketDescription, criteria: { type: "string" }, dependencies: { type: "array", items: { type: "string" } },
+      strategy: {type:"string",enum:Object.keys(strategies),description:"Use single when the user wants one agent. Omit to inherit."},
       parentId: {type:"string", description:"Open parent ticket ID for a subtask. Assign each child separately."},
       autoCompleteOnSubtasksDone: completionChoice },
     required: ["title", "criteria"],
@@ -1245,6 +1248,10 @@ export class WorkBoard {
   }
 
   private assign(item: WorkItem, named: Json | undefined, ctx: Provenance): WorkItem {
+    if (item.strategy === "single" && item.implementationOwner) {
+      if (named && named !== item.implementationOwner) throw new UsageError("This ticket is reserved for "+item.implementationOwner+".");
+      named = item.implementationOwner;
+    }
     if (item.subtaskGroup) throw new UsageError("Assign the individual subtasks of this group.");
     if (!["backlog", "blocked"].includes(item.status)) throw new UsageError("Only backlog or blocked cards can be assigned.");
     if (named !== undefined && (typeof named !== "string" || !Object.hasOwn(this.roles, named) && !(item.procedure && named==="Lead"))) throw new UsageError("Choose a named board worker from work.list.");
@@ -1278,7 +1285,7 @@ export class WorkBoard {
       if(!item.dependencies.every(id=>this.state.items.find(w=>w.id===id)?.status==="done"))throw new UsageError("Complete the prerequisites before the Lead starts.");
       if(source && source.status!=="review")throw new UsageError("The source ticket must be ready for review.");
       const assignmentRef=item.id+"/"+item.revision;
-      return {...item,triage:undefined,status:"running",assignee:"Lead",assignmentRef,taskId:"lead-"+assignmentRef,
+      return {...item,implementationOwner:item.strategy==="single"?"Lead":undefined,triage:undefined,status:"running",assignee:"Lead",assignmentRef,taskId:"lead-"+assignmentRef,
         assignedBy:ctx,stageBase:undefined,report:undefined,submission:undefined,integrated:undefined,
         verification:source?{source:source.id,sourceTaskId:source.taskId,commit:source.pushed?.commit??source.submission?.commit,builder:source.assignee}:undefined};
     }
@@ -1287,6 +1294,7 @@ export class WorkBoard {
     const worker = item.resolution ? item.assignee : assignment?.assignee ?? selected ?? named;
     if (typeof worker !== "string") throw new UsageError("Choose a named worker for this board.");
     if (!this.acceptingWorker(worker)) throw new UsageError(worker+" is unavailable for new assignments.");
+    if (item.strategy === "single") item = {...item, implementationOwner:worker};
     const runtime=assignment?.execution?.runtime ?? "openworker";
     const roleKey=runtime+"/"+(this.roles[worker] ?? item.role ?? "worker");
     const key=this.state.roleModels?.[roleKey] ? roleKey : runtime+"/*";
@@ -1305,8 +1313,9 @@ export class WorkBoard {
     const key = args.requestId;
     if (typeof key !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(key)) return fail(400, "A request ID is required.");
     const route = args.route ?? "none";
+    if (args.strategy !== undefined && !isStrategy(args.strategy)) return fail(400,"Choose an execution strategy.");
     const fingerprint = createHash("sha256").update(JSON.stringify([id, args.revision, args.title, args.description,
-      args.criteria, route, args.target, args.note, ...(args.muteChannels === undefined ? [] : [args.muteChannels]),
+      args.criteria, route, args.target, args.note, ...(args.strategy === undefined ? [] : [{strategy:args.strategy}]), ...(args.muteChannels === undefined ? [] : [args.muteChannels]),
       ...(args.parentId===undefined && args.autoCompleteOnSubtasksDone===undefined && !completionOnly ? [] :
         [{parentId:args.parentId,autoCompleteOnSubtasksDone:args.autoCompleteOnSubtasksDone,completionOnly}])])).digest("hex");
     const prior = this.state.browserReceipts?.[key];
@@ -1348,6 +1357,9 @@ export class WorkBoard {
       ...(typeof args.parentId==="string" ? {parentId:args.parentId} : {}),
       ...(typeof args.autoCompleteOnSubtasksDone==="boolean" ? {autoCompleteOnSubtasksDone:args.autoCompleteOnSubtasksDone,completionSetBy:"operator"} : {}),
     };
+    item.strategy = args.strategy ?? item.strategy ?? item.procedure?.strategy ?? "auto";
+    if (item.strategy === "single" && this.state.items.some(child=>child.parentId===item.id))
+      return fail(409,"A parent with subtasks cannot switch to single agent.");
     if (args.muteChannels !== undefined) {
       if (typeof args.muteChannels !== "boolean") return fail(400,"Invalid channel mute preference.");
       item.muteChannels=args.muteChannels;
@@ -1488,7 +1500,7 @@ export class WorkBoard {
       return a.mediaType==="text/plain" ? {filename:a.filename,text:a.body.toString("utf8")} :
         {filename:a.filename,mediaType:a.mediaType,imageData:a.body.toString("base64")};
     }
-    if (name === "list") return this.snapshot(actor);
+    if (name === "list") return {...this.snapshot(actor), published:this.publishedProcedure};
     const found = this.state.items.find((item) => item.id === args.id && this.visible(actor, item));
     if (name === "get") {
       const active = actor.role === "worker" ? this.assignment(actor.taskId) : undefined;
@@ -1556,7 +1568,8 @@ export class WorkBoard {
       const checkout = args.checkout ?? (source && /^Checkout: (existing|fresh)$/im.exec(description)?.[1]?.toLowerCase());
       if (checkout !== undefined && (name !== "verify" || !this.git || (checkout !== "existing" && checkout !== "fresh")))
         return { error: "Choose existing or fresh checkout on a Git verification card." };
-      item = { procedure:source ? source.procedure : this.publishedProcedure, owners:source?.owners, ...(name==="close_attempt"?{closes:source!.id}:{}), id: `work-${this.state.items.length + 1}`, title, description, criteria, dependencies, ...(typeof args.role === "string" ? { role: args.role } : {}), status: "backlog", revision: 1,
+      if (args.strategy !== undefined && (!isStrategy(args.strategy) || source)) return {error:"Choose an execution strategy for the implementation ticket."};
+      item = { strategy:source ? undefined : args.strategy ?? this.publishedProcedure?.strategy ?? "auto", procedure:source ? source.procedure : this.publishedProcedure, owners:source?.owners, ...(name==="close_attempt"?{closes:source!.id}:{}), id: `work-${this.state.items.length + 1}`, title, description, criteria, dependencies, ...(typeof args.role === "string" ? { role: args.role } : {}), status: "backlog", revision: 1,
         createdInTurn:ctx.turnId,
         requestRef:this.activeReview,
         ...(typeof args.parentId==="string" ? {parentId:args.parentId} : {}),
@@ -1813,7 +1826,7 @@ export class WorkBoard {
       item.muteChannels ? "Call work.mute_channel before starting and work.unmute_channel when finished. Channel history remains available." : "",
       item.handoff ? `User handoff note: ${item.handoff}` : "",
       ...notes.map(m => "Message from the user: " + this.messageInput(m)),
-      item.procedure ? describeProcedure(item.procedure) : "", item.description, `Acceptance criteria: ${item.criteria}`,
+      item.procedure ? describeProcedure({...item.procedure,strategy:item.strategy}) : "", item.description, `Acceptance criteria: ${item.criteria}`,
       item.dependencies.length ? `Accepted prerequisites: ${item.dependencies.join(", ")}. Use work.get to read their evidence.` : "",
       this.git && !item.closes ? codingWorkflow : "",
       !item.verifies && !item.closes ? "Verify your own work against each acceptance criterion, even when another agent will review it. Record the checks, observed results and any missing coverage or mocks in work.report details. For code changes, test the exact revision you submit and include the full commit in the report. Submission alone does not complete the handoff." : "",
