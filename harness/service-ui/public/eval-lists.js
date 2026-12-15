@@ -38,6 +38,7 @@ function scoreCounts(counts) {
   return `<span class="ev-counts">
     <span title="Passed">${counts.passed} passed</span>
     ${counts.failed ? `<span class="ev-count-failed">${counts.failed} failed</span>` : ""}
+    ${counts.needs_evidence ? `<span class="ev-count-error">${counts.needs_evidence} needs evidence</span>` : ""}
     ${counts.errors ? `<span class="ev-count-error">${counts.errors} ${counts.errors === 1 ? "error" : "errors"}</span>` : ""}
   </span>`;
 }

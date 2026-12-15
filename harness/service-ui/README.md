@@ -277,6 +277,20 @@ response and rubric, and their usage is reported separately. Per-job limits
 bound case count, input bytes and generated tokens. Quota and timeout failures
 appear as evaluator errors and can be rerun.
 
+
+To grade a conversation, open its trace and choose **Save session as test case**.
+The saved case pins the text conversation and recorded tool evidence through the
+latest completed turn. Open the dataset, choose the saved session and a judge
+profile, and enter one rubric criterion per line. **View evidence** opens the
+cited item in that snapshot and links to its source turn.
+
+For a criterion that requires a recorded result, enable **Required tool receipt**.
+Enter the tool's exact name, optional matching arguments, a JSON pointer in the
+tool result, and the expected JSON value. For example, an approved tool that
+verifies a completed drill could return a boolean at `/completed`. A missing
+or withheld result needs evidence. A result that returns an error or a different
+value fails the check. The overall rubric passes only when every criterion passes.
+
 In **Evals → Schedules**, select a dataset version or a tag, evaluator and
 lookback period. The eval worker uses the ordinary queue and advances a durable
 checkpoint through non-overlapping tag windows. Scheduled jobs use the service

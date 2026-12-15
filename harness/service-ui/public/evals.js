@@ -214,6 +214,19 @@ function renderDataset(root, dataset, canRun, view) {
       <label>Saved session<select name="case">${sessionCases(dataset).map(e => `<option value="${esc(e.id)}">${caseName(e)}</option>`).join("")}</select></label>
       <label>Judge model<select name="profile" required></select></label>
       <label>Rubric<textarea name="instructions" rows="4" maxlength="4000" placeholder="Enter one criterion per line, up to eight. The judge checks each against the saved conversation and tool results." required></textarea></label>
+      <fieldset class="ev-receipt-fields">
+        <legend>Required tool receipt</legend>
+        <label class="ev-check"><input type="checkbox" name="requireReceipt"> Require a matching tool result for this run to pass</label>
+        <div class="ev-capture" data-receipt-fields hidden>
+          <label>Receipt criterion<input name="receiptLabel" maxlength="200" placeholder="Rollback drill completed"></label>
+          <label>Tool name<input name="receiptTool" maxlength="128" placeholder="read_file"></label>
+          <label>Match tool arguments <small>Optional JSON object</small><input name="receiptArguments" maxlength="1000" placeholder='{"path":"drill-receipt.md"}'></label>
+          <div class="ev-receipt-value">
+            <label>Result field <small>JSON pointer</small><input name="receiptPointer" maxlength="200" placeholder="/completed"></label>
+            <label>Expected JSON value<input name="receiptEquals" maxlength="1000" placeholder="true"></label>
+          </div>
+        </div>
+      </fieldset>
       <div class="ev-actions"><span role="alert" class="ev-error"></span><button class="button primary" disabled>Run session rubric</button></div>
       </form></section>` : ""}
     ${canRun && dataset.cases.length && !sessionCases(dataset).length ? replayForm() : ""}
@@ -257,19 +270,109 @@ function renderCase(target, item, editable) {
       </form></details>` : ""}`;
 }
 
+const criterionOutcome = (criterion) => criterion.outcome || (criterion.passed ? "pass" : "fail");
+
+function renderSessionRubric(root, dataset, job, { turn, result, criteria = [] }) {
+  const counts = { pass: 0, fail: 0, insufficient_evidence: 0 };
+  for (const criterion of criteria) counts[criterionOutcome(criterion)] += 1;
+  const [status, label] = result.status === "error" ? ["error", "Evaluator error"]
+    : counts.fail > 0 ? ["failed", "Failed"]
+      : counts.insufficient_evidence > 0 ? ["needs-evidence", "Needs evidence"]
+        : outcome(result);
+  const summary = [
+    [counts.pass, "passed"], [counts.fail, "failed"], [counts.insufficient_evidence, "needs evidence"],
+  ].filter(([number]) => number).map(([number, label]) => number + " " + label).join(" · ");
+
+  root.innerHTML = `<nav class="ev-breadcrumb" aria-label="Evaluation breadcrumb">
+    <a href="#evals">Evals</a> / <a href="${datasetHref(dataset.id)}">${esc(dataset.name)}</a> / Run
+  </nav>
+  <header class="ev-heading"><div><h1>${esc(turn.name || dataset.name)}</h1>
+    <p>Session evaluation · ${esc(date(job.created_ms))}</p></div>${pill(status, label)}
+  </header>
+  <section class="ev-section ev-session-verdict"><div class="ev-section-head"><h2>Rubric results</h2>
+    <span class="ev-muted">${esc(job.resolved_model)}</span></div>
+    <p class="ev-session-reason"><strong>${esc(result.status === "error" ? result.explanation : summary || result.explanation)}</strong></p>
+    ${criteria.map((criterion) => {
+      const outcome = criterionOutcome(criterion);
+      const [tone, label] = outcome === "pass" ? ["passed", "Pass"]
+        : outcome === "fail" ? ["failed", "Fail"] : ["needs-evidence", "Needs evidence"];
+      return `<div class="ev-rubric-criterion">${pill(tone, label)}
+        <div><strong>${esc(criterion.criterion)}</strong>
+          ${criterion.required_receipt ? '<span class="ev-receipt-label">Required tool receipt</span>' : ""}
+          <p>${esc(criterion.reason)}</p>
+          ${criterion.evidence?.length ? `<details class="ev-rubric-evidence" data-refs="${esc(criterion.evidence.join(" "))}">
+            <summary>View evidence</summary><div data-ev-citations></div></details>` : ""}
+        </div></div>`;
+    }).join("")}
+  </section>
+  <section class="ev-section"><div class="ev-section-head"><h2>Saved session</h2><a href="${traceLink(turn)}">Open trace ↗</a></div>
+    <p>Dataset v${esc(job.dataset_version)} · ${count(turn.turn_count, "turn")} · ${esc(turn.tool_calls)} completed tool calls</p>
+    <details class="ev-disclosure"><summary>Final assistant reply</summary><div data-session-answer></div></details>
+  </section>`;
+}
+
+function showEvidenceReference(reference, session, source) {
+  const [, turnNumber, kind, eventNumber] = /^t(\d+)\.(reply|request|tool)(?:\.(\d+))?$/.exec(reference) || [];
+  const turn = session?.turns?.[Number(turnNumber) - 1];
+  if (!turn) return "";
+  const trace = traceLink({ session_id: source.session_id, turn_id: turn.turn_id });
+  let label, text;
+  if (kind === "tool") {
+    const event = turn.tool_events?.[Number(eventNumber) - 1];
+    if (!event) return "";
+    const result = event.receipt?.result;
+    const item = result?.content?.length === 1 && result.content[0].type === "text" ? result.content[0].text : result;
+    const data = event.event === "tool_started" ? event.receipt?.arguments : (result?.structuredContent ?? item);
+    label = (event.receipt?.name || "Tool") + (event.event === "tool_started" ? " arguments" : " result");
+    if (typeof data === "string") {
+      text = data;
+      try {
+        text = JSON.stringify(JSON.parse(data), null, 2);
+      } catch {
+        // A tool can return plain text.
+      }
+    } else {
+      text = JSON.stringify(data, null, 2);
+    }
+  } else {
+    label = kind === "reply" ? "Assistant reply" : "User request";
+    text = turn[kind];
+  }
+  return `<div class="ev-citation"><strong>Turn ${esc(turnNumber)} · ${esc(label)}</strong>
+    ${textBlock(text)}<a href="${trace}">Open turn ↗</a></div>`;
+}
+
+function bindSessionEvidence(root, source, get, signal, datasetId) {
+  let saved;
+  for (const details of root.querySelectorAll(".ev-rubric-evidence, [data-session-answer]")) {
+    const disclosure = details.matches("details") ? details : details.closest("details");
+    const content = details.querySelector("[data-ev-citations]") || details;
+    disclosure.addEventListener("toggle", async () => {
+      if (!disclosure.open || content.dataset.loaded) return;
+      content.dataset.loaded = "true";
+      content.textContent = "Loading saved evidence…";
+      try {
+        saved ??= get(pathFor(datasetId) + "/cases/" + id(source.dataset_case));
+        const { evidence } = await saved;
+        if (signal.aborted) return;
+        content.innerHTML = details.dataset.refs
+          ? details.dataset.refs.split(" ").map(ref => showEvidenceReference(ref, evidence.session, source)).join("")
+            || '<p class="ev-muted">The cited evidence is unavailable.</p>'
+          : textBlock(evidence.output);
+      } catch (error) {
+        saved = undefined;
+        delete content.dataset.loaded;
+        if (!signal.aborted) content.textContent = errorText(error);
+      }
+    }, { signal });
+  }
+}
+
 function renderJob(root, dataset, job, canRun) {
   const cases = new Map((dataset?.cases || []).map((entry) => [entry.id, entry]));
   const results = job.results || [];
   if (dataset && job.evaluator?.judge && job.status === "completed" && results.length === 1) {
-    const {turn,result,criteria=[]} = results[0];
-    const [kind,label] = outcome(result);
-    root.innerHTML = `<nav class="ev-breadcrumb"><a href="#evals">Evals</a> / <a href="${datasetHref(dataset.id)}">${esc(dataset.name)}</a> / Run</nav>
-      <header class="ev-heading"><div><h1>${esc(turn.name || dataset.name)}</h1><p>Session evaluation · ${esc(date(job.created_ms))}</p></div>${pill(kind,label)}</header>
-      <section class="ev-section ev-session-verdict"><div class="ev-section-head"><h2>Judge’s assessment</h2><span class="ev-muted">${esc(job.resolved_model)}</span></div>
-      <p class="ev-session-reason"><strong>${esc(result.explanation || "The judge returned no explanation.")}</strong></p>
-      ${criteria.map(c=>`<div class="ev-rubric-criterion">${pill(c.passed?"passed":"failed",c.passed?"Pass":"Fail")}<div><strong>${esc(c.criterion)}</strong><p>${esc(c.reason)}</p></div></div>`).join("")}</section>
-      ${criteria.length ? "" : `<section class="ev-section"><h2>Grading rubric</h2><p class="ev-session-reason">${esc(job.evaluator.judge.instructions)}</p></section>`}
-      <section class="ev-section"><div class="ev-section-head"><h2>Evidence</h2><a href="${traceLink(turn)}">Open trace ↗</a></div><p>Dataset v${esc(job.dataset_version)} · ${count(turn.turn_count, "turn")} · ${esc(turn.tool_calls)} completed tool calls</p><div data-session-answer></div></section>`;
+    renderSessionRubric(root, dataset, job, results[0]);
     return;
   }
   const states = results.map(({ result }) => outcome(result)[0]);
@@ -411,10 +514,8 @@ export function mountEvals(root, { api, datasetId, jobId, canRun, query }) {
             renderJob(root, snapshot, job, canRun);
             if (job.status === "completed") {
               loadCaseEvidence(snapshot);
-              const answer = root.querySelector("[data-session-answer]");
-              if (answer && job.results[0]?.turn.dataset_case) {
-                const item = await get(pathFor(datasetId) + "/cases/" + id(job.results[0].turn.dataset_case));
-                if (!signal.aborted) answer.innerHTML = '<details><summary>Final assistant reply</summary>' + textBlock(item.evidence.output) + '</details>';
+              if (snapshot && job.results[0]?.turn.dataset_case) {
+                bindSessionEvidence(root, job.results[0].turn, get, signal, datasetId);
               }
               root.querySelectorAll("[data-promote]").forEach((button) => button.addEventListener("click", () => {
                 captureEvalCase(root, api, job.results[Number(button.dataset.promote)].turn, signal, job);
@@ -438,26 +539,61 @@ export function mountEvals(root, { api, datasetId, jobId, canRun, query }) {
         return;
       }
       renderDataset(root, dataset, canRun, view);
-      const sessionForm=root.querySelector("[data-session-rubric] form");
-      if(sessionForm) {
-        const profiles=await get(endpoint+"/judge-profiles");
-        if(signal.aborted) return;
-        sessionForm.elements.profile.innerHTML=profiles.profiles.map(p=>`<option>${esc(p)}</option>`).join("");
-        const submit=sessionForm.querySelector("button"), alert=sessionForm.querySelector("[role=alert]");
-        submit.disabled=!profiles.profiles.length;
-        if(submit.disabled) alert.textContent="Enable a registered judge model on the cluster to run a session rubric.";
+      const sessionForm = root.querySelector("[data-session-rubric] form");
+      if (sessionForm) {
+        const { profiles } = await get(endpoint + "/judge-profiles");
+        if (signal.aborted) return;
+        const fields = sessionForm.elements;
+        fields.profile.replaceChildren(...profiles.map(profile => new Option(profile, profile)));
+        const submit = sessionForm.querySelector("button");
+        const alert = sessionForm.querySelector("[role=alert]");
+        submit.disabled = !profiles.length;
+        if (submit.disabled) alert.textContent = "Enable a registered judge model on the cluster to run a session rubric.";
+        const receiptFields = sessionForm.querySelector("[data-receipt-fields]");
+        fields.requireReceipt.addEventListener("change", () => {
+          const enabled = fields.requireReceipt.checked;
+          receiptFields.hidden = !enabled;
+          for (const input of receiptFields.querySelectorAll("input")) {
+            input.required = enabled && input !== fields.receiptArguments;
+          }
+        }, { signal });
         let previous;
-        sessionForm.onsubmit=async event=>{
+        sessionForm.addEventListener("submit", async event => {
           event.preventDefault();
-          if(submit.disabled) return;
-          submit.disabled=true;alert.textContent="";
-          const body={dataset_version:dataset.version,session_case:sessionForm.elements.case.value,rubric:{profile:sessionForm.elements.profile.value,instructions:sessionForm.elements.instructions.value.trim(),max_cases:1}};
-          const fingerprint=JSON.stringify(body);
-          if(previous?.fingerprint!==fingerprint) previous={fingerprint,key:crypto.randomUUID()};
-          try{const job=await api(pathFor(datasetId)+"/jobs","POST",body,previous.key,signal);if(!signal.aborted)location.hash=jobHref(datasetId,job.id)}
-          catch(e){if(!signal.aborted)alert.textContent=errorText(e)}
-          finally{submit.disabled=false}
-        };
+          if (submit.disabled) return;
+          alert.textContent = "";
+          const body = {
+            dataset_version: dataset.version,
+            session_case: fields.case.value,
+            rubric: { profile: fields.profile.value, instructions: fields.instructions.value.trim(), max_cases: 1 },
+          };
+          if (fields.requireReceipt.checked) {
+            try {
+              const args = JSON.parse(fields.receiptArguments.value.trim() || "{}");
+              const equals = JSON.parse(fields.receiptEquals.value);
+              if (!args || Array.isArray(args) || typeof args !== "object"
+                  || !["string", "number", "boolean"].includes(typeof equals)) throw Error("Invalid receipt");
+              body.required_receipt = {
+                label: fields.receiptLabel.value.trim(), tool: fields.receiptTool.value.trim(),
+                arguments: args, pointer: fields.receiptPointer.value.trim(), equals,
+              };
+            } catch {
+              alert.textContent = "Enter a JSON object for tool arguments and a string, number, or boolean for the expected value.";
+              return;
+            }
+          }
+          submit.disabled = true;
+          const fingerprint = JSON.stringify(body);
+          if (previous?.fingerprint !== fingerprint) previous = { fingerprint, key: crypto.randomUUID() };
+          try {
+            const job = await api(pathFor(datasetId) + "/jobs", "POST", body, previous.key, signal);
+            if (!signal.aborted) location.hash = jobHref(datasetId, job.id);
+          } catch (error) {
+            if (!signal.aborted) alert.textContent = errorText(error);
+          } finally {
+            submit.disabled = false;
+          }
+        }, { signal });
       }
       bindReplayForm(root.querySelector("[data-replay-config]"),{api,dataset,signal});
       if (view === "runs") loadList();

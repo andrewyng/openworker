@@ -320,6 +320,12 @@ async fn synthetic_agents_capture_and_score_through_the_cluster_api() {
         let request = body["messages"].as_array().unwrap().iter().rev()
             .find(|item| item["role"] == "user").unwrap()["content"].to_string();
         if body["model"]=="fixture-judge" {
+            if body["max_tokens"] == 2048 {
+                assert!(request.contains("grading_criteria") && request.contains("t1.reply"));
+                let response=json!({"checks":[{"number":1,"outcome":"pass","reason":"The final reply includes the pricing link.","evidence":["t1.reply"]}]}).to_string();
+                let chunk=json!({"choices":[{"index":0,"delta":{"content":response},"finish_reason":"stop"}]});
+                return (axum::http::StatusCode::OK,[("content-type","text/event-stream")],format!("data: {chunk}\n\ndata: [DONE]\n\n"));
+            }
             assert_eq!(body["max_tokens"], 256);
             if request.contains("quota-fixture") {
                 return (axum::http::StatusCode::TOO_MANY_REQUESTS, [("content-type","application/json")],
@@ -1698,6 +1704,93 @@ async fn synthetic_agents_capture_and_score_through_the_cluster_api() {
         );
         print!("{}", String::from_utf8_lossy(&result.stdout));
     }
+
+    let captured = eval_json(
+        send(
+            reqwest::Method::POST,
+            "cases".into(),
+            EDITOR,
+            "save-session-rubric".into(),
+        )
+        .json(
+            &json!({"dataset":"Release verification","name":"Release handoff","turn":pass,
+                "include_input":true,"session_snapshot":true,
+                "check":{"comparison":"contains","expected":"/pricing"}}),
+        ),
+        200,
+    )
+    .await;
+    let dataset_id = captured["dataset_id"].as_str().unwrap();
+    let case_id = captured["id"].as_str().unwrap();
+    let snapshot = eval_json(
+        send(
+            reqwest::Method::GET,
+            format!("datasets/{dataset_id}/cases/{case_id}"),
+            EDITOR,
+            "".into(),
+        ),
+        200,
+    )
+    .await;
+    assert_eq!(
+        snapshot["evidence"]["session"]["turns"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let request = json!({"dataset_version":1,"session_case":case_id,
+        "rubric":{"profile":"judge-fixture","instructions":"Reply names the pricing link.","max_cases":1},
+        "required_receipt":{"label":"Rollout verified","tool":"check_rollout","pointer":"/completed","equals":true}});
+    let job = eval_json(
+        send(
+            reqwest::Method::POST,
+            format!("datasets/{dataset_id}/jobs"),
+            EDITOR,
+            "grade-session-rubric".into(),
+        )
+        .json(&request),
+        202,
+    )
+    .await;
+    let route = format!("datasets/{dataset_id}/jobs/{}", job["id"].as_str().unwrap());
+    let finished = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let result = eval_json(
+                send(reqwest::Method::GET, route.clone(), EDITOR, "".into()),
+                200,
+            )
+            .await;
+            if result["status"] == "completed" {
+                break result;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let result = &finished["results"][0];
+    assert_eq!(result["criteria"][0]["outcome"], "pass");
+    assert_eq!(result["criteria"][0]["evidence"], json!(["t1.reply"]));
+    assert_eq!(result["criteria"][1]["outcome"], "insufficient_evidence");
+    assert_eq!(result["result"]["score"]["value"], false);
+    assert_eq!(
+        finished["evaluator"]["required_receipt"]["tool"],
+        "check_rollout"
+    );
+
+    let listed = eval_json(
+        send(
+            reqwest::Method::GET,
+            format!("runs?dataset={dataset_id}"),
+            EDITOR,
+            "".into(),
+        ),
+        200,
+    )
+    .await;
+    assert_eq!(listed["runs"][0]["counts"]["needs_evidence"], 1);
+    assert_eq!(listed["runs"][0]["counts"]["failed"], 0);
 
     stop.cancel();
     for mut worker in workers {

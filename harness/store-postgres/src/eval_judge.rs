@@ -49,11 +49,53 @@ pub(crate) fn require_profile(tx: &mut Transaction<'_>, p: &Identity, profile: &
     Ok(())
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiptCheck {
+    pub label: String,
+    pub tool: String,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub arguments: serde_json::Map<String, Value>,
+    pub pointer: String,
+    pub equals: Value,
+}
+
+impl ReceiptCheck {
+    pub(crate) fn validate(&self) -> Result<()> {
+        let encoded = serde_json::to_string(self)?;
+        ensure!(
+            !self.label.trim().is_empty()
+                && self.label.len() <= 200
+                && !self.label.chars().any(char::is_control)
+                && openworker_runtime::bundle::safe_name(&self.tool)
+                && self.tool.len() <= 128
+                && self.pointer.starts_with('/')
+                && self.pointer.len() <= 200
+                && !self.pointer.chars().any(char::is_control)
+                && (self.equals.is_string() || self.equals.is_boolean() || self.equals.is_number())
+                && encoded.len() <= 4096
+                && openworker_runtime::telemetry::redact(&encoded) == encoded,
+            SubmissionError::InvalidRequest
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CriterionOutcome {
+    Pass,
+    Fail,
+    InsufficientEvidence,
+}
+
 #[derive(Serialize)]
 pub struct CriterionScore {
     pub criterion: String,
-    pub passed: bool,
+    pub outcome: CriterionOutcome,
     pub reason: String,
+    pub evidence: Vec<String>,
+    pub required_receipt: bool,
 }
 
 pub struct Claim {
@@ -68,6 +110,7 @@ pub struct Claim {
     pub credential: Option<String>,
     pub exhausted: bool,
     pub session_case: Option<String>,
+    pub required_receipt: Option<ReceiptCheck>,
 }
 
 impl PostgresStore {
@@ -117,7 +160,7 @@ impl PostgresStore {
                 job, position:row.get(1), lease,
                 name:evaluator.name, version:evaluator.version,
                 rubric:evaluator.judge.ok_or_else(|| anyhow::anyhow!("Missing model judge rubric"))?,
-                model:serde_json::from_value(row.get(3))?, output:row.get(4), exhausted:row.get::<_,i32>(5)>=2,credential:row.get(6),session_case:row.get(7),
+                model:serde_json::from_value(row.get(3))?, output:row.get(4), exhausted:row.get::<_,i32>(5)>=2,credential:row.get(6),session_case:row.get(7),required_receipt:evaluator.required_receipt,
             };
             tx.execute("UPDATE eval_jobs SET judge_lease=$2,judge_until=clock_timestamp()+INTERVAL '45 seconds',
                 judge_attempts=least(2,judge_attempts+1) WHERE id=$1",

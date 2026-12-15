@@ -648,8 +648,8 @@ async function render() {
           renderGuardrails: guardrailRows,
           renderEvalTags: value => (value?.tags || []).map(({ tag }) =>
             `<a class="tr-eval-tag" href="${evalSelectionLink(tag)}">${esc(tag)}</a>`).join(""),
-          renderEvalResults: value => (value?.evaluations || []).map(({ job_id, dataset_id, result }) => {
-            const [kind, label] = evalOutcome(result);
+          renderEvalResults: value => (value?.evaluations || []).map(({ job_id, dataset_id, needs_evidence, result }) => {
+            const [kind, label] = needs_evidence && result.status !== "error" ? ["needs-evidence", "Needs evidence"] : evalOutcome(result);
             return `<a href="${jobHref(dataset_id, job_id)}">${esc(result.evaluator.name)} · v${esc(result.evaluator.version)} <span class="ev-pill ev-${kind}"><i></i>${esc(label)}</span></a>`;
           }).join(""),
           evalSelectionLink,

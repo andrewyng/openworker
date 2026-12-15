@@ -293,7 +293,7 @@ fn session_snapshot(tx: &mut Transaction<'_>, end: &Turn) -> Result<Value> {
             SubmissionError::InvalidRequest
         );
         let events = tx.query("SELECT kind, CASE WHEN octet_length(data::text)<=65536 THEN
-            jsonb_strip_nulls(jsonb_build_object('call_id',data->'call_id','name',data->'name','arguments',data->'arguments','result',data->'result')) END
+            jsonb_strip_nulls(jsonb_build_object('call_id',data->'call_id','name',data->'name','arguments',data->'arguments','result',data->'result','executed',data->'executed','outputBlocked',data->'outputBlocked')) END
             FROM events WHERE session_id=$1 AND turn_id=$2 AND kind IN ('tool_started','tool_finished') ORDER BY cursor LIMIT 129",
             &[&end.session_id,&tid])?;
         ensure!(events.len() <= 128, SubmissionError::InvalidRequest);
@@ -302,8 +302,8 @@ fn session_snapshot(tx: &mut Transaction<'_>, end: &Turn) -> Result<Value> {
             let raw: Value = event
                 .get::<_, Option<Value>>(1)
                 .ok_or(SubmissionError::InvalidRequest)?;
-            let raw = openworker_runtime::telemetry::redact(&serde_json::to_string(&raw)?);
-            let receipt: Value = serde_json::from_str(&raw)?;
+            let mut receipt = raw;
+            redact_values(&mut receipt);
             calls.push(json!({"event":event.get::<_,String>(0),"receipt":receipt}));
         }
         let turn = json!({"turn_id":tid,"status":status,"request":e.input,"reply":e.output,"tool_events":calls});
@@ -315,6 +315,15 @@ fn session_snapshot(tx: &mut Transaction<'_>, end: &Turn) -> Result<Value> {
         turns.push(turn);
     }
     Ok(json!({"turns":turns,"through_turn_id":end.turn_id}))
+}
+
+fn redact_values(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = openworker_runtime::telemetry::redact(text),
+        Value::Array(items) => items.iter_mut().for_each(redact_values),
+        Value::Object(fields) => fields.values_mut().for_each(redact_values),
+        _ => {}
+    }
 }
 
 pub(crate) fn owned_dataset(
@@ -624,9 +633,16 @@ impl PostgresStore {
                  SELECT p.*, CASE WHEN p.ready THEN (
                     SELECT jsonb_build_object(
                         'passed',count(*) FILTER(WHERE item->'result'->'score'->'value'='true'::jsonb),
-                        'failed',count(*) FILTER(WHERE item->'result'->'score'->'value'='false'::jsonb),
+                        'failed',count(*) FILTER(WHERE outcome='failed'),
+                        'needs_evidence',count(*) FILTER(WHERE outcome='needs_evidence'),
                         'errors',count(*) FILTER(WHERE item->'result'->>'status'='error')
                     ) FROM jsonb_array_elements(j.results) AS item
+                    CROSS JOIN LATERAL (SELECT CASE
+                      WHEN item->'result'->'score'->'value'='false'::jsonb THEN CASE
+                        WHEN item->'criteria' @> '[{\"outcome\":\"insufficient_evidence\"}]'::jsonb
+                          AND NOT item->'criteria' @> '[{\"outcome\":\"fail\"}]'::jsonb THEN 'needs_evidence'
+                        ELSE 'failed' END
+                    END AS outcome) verdict
                  ) END AS counts
                  FROM page p JOIN eval_jobs j ON j.id=p.id
                  ORDER BY p.created_ms DESC,p.id DESC",
@@ -730,8 +746,12 @@ impl PostgresStore {
         version: i32,
         case: String,
         rubric: crate::eval_judge::Rubric,
+        required_receipt: Option<crate::eval_judge::ReceiptCheck>,
     ) -> Result<Value> {
         rubric.validate()?;
+        if let Some(receipt) = &required_receipt {
+            receipt.validate()?;
+        }
         ensure!(
             (1..=8).contains(
                 &rubric
@@ -759,7 +779,10 @@ impl PostgresStore {
             let output=serde_json::to_string(&evidence)?;
             ensure!(output.len()+rubric.instructions.len()<=crate::eval_judge::MAX_JOB_BYTES,SubmissionError::InvalidRequest);
             source["dataset_case"]=json!(case);
-            let evaluator=json!({"id":id,"name":"Session rubric","version":1,"judge":rubric});
+            let mut evaluator=json!({"id":id,"name":"Session rubric","version":1,"judge":rubric});
+            if let Some(receipt) = required_receipt {
+                evaluator["required_receipt"]=json!(receipt);
+            }
             tx.execute("INSERT INTO eval_jobs(id,dataset,version,created_ms,target_count,owner,evaluator,judge_model,judge_credential)
                 VALUES($1,$2,$3,(extract(epoch FROM clock_timestamp())*1000)::bigint,1,$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING",
                 &[&id,&dataset,&version,&user.principal,&evaluator,&json!(model),&user.credential_id])?;

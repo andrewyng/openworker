@@ -112,6 +112,7 @@ pub(crate) struct Options {
     dataset_version: i32,
     session_case: Option<String>,
     rubric: Option<openworker_store_postgres::eval_judge::Rubric>,
+    required_receipt: Option<openworker_store_postgres::eval_judge::ReceiptCheck>,
 }
 
 pub(crate) async fn enqueue(
@@ -122,11 +123,15 @@ pub(crate) async fn enqueue(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     enabled(&app)?;
     let key = service::key(&app, &headers, "eval.job")?;
-    let job = match (request.session_case, request.rubric) {
-        (None, None) => app.store.enqueue_eval(key, id, request.dataset_version)?,
-        (Some(case), Some(rubric)) if judges_enabled(&app.config) => app
+    let job = match (
+        request.session_case,
+        request.rubric,
+        request.required_receipt,
+    ) {
+        (None, None, None) => app.store.enqueue_eval(key, id, request.dataset_version)?,
+        (Some(case), Some(rubric), receipt) if judges_enabled(&app.config) => app
             .store
-            .enqueue_session_rubric(key, id, request.dataset_version, case, rubric)?,
+            .enqueue_session_rubric(key, id, request.dataset_version, case, rubric, receipt)?,
         _ => return Err(ApiError(SubmissionError::InvalidRequest.into())),
     };
     Ok((StatusCode::ACCEPTED, Json(job)))
