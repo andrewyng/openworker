@@ -1,3 +1,9 @@
+export const verificationChoices = [
+  "Let the Lead decide — Request independent verification when the complexity or risk warrants it.",
+  "Always use an independent Verifier — Verify every implementation independently before integration.",
+  "Use Implementer verification — Have the Lead review the Implementer’s checks.",
+] as const;
+
 export const leadPreferenceFields = [
   {
     id: "requirements",

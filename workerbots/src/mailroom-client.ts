@@ -651,7 +651,7 @@ function renderWorkerBoardHistory(name: string) {
   let restoreFocus: HTMLElement | undefined;
   const body = element("div",undefined,"board-activity worker-board-history");
   for(const change of (data.workBoard?.workerControls?.[name]?.approvalChanges ?? []).slice().reverse()){
-    body.append(element("p",formatTime.format(new Date(change.time))+" · Changed approvals to "+(change.mode==="ask"?"Manual":"Auto"),"chat-note"));
+    body.append(element("p",formatTime.format(new Date(change.time))+" · Changed approvals to "+(change.mode==="ask"?"Manual":"LLM reviewer"),"chat-note"));
   }
   const timeline = workerAssignmentTimeline(name);
   const seen = new Set<string>();
@@ -1430,10 +1430,11 @@ function renderAgent(): void {
   const questionForm=find<HTMLFormElement>("board-question");questionForm.hidden=!question;
   if(question && questionForm.dataset.id!==question.id){
     questionForm.dataset.id=question.id;find("board-question-label").textContent=question.text;
-    const field=find<HTMLInputElement>("board-answer");field.value="";field.hidden=question.options.length>0;
+    const field=find<HTMLInputElement>("board-answer");field.value="";field.hidden=question.options.length>0 && !question.custom;
+    field.placeholder = question.custom ? "Custom instructions" : "";
     const choices=find("board-answer-options");choices.replaceChildren();
     for(const option of question.options){const button=element("button",option);button.type="button";button.onclick=()=>{field.value=option;questionForm.requestSubmit();};choices.append(button);}
-    questionForm.querySelector<HTMLButtonElement>("button[type=submit]")!.hidden=question.options.length>0;
+    questionForm.querySelector<HTMLButtonElement>("button[type=submit]")!.hidden=field.hidden;
     questionForm.querySelector("small")!.textContent="";
   }
   for(const control of questionForm.querySelectorAll<HTMLInputElement|HTMLButtonElement>("input,button"))control.disabled=!writeKey;
@@ -3109,7 +3110,96 @@ let savingUpdateSettings = false;
 const approvalForm=find<HTMLFormElement>("lead-approval-settings");
 const approvalSelect=find<HTMLSelectElement>("lead-approval-mode");
 let savingApproval=false;
+const workerDefault=find<HTMLSelectElement>("worker-default-mode");
+const workerDefaultForm=find<HTMLFormElement>("worker-default-form");
+const applyDefault=find<HTMLButtonElement>("apply-worker-default");
+const confirmDefault=find("confirm-worker-default");
+const workerFeedback=find("worker-approval-status");
+let updatingWorkers=false;
+function renderWorkerApprovals(){
+  const staff=data.workBoard?.staffing,mode=staff?.defaultWorkerApproval;
+  find("worker-approval-settings").hidden=!mode;
+  if(!mode || !staff)return;
+  const disabled=!writeKey || updatingWorkers;
+  if(!writeKey || workerDefault.dataset.saved!==mode)workerDefault.value=mode;
+  workerDefault.dataset.saved=mode;
+  workerDefault.disabled=disabled;
+  const dirty=workerDefault.value!==mode;
+  workerDefaultForm.querySelector("button")!.disabled=disabled || !dirty;
+  const workers=Object.entries(staff.managed).filter(([,info])=>info.editableApprovals);
+  const targets=workers.filter(([,info])=>info.approvalMode!==mode);
+  applyDefault.disabled=disabled || dirty || targets.length===0;
+  const list=find("worker-approval-list");
+  const signature=JSON.stringify([mode,disabled,workers.map(([name,info])=>[name,info.approvalMode])]);
+  if(dirty || signature!==list.dataset.signature)confirmDefault.hidden=true;
+  if(signature===list.dataset.signature)return;
+  list.dataset.signature=signature;
+  list.replaceChildren();
+  for(const [name,info] of workers){
+    const row=element("div",undefined,"setting-row");
+    const portrait=element("span",undefined,"avatar worker agent-portrait");
+    setAgentPortrait(portrait,name,data.workBoard?.roles[name]??"implementer",1+Math.max(0,workerNames().indexOf(name))%4);
+    portrait.setAttribute("aria-hidden","true");
+    const label=element("label",name);
+    label.prepend(portrait);
+    const select=element("select");
+    select.id="worker-mode-"+name;
+    label.htmlFor=select.id;
+    select.add(new Option("Manual","ask"));
+    select.add(new Option("LLM reviewer","auto-approve"));
+    if(info.approvalMode==="bypass-approvals"){
+      const inherited=new Option("Bypass approvals","bypass-approvals");
+      inherited.disabled=true;
+      select.add(inherited);
+    }
+    select.value=info.approvalMode??"ask";
+    select.disabled=disabled;
+    select.onchange=()=>void updateWorkerSettings(async()=>{
+      await accessRequest("approval-mode",{name,mode:select.value,previous:info.approvalMode});
+      return name+" updated for future calls.";
+    });
+    row.append(label,select);
+    list.append(row);
+  }
+  if(!workers.length)list.append(element("p","No local workers with editable approvals.","worker-approval-note"));
+  applyDefault.onclick=()=>{
+    const count=targets.length;
+    confirmDefault.querySelector("span")!.textContent="Switch "+count+" native worker"+(count===1?"":"s")+" to "+(mode==="ask"?"Manual":"LLM reviewer")+"?";
+    confirmDefault.hidden=false;
+    find("cancel-worker-default").focus();
+  };
+  find("confirm-worker-apply").onclick=()=>void updateWorkerSettings(async()=>{
+    const changes=await Promise.allSettled(targets.map(([name,info])=>accessRequest("approval-mode",
+      {name,mode,previous:info.approvalMode,applyDefault:true})));
+    const failed=targets.filter((_,i)=>changes[i]?.status==="rejected").map(([name])=>name);
+    return failed.length?"Could not update "+failed.join(", ")+". Check their current modes.":"Default applied to all local native workers.";
+  });
+}
+async function updateWorkerSettings(change:()=>Promise<string>){
+  if(!writeKey || updatingWorkers)return;
+  updatingWorkers=true;
+  renderWorkerApprovals();
+  workerFeedback.textContent="Saving…";
+  try{workerFeedback.textContent=await change();}
+  catch(error){workerFeedback.textContent=error instanceof Error?error.message:"Could not save worker approvals.";}
+  finally{
+    await refresh(false);
+    updatingWorkers=false;
+    renderWorkerApprovals();
+  }
+}
+find("cancel-worker-default").onclick=()=>{confirmDefault.hidden=true;applyDefault.focus();};
+workerDefault.onchange=()=>{workerFeedback.textContent="";renderWorkerApprovals();};
+workerDefaultForm.onsubmit=event=>{
+  event.preventDefault();
+  const mode=workerDefault.value,previous=workerDefault.dataset.saved;
+  void updateWorkerSettings(async()=>{
+    await accessRequest("approval-default",{mode,previous});
+    return "Default saved. Existing workers keep their current modes.";
+  });
+};
 function renderApprovalSettings(){
+  renderWorkerApprovals();
   const setting=data.approvalSettings;
   approvalForm.hidden=!setting;
   if(!setting)return;
@@ -3619,7 +3709,7 @@ function renderBoardUpdateSettings(): void {
   if (requestedSettingsPane === "lead" && data.leadMemoryAvailable) requestedSettingsPane = "memory";
   if (data.workBoard && data.modelSettings) available.add("models");
   if (data.workBoard && data.modelSettings?.roleConnectors && writeKey) available.add("connections");
-  if (data.approvalSettings || data.workBoard?.updateBatchSeconds !== undefined) available.add("approvals");
+  if (data.approvalSettings || data.workBoard?.staffing?.defaultWorkerApproval || data.workBoard?.updateBatchSeconds !== undefined) available.add("approvals");
   available.add("appearance");
   const pane = requestedSettingsPane && available.has(requestedSettingsPane) ? requestedSettingsPane : [...available][0]!;
   const changed = activeSettingsPane !== pane;
@@ -3765,10 +3855,17 @@ function refreshRouting(): void {
   saveWork.disabled = sending || (!pendingCommand && needsTarget && !targetSelect.value);
 }
 
-function openEditor(card?: WorkItem): void {
+function canParent(card:WorkItem) {
+  return !card.verifies && !card.closes && card.status!=="done" && card.status!=="cancelled";
+}
+function openEditor(card?: WorkItem, parentId?:string): void {
   if (!writeKey) return;
   if (!editor.hidden) { (editor.querySelector("input:enabled") as HTMLInputElement | null)?.focus(); return; }
   editor.reset();
+  const parents = find<HTMLSelectElement>("work-parent");
+  parents.replaceChildren(new Option("None",""), ...(data.workBoard?.items ?? []).filter(canParent)
+    .map(item=>new Option(item.id+" · "+item.title,item.id)));
+  parents.value=parentId ?? "";
   find<HTMLInputElement>("mute-channels").checked=card?.muteChannels ?? false;
   for (const control of editor.querySelectorAll<HTMLInputElement>("input,textarea,select,button")) control.disabled = false;
   pendingCommand = undefined;
@@ -3809,6 +3906,8 @@ editor.addEventListener("submit", async event => {
       requestId: crypto.randomUUID(), muteChannels:find<HTMLInputElement>("mute-channels").checked, revision: editing?.revision, route,
       target: route === "role" || route === "person" ? targetSelect.value : undefined,
       title: editing ? undefined : workTitle.value.trim(),
+      parentId: editing ? undefined : find<HTMLSelectElement>("work-parent").value || undefined,
+      autoCompleteOnSubtasksDone: editing ? undefined : find<HTMLInputElement>("work-auto-complete").checked,
       criteria: editing ? undefined : find<HTMLTextAreaElement>("work-criteria").value.trim(),
       description: editing ? undefined : find<HTMLTextAreaElement>("work-description").value.trim(),
       note: route === "none" ? undefined : find<HTMLTextAreaElement>("work-note").value.trim(),
@@ -3884,6 +3983,8 @@ function restorePendingCommand(): void {
     find("editor-title").textContent = id ? "Recover routing for " + id : "Recover task creation";
     find<HTMLInputElement>("mute-channels").checked=args.muteChannels===true;
     workTitle.value = args.title ?? "";
+    find<HTMLSelectElement>("work-parent").value=args.parentId ?? "";
+    find<HTMLInputElement>("work-auto-complete").checked=!!args.autoCompleteOnSubtasksDone;
     workTitle.required = !id;
     find("create-fields").hidden = !!id;
     find<HTMLTextAreaElement>("work-description").value = args.description ?? "";
@@ -3903,9 +4004,67 @@ function restorePendingCommand(): void {
 }
 
 function assignmentLabel(item: WorkItem): string {
+  if (item.subtaskGroup) return "Subtasks";
   if (item.triage) return "Awaiting Lead assignment";
   if (item.assignee && item.status === "assigned") return "Waiting for " + item.assignee;
   return item.assignee ?? item.role ?? "Unassigned";
+}
+
+function subtaskProgress(card: WorkItem) {
+  const children=card.subtasks ?? [];
+  const done=children.filter(child=>child.status==="done").length;
+  const indicator=element("span",undefined,"subtask-progress");
+  const bar=element("progress");
+  bar.max=children.length;
+  bar.value=done;
+  bar.setAttribute("aria-label","Completed subtasks");
+  indicator.append(bar, done+"/"+children.length);
+  return indicator;
+}
+
+function taskRelationships(card:WorkItem, items:WorkItem[]) {
+  const section=element("section",undefined,"subtasks");
+  const heading=element("header");
+  const children=items.filter(item=>item.parentId===card.id);
+  if (children.length) heading.append(element("h3","Subtasks"),subtaskProgress(card));
+  if (writeKey && canParent(card)) {
+    const add=element("button","＋ Add subtask","task-action");
+    add.onclick=()=>openEditor(undefined,card.id);
+    heading.append(add);
+  }
+  section.append(heading);
+  for (const child of children) {
+    const row=routeLink("","task/"+child.id,"subtask-row");
+    row.append(element("small",child.id),element("span",child.title),element("small",workLabels[child.status]));
+    section.append(row);
+  }
+  if (children.length || card.autoCompleteOnSubtasksDone) {
+    const label=element("label"), toggle=element("input");
+    toggle.type="checkbox";
+    toggle.checked=!!card.autoCompleteOnSubtasksDone;
+    toggle.disabled=!writeKey || !canParent(card);
+    label.append(toggle,"Mark Done once all subtasks are Done");
+    const hint=element("small",card.subtaskGroup || !children.length
+      ? "Leave unchecked for the Lead to review the combined result." : "This task also needs its own review and integration.");
+    section.append(label,hint);
+    toggle.onchange=async()=>{
+      if (!writeKey) return;
+      toggle.disabled=true;
+      try {
+        const response=await fetch("api/cards/"+card.id+"/completion",{method:"POST",
+          headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey},
+          body:JSON.stringify({revision:card.revision,requestId:crypto.randomUUID(),autoCompleteOnSubtasksDone:toggle.checked})});
+        if (!response.ok) throw Error((await response.json()).error);
+        await refresh(false);
+      } catch(error) {
+        toggle.checked=!!card.autoCompleteOnSubtasksDone;
+        toggle.disabled=!writeKey;
+        hint.setAttribute("role","alert");
+        hint.textContent=(error as Error).message || "Could not save completion settings.";
+      }
+    };
+  }
+  return section;
 }
 
 function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
@@ -3927,6 +4086,8 @@ function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
     badge.title="Includes video";badge.setAttribute("aria-label","Includes video");title.append(badge);
   }
   button.append(title);
+  if (item.subtasks?.length) button.append(subtaskProgress(item));
+  if (item.parentId && !list) button.append(element("span","↳ "+item.parentId,"task-id"));
   const meta = element("span", undefined, "card-meta");
   const agentRole = !list && item.assignee ? data.workBoard?.roles[item.assignee] : undefined;
   const role = showField("role") ? item.role ?? agentRole : undefined;
@@ -3939,7 +4100,7 @@ function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
     }
     if (role) meta.append(element("span",role,"role-pill"));
   } else {
-    const owner = showField("owner") ? item.assignee ?? (item.triage ? "Awaiting Lead assignment" : "Unassigned") : undefined;
+    const owner = showField("owner") && !item.subtaskGroup ? item.assignee ?? (item.triage ? "Awaiting Lead assignment" : "Unassigned") : undefined;
     if (role || owner) {
       const pill = element("span", undefined, "agent-pill");
       if (item.assignee || role) {
@@ -4566,7 +4727,7 @@ function renderWork(): void {
   workView.classList.toggle("full-task",fullTask);
   const enteringBoard = !workColumns.querySelector("section.work-column");
   const list = workView.dataset.layout === "list";
-  const key = JSON.stringify([board, selectedWork, taskId,fullTask,list]);
+  const key = JSON.stringify([board, selectedWork, taskId,fullTask,list,!!writeKey]);
   if (workRevision === key || (fullTask && workDetail.dataset.card===card?.id && [...workDetail.querySelectorAll("video")].some(v=>!v.paused))) return;
   workDetail.dataset.card=card?.id ?? "";
   workRevision = key;
@@ -4593,6 +4754,9 @@ function renderWork(): void {
     element("h2", card.title),
   ];
   if (card.description) content.push(ticketDescription(card, board));
+  const parent=board.items.find(item=>item.id===card.parentId);
+  if (parent) content.unshift(routeLink("← "+parent.id+" · "+parent.title,"task/"+parent.id));
+  if (card.subtasks?.length || (writeKey && canParent(card))) content.push(taskRelationships(card,board.items));
   const acceptance = card.criteria ? [element("h3", "Acceptance criteria"), ticketMarkdown(card.criteria, {card:card.id, board})]
     : [element("p", "No acceptance criteria yet.", "ticket-empty")];
   const activity: HTMLElement[] = [];
@@ -4608,6 +4772,9 @@ function renderWork(): void {
   };
   if(card.procedure)property("Operating procedure", "Mode "+(card.procedure.mode+1)+" · "+modes[card.procedure.mode]);
   property("Status",workLabels[card.status]);
+  const writers={operator:"User",lead:"Lead",worker:"Worker",board:"Board",unknown:"Unknown"};
+  property("Created by",writers[card.authors?.title ?? "unknown"]);
+  if(card.authors?.handoff && card.handoff) property("Handoff from",writers[card.authors.handoff]);
   property("Assignee",assignmentLabel(card));
   if(card.owners){
     property("Implements",card.owners.builder);
@@ -4618,6 +4785,13 @@ function renderWork(): void {
   property("Runtime",card.execution?.runtime);
   property("Model",card.execution?.model);
   const linkedReviews = board.items.filter(ticket => ticket.verifies === card.id && !ticket.closes);
+  for (const [label,id] of [["Replaces",card.replaces?.id],["Superseded by",card.supersededBy]] as const) {
+    if (!id) continue;
+    const row=element("div"), value=element("dd");
+    value.append(routeLink(id,"task/"+id));
+    row.append(element("dt",label),value);
+    propertyList.append(row);
+  }
   const relatedTickets = card.verifies ? [card.verifies] : linkedReviews.map(ticket => ticket.id);
   if (relatedTickets.length) {
     const entry = element("div");
@@ -4628,7 +4802,7 @@ function renderWork(): void {
       if (ticket) link.title = ticket.title;
       const value = element("dd");
       value.append(link);
-      if (ticket) value.append(document.createTextNode(" · " + workLabels[ticket.status]));
+      if (ticket) value.append(document.createTextNode(" · " + (ticket.supersededBy ? "Superseded by "+ticket.supersededBy : workLabels[ticket.status])));
       entry.append(value);
     }
     propertyList.append(entry);

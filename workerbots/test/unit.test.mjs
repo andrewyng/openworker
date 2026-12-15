@@ -77,7 +77,11 @@ test("local Git preparation recovers its unclaimed branch in a deep workspace", 
   const branch = team.branch({ ...ref, base: repository.head });
   execFileSync("git", ["-C", repo, "branch", branch, repository.head]);
 
-  const lead = await team.prepareProject(ref);
+  const shellCwd = await team.sessionWorkspace(ref);
+  const { path: lead, shellCwd: preparedCwd } = await team.prepareLocalLead(ref);
+  assert.equal(preparedCwd, shellCwd);
+  assert.notEqual(lead, shellCwd);
+  assert.deepEqual(await team.prepareLocalLead(ref), { path:lead, shellCwd });
   assert.equal(ref.base, repository.head);
   assert.equal(await team.prepareProject(ref), lead);
   assert.equal(execFileSync("git", ["-c", "core.longpaths=true", "-C", lead, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), repository.head);
@@ -110,6 +114,7 @@ test("Git teams verify the submitted commit in a separate worktree and integrate
   assert.equal(await linkedTeam.localMetadataProject(), undefined);
   const ref = team.newSession();
   const lead = await team.lead(ref);
+  assert.deepEqual(await team.prepareLocalLead(ref), { path:lead, shellCwd:lead });
   const worker = await team.prepare(ref, "implementation");
   await writeFile(join(worker.path, ".openworker-coding.lock"), "");
   if (process.platform === "win32") {

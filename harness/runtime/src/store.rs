@@ -154,6 +154,8 @@ pub struct Session {
     pub model_selection: Option<crate::connections::Selection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer_selection: Option<crate::connections::Selection>,
+    #[serde(default)]
+    pub review_context_required: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_approver_context: Option<String>,
     #[serde(default)]

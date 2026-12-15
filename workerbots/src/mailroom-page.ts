@@ -178,7 +178,7 @@ export const page = `<!doctype html>
             <a href="#settings/memory" data-settings-link="memory">Lead memory</a>
             <a href="#settings/models" data-settings-link="models">Models &amp; keys</a>
             <a href="#settings/connections" data-settings-link="connections">MCP connections</a>
-            <a href="#settings/approvals" data-settings-link="approvals">Approvals &amp; updates</a>
+            <a href="#settings/approvals" data-settings-link="approvals">Approvals</a>
             <a href="#settings/appearance" data-settings-link="appearance">Appearance</a>
           </nav>
           <div class="settings-panel">
@@ -257,15 +257,37 @@ export const page = `<!doctype html>
               <div id="connector-list"></div><small id="connector-settings-status" role="status"></small>
             </section>
             <section data-settings-pane="approvals" aria-labelledby="approval-settings-title" hidden>
-            <h2 id="approval-settings-title">Approvals &amp; updates</h2>
+            <h2 id="approval-settings-title">Approvals</h2>
             <form id="lead-approval-settings" class="setting-row" hidden>
               <div><label for="lead-approval-mode">Lead approval mode</label><small id="lead-approval-help"></small></div>
               <div class="setting-control"><select id="lead-approval-mode">
-                <option value="ask">Ask me</option><option value="auto-approve">Auto-approve · LLM reviewer</option>
-                <option value="bypass-approvals">Bypass tool approvals</option>
+                <option value="ask">Manual</option><option value="auto-approve">LLM reviewer</option>
+                <option value="bypass-approvals">Bypass approvals</option>
               </select><button type="submit">Save</button></div>
               <p id="lead-approval-status" role="status" class="setting-status"></p>
             </form>
+            <section id="worker-approval-settings" aria-labelledby="worker-approval-title" hidden>
+              <form id="worker-default-form" class="setting-row">
+                <div><label for="worker-default-mode">Default worker approval mode</label>
+                  <small>Applies to new and duplicated native workers on this Board.</small></div>
+                <div class="setting-control">
+                  <select id="worker-default-mode"><option value="ask">Manual</option><option value="auto-approve">LLM reviewer</option></select>
+                  <button type="submit" class="settings-button">Save</button>
+                </div>
+              </form>
+              <div class="worker-approval-heading">
+                <h3 id="worker-approval-title">Worker approval modes</h3>
+                <button type="button" class="settings-button" id="apply-worker-default">Apply default to all</button>
+              </div>
+              <p class="worker-approval-note">The LLM reviewer asks you when unsure. Mode changes apply to future calls, even during a task. Pending requests still need a decision.</p>
+              <div id="confirm-worker-default" hidden>
+                <span></span>
+                <button type="button" class="settings-button" id="cancel-worker-default">Cancel</button>
+                <button type="button" class="settings-button primary" id="confirm-worker-apply">Apply</button>
+              </div>
+              <div id="worker-approval-list"></div>
+              <p id="worker-approval-status" class="setting-status" role="status"></p>
+            </section>
             <form id="board-update-settings" class="setting-row" hidden>
               <div>
                 <label for="board-update-window">Board update window</label>
@@ -297,7 +319,7 @@ export const page = `<!doctype html>
             <form id="agent-compose" class="chat-compose">
               <textarea id="agent-text" rows="1" maxlength="4000" aria-label="Message to agent"></textarea>
               <div id="compose-attachment" hidden></div>
-              <footer><input type="file" id="agent-file" hidden><button id="agent-attach" class="compose-add" type="button" aria-label="Attach a file or image"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg></button><span id="compose-auth" class="auth-wrap" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2 17 5v4c0 4-3 7-7 9-4-2-7-5-7-9V5z"/><path d="m7 9 2 2 4-4"/></svg><select id="compose-mode" aria-label="Lead approval mode in chat" aria-describedby="auth-tooltip"><option value="ask">Ask me</option><option value="auto-approve">LLM reviewer</option><option value="bypass-approvals">Bypass approvals</option><option disabled hidden value="runtime">Managed by runtime</option></select><span id="auth-tooltip" role="tooltip"></span></span><span class="compose-space"></span><button id="compose-model" type="button"></button><button id="agent-send" type="submit" aria-label="Send message"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 15V5m-5 5 5-5 5 5"/></svg></button></footer>
+              <footer><input type="file" id="agent-file" hidden><button id="agent-attach" class="compose-add" type="button" aria-label="Attach a file or image"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg></button><span id="compose-auth" class="auth-wrap" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2 17 5v4c0 4-3 7-7 9-4-2-7-5-7-9V5z"/><path d="m7 9 2 2 4-4"/></svg><select id="compose-mode" aria-label="Lead approval mode in chat" aria-describedby="auth-tooltip"><option value="ask">Manual</option><option value="auto-approve">LLM reviewer</option><option value="bypass-approvals">Bypass approvals</option><option disabled hidden value="runtime">Managed by runtime</option></select><span id="auth-tooltip" role="tooltip"></span></span><span class="compose-space"></span><button id="compose-model" type="button"></button><button id="agent-send" type="submit" aria-label="Send message"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 15V5m-5 5 5-5 5 5"/></svg></button></footer>
               <small id="agent-delivery"></small><small id="agent-send-status" role="status"></small>
             </form>
           </div>
@@ -346,6 +368,8 @@ export const page = `<!doctype html>
               <label>Title<input id="work-title" maxlength="200" required></label>
               <label>Description <small>optional</small><textarea id="work-description" rows="3"></textarea></label>
               <label>Acceptance criteria <small>defaults to the title</small><textarea id="work-criteria" rows="2"></textarea></label>
+              <label>Parent task <small>optional</small><select id="work-parent"></select></label>
+              <label><input type="checkbox" id="work-auto-complete"> Mark Done once all subtasks are Done</label>
             </div>
             <fieldset class="route-choices"><legend>Assign to</legend>
               <label><input type="radio" name="route" value="none" checked> Unassigned</label>
@@ -826,6 +850,18 @@ input, select, textarea { accent-color: var(--accent); }
 .work-detail { flex:1; min-width:0; min-height:0; overflow:hidden }
 .inspect-body { overflow:auto; height:100%; display:grid; grid-template-columns:minmax(0,720px) minmax(145px,220px); justify-content:start; align-content:start; align-items:start; gap:clamp(24px,5vw,90px); padding:var(--content-top) var(--content-gutter) 36px; scrollbar-gutter:stable; overflow-wrap:anywhere }
 .issue-content { min-width:0; }
+.subtasks { margin:20px 0; font-size:var(--section-size); }
+.subtasks header { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px }
+.subtasks header h3 { margin:0 }
+.subtasks header button { margin-left:auto }
+.subtask-progress { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap }
+.subtask-progress progress { accent-color:var(--accent); width:56px; height:6px }
+.subtask-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:baseline; gap:10px; border-top:1px solid var(--line); padding:10px 0; color:var(--ink); text-decoration:none; overflow-wrap:anywhere }
+.subtask-row:hover { color:var(--accent-ink); background:var(--surface-muted) }
+.subtask-row small,.subtasks small { color:var(--muted); font-size:var(--metadata-size) }
+.subtasks label { border-top:1px solid var(--line); display:block; padding:12px 0 4px }
+.subtasks input,#work-auto-complete { accent-color:var(--accent); vertical-align:middle; margin:0 5px 1px 0 }
+.subtasks label + small { display:block; margin-left:22px }
 .issue-content h2 { font-size:21px; font-weight:600; line-height:1.28; letter-spacing:-.02em; margin:0 0 22px; }
 .issue-content h3,.task-properties h3 { font-size:var(--section-size); line-height:var(--body-line); font-weight:600; margin:22px 0 6px; }
 .issue-content p,.issue-content li { font-size:var(--body-size); line-height:1.6; color:var(--text); }
@@ -1073,7 +1109,18 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
 .setting-row small { display:block; color:var(--muted); font-size:12px; margin-top:3px }
 .setting-row select { min-width:108px; font:inherit; font-size:12px; color:var(--ink); background:var(--surface-subtle); border:1px solid var(--control-border); border-radius:6px; padding:5px 7px }
 .setting-control { display:flex; align-items:center; gap:8px }
-#lead-approval-settings>div:first-child {flex:1 1 235px}
+#lead-approval-settings>div:first-child,#worker-default-form>div:first-child {flex:1 1 235px}
+[data-settings-pane="approvals"] .setting-row select {min-width:145px;max-width:100%}
+.worker-approval-heading,#confirm-worker-default:not([hidden]) {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:24px}
+.worker-approval-heading h3 {margin:0 auto 0 0;font-size:15px}
+.worker-approval-note {margin:6px 0 8px;font-size:12px;color:var(--muted);line-height:1.5}
+#confirm-worker-default:not([hidden]) {margin:10px 0;padding:10px;border-radius:8px;background:var(--surface-subtle);font-size:13px}
+#confirm-worker-default span {margin-right:auto}
+#worker-approval-list .setting-row {padding:10px 0}
+#worker-approval-list label {display:flex;align-items:center;gap:10px;overflow-wrap:anywhere}
+#worker-approval-list .avatar {flex:none;width:28px;height:28px;border-radius:50%}
+#worker-approval-status:not(:empty) {margin:10px 0;color:var(--accent-ink)}
+#worker-approval-settings {margin-bottom:16px}
 #lead-approval-settings .setting-control button {border:1px solid var(--control-border);background:var(--surface-subtle);color:var(--ink);border-radius:7px;padding:5px 12px;font:inherit;font-size:12px;cursor:pointer}
 #lead-approval-settings .setting-control button:enabled {background:var(--accent);color:var(--surface)}
 #lead-approval-settings .setting-control button:disabled {opacity:.6;cursor:default}

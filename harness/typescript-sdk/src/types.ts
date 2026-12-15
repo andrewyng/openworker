@@ -207,9 +207,26 @@ export interface Agent extends ApplicationGuidance, MemoryAndCaptureOptions {
 }
 /** Reusable desktop agent definition. Credentials are never part of a definition. */
 export interface AgentDefinition extends Omit<Agent, "id" | "name" | "model"> {
+  /** Called for each action that reaches the LLM reviewer. */
+  reviewContextProvider?: ReviewContextProvider;
   name: string;
   defaultModel?: Model;
 }
+export interface ReviewEvidence {
+  source: "operator_request" | "collaborator" | "application_fact";
+  reference: string;
+  text: string;
+}
+export interface ReviewRequest {
+  sessionId: string;
+  turnId: string;
+  submissionId: string;
+  callId: string;
+  tool: string;
+  arguments: Json;
+  signal: AbortSignal;
+}
+export type ReviewContextProvider = (request: ReviewRequest) => readonly ReviewEvidence[] | Promise<readonly ReviewEvidence[]>;
 export interface Model {
   notifyOnSessionState?: boolean;
   provider: string;

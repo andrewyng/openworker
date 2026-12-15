@@ -1,5 +1,5 @@
 import type { MemoryEntry, MemorySnapshot } from "@openworkerai/harness-sdk";
-import { leadPreferenceFields } from "./lead-preferences.js";
+import { leadPreferenceFields, verificationChoices } from "./lead-preferences.js";
 
 function field<T extends HTMLElement>(name: string): T {
   return document.getElementById("memory-" + name) as T;
@@ -92,7 +92,7 @@ export function leadMemoryPanel(operatorKey: () => string | null) {
     content.placeholder = preset?.example ?? "Remember that we use pnpm in this project.";
     include.checked = entry?.alwaysInclude ?? false;
     examples.replaceChildren(new Option("Choose an example…", ""));
-    const samples = preset ? [preset.starter, ...preset.presets, preset.example] :
+    const samples = entry?.key === "verification" ? verificationChoices : preset ? [preset.starter, ...preset.presets, preset.example] :
       ["Use pnpm for this project.", "Keep progress updates short.", "Run the browser tests before merging UI changes."];
     for (const sample of new Set(samples.filter(Boolean))) examples.add(new Option(sample, sample));
     examples.onchange = () => {

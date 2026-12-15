@@ -49,6 +49,8 @@ import {
   type TeamBoard,
   type ConnectionState,
   type AgentDefinition,
+  type ReviewContextProvider,
+  type ReviewRequest,
   type SessionOptions,
   type SessionApprovalMode,
   type CompactionReport,
@@ -133,6 +135,7 @@ export class Harness {
     return Service.connect(options);
   }
   private readonly callbackOwner = randomUUID();
+  private readonly reviewProviders = new Map<string,ReviewContextProvider>();
   private readonly callbacks = new Map<string, ApplicationTool>();
   private readonly callbackRuns = new Map<string, AbortController>();
   private readonly providerAuth = new Map<string, ProviderAuth>();
@@ -142,6 +145,10 @@ export class Harness {
     public readonly agents: readonly string[],
   ) {
     transport.onApplicationEvent((event) => {
+      if(event.kind==="review_context" || event.kind==="review_cancel"){
+        void this.reviewEvent(event).catch(()=>{});
+        return;
+      }
       if(event.kind==="safety_call"||event.kind==="safety_cancel"){void this.safetyEvent(event).catch(()=>{});return;}
       if (
         event.kind === "provider_auth" ||
@@ -194,6 +201,39 @@ export class Harness {
     } catch {
       if(!controller.signal.aborted)await this.transport.callbackMessage("safety/result",{owner:this.callbackOwner,invocation_id:id,error:true}).catch(()=>{});
     } finally {clearTimeout(timer);controller.signal.removeEventListener("abort",onAbort);this.callbackRuns.delete(id);}
+  }
+  /** @internal Register a callback on the control lane, outside model history. */
+  async bindReviewContext(sessionId:string,provider:ReviewContextProvider):Promise<void>{
+    if(this.capabilities.review_context_provider!==true)
+      throw new HarnessError("Setup","Update the runtime to use a review context provider");
+    if(typeof provider!=="function") throw new HarnessError("InvalidInput","Expected a review context provider");
+    const params={session_id:sessionId,owner:this.callbackOwner};
+    await this.request("session/review-context",params);
+    this.transport.rememberSafetyRegistration("review/"+sessionId,params,"session/review-context");
+    this.reviewProviders.set(sessionId,provider);
+  }
+  private async reviewEvent(event:Record<string,unknown>){
+    if(event.owner!==this.callbackOwner || typeof event.invocation_id!=="string")return;
+    const id=event.invocation_id;
+    if(event.kind==="review_cancel"){this.callbackRuns.get(id)?.abort();return;}
+    if(this.callbackRuns.has(id) || this.callbackRuns.size>=64)return;
+    const controller=new AbortController();
+    this.callbackRuns.set(id,controller);
+    const {signal}=controller;
+    const token={owner:this.callbackOwner,invocation_id:id};
+    const timer=setTimeout(()=>controller.abort(),5000);
+    try {
+      const request=record(event.request);
+      const handler=this.reviewProviders.get(String(request.sessionId));
+      if(!handler)throw Error("Missing provider");
+      const cancelled=new Promise<never>((_,reject)=>signal.addEventListener("abort",()=>reject(Error("Cancelled")),{once:true}));
+      const entries=await Promise.race([handler({...request,signal} as unknown as ReviewRequest),cancelled]);
+      if(!Array.isArray(entries)||entries.length>32||Buffer.byteLength(JSON.stringify(entries))>24000)
+        throw Error("Invalid evidence");
+      if(!signal.aborted)await this.transport.callbackMessage("review/context/result",{...token,entries});
+    } catch {
+      if(!signal.aborted)await this.transport.callbackMessage("review/context/result",{...token,error:true});
+    } finally {clearTimeout(timer);this.callbackRuns.delete(id);}
   }
   async registerTools(registration: ApplicationTools): Promise<void> {
     if (this.capabilities.application_callbacks !== true)
@@ -551,7 +591,8 @@ export class Harness {
     validateIntegrationOptions(definition.integrations);
     if ((typeof definition.memory === "object" || definition.conversationSinks !== undefined) && this.capabilities.memory_providers !== true)
       throw new HarnessError("Setup", "Update the host to configure memory providers and conversation sinks");
-    return new AgentHandle(this, structuredClone(definition));
+    const {reviewContextProvider,...rest}=definition;
+    return new AgentHandle(this, structuredClone(rest), reviewContextProvider);
   }
   async listAgents(): Promise<string[]> {
     const result = record(await this.request("agent/list", {}));
@@ -706,6 +747,7 @@ export class AgentHandle {
   constructor(
     private readonly harness: Harness,
     definition: AgentDefinition,
+    private readonly reviewContextProvider?: ReviewContextProvider,
   ) {
     this.name = definition.name;
     this.registration = this.register(definition);
@@ -745,7 +787,9 @@ export class AgentHandle {
   }
   async newSession(options: SessionOptions = {}): Promise<Session> {
     await this.ready();
-    return this.harness.session(this.name, options);
+    const session=await this.harness.session(this.name, options);
+    if(this.reviewContextProvider)await session.setReviewContextProvider(this.reviewContextProvider);
+    return session;
   }
   async resumeSession(reference: SessionRef): Promise<Session> {
     await this.ready();
@@ -764,7 +808,9 @@ export class AgentHandle {
         "InvalidInput",
         "Session identity does not match this agent",
       );
-    return this.harness.resume(reference);
+    const session=await this.harness.resume(reference);
+    if(this.reviewContextProvider)await session.setReviewContextProvider(this.reviewContextProvider);
+    return session;
   }
 }
 
@@ -772,6 +818,16 @@ export class Session {
   /** Outbox state for the current session. Sent counts acknowledged destinations. */
   async conversationHealth(): Promise<{ pending: number; blocked: number; sent: number; gap?: number }> {
     return this.harness.request("session/conversation-health", {session_id:this.id}) as Promise<{ pending: number; blocked: number; sent: number; gap?: number }>;
+  }
+  /** Rebind after a raw resume. A missing required callback falls back to manual approval. */
+  async setReviewContextProvider(provider:ReviewContextProvider):Promise<void>{
+    await this.harness.bindReviewContext(this.id,provider);
+  }
+  /** Session-specific local application callbacks and cleanup of processes launched in this host. */
+  async setLocalToolPolicy(callbacks: string[], ownProcesses = false): Promise<void> {
+    if (this.harness.capabilities.local_tool_policy !== true)
+      throw new HarnessError("Setup", "Update the host to set a local tool policy");
+    await this.harness.request("session/local-tool-policy", { session_id: this.id, callbacks, own_processes: ownProcesses });
   }
   /** One-time upgrade for idle local sessions created without persistent memory. */
   async enableLocalMemory(scope: string): Promise<void> {
