@@ -411,3 +411,36 @@ test("execution strategy survives template changes and reserves a single worker"
     assert.equal(item.status,"assigned");
   }
 });
+
+test("parallel children have independent plans, ordered owner-only updates and replay-safe evidence", async t=>{
+  const f=await fixture(t);
+  const parent=f.create({strategy:"parallel"});
+  const a=f.create({parentId:parent,strategy:"single"}), b=f.create({parentId:parent});
+  const milestones=["Scope","Build","Check"].map(title=>({title,criteria:"Verify "+title}));
+  for (const id of [a,b]) {
+    assert.equal(f.change(id,"plan_milestones",{milestones}).item.milestones.length,3);
+    assert.ok(f.change(id,"plan_milestones",{milestones}).error);
+  }
+  const revision=f.get(a).revision;
+  const revised=f.change(a,"revise_milestones",{milestones:[{...milestones[0],id:"M1"},milestones[1]]});
+  assert.deepEqual(revised.item.milestones.map(m=>m.id),["M1","M4"]);
+  assert.ok(f.call("revise_milestones",{id:a,revision,milestones}).error);
+  assert.ok(f.change(a,"update_milestone",{milestone:"M1",progress:"Unauthorized"}).error);
+  f.board.pauseDispatch();
+  f.change(a,"assign",{worker:"dev"});
+  f.board.close();
+  const state=JSON.parse(await readFile(f.path,"utf8"));
+  Object.assign(state.items.find(i=>i.id===a),{status:"running",taskId:"task-1",assignmentRef:a+"/3"});
+  await writeFile(f.path,JSON.stringify(state));
+  f.restart();
+  const actor={role:"worker",name:"dev",taskId:"task-1"};
+  const args={id:a,revision:f.get(a).revision,milestone:"M1",evidence:"Design recorded"};
+  const ctx={turnId:"step",sessionId:"dev",callId:"finish"};
+  const complete=(params)=>f.board.execute(actor,"complete_milestone",params,ctx);
+  assert.ok(complete({...args,milestone:"M4"}).error);
+  assert.ok(complete({...args,commits:["invalid"]}).error);
+  assert.equal(complete(args).item.milestones[0].evidence,args.evidence);
+  assert.ok(complete(args).replayed);
+  assert.ok(f.change(a,"revise_milestones",{milestones:[{...milestones[0],id:"M1"}]}).error);
+  assert.equal(f.get(b).milestones[0].completedAt,undefined);
+});

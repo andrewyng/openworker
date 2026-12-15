@@ -9,6 +9,7 @@ import { codingWorkflow } from "./operating-guide.js";
 import { addNotice, taskEvidence, type ReviewScope, type ReviewState } from "./review-context.js";
 import { completionChoice, completionError, reconcileParents, unfinishedSubtasks, validateParent } from "./subtasks.js";
 import type { SessionMemory } from "@openworkerai/harness-sdk";
+import { applyMilestone, milestoneTools, type Milestone } from "./milestones.js";
 import { strategies, isStrategy, type Strategy, describeProcedure, validProfile, type Procedure, type Templates } from "./procedures.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -44,6 +45,8 @@ type WorkReport = {
 };
 
 export type WorkItem = {
+  milestones?: Milestone[];
+  milestoneSequence?: number;
   authors?: Partial<Record<TicketEdit["field"],Writer>>;
   edits?: TicketEdit[];
   createdInTurn?:string;
@@ -157,6 +160,7 @@ const channelName = { type: "string", description: "Lowercase channel name (for 
 const muteChoice = { type: "boolean", description: "Ask the worker to mute ordinary channel updates during this assignment." };
 const ticketDescription = { type: "string", description: "Markdown. Start with the goal and context in plain English. Put task-specific methods or constraints under Technical details. Use blank lines between paragraphs." };
 export const workTools = {
+  ...milestoneTools,
   share_screenshot: {roles:["lead","worker"],description:"Post one of your captured Board screenshots to a channel or conversation with a short message.",properties:{channel:channelName,screenshot:{type:"string"},text:{type:"string"}},required:["channel","screenshot","text"]},
   list_conversations: { roles:["lead","worker"], description:"List team agents, public channels, and your own DM and group IDs. Use read_channel and post_channel with an ID.",properties:{},required:[] },
   open_conversation: { roles:["lead","worker"], description:"Open a DM with one other agent or a named group with selected teammates. Use the returned id as channel in read_channel and post_channel. The operator can observe.",properties:{members:{type:"array",items:{type:"string"}},title:{type:"string"}},required:["members"] },
@@ -1596,6 +1600,15 @@ export class WorkBoard {
         return { error: "The card changed. Read the latest revision and retry.", ticket_revision: found.revision, item: publicItem(found) };
       item = { ...found, revision: found.revision + 1 };
       switch (name) {
+        case "plan_milestones":
+        case "revise_milestones":
+        case "update_milestone":
+        case "complete_milestone": {
+          const error = applyMilestone(item, actor, name, args);
+          if (error) return {error};
+          if (!this.saveItem(item,operation,undefined,undefined,undefined,undefined,false,true)) return {error:saveError};
+          return {item: publicItem(item), ticket_revision:item.revision};
+        }
         case "set_completion": {
           const error=completionError(found,args.autoCompleteOnSubtasksDone,false);
           if (error) return {error};
@@ -1661,6 +1674,8 @@ export class WorkBoard {
           const leadOwns = actor.role === "lead" && item.assignee === "Lead";
           if (item.status !== "running" || (!leadOwns && (actor.role !== "worker" || item.taskId !== actor.taskId)))
             return {error: "Report on your current assignment."};
+          if (args.outcome !== "blocked" && item.milestones?.some(m=>!m.completedAt))
+            return {error:"Finish the remaining milestones before reporting delivery."};
           if (item.closes && !this.sourceFor(item)?.integrated && args.outcome !== "blocked")
             return {error: "Complete the merge before reporting the closing assignment."};
           if (args.expected_ticket_revision === undefined && args.summary === undefined &&

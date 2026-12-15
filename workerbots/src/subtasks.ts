@@ -11,6 +11,7 @@ export function validateParent(items: WorkItem[], parentId: unknown, dependencie
   if (!parent || parent.verifies || parent.closes || parent.status === "done" || parent.status === "cancelled")
     return "Choose an open implementation or grouping task as the parent.";
 
+  if (parent.milestones?.length) return "Create subtasks on a grouping ticket and plan milestones on its implementation tickets.";
   if (parent.strategy === "single") return "Single-agent ticket. Ask the user to change its strategy before splitting.";
 
   // Parent links are immutable and point at earlier cards. A dependency can still
