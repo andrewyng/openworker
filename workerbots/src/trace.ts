@@ -21,8 +21,8 @@ export type TraceTurn = {
 };
 export type TraceSnapshot = { runtime?: string; turns: TraceTurn[]; error?: string };
 export type PendingApprovalView = { timedScope?:string; timedTicket?:string; agent: string; tool: string; taskId?: string; turnId?: string; requestKey?: string; summary?: string; arguments?: Json };
-export type BoardQuestion={id:string;agent:string;text:string;options:string[]};
-export type SessionViewSnapshot = MailroomSnapshot & { approvalGrants?:import("./timed-approvals.js").ApprovalGrant[]; question?:BoardQuestion;modelSettings?:import("./board-models.js").BoardModels; approvalSettings?:{mode:import("./config.js").ApprovalMode;editable:boolean;busy?:boolean}; approvals?: PendingApprovalView[]; sessionTrace: TraceSnapshot; workBoard?: WorkSnapshot };
+export type BoardQuestion={id:string;agent:string;text:string;options:string[];custom?:boolean};
+export type SessionViewSnapshot = MailroomSnapshot & { leadMemoryAvailable?: boolean; approvalGrants?:import("./timed-approvals.js").ApprovalGrant[]; question?:BoardQuestion;modelSettings?:import("./board-models.js").BoardModels; approvalSettings?:{mode:import("./config.js").ApprovalMode;editable:boolean;busy?:boolean}; approvals?: PendingApprovalView[]; sessionTrace: TraceSnapshot; workBoard?: WorkSnapshot };
 type TraceFile = { version: 1; cursor: number; turns: TraceTurn[] };
 
 const verdictLabel: Record<ApprovalDecision["verdict"], string> = {
@@ -88,12 +88,13 @@ export function journalTrace(model: string): (item: RunEvent) => TraceEvent[] {
 export function commandTarget(input:unknown):Pick<TraceEvent,"commandName"|"fileName"|"compoundCommand"> {
   if(typeof input!=="string")return {};
   const wrapper=/^(?:\S*\/)?(?:bash|zsh|sh) -[a-z]*c (['"])([\s\S]*)\1$/.exec(input);
-  const command=(wrapper?.[2] ?? input).trim();
+  // Windows workers invoke the granted Git executable with PowerShell's call operator.
+  const command=(wrapper?.[2] ?? input).trim().replace(/^&\s+(?:'[^']*[\\/]git\.exe'|"[^"]*[\\/]git\.exe"|git(?:\.exe)?)\s+/i,"git ");
   const words=command.split(/\s+/);
   const program=words[0]?.split("/").at(-1);
   if(!program || !["git","cat","head","tail","ls","pwd","rg","grep","sed","node","python3","npm","npx","pnpm","bun","chromium","google-chrome","open","find","test","mkdir","cp"].includes(program))return {};
   const sub=words[1];
-  const name=program==="git" && sub && ["status","show","diff","log","rev-parse","add","commit","ls-files","branch","worktree"].includes(sub) ? "git "+sub : program;
+  const name=program==="git" && sub && ["status","show","diff","log","rev-parse","add","commit","push","fetch","merge","ls-files","branch","worktree"].includes(sub) ? "git "+sub : program;
   // Show a file only for a single simple command with a literal filename operand.
   const last=words.at(-1)?.replace(/^(['"])(.*)\1$/,"$2");
   const simple=!/[;&|`$<>\n]/.test(command);
@@ -127,7 +128,7 @@ export function toolTarget(tool: string, args: unknown): Pick<TraceEvent,"cardId
   const input = args as Record<string, unknown>;
   if (/^team[._]+spawn$/.test(tool) && typeof input.name==="string" && /^[a-z][a-z0-9-]{0,39}$/.test(input.name))
     return {workerName:input.name};
-  if (/^(?:coding[._]+)?run_shell$/.test(tool))return commandTarget(input.command);
+  if (/^(?:coding[._]+)?(?:run_shell|process_start)$/.test(tool))return commandTarget(input.command);
   const target:Pick<TraceEvent,"cardId" | "fileName">={};
   if (/^(work[._]|workspace[._])/.test(tool)) {
     for (const key of ["id", "source", "ticket"] as const) {

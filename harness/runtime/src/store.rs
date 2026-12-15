@@ -154,6 +154,8 @@ pub struct Session {
     pub model_selection: Option<crate::connections::Selection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer_selection: Option<crate::connections::Selection>,
+    #[serde(default)]
+    pub review_context_required: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_approver_context: Option<String>,
     #[serde(default)]
@@ -332,6 +334,16 @@ pub trait StateStore: Send {
         _call: Option<(&str, &Value)>,
     ) -> Result<Value> {
         bail!("Agent team storage unavailable")
+    }
+    fn supports_memory_management(&self) -> bool {
+        false
+    }
+    fn manage_memory(
+        &mut self,
+        _sid: &str,
+        _command: crate::assistant_tools::MemoryCommand,
+    ) -> Result<crate::assistant_tools::MemoryBank> {
+        bail!("This storage adapter does not support application memory management")
     }
     fn assistant_call(
         &mut self,
@@ -1009,6 +1021,11 @@ impl Store {
             .as_ref()
             .map(|entries| crate::turn_options::reconcile(&mut s, entries))
             .unwrap_or_default();
+        let tx = self.db.transaction()?;
+        if s.package.memory {
+            let bank = sqlite_assistant::load_bank(&tx, &crate::assistant_tools::scope(&s))?;
+            crate::turn_options::reconcile_memory(&mut s, &bank);
+        }
         s.history.push(input);
         // A bookkeeping decision belongs to the old turn, not the next task.
         s.compaction_action = None;
@@ -1038,7 +1055,6 @@ impl Store {
             continuations: 0,
             reviewer_denials: 0,
         });
-        let tx = self.db.transaction()?;
         sqlite_agent_team::ensure_admission(&tx, &s)?;
         if let Some(parts) = &context.content {
             for part in parts {
@@ -1177,6 +1193,16 @@ impl Store {
 }
 
 impl StateStore for Store {
+    fn supports_memory_management(&self) -> bool {
+        true
+    }
+    fn manage_memory(
+        &mut self,
+        sid: &str,
+        command: crate::assistant_tools::MemoryCommand,
+    ) -> Result<crate::assistant_tools::MemoryBank> {
+        self.manage_session_memory(sid, command)
+    }
     fn supports_input_attachments(&self) -> bool {
         cfg!(feature = "attachments")
     }

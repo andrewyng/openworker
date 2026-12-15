@@ -137,7 +137,7 @@ pub struct RunResult {
     pub provider_error: Option<openworker_runtime::provider::Diagnostic>,
 }
 impl RunResult {
-    fn from_wire(v: &Value) -> Self {
+    pub(crate) fn from_wire(v: &Value) -> Self {
         let status = match v["status"].as_str().unwrap_or("") {
             "completed" => RunStatus::Completed,
             "interrupted" => RunStatus::Interrupted,
