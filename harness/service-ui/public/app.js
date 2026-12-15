@@ -582,7 +582,7 @@ async function render() {
   const v = ++version;
   stop();
   const fragment = location.hash.slice(1);
-  const [routePath, search] = /^(evals|compliance)(?:[/?]|$)/.test(fragment) ? fragment.split("?", 2) : [fragment];
+  const [routePath, search] = /^(evals|compliance|observability)(?:[/?]|$)/.test(fragment) ? fragment.split("?", 2) : [fragment];
   const [route = "overview", id, detailId] = routePath.split("/");
   const page = route || "overview";
   if (auditOnly() && canReadCompliance() && page !== "compliance") {
@@ -635,13 +635,17 @@ async function render() {
           renderGuardrails: guardrailRows,
           renderEvalTags: value => (value?.tags || []).map(({ tag }) =>
             `<a class="tr-eval-tag" href="${evalSelectionLink(tag)}">${esc(tag)}</a>`).join(""),
-          renderEvalResults: value => (value?.evaluations || []).map(({ job_id, result }) => {
+          renderEvalResults: value => (value?.evaluations || []).map(({ job_id, dataset_id, result }) => {
             const [kind, label] = evalOutcome(result);
-            return `<a href="${jobHref(null, job_id)}">${esc(result.evaluator.name)} · v${esc(result.evaluator.version)} <span class="ev-pill ev-${kind}"><i></i>${esc(label)}</span></a>`;
+            return `<a href="${jobHref(dataset_id, job_id)}">${esc(result.evaluator.name)} · v${esc(result.evaluator.version)} <span class="ev-pill ev-${kind}"><i></i>${esc(label)}</span></a>`;
           }).join(""),
           evalSelectionLink,
           onOverview: overview,
-          initialRun: id ? { session_id: id, turn_id: detailId } : null,
+          initialRun: id ? { session_id: id, turn_id: detailId, tool: new URLSearchParams(search).get("tool") } : null,
+          onNavigate: (sessionId, turnId) => {
+            const hash = "#" + ["observability", sessionId, turnId].filter(Boolean).map(encodeURIComponent).join("/");
+            if (location.hash !== hash) window.history.pushState(null, "", hash);
+          },
           onCapture: can.run() ? (turn, signal) => captureEvalCase(main, api, turn, signal) : undefined,
           onTags: can.run() ? (target, signal, onChange) => editEvalTags(main, { api, target, signal, onChange }) : undefined,
         });

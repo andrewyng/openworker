@@ -197,11 +197,20 @@ impl PostgresStore {
                FROM events e JOIN audit a USING(session_id,cursor) WHERE (e.session_id,e.turn_id)=($1,$2)
                AND e.kind IN ('turn_completed','turn_recovered','turn_started','model_usage')",
                &[&turn.session_id,&turn.turn_id])?;
-            let output=capture(&mut tx,turn,false)?.output;
-            let score=output.as_deref().map(|output|check.passes(output));
-            Ok(Some(json!({"status":if score.is_some(){"scored"}else{"incomplete"},"turn_status":status,
+            let (score, assessment) = if check.is_tool() {
+                let assessment = crate::eval_tools::capture(&mut tx, &turn, &check)?;
+                (assessment.passed, Some(assessment))
+            } else {
+                let output=capture(&mut tx,turn,false)?.output;
+                (check.text_score(output.as_deref()), None)
+            };
+            let mut result = json!({"status":if score.is_some(){"scored"}else{"incomplete"},"turn_status":status,
                 "passed":score,"latency_ms":metrics.get::<_,Option<i64>>(0),
-                "input_tokens":metrics.get::<_,Option<i64>>(1),"output_tokens":metrics.get::<_,Option<i64>>(2)})))
+                "input_tokens":metrics.get::<_,Option<i64>>(1),"output_tokens":metrics.get::<_,Option<i64>>(2)});
+            if let Some(assessment) = assessment {
+                result["tool_assessment"] = json!(assessment);
+            }
+            Ok(Some(result))
         })
     }
 }

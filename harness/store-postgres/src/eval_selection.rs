@@ -39,6 +39,7 @@ pub(crate) fn migrate(tx: &mut Transaction<'_>) -> Result<()> {
             source JSONB NOT NULL, output TEXT, PRIMARY KEY(job,ordinal),
             UNIQUE(job,session_id,turn_id)
         );
+        ALTER TABLE eval_job_targets ADD COLUMN IF NOT EXISTS tool_assessment JSONB;
         CREATE INDEX IF NOT EXISTS eval_job_targets_source ON eval_job_targets(session_id,turn_id,job);
         CREATE INDEX IF NOT EXISTS events_guardrail_rule ON events((data->>'check'),session_id,cursor)
           WHERE kind='safety_evaluation';",
@@ -233,13 +234,13 @@ impl PostgresStore {
                 json!({"tag":row.get::<_,String>(0),"assigned_ms":row.get::<_,i64>(1)})).collect();
             let results = match &tid {
                 Some(tid) => tx.query(
-                    "SELECT j.id,j.results->(t.ordinal-1)->'result' FROM eval_job_targets t
+                    "SELECT j.id,j.results->(t.ordinal-1)->'result',j.dataset FROM eval_job_targets t
                      JOIN eval_jobs j ON j.id=t.job
                      WHERE (t.session_id,t.turn_id)=($1,$2) AND ($3 OR j.owner=$4) AND j.results IS NOT NULL
                      ORDER BY j.created_ms DESC,j.id DESC LIMIT 20",
                     &[&sid, &tid, &(p.scope == Scope::All), &p.principal],
                 )?.iter().map(|row|
-                    json!({"job_id":row.get::<_,String>(0),"result":row.get::<_,Value>(1)})).collect(),
+                    json!({"job_id":row.get::<_,String>(0),"result":row.get::<_,Value>(1),"dataset_id":row.get::<_,Option<String>>(2)})).collect(),
                 None => Vec::new(),
             };
             Ok(json!({"tags":tags,"evaluations":results}))
@@ -449,9 +450,12 @@ impl PostgresStore {
                     ensure!(judge_input_bytes<=crate::eval_judge::MAX_JOB_BYTES,SubmissionError::InvalidRequest);
                 }
                 let source = &inputs[&(evidence.turn.session_id.clone(),evidence.turn.turn_id.clone())];
-                tx.execute("INSERT INTO eval_job_targets(job,ordinal,session_id,turn_id,source,output)
-                    VALUES($1,$2,$3,$4,$5,$6)", &[&id,&(index as i32 + 1),&evidence.turn.session_id,
-                    &evidence.turn.turn_id,source,&evidence.output])?;
+                let assessment = evaluator.check.as_ref().filter(|spec| spec.is_tool())
+                    .map(|spec| crate::eval_tools::capture(&mut tx, &evidence.turn, spec).map(|result| json!(result)))
+                    .transpose()?;
+                tx.execute("INSERT INTO eval_job_targets(job,ordinal,session_id,turn_id,source,output,tool_assessment)
+                    VALUES($1,$2,$3,$4,$5,$6,$7)", &[&id,&(index as i32 + 1),&evidence.turn.session_id,
+                    &evidence.turn.turn_id,source,&evidence.output,&assessment])?;
             }
             tx.commit()?;
             Ok(summary(&inserted))

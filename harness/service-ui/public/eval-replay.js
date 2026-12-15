@@ -80,7 +80,7 @@ function cell(run) {
     ${result.latency_ms == null ? "Latency unavailable" : esc((result.latency_ms / 1000).toFixed(2)) + " s"}
     · ${result.input_tokens ?? "—"} in / ${result.output_tokens ?? "—"} out</small>` : "";
   return `<td><span class="ev-pill ev-${tone}"><i></i>${label}</span>
-    ${result?.reason ? `<small class="ev-table-subtitle">${esc(result.reason)}</small>` : ""}
+    ${(result?.tool_assessment?.explanation ?? result?.reason) ? `<small class="ev-table-subtitle">${esc(result.tool_assessment?.explanation ?? result.reason)}</small>` : ""}
     ${metrics}<small class="ev-table-subtitle">${link}</small></td>`;
 }
 

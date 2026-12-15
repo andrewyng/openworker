@@ -14,6 +14,7 @@ pub mod eval_judge;
 pub mod eval_replay;
 pub mod eval_schedule;
 pub mod eval_selection;
+mod eval_tools;
 pub mod evals;
 pub mod guardrail_query;
 mod ingress;
