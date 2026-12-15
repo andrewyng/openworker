@@ -74,17 +74,24 @@ async fn run_turn(
     text: &str,
     expected: &str,
 ) -> Value {
-    runtime
-        .dispatch(
-            "turn/start",
-            json!({
-                "session_id":sid,
-                "submission_id":submission,
-                "text":text,
-            }),
-        )
-        .await
-        .unwrap();
+    let request = json!({"session_id":sid,"submission_id":submission,"text":text});
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match runtime.dispatch("turn/start", request.clone()).await {
+                Ok(_) => break,
+                Err(error)
+                    if error
+                        .to_string()
+                        .contains("checkpointing; submission not accepted") =>
+                {
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                }
+                Err(error) => panic!("Could not submit fixture turn: {error}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
     wait_for_turn(runtime, sid, expected).await
 }
 
@@ -980,19 +987,86 @@ async fn synthetic_agents_capture_and_score_through_the_cluster_api() {
     admin
         .catalog_activate("activate-replay-profile", "profile", profile, None)
         .unwrap();
-    for name in ["baseline@1", "candidate@1"] {
-        let model = if name == "baseline@1" {
-            "page-editor"
-        } else {
-            "replay-candidate"
-        };
-        admin.catalog_put(name,"release",json!({"id":name,"instructions":"Return a pricing link.","tools":["read_file"],
-            "runtimeProfiles":[profile],"defaultRuntimeProfile":profile,"allowedPrincipals":["app_editor"],
-            "defaultModel":{"connection":"fixture","model":model}}),&installed).unwrap();
-        admin
-            .catalog_activate(&format!("activate-{name}"), "release", name, None)
-            .unwrap();
+    let managed = |body: Value, key: &str| {
+        client
+            .post(format!("{url}/v1/managed-agents/support-demo"))
+            .bearer_auth(ADMIN)
+            .header("x-openworker-namespace", "test")
+            .header("Idempotency-Key", key)
+            .json(&body)
+    };
+    eval_json(
+        managed(
+            json!({"action":"create","name":"Support demo"}),
+            "create-managed",
+        ),
+        200,
+    )
+    .await;
+    for (i, model) in ["page-editor", "replay-candidate"].into_iter().enumerate() {
+        let revision = i + 1;
+        let asset = eval_json(managed(json!({"action":"uploadAsset","assetId":"pricing-policy",
+            "name":"Pricing policy","kind":"document","content":format!("Pricing policy revision {revision}.")}),
+            &format!("asset-{revision}")),200).await;
+        let draft = eval_json(managed(json!({"action":"saveDraft","expectedRevision":null,
+            "base":if i==0 {None} else {Some("support-demo@1")},"label":format!("Pricing v{revision}"),
+            "pins":[{"id":"pricing-policy","revision":asset["revision"]}],
+            "definition":{"id":"support-demo@draft","instructions":"Return a pricing link.","tools":["read_file"],
+                "runtimeProfiles":[profile],"defaultRuntimeProfile":profile,"allowedPrincipals":["app_editor"],
+                "defaultModel":{"connection":"fixture","model":model}}}),
+            &format!("draft-{revision}")),200).await;
+        let publish = json!({"action":"publish","draftRevision":draft["revision"]});
+        let published = eval_json(
+            managed(publish.clone(), &format!("publish-{revision}")),
+            200,
+        )
+        .await;
+        assert_eq!(published["release"], format!("support-demo@{revision}"));
+        assert_eq!(
+            eval_json(managed(publish, &format!("publish-{revision}")), 200).await,
+            published
+        );
+        if live {
+            let entry = admin
+                .catalog_get("release", published["release"].as_str().unwrap())
+                .unwrap();
+            let profile = admin.catalog_get("profile", profile).unwrap();
+            let configured =
+                openworker_server_reference::management::release_config(&config, &entry, &profile)
+                    .unwrap();
+            assert!(configured
+                .load_bundle()
+                .unwrap()
+                .instructions
+                .contains(&format!("Pricing policy revision {revision}.")));
+        }
     }
+    for (channel, release) in [
+        ("production", "support-demo@1"),
+        ("staging", "support-demo@2"),
+    ] {
+        eval_json(managed(json!({"action":"setChannel","channel":channel,"release":release,"expectedRelease":null}),
+            &format!("set-{channel}")),200).await;
+    }
+    let resolve =
+        |name: &str, key: &str| scoped(reqwest::Method::GET, &format!("agents/{name}"), key);
+    assert_eq!(
+        eval_json(resolve("support-demo", EDITOR), 200).await["id"],
+        "support-demo@1"
+    );
+    assert_eq!(
+        eval_json(resolve("support-demo", EDITOR), 200).await["selector"],
+        "support-demo"
+    );
+    assert_eq!(
+        eval_json(resolve("support-demo@staging", EDITOR), 200).await["selector"],
+        "support-demo@staging"
+    );
+    assert!(eval_json(resolve("support-demo@1", EDITOR), 200)
+        .await
+        .get("selector")
+        .is_none());
+    eval_json(resolve("support-demo", OTHER), 403).await;
     let replay_case = eval_json(
         send(
             reqwest::Method::POST,
@@ -1008,8 +1082,16 @@ async fn synthetic_agents_capture_and_score_through_the_cluster_api() {
         200,
     )
     .await;
+    eval_json(
+        managed(
+            json!({"action":"linkDataset","dataset":replay_case["dataset_id"],"version":1}),
+            "link-managed-dataset",
+        ),
+        200,
+    )
+    .await;
     let replay_request=send(reqwest::Method::POST,format!("datasets/{}/replays",replay_case["dataset_id"].as_str().unwrap()),EDITOR,"control-replay".into()).json(&json!({
-        "dataset_version":1,"baseline":"baseline@1","candidate":"candidate@1","runtime_profile":profile
+        "dataset_version":1,"baseline":"support-demo@1","candidate":"support-demo@2","runtime_profile":profile
     }));
     let replay = eval_json(replay_request.try_clone().unwrap(), 202).await;
     assert_eq!(eval_json(replay_request, 202).await, replay);
@@ -1101,11 +1183,11 @@ async fn synthetic_agents_capture_and_score_through_the_cluster_api() {
                 receipt
             );
             let session=editor.prepare_session(json!({"name":"Replay fixture","coworker":editor.coworker(),"workspace":workspace,
-            "model":{"connection":"fixture","model":if op.release_id=="candidate@1" {"replay-candidate"} else {"page-editor"}}})).unwrap();
+            "model":{"connection":"fixture","model":if op.release_id=="support-demo@2" {"replay-candidate"} else {"page-editor"}}})).unwrap();
             assert!(store
                 .service_finish(&op.id, session.clone(), "eval-qualification", "test")
                 .is_err());
-            if op.release_id == "candidate@1" {
+            if op.release_id == "support-demo@2" {
                 // Model a runner that wrote the files before its receipt was lost.
                 let (connection, schema, id) = (connection.clone(), schema.clone(), op.id.clone());
                 tokio::task::spawn_blocking(move || {
@@ -1170,6 +1252,62 @@ async fn synthetic_agents_capture_and_score_through_the_cluster_api() {
     assert!(comparison["runs"][0]["result"]["latency_ms"].is_number());
     assert_eq!(comparison["runs"][0]["result"]["input_tokens"], 42);
     assert_eq!(comparison["runs"][1]["result"]["output_tokens"], 18);
+    let detail = eval_json(
+        scoped(reqwest::Method::GET, "managed-agents/support-demo", ADMIN),
+        200,
+    )
+    .await;
+    assert_eq!(detail["replays"][0]["id"], replay["id"]);
+    eval_json(
+        managed(
+            json!({"action":"setChannel","channel":"production","release":"support-demo@2",
+        "expectedRelease":"support-demo@1"}),
+            "promote-verified",
+        ),
+        200,
+    )
+    .await;
+    assert_eq!(
+        eval_json(resolve("support-demo", EDITOR), 200).await["id"],
+        "support-demo@2"
+    );
+    eval_json(
+        managed(
+            json!({"action":"setChannel","channel":"production","release":"support-demo@1",
+        "expectedRelease":"support-demo@2"}),
+            "rollback-verified",
+        ),
+        200,
+    )
+    .await;
+    assert_eq!(
+        eval_json(resolve("support-demo", EDITOR), 200).await["id"],
+        "support-demo@1"
+    );
+    if let Ok(playwright) = std::env::var("OW_PLAYWRIGHT_MODULE") {
+        let browser = tokio::process::Command::new("node")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../service-ui/test/managed-agents-live.mjs"
+            ))
+            .env("OW_PLAYWRIGHT_MODULE", playwright)
+            .env("OW_EVALS_URL", &url)
+            .env("OW_MANAGED_AGENT_TOKEN", ADMIN)
+            .status()
+            .await
+            .unwrap();
+        assert!(browser.success(), "Managed agent browser workflow failed");
+        let release = admin.catalog_get("release", "support-demo@3").unwrap();
+        let profile = admin.catalog_get("profile", profile).unwrap();
+        let configured =
+            openworker_server_reference::management::release_config(&config, &release, &profile)
+                .unwrap();
+        assert!(configured
+            .load_bundle()
+            .unwrap()
+            .skills
+            .contains_key("ticket-guidance"));
+    }
     if live {
         verify_live_replay(&connection, &schema, &store).await;
         stop.cancel();
@@ -1182,7 +1320,7 @@ async fn synthetic_agents_capture_and_score_through_the_cluster_api() {
         return;
     }
     let incomplete=eval_json(send(reqwest::Method::POST,format!("datasets/{}/replays",replay_case["dataset_id"].as_str().unwrap()),EDITOR,"incomplete-replay".into()).json(&json!({
-        "dataset_version":1,"baseline":"baseline@1","candidate":"candidate@1","runtime_profile":profile
+        "dataset_version":1,"baseline":"support-demo@1","candidate":"support-demo@2","runtime_profile":profile
     })),202).await;
     let incomplete_path = format!("replays/{}", incomplete["id"].as_str().unwrap());
     tokio::time::timeout(Duration::from_secs(8), async {

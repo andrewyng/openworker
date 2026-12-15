@@ -411,3 +411,26 @@ unknown/empty records, disabled recording and service-token revocation. Delayed
 searches and busy/transport/partial-coverage cases are injected at the browser
 boundary and identified separately in the report. Screens are reviewed at 1440 px
 and 390 px widths; no full Kubernetes rollout or cloud sizing is implied.
+
+### Agent versions and release channels
+
+Open **Agents** with a publisher or administrator credential and create a named
+agent. Save a draft, select installed tools and runtime profiles, and publish a
+version. Existing applications can continue using an exact release ID. New
+sessions can use the agent ID or `agent@production` to resolve the active
+production release. Use `agent@staging` for staging. A production promotion or
+rollback applies to new sessions. The release, the runtime profile, and the
+resolved model stay pinned on admitted sessions.
+
+**Documents & skills** accepts small UTF-8 documents and self-contained
+`SKILL.md` files. A draft pins a numbered revision. A published version carries
+an immutable copy of each pin. Documents supply reference material in the
+agent's instructions and skills load through the existing bundled-skill tools.
+
+From **Evals**, link an existing versioned dataset. Use **Run experiment** to
+compare two published versions on the same saved cases and open either
+execution trace. Dataset capture from a trace and replay limits follow the
+existing Evals workflow. **Rollouts** assigns Staging and Production. Production
+changes and rollbacks appear in release activity and the service audit journal.
+
+Run the normal service migration before using a new build of this page.

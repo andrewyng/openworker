@@ -136,6 +136,7 @@ pub(crate) fn migrate(config: &Config) -> Result<()> {
     crate::agent_team::migrate(&mut tx)?;
     crate::service::migrate(&mut tx)?;
     crate::service_catalog::migrate(&mut tx)?;
+    crate::managed_agents::migrate(&mut tx)?;
     crate::model_registry::migrate(&mut tx)?;
     crate::service_team_placements::migrate(&mut tx)?;
     crate::service_team_sources::migrate(&mut tx)?;

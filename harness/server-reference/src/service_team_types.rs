@@ -108,6 +108,7 @@ pub(crate) fn config(config: &Config, team: &Team, record: &Record) -> Result<Co
         &source,
         &text,
         &source.selection_text(&tools)?,
+        &[],
     )?;
     Ok(c)
 }

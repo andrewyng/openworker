@@ -17,6 +17,7 @@ pub mod evals;
 pub mod git_access;
 pub mod http;
 pub mod kubernetes;
+mod managed_agents;
 pub mod management;
 mod model_registry;
 pub mod operations;

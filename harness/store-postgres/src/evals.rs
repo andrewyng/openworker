@@ -96,6 +96,8 @@ pub struct SaveCase {
     pub name: Option<String>,
     pub turn: Turn,
     pub include_input: bool,
+    #[serde(default)]
+    pub session_snapshot: bool,
     pub check: Check,
     pub batch_id: Option<String>,
     pub workspace_fixture: Option<Fixture>,
@@ -257,6 +259,64 @@ pub(crate) fn capture(
     })
 }
 
+/// Pin completed requests, replies and tool receipts through a specific turn.
+fn session_snapshot(tx: &mut Transaction<'_>, end: &Turn) -> Result<Value> {
+    let rows = tx.query("SELECT turn_id,status FROM submissions WHERE session_id=$1 AND sequence <=
+        (SELECT sequence FROM submissions WHERE session_id=$1 AND turn_id=$2) ORDER BY sequence LIMIT 101",
+        &[&end.session_id, &end.turn_id])?;
+    ensure!(
+        !rows.is_empty() && rows.len() <= 100,
+        SubmissionError::InvalidRequest
+    );
+    let mut turns = Vec::new();
+    let mut bytes = 0usize;
+    for row in rows {
+        let tid: String = row
+            .get::<_, Option<String>>(0)
+            .ok_or(SubmissionError::Conflict)?;
+        let status: String = row.get(1);
+        ensure!(
+            openworker_runtime::store::terminal(&status),
+            SubmissionError::Conflict
+        );
+        let e = capture(
+            tx,
+            Turn {
+                session_id: end.session_id.clone(),
+                turn_id: tid.clone(),
+            },
+            false,
+        )?;
+        // Reject unavailable input instead of silently grading incomplete or multimodal evidence.
+        ensure!(
+            e.input.is_some() && (status != "completed" || e.output.is_some()),
+            SubmissionError::InvalidRequest
+        );
+        let events = tx.query("SELECT kind, CASE WHEN octet_length(data::text)<=65536 THEN
+            jsonb_strip_nulls(jsonb_build_object('call_id',data->'call_id','name',data->'name','arguments',data->'arguments','result',data->'result')) END
+            FROM events WHERE session_id=$1 AND turn_id=$2 AND kind IN ('tool_started','tool_finished') ORDER BY cursor LIMIT 129",
+            &[&end.session_id,&tid])?;
+        ensure!(events.len() <= 128, SubmissionError::InvalidRequest);
+        let mut calls = Vec::new();
+        for event in events {
+            let raw: Value = event
+                .get::<_, Option<Value>>(1)
+                .ok_or(SubmissionError::InvalidRequest)?;
+            let raw = openworker_runtime::telemetry::redact(&serde_json::to_string(&raw)?);
+            let receipt: Value = serde_json::from_str(&raw)?;
+            calls.push(json!({"event":event.get::<_,String>(0),"receipt":receipt}));
+        }
+        let turn = json!({"turn_id":tid,"status":status,"request":e.input,"reply":e.output,"tool_events":calls});
+        bytes += serde_json::to_vec(&turn)?.len();
+        ensure!(
+            bytes < crate::eval_judge::MAX_JOB_BYTES,
+            SubmissionError::InvalidRequest
+        );
+        turns.push(turn);
+    }
+    Ok(json!({"turns":turns,"through_turn_id":end.turn_id}))
+}
+
 pub(crate) fn owned_dataset(
     tx: &mut Transaction<'_>,
     p: &Identity,
@@ -373,6 +433,8 @@ impl PostgresStore {
             let mut tx = db.client.transaction()?;
             let p = identity(&mut tx, db.auth.as_ref(), Action::Submit, Some(&request.turn.session_id))?;
             tx.query_one("SELECT pg_advisory_xact_lock(hashtext('eval.case'),hashtext($1))", &[&id])?;
+            ensure!(!request.session_snapshot || (request.batch_id.is_none() && request.include_input && request.workspace_fixture.is_none()),SubmissionError::InvalidRequest);
+            let snapshot = if request.session_snapshot { Some(session_snapshot(&mut tx,&request.turn)?) } else { None };
             let mut evidence = match &request.batch_id {
                 Some(job) => batch_evidence(&mut tx, &p, job, request.turn)?,
                 None => capture(&mut tx, request.turn, true)?,
@@ -396,6 +458,14 @@ impl PostgresStore {
             if let Some(job) = &request.batch_id { source["batch_id"] = json!(job); }
             let check = serde_json::to_value(&request.check)?;
             let mut evidence = json!({"input":evidence.input,"output":evidence.output});
+            if let Some(snapshot) = snapshot {
+                source["scope"]=json!("session");
+                let turns=snapshot["turns"].as_array().expect("snapshot turn list");
+                source["turn_count"]=json!(turns.len());
+                source["tool_calls"]=json!(turns.iter().filter_map(|t|t["tool_events"].as_array()).flatten().filter(|e|e["event"]=="tool_finished").count());
+                evidence["session"]=snapshot;
+                evidence["input"]=Value::Null; // A session is not a single replay request.
+            }
             set_fixture(&mut evidence, request.workspace_fixture);
             if let Some(existing) = tx.query_opt(
                 "SELECT dataset,version,source,evidence,check_spec FROM eval_cases WHERE id=$1",
@@ -652,6 +722,57 @@ impl PostgresStore {
         })
     }
 
+    /// Grade one immutable session case using a registered model via the eval worker.
+    pub fn enqueue_session_rubric(
+        &self,
+        id: String,
+        dataset: String,
+        version: i32,
+        case: String,
+        rubric: crate::eval_judge::Rubric,
+    ) -> Result<Value> {
+        rubric.validate()?;
+        ensure!(
+            (1..=8).contains(
+                &rubric
+                    .instructions
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
+                    .count()
+            ),
+            SubmissionError::InvalidRequest
+        );
+        self.call(move |db| {
+            let mut tx = db.client.transaction()?;
+            let user = identity(&mut tx,db.auth.as_ref(),Action::Submit,None)?;
+            let (_,latest)=owned_dataset(&mut tx,&user,&dataset)?;
+            ensure!((1..=latest).contains(&version),SubmissionError::InvalidRequest);
+            let row=tx.query_opt(&format!("SELECT source,evidence->'session' FROM ({CASE_SNAPSHOT}) c WHERE id=$3 AND NOT archived"),
+                &[&dataset,&version,&case])?.ok_or(SubmissionError::NotFound)?;
+            let mut source: Value=row.get(0);
+            let evidence: Value=row.get::<_,Option<Value>>(1).ok_or(SubmissionError::InvalidRequest)?;
+            let sid=source["session_id"].as_str().ok_or(SubmissionError::InvalidRequest)?.to_owned();
+            let tid=source["turn_id"].as_str().ok_or(SubmissionError::InvalidRequest)?.to_owned();
+            auth::guard(&mut tx, db.auth.as_ref(), Action::Read, Some(&sid),None)?;
+            crate::eval_judge::require_profile(&mut tx,&user,&rubric.profile)?;
+            let model=crate::model_registry::resolve_profile(&mut tx,&rubric.profile)?.selection;
+            let output=serde_json::to_string(&evidence)?;
+            ensure!(output.len()+rubric.instructions.len()<=crate::eval_judge::MAX_JOB_BYTES,SubmissionError::InvalidRequest);
+            source["dataset_case"]=json!(case);
+            let evaluator=json!({"id":id,"name":"Session rubric","version":1,"judge":rubric});
+            tx.execute("INSERT INTO eval_jobs(id,dataset,version,created_ms,target_count,owner,evaluator,judge_model,judge_credential)
+                VALUES($1,$2,$3,(extract(epoch FROM clock_timestamp())*1000)::bigint,1,$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING",
+                &[&id,&dataset,&version,&user.principal,&evaluator,&json!(model),&user.credential_id])?;
+            let job=tx.query_one("SELECT id,version,created_ms,results IS NOT NULL AS ready,owner,dataset,evaluator FROM eval_jobs WHERE id=$1", &[&id])?;
+            ensure!(job.get::<_,Option<String>>("owner").as_deref()==Some(&user.principal) && job.get::<_,Option<String>>("dataset").as_deref()==Some(&dataset)
+                && job.get::<_,i32>("version")==version && job.get::<_,Option<Value>>("evaluator")==Some(evaluator),SubmissionError::Conflict);
+            tx.execute("INSERT INTO eval_job_targets(job,ordinal,session_id,turn_id,source,output) VALUES($1,1,$2,$3,$4,$5) ON CONFLICT(job,ordinal) DO NOTHING",
+                &[&id,&sid,&tid,&source,&output])?;
+            ensure!(tx.query_one("SELECT source FROM eval_job_targets WHERE job=$1 AND ordinal=1",&[&id])?.get::<_,Value>(0)==source,SubmissionError::Conflict);
+            tx.commit()?;Ok(summary(&job))
+        })
+    }
+
     pub fn eval_job(&self, dataset: String, job: String) -> Result<Value> {
         validate_id(&dataset, 100)?;
         validate_id(&job, 100)?;
@@ -660,12 +781,14 @@ impl PostgresStore {
             let p = identity(&mut tx, db.auth.as_ref(), Action::Read, None)?;
             owned_dataset(&mut tx, &p, &dataset)?;
             let row = tx.query_opt(
-                "SELECT id,version,created_ms,results IS NOT NULL AS ready,results,processed,COALESCE(target_count,version) AS total FROM eval_jobs WHERE dataset=$1 AND id=$2",
+                "SELECT id,version,created_ms,results IS NOT NULL AS ready,results,processed,evaluator,judge_model->>'model' AS resolved_model,COALESCE(target_count,version) AS total FROM eval_jobs WHERE dataset=$1 AND id=$2",
                 &[&dataset, &job],
             )?.ok_or(SubmissionError::NotFound)?;
             let mut result = summary(&row);
             let total: i32 = row.get("total");
             let processed = if row.get::<_, bool>("ready") { total } else { row.get("processed") };
+            result["evaluator"]=json!(row.get::<_,Option<Value>>("evaluator"));
+            result["resolved_model"]=json!(row.get::<_,Option<String>>("resolved_model"));
             result["progress"] = json!({"completed":processed,"total":total});
             result["results"] = row.get::<_, Option<Value>>("results").unwrap_or(Value::Null);
             Ok(result)

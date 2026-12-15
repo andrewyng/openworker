@@ -31,6 +31,10 @@ function endpoint(raw, allowInternalHttp = false) {
   return u.origin;
 }
 export function allowed(method, path) {
+  if (method === "GET" && /^\/v1\/studio\/options(?:\?agent=[a-z][a-z0-9-]{0,55})?$/.test(path) || method === "POST" && path === "/v1/studio/test-secrets") return true;
+  if (method === "GET" && path === "/v1/managed-agents") return true;
+  if (method === "GET" && /^\/v1\/managed-agents\/[a-z][a-z0-9-]{0,55}\/assets\/[a-z][a-z0-9-]{0,55}\/[1-9][0-9]{0,2}$/.test(path)) return true;
+  if ((method === "GET" || method === "POST") && /^\/v1\/managed-agents\/[a-z][a-z0-9-]{0,55}$/.test(path)) return true;
   // Search text is URL encoded; path IDs remain strictly unencoded. This is
   // deliberately not a generic proxy or an arbitrary query passthrough.
   if (method === "GET" && (allowedRecording(path)||allowedCompliance(path))) return true;
@@ -196,6 +200,8 @@ function allowedRecording(path) {
   ).test(u.pathname);
   const children = new RegExp(`^/v1/sessions/${id}/observability/${id}/children$`).test(u.pathname);
   if(children) return !u.search;
+  if(new RegExp(`^/v1/sessions/${id}/observability/${id}/tool-call$`).test(u.pathname))
+    return /^\?hash=[a-f0-9]{64}$/.test(u.search);
   const health = u.pathname === "/v1/observability/health";
   if (!listing && !timeline && !summary && !health && !guardrails) return false;
   try {
@@ -217,6 +223,7 @@ function allowedRecording(path) {
       return false;
     }
     if (listing) {
+      if(u.pathname.endsWith("/runs") && key==="view" && ["sessions","session_turns"].includes(value)) continue;
       if (
         key === "q" &&
         Buffer.byteLength(value) <= 200 &&
@@ -590,6 +597,10 @@ export async function start(config) {
         "/policy-rollouts.js": ["policy-rollouts.js", "text/javascript"],
         "/guardrail-view.js": ["guardrail-view.js", "text/javascript"],
         "/tracing.css": ["tracing.css", "text/css"],
+        "/agent-studio.js": ["agent-studio.js","text/javascript"],
+        "/agent-studio.css": ["agent-studio.css","text/css"],
+        "/managed-agents.js": ["managed-agents.js", "text/javascript"],
+        "/managed-agents.css": ["managed-agents.css", "text/css"],
         "/evals.js": ["evals.js", "text/javascript"],
         "/eval-selection.js": ["eval-selection.js", "text/javascript"],
         "/eval-replay.js": ["eval-replay.js", "text/javascript"],
