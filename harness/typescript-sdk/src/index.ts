@@ -1245,11 +1245,17 @@ export class Session {
       },
     });
   }
-  async cancel(options: { endTeam?: boolean } = {}): Promise<void> {
+  /**
+   * Cancels every active turn in this session and its workers. `by` says who stopped the reply (`"user"`, `"timeout"`):
+   * the journal keeps it with each turn stopped, and the `finished` check's reason names it. Up to 100 characters, with
+   * no personal data (refused if it looks like an email address or a secret).
+   */
+  async cancel(options: { endTeam?: boolean; by?: string } = {}): Promise<void> {
     checkMemberErrors(
       await this.harness.request("run/cancel", {
         session_id: this.id,
         team: options.endTeam ?? false,
+        ...(options.by !== undefined ? { by: options.by } : {}),
       }),
     );
   }

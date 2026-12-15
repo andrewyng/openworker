@@ -3527,7 +3527,13 @@ async fn the_eval_command_runs_a_dataset_and_answers_with_its_exit_code() {
     let (code, out, err) = eval(
         &[
             &run[..],
-            &["--save-report", "base.json", "--label", "commit=abc"],
+            &[
+                "--save-report",
+                "base.json",
+                "--label",
+                "commit=abc",
+                "--save",
+            ],
         ]
         .concat(),
     )
@@ -3543,12 +3549,53 @@ async fn the_eval_command_runs_a_dataset_and_answers_with_its_exit_code() {
 
     // The model changes: the report fails (exit 1), and against the saved one, both cases are worse.
     *reply.lock().unwrap() = "Sorry.".into();
-    let (code, out, err) = eval(&[&run[..], &["--baseline", "base.json"]].concat()).await;
+    let (code, out, err) = eval(
+        &[
+            &run[..],
+            &[
+                "--baseline",
+                "base.json",
+                "--save",
+                "--experiment",
+                "worse-run",
+                "--save-report",
+                "worse.json",
+            ],
+        ]
+        .concat(),
+    )
+    .await;
     assert_eq!(code, Some(1), "{out}\n{err}");
     assert!(
         out.contains("2 case(s) got worse than the baseline; 0 may."),
         "{out}"
     );
+    // The two runs compared later: from their report files, or by the names they were saved
+    // under, or one of each. The exit code says whether more cases got worse than allowed.
+    for args in [
+        vec!["compare", "base.json", "worse.json"],
+        vec!["compare", "cases", "worse-run", "--config", "eval.json"],
+        vec!["compare", "base.json", "worse-run", "--config", "eval.json"],
+    ] {
+        let (code, out, err) = eval(&args).await;
+        assert_eq!(code, Some(1), "{args:?}\n{out}\n{err}");
+        assert!(out.contains("WORSE"), "{args:?}: {out}");
+        assert!(
+            out.contains("2 case(s) got worse; 0 may."),
+            "{args:?}: {out}"
+        );
+    }
+    let (code, out, err) =
+        eval(&["compare", "worse.json", "base.json", "--allow-worse", "0"]).await;
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    let (code, out, err) =
+        eval(&["compare", "base.json", "worse.json", "--allow-worse", "2"]).await;
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    // A name with no saved run is a mistake that lists the names there are.
+    let (code, _, err) = eval(&["compare", "cases", "nope", "--config", "eval.json"]).await;
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("There is no saved run `nope`"), "{err}");
+    assert!(err.contains("worse-run") && err.contains("cases"), "{err}");
     // Some cases may get worse, but the report itself still fails.
     let (code, out, _) =
         eval(&[&run[..], &["--baseline", "base.json", "--allow-worse", "2"]].concat()).await;
@@ -3590,6 +3637,12 @@ async fn the_eval_command_runs_a_dataset_and_answers_with_its_exit_code() {
         (vec!["run", "cases.jsonl"], "--config"),
         (vec!["run", "--config", "eval.json"], "dataset file"),
         (vec!["walk"], "`eval walk` is not a command"),
+        (vec!["compare", "base.json"], "Give two runs to compare"),
+        (vec!["compare", "cases", "worse-run"], "give --config"),
+        (
+            vec!["compare", "cases.jsonl", "base.json"],
+            "is not a saved report",
+        ),
         (
             vec![
                 "run",

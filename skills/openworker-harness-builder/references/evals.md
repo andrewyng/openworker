@@ -146,7 +146,8 @@ if (!report.passed) process.exitCode = 1;
   with `harness.evals.experiments({ since })`; compare two by name with
   `harness.evals.compareSaved('baseline', 'prompt-v3')`; benchmark by name with
   `harness.observability.benchmarkExperiments([...])`. Name each run (date, commit,
-  prompt version) and put what changed in `labels`.
+  prompt version) and put what changed in `labels`. Scores sent on to Langfuse carry
+  `experiment` and `datasetCase` in their metadata, so runs can be filtered there.
 - Compare setups (models, prompts): `harness.evals.benchmark(dataset, variants,
   (trial, variant) => ..., { experiment, trials, prices })` gives `.benchmark.text`.
 
@@ -157,7 +158,9 @@ exporting `setup()`, which starts the harness the way the app does and returns
 --setup evals/setup.mjs`. Use a state folder of its own: one program at a time may use a
 state folder, and a second one gets `StateInUse` naming the folder and the other process.
 Rust: `eval_cli::run_with(&args, || async { Ok(Setup::new(harness, "shop")) })` in the app's
-own binary.
+own binary. `run --save` keeps the run under its `--experiment` name; `openworker-eval compare
+prompt-v2 prompt-v3 --setup evals/setup.mjs` (or `--config` with the config file, or two
+report files) compares two runs and exits 1 when more cases got worse than `--allow-worse`.
 
 ## Live: every turn, conversations, labels
 
@@ -179,7 +182,11 @@ await session.endConversation();           // where the app knows the conversati
 console.log(await harness.observability.health()); // live check counts, judge spend
 ```
 
-Labels need names declared in `labelKeys`; an undeclared name is refused. Live rules run
+Labels need names declared in `labelKeys`; an undeclared name is refused. A helper's
+(sub-agent's) turn carries the labels of the turn that started it, and `exportScores` writes
+each score's turn labels. When the app stops a reply, say who did it:
+`session.cancel({ by: 'user' })` (Rust `cancel_by`); `finished` then says "…, by user." and
+stays undecided. Live rules run
 in memory: turns that end while the app is down are not scored later. Before
 `shutdown()`, `await harness.evals.idle({ timeoutMs: 30000 })`: checks still running when the
 engine stops are lost. `save: true` keeps each score with its reason in the local store;

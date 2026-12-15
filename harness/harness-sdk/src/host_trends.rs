@@ -270,10 +270,6 @@ impl Host {
         session: Option<&str>,
         until: u64,
     ) -> std::collections::BTreeMap<String, String> {
-        let mut ids = std::collections::BTreeMap::new();
-        if found.is_empty() {
-            return ids;
-        }
         let wanted: std::collections::BTreeSet<&str> = found
             .iter()
             .flat_map(|r| {
@@ -283,6 +279,20 @@ impl Host {
                 ]
             })
             .collect();
+        self.ids_of_hashes(&wanted, session, until)
+    }
+
+    /// The session and turn IDs behind these hashes, from the journal's turns.
+    fn ids_of_hashes(
+        &self,
+        wanted: &std::collections::BTreeSet<&str>,
+        session: Option<&str>,
+        until: u64,
+    ) -> std::collections::BTreeMap<String, String> {
+        let mut ids = std::collections::BTreeMap::new();
+        if wanted.is_empty() {
+            return ids;
+        }
         let hash = |id: &str| openworker_runtime::bundle::digest(id.as_bytes());
         let mut before = None;
         let mut read = 0usize;
@@ -318,6 +328,39 @@ impl Host {
             before = rows.last().map(|r| r.cursor);
         }
         ids
+    }
+
+    /// Each exported score with the labels of its turn (`"labels"`), while the journal holds
+    /// the turn, so a tool reading the file can split scores by label as the app does.
+    fn with_labels(&self, mut answer: Value, until: u64) -> Value {
+        let Some(scores) = answer["scores"].as_array_mut() else {
+            return answer;
+        };
+        let target =
+            |s: &Value, key: &str| s["evaluation"]["target"][key].as_str().map(str::to_owned);
+        let hashes: Vec<(Option<String>, Option<String>)> = scores
+            .iter()
+            .map(|s| (target(s, "session_hash"), target(s, "turn_hash")))
+            .collect();
+        let wanted: std::collections::BTreeSet<&str> = hashes
+            .iter()
+            .flat_map(|(s, t)| [s.as_deref(), t.as_deref()])
+            .flatten()
+            .collect();
+        let ids = self.ids_of_hashes(&wanted, None, until);
+        for (score, (session, turn)) in scores.iter_mut().zip(&hashes) {
+            let found = session
+                .as_ref()
+                .and_then(|h| ids.get(h))
+                .zip(turn.as_ref().and_then(|h| ids.get(h)));
+            if let Some((session, turn)) = found {
+                let labels = self.turn_labels(session, turn);
+                if !labels.is_empty() {
+                    score["labels"] = json!(labels);
+                }
+            }
+        }
+        answer
     }
 
     /// The recording that keeps scores, or why there is none, in words.
@@ -447,7 +490,7 @@ impl Host {
                     .context("Recording readers busy")?;
                 let mut after = q.after.unwrap_or((0, 0));
                 let reasons = q.include_reasons;
-                tokio::task::spawn_blocking(move || -> Result<Value> {
+                let answer = tokio::task::spawn_blocking(move || -> Result<Value> {
                     let _permit = permit;
                     let mut store = recorder.options.open()?;
                     let deployment = &recorder.options.deployment;
@@ -489,7 +532,8 @@ impl Host {
                     }
                     Ok(json!({"version":1,"scores":kept,"next_after":after}))
                 })
-                .await?
+                .await??;
+                Ok(self.with_labels(answer, until))
             }
             _ => anyhow::bail!("Unknown trend operation"),
         }

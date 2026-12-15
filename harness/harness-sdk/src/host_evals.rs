@@ -792,6 +792,13 @@ impl Host {
         turn.sub_runs = sub;
         let mut record = run_record::build(turn, policy);
         record.labels = self.turn_labels(sid, tid).into_iter().collect();
+        record.stopped_by = self
+            .store
+            .lock()
+            .unwrap()
+            .turn_stop(sid, tid)
+            .ok()
+            .flatten();
         Ok(record)
     }
 

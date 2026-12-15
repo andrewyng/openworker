@@ -265,6 +265,21 @@ impl Host {
             "run/respond" => self.run_respond(&p).await,
             "run/cancel" => {
                 let sid = text(&p, "session_id")?;
+                // Who stopped it (`user`, `timeout`), kept with each turn it stops, so a check
+                // of the turn can say so. Short, and no personal data, as a label's value.
+                let by = match p.get("by").filter(|v| !v.is_null()) {
+                    None => None,
+                    Some(v) => Some(
+                        v.as_str()
+                            .filter(|by| super::labels::stop_reason_ok(by))
+                            .map(str::to_owned)
+                            .ok_or_else(|| {
+                                openworker_runtime::protocol::Refused(
+                                    "`by` says who stopped the reply in 1 to 100 characters (`user`, `timeout`), without control characters or personal data".into(),
+                                )
+                            })?,
+                    ),
+                };
                 let (members, team) = self.members(sid)?;
                 // `team: true` also ends the team (cancelling queued deliveries);
                 // otherwise queued team work may start again.
@@ -283,6 +298,9 @@ impl Host {
                 for (s, _) in &members {
                     let turn = self.store.lock().unwrap().metadata(s)?.turn;
                     if let Some(t) = turn.filter(|t| !terminal(&t.status)) {
+                        if let Some(by) = &by {
+                            self.store.lock().unwrap().set_turn_stop(s, &t.id, by)?;
+                        }
                         match self
                             .dispatch_locked(
                                 "turn/cancel",

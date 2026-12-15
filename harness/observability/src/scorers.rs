@@ -252,8 +252,9 @@ pub enum Check {
     /// sub-agent.
     NoDenials {},
     /// The run ended on its own: status `completed`, and no limit cut it off. A reply that
-    /// was stopped (`cancelled`, `interrupted`) is undecided, not failed: the record does not
-    /// say who stopped it, and a stop is not the agent failing to finish.
+    /// was stopped (`cancelled`, `interrupted`) is undecided, not failed: a stop is not the
+    /// agent failing to finish. The reason names who stopped it when the app said so
+    /// (`stopped_by`).
     Finished {},
     /// Input plus output tokens stay within `max`, counting the main agent, its sub-agents
     /// and the reviewer. `of: agent` leaves the reviewer's calls out.
@@ -1631,11 +1632,14 @@ fn answer(record: &RunRecord, check: &Check) -> Answer {
                 return unsure("The record does not say how the run ended.".into(), vec![]);
             };
             // Stopped from outside: the app (for a person pressing stop, a timer of its own,
-            // or a reviewer) or a shutdown. The record does not say which, so this is neither
-            // a pass nor the agent failing.
+            // or a reviewer) or a shutdown. Neither a pass nor the agent failing; the reason
+            // names who stopped it when the app said so when it cancelled.
             if status == "cancelled" {
                 return unsure(
-                    "The reply was stopped before it finished: the app cancelled it, for example when the user pressed stop.".into(),
+                    match &record.stopped_by {
+                        Some(by) => format!("The reply was stopped before it finished, by {by}."),
+                        None => "The reply was stopped before it finished: the app cancelled it, for example when the user pressed stop.".into(),
+                    },
                     vec![],
                 );
             }

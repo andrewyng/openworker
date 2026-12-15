@@ -881,7 +881,8 @@ export class Observability implements ObservabilityAdapter {
     return refusedInWords(await this.request("observability/score-drops",{...dropRuleWire(q),...scoreFilterWire(q)})) as ScoreDrops;
   }
   /**
-   * Writes the saved scores of a window to `path`, one JSON object per line, oldest first: `{"recorded_ms":…,"evaluation":{…}}`.
+   * Writes the saved scores of a window to `path`, one JSON object per line, oldest first: `{"recorded_ms":…,"evaluation":{…},"labels":{…}}`,
+   * with the labels of the score's turn while the journal holds it.
    * Replaces the file. Returns how many. Each score's reason (`explanation`) can quote the conversation, so it is left out
    * unless `includeReasons: true`.
    */

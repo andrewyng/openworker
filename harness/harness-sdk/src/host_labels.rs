@@ -5,7 +5,8 @@
 //! Label names are declared once on the agent, so a typo is refused rather than matching
 //! nothing. Each turn's labels are kept in the journal with its request, before the turn
 //! starts: a session's and the agent's labels as they were when it was sent, and the send's
-//! own. Labels are not sent to the recording or to outside tools.
+//! own. A helper's turn, which the engine starts, carries the labels of the turn that
+//! started the helper.
 use super::Host;
 use anyhow::Result;
 use serde::Deserialize;
@@ -56,6 +57,12 @@ fn value_ok(key: &str, value: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Whether the app's word for who stopped a reply is short, plain text with no personal
+/// data or secret in it, as a label's value is.
+pub(super) fn stop_reason_ok(by: &str) -> bool {
+    value_ok("by", by).is_ok()
 }
 
 /// Reads labels written by the app: an object of declared names and text values.
@@ -230,14 +237,17 @@ impl Host {
                 clean(&q.session_id, 80)
             ));
         };
-        let mut store = self.store.lock().unwrap();
+        let store = self.store.lock().unwrap();
         if !store.has_turn(&q.session_id, &q.turn_id).unwrap_or(false) {
             return invalid(format!(
                 "There is no turn `{}` in the session",
                 clean(&q.turn_id, 80)
             ));
         }
-        let mut labels = parse(store.turn_labels(&q.session_id, &q.turn_id)?);
+        // A helper's turn reads the labels of the turn that started it, as every reader does.
+        drop(store);
+        let mut labels = self.turn_labels(&q.session_id, &q.turn_id);
+        let mut store = self.store.lock().unwrap();
         let Some(more) = q.labels else {
             return Ok(json!({"version":1,"labels":labels}));
         };
@@ -295,17 +305,45 @@ impl Host {
         store.put_send_labels(session_id, submission_id, &serde_json::to_string(&labels)?)
     }
 
-    /// The labels a turn carries.
-    #[cfg(feature = "evaluations")]
+    /// The labels a turn carries. A helper's (sub-agent's) turn has none of its own: the
+    /// engine starts it, not the app. It carries the labels of the turn that started the
+    /// helper, so `office: london` holds for the helper's work too.
     pub(super) fn turn_labels(&self, session_id: &str, turn_id: &str) -> Labels {
-        parse(
-            self.store
-                .lock()
-                .unwrap()
-                .turn_labels(session_id, turn_id)
-                .ok()
-                .flatten(),
-        )
+        let (mut session, mut turn) = (session_id.to_owned(), turn_id.to_owned());
+        // A helper's helper goes up once more; the bound only stops a loop.
+        for _ in 0..8 {
+            let own = parse(
+                self.store
+                    .lock()
+                    .unwrap()
+                    .turn_labels(&session, &turn)
+                    .ok()
+                    .flatten(),
+            );
+            if !own.is_empty() {
+                return own;
+            }
+            match self.started_by(&session) {
+                Some(origin) => (session, turn) = origin,
+                None => return own,
+            }
+        }
+        Labels::new()
+    }
+
+    /// The session and turn that started a helper's session; `None` for any other session.
+    fn started_by(&self, session_id: &str) -> Option<(String, String)> {
+        let mut store = self.store.lock().unwrap();
+        let member = store.metadata(session_id).ok()?.agent_team?;
+        let doc = store
+            .agent_team(session_id, "snapshot", &json!({}), None)
+            .ok()?;
+        let doc = serde_json::from_value::<openworker_runtime::agent_team::Document>(doc).ok()?;
+        let origin = doc.trace_origins.get(&member.agent_id)?;
+        Some((
+            origin.parent_session_id.clone(),
+            origin.parent_turn_id.clone(),
+        ))
     }
 }
 

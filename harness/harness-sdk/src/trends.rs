@@ -181,7 +181,8 @@ impl Observability {
     }
 
     /// Writes the saved scores of a window to `path`, one JSON object per line, oldest
-    /// first: `{"recorded_ms":…,"evaluation":{…}}`. Replaces the file. Returns how many.
+    /// first: `{"recorded_ms":…,"evaluation":{…},"labels":{…}}`, with the labels of the
+    /// score's turn while the journal holds it. Replaces the file. Returns how many.
     /// Explanations are left out unless the filter says `include_reasons`.
     pub async fn export_scores(
         &self,

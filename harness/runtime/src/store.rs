@@ -319,6 +319,15 @@ pub trait StateStore: Send {
         bail!("Labels are not offered by this store")
     }
 
+    /// Who the app said stopped a turn (`user`, `timeout`), kept when it cancels the turn. The
+    /// first one given is kept. A store without it forgets it: a stop is never refused for it.
+    fn set_turn_stop(&mut self, _sid: &str, _tid: &str, _by: &str) -> Result<()> {
+        Ok(())
+    }
+    fn turn_stop(&self, _sid: &str, _tid: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     /// Sessions whose last journal entry was saved before `cutoff_ms`, oldest first.
     /// Sessions with no time on their last entry are left out.
     fn sessions_idle_before(&self, _cutoff_ms: i64, _limit: usize) -> Result<Vec<String>> {
@@ -705,6 +714,7 @@ fn journal_times(db: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS turn_ends ON events(session_id,turn_id) WHERE kind='turn_completed';
         CREATE TABLE IF NOT EXISTS session_labels(session_id TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS send_labels(session_id TEXT, submission_id TEXT, data TEXT NOT NULL, PRIMARY KEY(session_id,submission_id));
+        CREATE TABLE IF NOT EXISTS turn_stops(session_id TEXT, turn_id TEXT, by TEXT NOT NULL, PRIMARY KEY(session_id,turn_id));
         PRAGMA user_version=11;
         COMMIT;",
         if has_time { "" } else { "ALTER TABLE events ADD COLUMN created_ms INTEGER;" }
@@ -1545,6 +1555,7 @@ impl StateStore for Store {
             "input_attachments",
             "session_labels",
             "send_labels",
+            "turn_stops",
         ] {
             if table(optional)? {
                 tables.push(optional);
@@ -1610,6 +1621,23 @@ impl StateStore for Store {
             .query_row(
                 "SELECT l.data FROM submissions s JOIN send_labels l ON l.session_id=s.session_id AND l.submission_id=s.submission_id
                  WHERE s.session_id=? AND s.turn_id=? ORDER BY s.rowid LIMIT 1",
+                params![sid, tid],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+    fn set_turn_stop(&mut self, sid: &str, tid: &str, by: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO turn_stops(session_id,turn_id,by) VALUES(?,?,?)",
+            params![sid, tid, by],
+        )?;
+        Ok(())
+    }
+    fn turn_stop(&self, sid: &str, tid: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT by FROM turn_stops WHERE session_id=? AND turn_id=?",
                 params![sid, tid],
                 |r| r.get(0),
             )

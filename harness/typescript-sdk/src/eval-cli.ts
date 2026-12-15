@@ -13,7 +13,7 @@ import { spawnSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { resolveRuntimeExecutable } from "./runtime-package.js";
 import type { EvalChecks, EvalReport, EvalTrial } from "./evals.js";
 import type { EvalRule } from "./evaluate.js";
@@ -22,6 +22,7 @@ export const PASSED = 0, FAILED = 1, USAGE = 2, BROKEN = 3;
 
 const USAGE_TEXT = `Usage: openworker-eval run <cases.jsonl> (--config <eval.json> | --setup <setup.mjs>) [options]
        openworker-eval check --setup <setup.mjs> --rule NAME [options]
+       openworker-eval compare <before> <after> [--config <eval.json> | --setup <setup.mjs>] [--allow-worse N]
 
 run: runs every case of the dataset and prints the report. Exits 0 when it passed, 1 when it
 did not (or got worse than --baseline), 2 for a mistake in the command, the config or the
@@ -40,6 +41,14 @@ dataset, and 3 when the run could not be made.
   --baseline FILE       A saved report: fail when more cases got worse than --allow-worse.
   --allow-worse N       Cases that may get worse than the baseline (default 0).
   --label KEY=VALUE     A note kept in the report, such as the commit; may repeat.
+  --save                Save the scores and the report in the recording store, under the
+                        experiment's name, to find and compare later. With --setup, the
+                        harness must record with evaluations on.
+
+compare: compares two runs and prints what got worse or better. Each of <before> and <after> is
+a report file (from --save-report) or the name of a run saved with --save; names need --config
+or --setup, for the store. Exits 0 when no more cases got worse than --allow-worse (default 0),
+1 when more did, 2 for a mistake (a name with no saved run, say), 3 when it could not run.
 
 check: checks the agent's past turns with one of setup()'s rules and prints what passed and
 failed. Exits 0 when every turn passed, 1 when one did not, 2 for a mistake, 3 when it could not
@@ -62,6 +71,8 @@ export interface EvalSetup {
       load(path: string, options?: { checks?: EvalChecks }): Promise<unknown>;
       run(dataset: never, run: (trial: EvalTrial) => Promise<unknown>, options: Record<string, unknown>): Promise<EvalReport>;
       compare(before: EvalReport, after: EvalReport): Promise<{ worse: number; text: string }>;
+      saved(experiment: string): Promise<EvalReport | undefined>;
+      experiments(options?: { limit?: number }): Promise<{ experiments: { experiment: string }[] }>;
       checkPast(agent: string, rule: EvalRule, options: Record<string, unknown>): Promise<{ text: string; passedAll: boolean }>;
     };
     session(agent: string, options: { workspace: string; scratch?: boolean }): Promise<unknown>;
@@ -97,20 +108,22 @@ export function shareOf(value: string): number {
   return n;
 }
 
-interface Parsed { command: "run" | "check"; positional: string[]; values: Map<string, string[]>; flags: Set<string> }
-const TAKES_VALUE: Record<"run" | "check", string[]> = {
+type Command = "run" | "check" | "compare";
+interface Parsed { command: Command; positional: string[]; values: Map<string, string[]>; flags: Set<string> }
+const TAKES_VALUE: Record<Command, string[]> = {
   run: ["--config", "--setup", "--experiment", "--trials", "--pass-mark", "--case", "--tag", "--results", "--records", "--save-report", "--baseline", "--allow-worse", "--label"],
   check: ["--setup", "--rule", "--since", "--sample", "--limit", "--label", "--tool"],
+  compare: ["--config", "--setup", "--allow-worse"],
 };
 function parse(args: string[]): Parsed | undefined {
   const command = args[0];
   if (command === undefined || ["-h", "--help", "help"].includes(command)) return undefined;
-  if (command !== "run" && command !== "check") throw new Mistake(`\`${command}\` is not a command; the commands are run and check`);
+  if (command !== "run" && command !== "check" && command !== "compare") throw new Mistake(`\`${command}\` is not a command; the commands are run, check and compare`);
   const out: Parsed = { command, positional: [], values: new Map(), flags: new Set() };
   for (let i = 1; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "-h" || arg === "--help") return undefined;
-    if (command === "check" && arg === "--save") { out.flags.add(arg); continue; }
+    if (command !== "compare" && arg === "--save") { out.flags.add(arg); continue; }
     if (!arg.startsWith("--")) { out.positional.push(arg); continue; }
     if (!TAKES_VALUE[command].includes(arg)) throw new Mistake(`${arg} is not an option of ${command}`);
     const value = args[++i];
@@ -167,6 +180,7 @@ async function runWithSetup(p: Parsed, setup: EvalSetup): Promise<number> {
     ...(cases.length || tags.length ? { only: { ids: cases, tags } } : {}),
     ...(one(p, "--results") !== undefined ? { resultsFile: one(p, "--results") } : {}),
     ...(one(p, "--records") !== undefined ? { recordsFile: one(p, "--records") } : {}),
+    ...(p.flags.has("--save") ? { saveScores: true } : {}),
     labels: labels(p),
     ...(setup.checks ? { checks: setup.checks } : {}),
     onTrial: (t: { done: number; total: number; caseId: string; trial: number; outcome: string; error?: string }) =>
@@ -190,6 +204,31 @@ async function runWithSetup(p: Parsed, setup: EvalSetup): Promise<number> {
   }
   return code;
 }
+
+/** A report file, else the report saved under that name. */
+async function reportOf(side: string, setup: EvalSetup): Promise<EvalReport> {
+  if (isFile(side)) {
+    const text = await readFile(side, "utf8").catch(() => { throw new Mistake(`The report ${side} could not be read`); });
+    try { return JSON.parse(text) as EvalReport; } catch { throw new Mistake(`The file ${side} is not a saved report`); }
+  }
+  const report = await setup.harness.evals.saved(side);
+  if (report !== undefined) return report;
+  const names = (await setup.harness.evals.experiments({ limit: 10 }).catch(() => ({ experiments: [] }))).experiments.map(e => e.experiment);
+  throw new Mistake(names.length
+    ? `There is no saved run \`${side}\`. The newest saved runs: ${names.join(", ")}`
+    : `There is no saved run \`${side}\`, and none is saved here yet: save runs with \`run --save\``);
+}
+
+async function compareWithSetup(p: Parsed, setup: EvalSetup): Promise<number> {
+  const [before, after] = p.positional;
+  const allowed = whole(one(p, "--allow-worse"), "--allow-worse") ?? 0;
+  const change = await setup.harness.evals.compare(await reportOf(before!, setup), await reportOf(after!, setup));
+  console.log(change.text);
+  if (change.worse > allowed) { console.log(`\n${change.worse} case(s) got worse; ${allowed} may.`); return FAILED; }
+  return PASSED;
+}
+
+const isFile = (path: string): boolean => { try { return statSync(path).isFile(); } catch { return false; } };
 
 async function checkWithSetup(p: Parsed, setup: EvalSetup): Promise<number> {
   if (p.positional.length) throw new Mistake(`\`${p.positional[0]}\` is not an option of check`);
@@ -219,9 +258,11 @@ export async function main(args: string[]): Promise<number> {
   try { parsed = parse(args); }
   catch (e) { console.error(`${(e as Error).message}\n\n${USAGE_TEXT}`); return USAGE; }
   if (parsed === undefined) { process.stdout.write(USAGE_TEXT); return PASSED; }
+  if (parsed.command === "compare" && parsed.positional.length !== 2) { console.error(`Give two runs to compare, before and after: report files or saved names.\n\n${USAGE_TEXT}`); return USAGE; }
   const setupFile = one(parsed, "--setup");
   if (setupFile === undefined) {
     if (parsed.command === "check") { console.error(`check needs --setup: the rules are in your app's code.\n\n${USAGE_TEXT}`); return USAGE; }
+    // Report files, or names with --config: the engine program compares them.
     return passOn(args);
   }
   if (parsed.values.has("--config")) { console.error(`Give --config or --setup, not both.\n\n${USAGE_TEXT}`); return USAGE; }
@@ -239,6 +280,7 @@ export async function main(args: string[]): Promise<number> {
     }
     labels(parsed);
     setup = await loadSetup(setupFile);
+    if (parsed.command === "compare") return await compareWithSetup(parsed, setup);
     return parsed.command === "run" ? await runWithSetup(parsed, setup) : await checkWithSetup(parsed, setup);
   } catch (e) {
     const err = e as Error & { code?: unknown };

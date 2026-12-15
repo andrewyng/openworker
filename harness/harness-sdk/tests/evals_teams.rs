@@ -524,3 +524,99 @@ async fn retention_deletes_old_team_conversations_whole_and_does_not_count_helpe
     assert!(h.observability().run_record(helped).await.is_err());
     h.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_helpers_turn_carries_the_labels_of_the_turn_that_started_it() {
+    let (_dir, root, work) = folder();
+    let h = team(&root).await;
+    h.declare_labels("desk", ["office"], std::iter::empty::<(String, String)>())
+        .await
+        .unwrap();
+    let session = h.session("desk", &work).await.unwrap();
+    session.set_labels([("office", "london")]).await.unwrap();
+    let read = json!([{"name":"coding__read_file","arguments":{"path":"proof.txt"}}]);
+    let request = json!({"agent_id":"reader","system_prompt":"Read the named evidence file.",
+        "context":plan(read),"tools":["coding.read_file"],"execution":"sync"});
+    let text = plan(json!([{"name":"create_sub_agent","arguments":request}]));
+    let result = tokio::time::timeout(Duration::from_secs(40), async {
+        session.send(&text).await.unwrap().result().await.unwrap()
+    })
+    .await
+    .unwrap();
+    let main = TraceQuery::turn(session.id(), result.turn_id.unwrap());
+    let o = h.observability();
+    let record = o.run_record(main.clone()).await.unwrap();
+    let helper_session = record.sub_runs[0].session_id.clone();
+
+    // Picking turns by label finds the helper's turn too, when helpers are asked for.
+    let london = RunFilter {
+        include_sub_runs: true,
+        labels: [("office".to_owned(), "london".to_owned())].into(),
+        ..RunFilter::default()
+    };
+    let found = o.runs(&london, None, 100).await.unwrap();
+    assert_eq!(found.runs.len(), 2, "{:?}", found.runs);
+    let helper = found
+        .runs
+        .iter()
+        .find(|r| r.session_id == helper_session)
+        .expect("the helper's turn is found by the label");
+    let labels = o
+        .turn_labels(&TraceQuery::turn(&helper_session, &helper.turn_id))
+        .await
+        .unwrap();
+    assert_eq!(labels.get("office").map(String::as_str), Some("london"));
+    // Another office's label finds neither.
+    let paris = RunFilter {
+        labels: [("office".to_owned(), "paris".to_owned())].into(),
+        ..london
+    };
+    assert!(o.runs(&paris, None, 100).await.unwrap().runs.is_empty());
+    h.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_reply_stopped_with_who_stopped_it_says_so_in_finished() {
+    let (_dir, root, work) = folder();
+    let h = team(&root).await;
+    let session = h.session("desk", &work).await.unwrap();
+    // A turn that waits on a slow tool, stopped while it waits.
+    let running = session
+        .send(&plan(json!([{"name":"slow__wait","arguments":{}}])))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    // `by` is the app's word, so personal data in it is refused, before anything is stopped.
+    match session.cancel_by("someone@example.com").await {
+        Err(openworker_sdk::Error::InvalidInput(m)) => assert!(m.contains("personal data"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    session.cancel_by("timeout").await.unwrap();
+    let stopped = tokio::time::timeout(Duration::from_secs(40), running.result())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(stopped.status, RunStatus::Cancelled),
+        "{:?}",
+        stopped.status
+    );
+    let turn = TraceQuery::turn(session.id(), stopped.turn_id.unwrap());
+    let o = h.observability();
+    let record = o.run_record(turn.clone()).await.unwrap();
+    assert_eq!(record.stopped_by.as_deref(), Some("timeout"));
+    let scored = o
+        .score_turns(
+            openworker_sdk::look_back::Turns::List(std::slice::from_ref(&turn)),
+            &[Scorer::check(Check::Finished {})],
+        )
+        .await
+        .unwrap();
+    let verdict = scored[0].verdict.as_ref().unwrap();
+    assert_eq!(json!(verdict.outcome), json!("insufficient_evidence"));
+    assert_eq!(
+        verdict.results[0].reason,
+        "The reply was stopped before it finished, by timeout."
+    );
+    h.shutdown().await.unwrap();
+}

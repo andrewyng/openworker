@@ -106,6 +106,8 @@ export interface RunRecord {
   labels: Record<string, string>;
   /** For a conversation read as one run: its first turn. `turnId` is its last. */
   fromTurnId?: string;
+  /** Who the app said stopped the run, when it cancelled it with `cancel({ by })`. Left out of the digest. */
+  stoppedBy?: string;
 }
 
 type Dict = Record<string, unknown>;
@@ -179,6 +181,7 @@ function convert(wire: unknown): RunRecord {
     coverageReasons,
     labels: Object.fromEntries(Object.entries(obj(w.labels)).filter((e): e is [string, string] => typeof e[1] === "string")),
     ...(typeof w.from_turn_id === "string" ? { fromTurnId: w.from_turn_id } : {}),
+    ...(typeof w.stopped_by === "string" ? { stoppedBy: w.stopped_by } : {}),
   };
   return record;
 }

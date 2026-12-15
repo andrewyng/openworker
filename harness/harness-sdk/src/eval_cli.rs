@@ -25,6 +25,7 @@ pub const BROKEN: i32 = 3;
 
 const USAGE_TEXT: &str = "\
 Usage: openworker-harness eval run <cases.jsonl> --config <eval.json> [options]
+       openworker-harness eval compare <before> <after> [--config <eval.json>] [--allow-worse N]
 
 Runs every case of the dataset file against the agent the config describes, prints the
 report, and exits with 0 when it passed, 1 when it did not (or got worse than --baseline),
@@ -45,6 +46,16 @@ Options:
   --baseline FILE       A saved report: fail when more cases got worse than --allow-worse.
   --allow-worse N       Cases that may get worse than the baseline (default: 0).
   --label KEY=VALUE     A note kept in the report, such as the commit; may repeat.
+  --save                Save the scores and the report in the recording store, under the
+                        experiment's name, to find and compare later (`eval compare`). The
+                        store is the config's `recording`, else recording.sqlite in the
+                        state folder.
+
+`eval compare` compares two runs and prints what got worse or better. Each of <before> and
+<after> is a report file (from --save-report) or the name of a run saved with --save; names
+need --config, for the state folder. Exits 0 when no more cases got worse than
+--allow-worse (default 0), 1 when more did, 2 for a mistake (a name with no saved run, say),
+and 3 when the engine could not start.
 ";
 
 /// The config file. Paths in it are read from the config file's folder.
@@ -67,6 +78,10 @@ struct Config {
     trials: Option<u32>,
     #[serde(default)]
     pass_mark: Option<f64>,
+    /// Where `--save` keeps scores and reports, and where they are sent on (Langfuse), as
+    /// `RecordingConfig`. Default with `--save`: SQLite in the state folder.
+    #[serde(default)]
+    recording: Option<crate::RecordingConfig>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -140,9 +155,14 @@ impl Setup {
 const USAGE_WITH: &str = "\
 Usage: <program> eval run <cases.jsonl> [options]
        <program> eval check --rule NAME [--since 7d] [--sample 20%] [--limit N] [--save]
+       <program> eval compare <before> <after> [--allow-worse N]
 
 `eval run` takes the options of openworker-harness eval run, without --config: this
-program starts its own harness and agent.
+program starts its own harness and agent. `--save` needs the program's harness to record
+with evaluations on.
+
+`eval compare` compares two runs, each a report file or the name of a run saved with
+--save, and exits 1 when more cases got worse than --allow-worse (default 0).
 
 `eval check` checks the agent's past turns with one of the program's live rules and
 prints what passed and failed. Exits 0 when every turn passed, 1 when one did not, 2 for a
@@ -185,10 +205,23 @@ struct Args {
     baseline: Option<PathBuf>,
     allow_worse: usize,
     labels: std::collections::BTreeMap<String, String>,
+    save: bool,
+}
+
+/// Options of `eval compare`.
+#[derive(Default)]
+struct CompareArgs {
+    before: String,
+    after: String,
+    config: Option<PathBuf>,
+    allow_worse: usize,
 }
 
 /// Runs `eval ...` (the arguments after `eval`) and answers the exit code.
 pub fn main(args: &[String]) -> i32 {
+    if args.first().map(String::as_str) == Some("compare") {
+        return compare_main(args);
+    }
     let args = match parse(args) {
         Ok(Some(args)) => args,
         Ok(None) => {
@@ -219,6 +252,184 @@ pub fn main(args: &[String]) -> i32 {
     }
 }
 
+/// `eval compare`: needs the engine only when a side names a saved run.
+fn compare_main(args: &[String]) -> i32 {
+    let args = match parse_compare(args, false) {
+        Ok(Some(args)) => args,
+        Ok(None) => {
+            print!("{USAGE_TEXT}");
+            return PASSED;
+        }
+        Err(message) => {
+            eprintln!("{message}\n\n{USAGE_TEXT}");
+            return USAGE;
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("The command could not start: {error}");
+            return BROKEN;
+        }
+    };
+    match runtime.block_on(compare(args)) {
+        Ok(code) => code,
+        Err((code, message)) => {
+            eprintln!("{message}");
+            code
+        }
+    }
+}
+
+/// `eval compare` options; `own` for a program with its own setup, which takes no `--config`.
+fn parse_compare(args: &[String], own: bool) -> Result<Option<CompareArgs>, String> {
+    let mut out = CompareArgs::default();
+    let mut sides = vec![];
+    let mut rest = args[1..].iter();
+    while let Some(arg) = rest.next() {
+        if matches!(arg.as_str(), "-h" | "--help") {
+            return Ok(None);
+        }
+        if !arg.starts_with("--") {
+            sides.push(arg.clone());
+            continue;
+        }
+        let value = rest
+            .next()
+            .ok_or_else(|| format!("{arg} needs a value"))?
+            .clone();
+        match arg.as_str() {
+            "--config" if own => {
+                return Err("This program starts its own harness: it takes no --config".into())
+            }
+            "--config" => out.config = Some(PathBuf::from(value)),
+            "--allow-worse" => {
+                out.allow_worse = value
+                    .parse()
+                    .map_err(|_| format!("--allow-worse takes a whole number, not `{value}`"))?
+            }
+            _ => return Err(format!("{arg} is not an option of compare")),
+        }
+    }
+    let [before, after]: [String; 2] = sides.try_into().map_err(|_| {
+        "Give two runs to compare, before and after: report files or saved names".to_owned()
+    })?;
+    (out.before, out.after) = (before, after);
+    Ok(Some(out))
+}
+
+async fn compare(args: CompareArgs) -> Result<i32, Failure> {
+    let is_file = |side: &str| Path::new(side).is_file();
+    if is_file(&args.before) && is_file(&args.after) {
+        return compare_in(None, &args).await;
+    }
+    let Some(file) = &args.config else {
+        let name = if is_file(&args.before) {
+            &args.after
+        } else {
+            &args.before
+        };
+        return Err(usage(format!(
+            "`{name}` is not a file. To compare runs saved with --save by name, give --config, for the state folder they were saved in"
+        )));
+    };
+    let config = config(file)?;
+    let base = base(file)?;
+    let state_dir = state_dir(&config, &base);
+    let recording = recording(config.recording, &base, &state_dir, true)?;
+    // Saved runs are read from the recording alone. The engine starts on a state folder of
+    // its own: the runs' folder holds chats of an agent this command does not set up, which
+    // the engine would refuse, and the folder may be in use. No agent runs, and no model.
+    let scratch = std::env::temp_dir().join(format!(
+        "openworker-eval-compare-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default()
+    ));
+    let started = engine(&scratch)?
+        .sandbox(Sandbox::Off)
+        .recording(recording.expect("asked for"))
+        .start()
+        .await
+        .map_err(|e| (BROKEN, format!("The engine could not start: {e}")));
+    let result = match &started {
+        Ok(harness) => compare_in(Some(harness), &args).await,
+        Err(e) => Err(e.clone()),
+    };
+    if let Ok(harness) = started {
+        let _ = harness.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+    result
+}
+
+/// Prints the comparison of two runs, each a report file or a saved run's name.
+async fn compare_in(harness: Option<&Harness>, args: &CompareArgs) -> Result<i32, Failure> {
+    let before = report_of(harness, &args.before).await?;
+    let after = report_of(harness, &args.after).await?;
+    let comparison = evals::compare(&before, &after).map_err(|e| usage(e.to_string()))?;
+    println!("{}", evals::comparison_text(&comparison));
+    if comparison.worse > args.allow_worse {
+        println!(
+            "\n{} case(s) got worse; {} may.",
+            comparison.worse, args.allow_worse
+        );
+        return Ok(FAILED);
+    }
+    Ok(PASSED)
+}
+
+/// A report file, else the report saved under that name.
+async fn report_of(harness: Option<&Harness>, side: &str) -> Result<Report, Failure> {
+    let path = Path::new(side);
+    if path.is_file() {
+        return serde_json::from_str(&read(path, "report")?).map_err(|e| {
+            usage(format!(
+                "The file {} is not a saved report: {e}",
+                path.display()
+            ))
+        });
+    }
+    let Some(harness) = harness else {
+        return Err(usage(format!(
+            "`{side}` is not a file. To compare runs saved with --save by name, give --config, for the state folder they were saved in"
+        )));
+    };
+    match harness.observability().experiment_report(side).await {
+        Ok(Some(report)) => Ok(report),
+        Ok(None) => {
+            let query = evals::ExperimentQuery {
+                limit: 10,
+                ..Default::default()
+            };
+            let names: Vec<String> = harness
+                .observability()
+                .experiments(&query)
+                .await
+                .map(|page| page.experiments.into_iter().map(|l| l.experiment).collect())
+                .unwrap_or_default();
+            Err(usage(if names.is_empty() {
+                format!("There is no saved run `{side}`, and none is saved here yet: save runs with `eval run --save`")
+            } else {
+                format!(
+                    "There is no saved run `{side}`. The newest saved runs: {}",
+                    names.join(", ")
+                )
+            }))
+        }
+        Err(crate::Error::InvalidInput(message)) => Err(usage(message)),
+        Err(other) => Err((
+            BROKEN,
+            format!("The saved run `{side}` could not be read: {other}"),
+        )),
+    }
+}
+
 fn parse(args: &[String]) -> Result<Option<Args>, String> {
     parse_run(args, false)
 }
@@ -230,7 +441,8 @@ fn parse_run(args: &[String], own: bool) -> Result<Option<Args>, String> {
         Some("run") => {}
         Some(other) => {
             return Err(format!(
-                "`eval {other}` is not a command; the command is `eval run`"
+                "`eval {other}` is not a command; the commands are `eval run`, `eval compare`{}",
+                if own { " and `eval check`" } else { "" }
             ))
         }
     }
@@ -241,6 +453,10 @@ fn parse_run(args: &[String], own: bool) -> Result<Option<Args>, String> {
     while let Some(arg) = rest.next() {
         if matches!(arg.as_str(), "-h" | "--help") {
             return Ok(None);
+        }
+        if arg == "--save" {
+            out.save = true;
+            continue;
         }
         if !arg.starts_with("--") {
             if dataset.replace(PathBuf::from(arg)).is_some() {
@@ -399,10 +615,12 @@ where
     enum Mode {
         Run(Args),
         Check(CheckArgs),
+        Compare(CompareArgs),
     }
     let now = openworker_runtime::store::now_ms() as i64;
     let mode = match args.first().map(String::as_str) {
         Some("check") => parse_check(args, now).map(|a| a.map(Mode::Check)),
+        Some("compare") => parse_compare(args, true).map(|a| a.map(Mode::Compare)),
         _ => parse_run(args, true).map(|a| a.map(Mode::Run)),
     };
     let mode = match mode {
@@ -439,6 +657,7 @@ where
         let result = match mode {
             Mode::Run(args) => run_own(args, &setup).await,
             Mode::Check(args) => check_own(args, &setup).await,
+            Mode::Compare(args) => compare_in(Some(&setup.harness), &args).await,
         };
         let _ = harness.shutdown().await;
         result
@@ -458,6 +677,7 @@ async fn run_own(args: Args, setup: &Setup) -> Result<i32, Failure> {
     let baseline = baseline(&args)?;
     let mut options = options(&args, None, None);
     options.checks = setup.checks.clone();
+    options.save_scores = args.save;
     let (harness, name) = (&setup.harness, setup.agent.clone());
     let report = harness
         .evals()
@@ -514,21 +734,78 @@ fn usage(message: impl Into<String>) -> Failure {
     (USAGE, message.into())
 }
 
-async fn run(args: Args) -> Result<i32, Failure> {
-    let text = read(&args.config, "config")?;
-    let config: Config = serde_json::from_str(&text)
-        .map_err(|e| usage(format!("The config file {}: {e}", args.config.display())))?;
-    // The engine takes absolute paths only; a path in the config is read from its folder.
-    let base = std::path::absolute(&args.config)
-        .map_err(|e| {
-            usage(format!(
-                "The config file's path {}: {e}",
-                args.config.display()
-            ))
-        })?
+fn config(file: &Path) -> Result<Config, Failure> {
+    let text = read(file, "config")?;
+    serde_json::from_str(&text)
+        .map_err(|e| usage(format!("The config file {}: {e}", file.display())))
+}
+
+/// The config's folder. The engine takes absolute paths only; a path in the config is read
+/// from its folder.
+fn base(file: &Path) -> Result<PathBuf, Failure> {
+    Ok(std::path::absolute(file)
+        .map_err(|e| usage(format!("The config file's path {}: {e}", file.display())))?
         .parent()
         .map(Path::to_path_buf)
-        .unwrap_or_default();
+        .unwrap_or_default())
+}
+
+fn state_dir(config: &Config, base: &Path) -> PathBuf {
+    config
+        .state_dir
+        .as_ref()
+        .map(|d| base.join(d))
+        .unwrap_or_else(|| base.join(".openworker-eval"))
+}
+
+/// The config's recording, its paths read from the config's folder; else, when scores are
+/// to be saved, SQLite in the state folder with evaluations on.
+fn recording(
+    given: Option<crate::RecordingConfig>,
+    base: &Path,
+    state_dir: &Path,
+    needed: bool,
+) -> Result<Option<crate::RecordingConfig>, Failure> {
+    let Some(mut recording) = given else {
+        if !needed {
+            return Ok(None);
+        }
+        std::fs::create_dir_all(state_dir).map_err(|e| {
+            (
+                BROKEN,
+                format!(
+                    "The state folder {} could not be made: {e}",
+                    state_dir.display()
+                ),
+            )
+        })?;
+        let mut recording = crate::RecordingConfig::sqlite(state_dir.join("recording.sqlite"));
+        recording.evaluations = true;
+        return Ok(Some(recording));
+    };
+    match &mut recording.database {
+        crate::RecordingDatabase::Sqlite { path } => *path = base.join(&*path),
+        crate::RecordingDatabase::Postgres {
+            ca_file: Some(file),
+            ..
+        } => *file = base.join(&*file),
+        crate::RecordingDatabase::Postgres { .. } => {}
+    }
+    Ok(Some(recording))
+}
+
+/// An engine of this same program, on the state folder.
+fn engine(state_dir: &Path) -> Result<crate::agents::HarnessBuilder, Failure> {
+    let executable = std::env::current_exe()
+        .map_err(|e| (BROKEN, format!("This program's path is not known: {e}")))?;
+    Ok(Harness::builder()
+        .executable(executable)
+        .state_dir(state_dir.to_path_buf()))
+}
+
+async fn run(args: Args) -> Result<i32, Failure> {
+    let config = config(&args.config)?;
+    let base = base(&args.config)?;
     // Read before the engine starts: a mistake in a file costs nothing.
     let loaded = crate::dataset::load(&args.dataset).map_err(|e| usage(e.to_string()))?;
     let baseline = baseline(&args)?;
@@ -544,22 +821,19 @@ async fn run(args: Args) -> Result<i32, Failure> {
     if let Some(url) = &config.provider.base_url {
         provider = provider.base_url(url);
     }
-    let options = options(&args, config.trials, config.pass_mark);
-    let executable = std::env::current_exe()
-        .map_err(|e| (BROKEN, format!("This program's path is not known: {e}")))?;
-    let mut builder = Harness::builder()
-        .executable(executable)
-        .state_dir(
-            config
-                .state_dir
-                .map(|d| base.join(d))
-                .unwrap_or_else(|| base.join(".openworker-eval")),
-        )
+    let mut options = options(&args, config.trials, config.pass_mark);
+    options.save_scores = args.save;
+    let state_dir = state_dir(&config, &base);
+    let recording = recording(config.recording, &base, &state_dir, args.save)?;
+    let mut builder = engine(&state_dir)?
         .sandbox(config.sandbox)
         .model_provider(provider)
         .agent(agent);
     if let Some(evals) = config.evals {
         builder = builder.evals(evals);
+    }
+    if let Some(recording) = recording {
+        builder = builder.recording(recording);
     }
     let harness = builder
         .start()

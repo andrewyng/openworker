@@ -781,6 +781,36 @@ fn an_apps_own_eval_program_checks_past_chats_from_the_command_line() {
         program(&["run", "cases.jsonl", "--config", "x.json"]),
         USAGE
     );
+    // Runs saved by name with --save, then compared by name: the second got worse.
+    let cases = root.join("cases.jsonl");
+    let case = |text: &str| {
+        serde_json::json!({"id":"inbox","input":ANSWERED,"checks":[{"type":"reply_contains","text":text}]})
+            .to_string()
+    };
+    std::fs::write(&cases, case("acknowledged") + "\n").unwrap();
+    let cases = cases.to_str().unwrap().to_owned();
+    assert_eq!(
+        program(&["run", &cases, "--save", "--experiment", "good"]),
+        PASSED
+    );
+    std::fs::write(&cases, case("never said") + "\n").unwrap();
+    assert_eq!(
+        program(&["run", &cases, "--save", "--experiment", "bad"]),
+        FAILED
+    );
+    assert_eq!(program(&["compare", "good", "bad"]), FAILED);
+    assert_eq!(program(&["compare", "bad", "good"]), PASSED);
+    assert_eq!(
+        program(&["compare", "good", "bad", "--allow-worse", "1"]),
+        PASSED
+    );
+    assert_eq!(program(&["compare", "good", "nope"]), USAGE);
+    assert_eq!(program(&["compare", "good"]), USAGE);
+    // The program's own recording is the store: --config is not taken.
+    assert_eq!(
+        program(&["compare", "good", "bad", "--config", "x.json"]),
+        USAGE
+    );
     assert_eq!(program(&["--help"]), PASSED);
 }
 
@@ -905,6 +935,31 @@ async fn one_tenants_chats_are_checked_and_deleted_apart_from_anothers() {
             .await
             .unwrap_err(),
     );
+    // A file of scores carries each turn's labels, so an outside tool can split by tenant.
+    let file = root.join("scores.jsonl");
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        - 3_600_000;
+    assert_eq!(
+        o.export_scores(&file, since, None, &ScoreFilter::default())
+            .await
+            .unwrap(),
+        3
+    );
+    let mut tenants: Vec<String> = std::fs::read_to_string(&file)
+        .unwrap()
+        .lines()
+        .map(|l| {
+            serde_json::from_str::<serde_json::Value>(l).unwrap()["labels"]["tenant"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    tenants.sort();
+    assert_eq!(tenants, ["acme", "acme", "globex"]);
     // Deleting a tenant's chats takes their saved scores, and leaves the other tenant's.
     for id in &sessions[..2] {
         let deleted = o.delete_session(id).await.unwrap();

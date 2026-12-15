@@ -274,6 +274,11 @@ pub struct RunRecord {
     /// For a conversation read as one run: its first turn. `turn_id` is its last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_turn_id: Option<String>,
+    /// Who the app said stopped the run, when it cancelled it with a reason (`user`,
+    /// `timeout`). Like labels, it is the app's word, not what the run did: the digest
+    /// leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<String>,
 }
 
 /// What happened to one tool call, from the body of its `tool_finished` entry. `None` is a
@@ -381,6 +386,7 @@ pub fn digest(record: &RunRecord) -> String {
     if let Some(object) = value.as_object_mut() {
         object.remove("digest");
         object.remove("labels");
+        object.remove("stopped_by");
     }
     strip_derived(&mut value);
     let mut text = String::new();
@@ -1156,6 +1162,7 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
         coverage_reasons: labels.reasons,
         labels: BTreeMap::new(),
         from_turn_id: None,
+        stopped_by: None,
     };
     record.digest = digest(&record);
     record

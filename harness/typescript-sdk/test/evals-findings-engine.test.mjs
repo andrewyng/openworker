@@ -311,6 +311,24 @@ export async function setup(){
   assert.equal(await silent(['run',cases,'--setup',setup,'--save-report',saved]),PASSED);
   assert.equal(JSON.parse(await readFile(saved,'utf8')).totals.trialsPassed,1);
   assert.equal(await silent(['run',cases,'--setup',setup,'--baseline',saved]),PASSED);
+  // Runs saved by name with --save, then compared by name, by file, or one of each.
+  assert.equal(await silent(['run',cases,'--setup',setup,'--save','--experiment','good']),PASSED);
+  const worse=join(root,'worse.jsonl');
+  await writeFile(worse,JSON.stringify({id:'arrive',input:'When does it arrive?',checks:[{type:'reply_contains',text:'never said'}]})+'\n');
+  assert.equal(await silent(['run',worse,'--setup',setup,'--save','--experiment','bad']),FAILED);
+  const said=[];
+  const told=async args=>{const log=console.log,err=console.error;console.log=(...a)=>said.push(a.join(' '));console.error=(...a)=>said.push(a.join(' '));
+    try{return await evalCommand(args);}finally{console.log=log;console.error=err;}};
+  assert.equal(await told(['compare','good','bad','--setup',setup]),FAILED);
+  assert.match(said.join('\n'),/WORSE arrive/);
+  assert.match(said.join('\n'),/1 case\(s\) got worse; 0 may\./);
+  assert.equal(await silent(['compare',saved,'bad','--setup',setup]),FAILED);
+  assert.equal(await silent(['compare','good','bad','--setup',setup,'--allow-worse','1']),PASSED);
+  assert.equal(await silent(['compare','bad','good','--setup',setup]),PASSED);
+  said.length=0;
+  assert.equal(await told(['compare','good','nope','--setup',setup]),USAGE);
+  assert.match(said.join('\n'),/There is no saved run `nope`\. The newest saved runs: .*good/);
+  assert.equal(await silent(['compare','good','--setup',setup]),USAGE);
 });
 
 // Enterprise: privacy switched off, tenants kept apart, limits that hold.
@@ -415,4 +433,17 @@ test('a reply that was stopped is undecided for finished, not failed, and says w
   const report=await h.evals.checkPast('shop',{name:'done',turn:[scorers.finished()]},{});
   assert.deepEqual([report.turns,report.passed,report.failed,report.undecided],[2,1,0,1],report.text);
   assert.match(report.text,/finished \(undecided\).*stopped before it finished/);
+  // Stopped with who did it: the reason names them; the outcome is the same.
+  const timed=await agent.newSession({scratch:true});
+  const slow=await timed.send('Take your time with this one.');
+  await new Promise(r=>setTimeout(r,500));
+  await assert.rejects(timed.cancel({by:'someone@example.com'}),refused(/personal data/));
+  await timed.cancel({by:'timeout'});
+  const late=await slow.result();
+  assert.equal(late.status,'cancelled');
+  const [c]=await h.observability.scoreTurns([{sessionId:timed.reference().session_id,turnId:late.turnId}],[scorers.finished()]);
+  assert.equal(c.verdict.results[0].outcome,'insufficient_evidence');
+  assert.equal(c.verdict.results[0].reason,'The reply was stopped before it finished, by timeout.');
+  const record=await h.observability.runRecord({sessionId:timed.reference().session_id,turnId:late.turnId});
+  assert.equal(record.stoppedBy,'timeout');
 });

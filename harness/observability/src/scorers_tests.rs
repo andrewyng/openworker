@@ -1600,6 +1600,16 @@ fn finished_completed_is_not_enough_the_limit_flag_decides() {
         );
         assert!(stopped.reason.contains(said), "{}", stopped.reason);
     }
+    // The app said who stopped it: the reason names them, and the outcome is the same.
+    let by_user = one(
+        &record(json!({"status": "cancelled", "stopped_by": "user"}), &[]),
+        finished.clone(),
+    );
+    assert_eq!(by_user.outcome, Unsure);
+    assert_eq!(
+        by_user.reason,
+        "The reply was stopped before it finished, by user."
+    );
     assert_eq!(
         outcome(
             &record(json!({"status": "truncated"}), &[]),

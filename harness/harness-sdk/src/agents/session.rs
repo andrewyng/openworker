@@ -1103,6 +1103,19 @@ impl Session {
             .await
             .and_then(check_member_errors)
     }
+    /// [`Self::cancel`], saying who stopped the reply (`"user"`, `"timeout"`): the journal
+    /// keeps it with each turn stopped, and the `finished` check's reason names it. Up to
+    /// 100 characters, with no personal data (it is refused if it looks like an email
+    /// address or a secret).
+    pub async fn cancel_by(&self, by: impl Into<String>) -> Result<()> {
+        self.client
+            .request(
+                "run/cancel",
+                json!({"session_id": self.id(), "by": by.into()}),
+            )
+            .await
+            .and_then(check_member_errors)
+    }
     /// Compact saved context between turns. Returns None when nothing can be compacted.
     pub async fn compact(
         &self,
