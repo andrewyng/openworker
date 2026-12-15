@@ -16,7 +16,7 @@ import { Mailroom, type ApplicationTools, type Json, type Session, type Mailroom
 import { UsageError, writeJsonAtomic, type WorkerConcurrency, type WorkerRoles } from "./config.js";
 import type { Approval, Conversation, Engine, Question, SessionChoice, TurnHandlers } from "./engine.js";
 import { formatModel, parseModel, type ProviderSpec } from "./providers.js";
-import { journalTrace, publicAssistantText, type PendingApprovalView, type TraceEvent } from "./trace.js";
+import { activityPreview, journalTrace, publicAssistantText, type PendingApprovalView, type TraceEvent } from "./trace.js";
 import { WorkBoard, boardToolNames, workTools, type WorkActor, type WorkItem, type WorkerApprovalMode } from "./work-board.js";
 import { WorkMcp } from "./work-mcp.js";
 import { parseConnectorGrants, type ConnectorGrant } from "./connector-store.js";
@@ -919,6 +919,11 @@ export class CliTeam {
         throw new UsageError("Implementation ended without a submitted revision.");
       if (card.verification && result.report.verdict !== "blocked") await this.recordReview(board, task.id, workspace);
       else if (result.report.outcome === "review") await this.git.checkVerification(workspace, result.pushed?.commit ?? result.submission?.commit ?? workspace.base);
+      if ((runtime === "claude" || runtime === "codex" || runtime === "agy") && result.submission) {
+        const patch = activityPreview(await this.git.submissionPatch(result.submission).catch(() => undefined));
+        if (patch) control.record({kind:"tool",label:"workspace.submitted_diff",time:new Date().toISOString(),
+          detail:"Finished",toolDetails:{patch}} as TraceEvent);
+      }
       return { status: "completed", text: result.report.evidence };
     } catch (error) {
       if (control.signal.aborted) return { status: "cancelled", text: "Worker stopped." };

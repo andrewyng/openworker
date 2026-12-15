@@ -6,7 +6,7 @@ import type { OpenShellSession } from "./openshell.js";
 import { Readable, Writable } from "node:stream";
 import { ClientApp, ndJsonStream, type McpServer, type NewSessionResponse, type PromptResponse, type SessionUpdate, type SetSessionConfigOptionResponse } from "@agentclientprotocol/sdk";
 import { VendorSessionMissing, UsageError } from "./config.js";
-import { failureReason, toolTarget, type TraceEvent } from "./trace.js";
+import { activityEdit, commandDetails, commandTarget, failureReason, toolTarget, type ActivityDetails, type TraceEvent } from "./trace.js";
 import { workerEnv } from "./external-worker.js";
 import { localWorkerExecutable } from "./worker-runtime.js";
 
@@ -33,6 +33,7 @@ function publicTool(title:string, kind?:string) {
 
 export async function runAcp(input:AcpTurn):Promise<string> {
   input.signal.throwIfAborted();
+  const detailedWorker = input.role === "worker" && input.runtime !== "openworker";
   const autoReview = input.runtime==="claude" && input.role==="worker" && input.claudeAutoReview===true;
   let autoReviewFallback=false;
   const env = input.runtime==="openworker" ? {} : workerEnv(input.runtime,input.target ? {} : input.env);
@@ -54,11 +55,11 @@ export async function runAcp(input:AcpTurn):Promise<string> {
   const transport=await openManagedTransport(binary,input.workspace,env,input.url,input.signal,input.target,args,native);
   const {child}=transport;
   let session:string|undefined, live=false, prose="";
-  const calls = new Map<string,{label:string;done:boolean}>();
+  const calls = new Map<string,{label:string;done:boolean;details?:ActivityDetails}>();
   const app = new ClientApp();
-  function flush() {
+  function flush(finalReply = false) {
     if (!prose.trim()) return;
-    input.record({kind:"tool",label:"Agent update",time:new Date().toISOString(),commentary:prose.slice(0,8192)});
+    input.record({kind:"tool",label:"Agent update",time:new Date().toISOString(),commentary:prose.slice(0,8192),...(finalReply ? {finalReply:true} : {})});
     prose="";
   }
   function observe(update:SessionUpdate) {
@@ -71,10 +72,27 @@ export async function runAcp(input:AcpTurn):Promise<string> {
       if (prior?.done) return;
       const label=prior?.label ?? publicTool(update.title ?? "",update.kind ?? undefined);
       const time=new Date().toISOString();
-      if (!prior) input.record({kind:"tool",callId:id,label,time,...toolTarget(label,update.rawInput),detail:"Started"});
+      let details = prior?.details;
+      if (detailedWorker) {
+        const raw = update.rawInput as {command?: unknown} | undefined;
+        const output = update.rawOutput as {output?: unknown; stdout?: unknown; exitCode?: unknown; exit_code?: unknown} | undefined;
+        const text = update.content?.flatMap(part => part.type === "content" && part.content.type === "text" ? [part.content.text] : []).join("\n");
+        const command = label === "coding.run_shell" ? commandDetails(raw?.command ?? details?.command ?? update.title,
+          output?.output ?? output?.stdout ?? (text || details?.output || update.rawOutput),
+          output?.exitCode ?? output?.exit_code ?? details?.exitCode) : undefined;
+        const edits = update.content?.flatMap(part => {
+          if (part.type !== "diff") return [];
+          const edit = activityEdit(part.path, part.oldText ?? "", part.newText);
+          return edit ? [edit] : [];
+        }).slice(0, 3);
+        details = {...details, ...command, ...(edits?.length ? {edits} : {})};
+      }
+      const target = details?.command && label === "coding.run_shell" ? commandTarget(details.command) : toolTarget(label,update.rawInput);
+      if (!prior) input.record({kind:"tool",callId:id,label,time,...target,toolDetails:details,detail:"Started"});
       const done=update.status==="completed" || update.status==="failed";
-      if (done) input.record({kind:"tool",callId:id,label,time,...toolTarget(label,update.rawInput),...(update.status==="failed"?{failureReason:failureReason(update.rawOutput)}:{}),detail:update.status==="completed"?"Finished":"Failed"});
-      calls.set(id,{label,done});
+      if (done) input.record({kind:"tool",callId:id,label,time,...target,toolDetails:details,
+        ...(update.status==="failed"?{failureReason:failureReason(update.rawOutput,details?.exitCode)}:{}),detail:update.status==="completed"?"Finished":"Failed"});
+      calls.set(id,{label,done,details});
     }
   }
   app.onNotification("session/update",({params})=>{
@@ -97,7 +115,13 @@ export async function runAcp(input:AcpTurn):Promise<string> {
     const raw=call.rawInput as Record<string,unknown>|undefined;
     const detail=[raw?.command,raw?.file_path,raw?.path,raw?.id].find((v):v is string=>typeof v==="string") ?? call.title ?? "";
     const allow=options.find(o=>o.kind==="allow_once");
+    const label = calls.get(call.toolCallId)?.label ?? publicTool(call.title ?? "", call.kind ?? undefined);
+    const approval = {kind:"approval" as const, label, callId:call.toolCallId};
+    if (detailedWorker && allow)
+      input.record({...approval,time:new Date().toISOString(),detail:"Waiting for human decision"});
     const approved=!!allow && await input.confirm(call.title ?? "Agent tool request",detail,AbortSignal.any([signal,input.signal]));
+    if (detailedWorker && allow && !signal.aborted && !input.signal.aborted)
+      input.record({...approval,time:new Date().toISOString(),detail:approved ? "Allowed · human" : "Denied · human"});
     const decision=approved ? allow : options.find(o=>o.kind==="reject_once");
     return decision && !signal.aborted && !input.signal.aborted ? {outcome:{outcome:"selected",optionId:decision.optionId}} : {outcome:{outcome:"cancelled"}};
   });
@@ -197,7 +221,8 @@ export async function runAcp(input:AcpTurn):Promise<string> {
     if (autoReviewFallback) throw new UsageError("Claude Code could not complete this assignment using auto review alone. Check the ticket before retrying.");
     if(result.stopReason!=="end_turn") throw new UsageError("ACP turn stopped: "+result.stopReason);
     const reply = prose.trim();
-    if (input.runtime === "openworker" && input.role === "worker") flush();
+    if (detailedWorker) flush(true);
+    else if (input.runtime === "openworker" && input.role === "worker") flush();
     return reply;
   } catch(error) {
     if (input.signal.aborted || error instanceof UsageError) throw error;

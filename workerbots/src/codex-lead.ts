@@ -3,7 +3,7 @@ import { connectCodex, boardRpc } from "./codex-connection.js";
 import type { OpenShellSession } from "./openshell.js";
 import { WorkerDisconnected } from "./external-worker.js";
 import { VendorSessionMissing, UsageError } from "./config.js";
-import { commandTarget, failureReason, toolTarget, type TraceEvent } from "./trace.js";
+import { activityPreview, commandDetails, commandTarget, failureReason, toolTarget, type TraceEvent } from "./trace.js";
 import type { Json } from "@openworkerai/harness-sdk";
 
 type Fields = Record<string, Json>;
@@ -150,18 +150,27 @@ export async function runCodexTurn(input: CodexTurn): Promise<string> {
     }
     if ((item.type==="commandExecution" || item.type==="fileChange") && typeof item.id==="string" &&
         (message.method==="item/started" || message.method==="item/completed")) {
-      // Only expose the operation and a sanitized basename. Commands and output may contain credentials.
+
       const actions=Array.isArray(item.commandActions) ? item.commandActions.map(fields) : [];
       const action=actions.length===1 ? actions[0] : undefined;
       const label=item.type==="fileChange" ? "coding.apply_patch" : action?.type==="read" ? "coding.read_file"
         : action?.type==="listFiles" ? "coding.list_files" : action?.type==="search" ? "coding.search_files" : "coding.run_shell";
-      input.onEvent({kind:"tool",label,time,callId:item.id,...toolTarget(label,action),...(label==="coding.run_shell"?commandTarget(item.command):{}),
+      const changes = Array.isArray(item.changes) ? item.changes.map(fields) : [];
+      const patch = input.worker && item.type === "fileChange" && message.method === "item/completed"
+        ? activityPreview(changes.map(change => change.diff).filter(diff => typeof diff === "string").join("\n")) : undefined;
+      const details = input.worker && item.type === "commandExecution" ? commandDetails(item.command, item.aggregatedOutput, item.exitCode)
+        : patch ? {patch} : undefined;
+      input.onEvent({kind:"tool",label,time,callId:item.id,...toolTarget(label,action ?? changes[0]),toolDetails:details,...(label==="coding.run_shell"?commandTarget(item.command):{}),
         ...(message.method==="item/completed" && (item.status!=="completed" || item.exitCode)?{failureReason:failureReason(item.aggregatedOutput,item.exitCode)}:{}),
         detail:message.method==="item/started" ? "Started" : item.status==="completed" && !item.exitCode ? "Finished" : "Failed"});
     }
     if (message.method === "turn/completed") {
       if (gateway && (!turnId || fields(params.turn).id!==turnId)) return;
-      if (fields(params.turn).status === "completed") finish(lastText);
+      if (fields(params.turn).status === "completed") {
+        const reply = input.worker ? activityPreview(lastText) : undefined;
+        if (reply) input.onEvent({kind:"tool",label:"Worker update",time,commentary:reply,finalReply:true});
+        finish(lastText);
+      }
       else {
         const diagnostic = String(fields(fields(params.turn).error).message ?? fields(params.turn).status);
         const reason = /model.*(not|unavailable|unsupported)|unsupported.*model/i.test(diagnostic) ? "The selected Codex model is unavailable."

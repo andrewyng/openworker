@@ -5,7 +5,7 @@ import { modes,choices,stageOwners,stages,stepDescriptions,type Procedure } from
 import { leadPreferenceChoices, leadPreferenceFields, leadPreferenceMaxLength, leadPreferenceSections, type LeadPreferences, type SavedLeadPreferences } from "./lead-preferences.js";
 import type { Attempt, ChannelPost, ConversationRoom, VideoAttachment } from "./attempt-journal.js";
 import type { Json, MailroomMessage, MailroomTask, MailroomTraceEvent } from "@openworkerai/harness-sdk";
-import type { SessionViewSnapshot, TraceEvent, TraceStatus, TraceTurn } from "./trace.js";
+import type { ActivityDetails, ActivityEdit, SessionViewSnapshot, TraceEvent, TraceStatus, TraceTurn } from "./trace.js";
 import type { LeadBoardChange, WorkerAssignment, WorkItem, WorkStatus } from "./work-board.js";
 
 const taskLabels = {
@@ -863,6 +863,7 @@ const toolLabels: Record<string, [active: string, complete: string, failed: stri
   "work.resume_updates": ["Resuming Board updates", "Resumed Board updates", "Couldn’t resume Board updates"],
   "work.cancel": ["Cancelling ticket", "Cancelled ticket", "Couldn’t cancel ticket"],
   "workspace.read_file": ["Reading a file","Read a file","Couldn’t read the file"],
+  "workspace.submitted_diff": ["Reading the submitted changes", "Submitted diff", "Couldn’t read the submitted diff"],
   "workspace.git_diff": ["Checking the commit diff","Checked the commit diff","Couldn’t read the diff"],
   "workspace.integrate": ["Integrating the reviewed commit", "Integrated the reviewed commit", "Couldn’t integrate the reviewed commit"],
   "workspace.prepare": ["Preparing Git workspace", "Prepared Git workspace", "Couldn’t prepare Git workspace"],
@@ -906,6 +907,7 @@ type ToolCall = {
   request?: string;
   decision?: string;
   outcome?: string;
+  toolDetails?: ActivityDetails;
 };
 
 function turnCalls(events: TraceEvent[], waiting = false): ToolCall[] {
@@ -925,6 +927,7 @@ function turnCalls(events: TraceEvent[], waiting = false): ToolCall[] {
       if (event.callId) byId.set(event.callId, call);
       calls.push(call);
     }
+    if (event.toolDetails) call.toolDetails = {...call.toolDetails, ...event.toolDetails};
     call.compoundCommand ??= event.compoundCommand;
     call.commandName ??= event.commandName;
     call.failureReason ??= event.failureReason;
@@ -961,7 +964,7 @@ function toolAction(call: ToolCall, live: boolean, pending = false) {
   if (denied || call.outcome === "Did not run") return {label: label(0), state: denied ? "Denied" : "Skipped"};
   if (call.outcome === "Finished") return {label: label(1), state: undefined};
   if (call.outcome === "Failed") return {label: label(2), state: "Error"};
-  if (!call.outcome && !call.decision && call.request && pending) {
+  if ((!call.outcome || call.outcome === "Started") && !call.decision && call.request && pending) {
     return {label: call.tool === "workspace.integrate" ? "Approve reviewed commit" : label(0), state: "Waiting for your approval"};
   }
   if (call.outcome === "Started" && live) return {label: label(0)+"…", state: "Running"};
@@ -1194,11 +1197,53 @@ function activityIcon(tool: string) {
   return icon;
 }
 
+function editPatch(edit: ActivityEdit): string {
+  const lines = (text: string) => text ? text.replace(/\n$/, "").split("\n") : [];
+  const before = lines(edit.before), after = lines(edit.after);
+  // Claude's Edit events contain only the replaced text. Their original line numbers are unknown.
+  return ["--- " + edit.path, "+++ " + edit.path, ...before.map(line => "-" + line), ...after.map(line => "+" + line)].join("\n");
+}
+
+function activityPatch(patch: string): HTMLElement {
+  const view = element("div",undefined,"activity-patch");
+  view.setAttribute("aria-label","Diff");
+  let oldLine: number | undefined, newLine: number | undefined;
+  for (const line of patch.split("\n")) {
+    const range = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (range) { oldLine = Number(range[1]); newLine = Number(range[2]); }
+    if (line.startsWith("diff --git ")) { oldLine = undefined; newLine = undefined; }
+    const changed = !line.startsWith("+++ ") && !line.startsWith("--- ") && /^[+\- ]/.test(line);
+    const addition = changed && line.startsWith("+"), removal = changed && line.startsWith("-");
+    const old = changed && !addition && oldLine !== undefined ? String(oldLine++) : "";
+    const next = changed && !removal && newLine !== undefined ? String(newLine++) : "";
+    const row = element("div",undefined,"patch-line" + (addition ? " patch-add" : removal ? " patch-remove" : ""));
+    const gutter = element("span",[old.padStart(4),next.padStart(4)].join(" "),"patch-gutter");
+    gutter.setAttribute("aria-hidden","true");
+    row.append(gutter,element("code",line || " "));
+    view.append(row);
+  }
+  return view;
+}
+
+function activityToolDetails(content: ActivityDetails): HTMLElement {
+  const panel = element("div",undefined,"activity-tool-details");
+  if (content.command) panel.append(element("pre",content.command,"activity-command"));
+  if (content.exitCode !== undefined) panel.append(element("p","Exit code " + content.exitCode));
+  if (content.output) {
+    const output = element("pre",content.output,"activity-output");
+    output.setAttribute("aria-label","Command output");
+    panel.append(output);
+  }
+  if (content.patch) panel.append(activityPatch(content.patch));
+  for (const edit of content.edits ?? []) panel.append(activityPatch(editPatch(edit)));
+  return panel;
+}
+
 type TurnStep = {time:string; order?:number; node:HTMLElement; scope:TurnScope; call?:ToolCall; summary?:string};
 function turnSteps(calls: ToolCall[], updates: {time:string; text:string; order?:number}[], live: boolean, pendingTools: Set<string>) {
   const steps: TurnStep[] = [];
   for (const call of calls) {
-    const action = toolAction(call,live,pendingTools.has(call.tool));
+    const action = toolAction(call,live,pendingTools.has(call.tool) || (live && !!call.request && !call.decision));
     if (!action) continue;
     const row = element("li",undefined,"turn-tool");
     const line = element("span",action.label,"turn-tool-label");
@@ -1209,17 +1254,21 @@ function turnSteps(calls: ToolCall[], updates: {time:string; text:string; order?
     row.append(activityIcon(iconTool),line);
     const approved = call.decision === "Allowed · human" && call.outcome && call.outcome !== "Did not run";
     const state = action.state ?? (call.decision==="Allowed · Codex reviewer" ? "Codex reviewer" : undefined) ?? (approved ? "Approved by you" : undefined);
-    if(call.outcome==="Failed"){
-      const failure=element("details",undefined,"activity-failure");
-      failure.dataset.failure=call.tool+"/"+(call.id ?? call.time);
-      const summary=element("summary");
+    if (state) row.append(element("small",state));
+    const hasDetails = call.toolDetails && Object.values(call.toolDetails).some(value => value !== undefined);
+    if (call.outcome === "Failed" || hasDetails) {
+      const details = element("details",undefined,"activity-failure");
+      details.dataset.failure = call.tool + "/" + (call.id ?? call.time);
+      const summary = element("summary");
       summary.append(...row.childNodes);
-      failure.append(summary,element("p",call.failureReason ?? "No further failure details were recorded."));
-      row.append(failure);
-    }else if (state) row.append(element("small",state));
+      details.append(summary);
+      if (call.outcome === "Failed") details.append(element("p",call.failureReason ?? "No further failure details were recorded."));
+      if (hasDetails) details.append(activityToolDetails(call.toolDetails!));
+      row.append(details);
+    }
     const time = approved || !call.outcome ? call.request ?? call.time : call.time;
     row.title = formatTraceTime.format(new Date(time));
-    steps.push({time:call.started ?? time,order:call.order,node:row,call,scope:call.tool.startsWith("work.") ? "board" : "all",summary:action.label});
+    steps.push({time:call.started ?? time,order:call.order,node:row,call,scope:call.tool.startsWith("work.") || call.tool === "workspace.submit" ? "board" : "all",summary:action.label});
   }
   for (const update of updates) {
     const node = element("li",undefined,"turn-commentary");
@@ -1323,7 +1372,9 @@ function workerTurn(task:MailroomTask, entry:AssignmentTimelineEntry|undefined, 
   body.lastElementChild!.remove();
   body.querySelector("header")!.append(element("small","Attempt "+number+" · "+status,"chat-note"));
   const events:TraceEvent[]=task.trace ?? [];
-  const updates=events.flatMap((e,order)=>e.commentary && e.commentary!==task.result ? [{time:e.time,text:e.commentary,order}]:[]);
+  const reply = events.filter(e => e.finalReply).at(-1)?.commentary;
+  const updates=events.flatMap((e,order)=>e.commentary && !e.finalReply && e.commentary.trim()!==reply?.trim()
+    && e.commentary!==task.result ? [{time:e.time,text:e.commentary,order}]:[]);
 
   const pending=new Set(approvals.filter(a=>a.taskId===task.id).map(a=>a.tool.replace("__",".")));
   const steps=turnSteps(turnCalls(events,task.status==="waiting"),updates,live,pending);
@@ -1350,6 +1401,8 @@ function workerTurn(task:MailroomTask, entry:AssignmentTimelineEntry|undefined, 
     appendActivityFilter(disclosure,"worker-"+task.id,steps);body.append(disclosure);
   }
   const report=entry?.updates?.filter(u=>u.report).at(-1)?.report ?? (card?.taskId===task.id ? card.report : undefined);
+  if (reply && reply.trim() !== task.result?.trim() && reply.trim() !== report?.evidence?.trim())
+    body.append(chatMessageContent(publicMessageText(reply)));
   if(report && card && board)body.append(ticketReport(report,card.id,board));
   else if(task.result)body.append(chatMessageContent(publicMessageText(task.result)));
   else if(!live)body.append(element("p",status+" · No final report recorded.","chat-note"));
@@ -5018,7 +5071,7 @@ function setConnection(state: "live" | "offline", text: string): void {
 let lastRecentMinute=0;
 async function refresh(scheduleNext=true): Promise<void> {
   try {
-    const response = await fetch("snapshot.json", { cache: "no-store" });
+    const response = await fetch("snapshot.json", { cache: "no-store", ...(writeKey ? {headers:{"X-OpenWorker-Write":writeKey}} : {}) });
     if (!response.ok) throw new Error("Disconnected");
     const content = await response.text();
     if (revision !== content) {

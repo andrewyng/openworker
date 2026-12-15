@@ -919,7 +919,13 @@ test("ACP routes one-use decisions, excludes replay, cancels the peer and handle
     const events=[];
     const reply=await runAcp({...base,resume:"fixture-session",prompt:"check",record:e=>events.push(e),confirm:async()=>allowed});
     assert.equal(reply,allowed?"Confirmed":"Denied");
-    assert.deepEqual(events.map(e=>[e.callId,e.detail]),[["one","Started"],["one",allowed?"Finished":"Failed"]]);
+    assert.deepEqual(events.filter(e=>e.callId).map(e=>[e.callId,e.detail]),[
+      ["one","Started"],["one","Waiting for human decision"],["one",allowed?"Allowed · human":"Denied · human"],
+      ["one",allowed?"Finished":"Failed"],
+    ]);
+    assert.equal(events.at(-1).finalReply,true);
+    assert.equal(events.at(-1).commentary,reply);
+    assert.ok(!JSON.stringify(events).includes("OLD REPLAY"));
     assert.equal(requests,1);
   }
   const claudePeer=join(f.root,"claude-agent-acp");

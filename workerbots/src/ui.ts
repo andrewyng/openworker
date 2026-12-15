@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import type { Json, Mailroom } from "@openworkerai/harness-sdk";
 import { css, page } from "./mailroom-page.js";
 import { changeLeadMemory } from "./lead-memory.js";
-import type { PendingApprovalView, SessionTrace, SessionViewSnapshot } from "./trace.js";
+import type { PendingApprovalView, SessionTrace, SessionViewSnapshot, TraceEvent } from "./trace.js";
 import type { WorkBoard } from "./work-board.js";
 
 export async function openMailroomView(
@@ -274,7 +274,13 @@ export async function openMailroomView(
       case "snapshot.json": {
         response.setHeader("Content-Type", "application/json; charset=utf-8");
         const board = workBoard?.()?.workspaceSnapshot();
-        const snapshot: SessionViewSnapshot = { ...room.snapshot(), approvals: approvals?.() ?? [], sessionTrace: trace.snapshot(), ...(approvalSettings ? {approvalSettings:approvalSettings.read(),approvalGrants:approvalSettings.grants?.() ?? [],question:approvalSettings.question?.(),modelSettings:approvalSettings.models?.read()} : {}), ...(board ? { workBoard: board } : {}) };
+        const mail = room.snapshot();
+        if (!writeKey || request.headers["x-openworker-write"] !== writeKey) {
+          for (const task of mail.tasks) {
+            for (const event of task.trace ?? []) delete (event as TraceEvent).toolDetails;
+          }
+        }
+        const snapshot: SessionViewSnapshot = { ...mail, approvals: approvals?.() ?? [], sessionTrace: trace.snapshot(), ...(approvalSettings ? {approvalSettings:approvalSettings.read(),approvalGrants:approvalSettings.grants?.() ?? [],question:approvalSettings.question?.(),modelSettings:approvalSettings.models?.read()} : {}), ...(board ? { workBoard: board } : {}) };
         if (workBoard?.()?.leadMemory) snapshot.leadMemoryAvailable = true;
         response.end(JSON.stringify(snapshot));
         break;

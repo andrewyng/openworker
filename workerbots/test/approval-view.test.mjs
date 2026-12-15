@@ -515,3 +515,54 @@ test("Add agent detects local runtimes without flags and refreshes the setup row
   const result = await team;
   assert.equal(result.code, 0, result.stderr);
 });
+
+test("managed worker tool details and the final reply appear in the agent session", async t => {
+  const f = await sandbox(t);
+  const { codexActivity, claudeActivity } = await import("../dist/external-worker.js");
+  const room = new Mailroom();
+  const time = new Date().toISOString();
+  const context = {sessionId:"s_test",turnId:"activity-turn",callId:"activity"};
+  const board = new WorkBoard(join(f.root,"board.json"),room,{"worker-activity":"implementer"},()=>false,()=>{});
+  t.after(() => board.close());
+  board.execute({role:"lead"},"create",{title:"Arcade status",criteria:"Update the status file"},context);
+  room.addWorker({name:"worker-activity",async run(_task, control) {
+    const codex = codexActivity(control.record,true);
+    const claude = claudeActivity(control.record,true);
+    claude({type:"assistant",message:{content:[{type:"tool_use",id:"edit",name:"Edit",
+      input:{file_path:"activity.txt",old_string:"pending",new_string:"ready"}}]}});
+    claude({type:"user",message:{content:[{type:"tool_result",tool_use_id:"edit",content:"Updated"}]}});
+    codex({type:"item.completed",item:{id:"command",type:"command_execution",command:"cat activity.txt",aggregated_output:"ready",exit_code:0}});
+    claude({type:"assistant",message:{content:[{type:"text",text:"Arcade is ready."}]}});
+    claude({type:"result",subtype:"success",result:"Arcade is ready."});
+    control.record({kind:"tool",label:"workspace.submitted_diff",time,detail:"Finished",
+      toolDetails:{patch:"@@ -1 +1 @@\n-pending\n+ready"}});
+    return {status:"completed",text:"Submitted for review."};
+  }});
+  room.dispatch("worker-activity","Update the status file",context,"fixture-assignment");
+  await until(() => room.snapshot().tasks[0]?.status === "completed");
+  const view = await openMailroomView(room,new SessionTrace(),()=>board,undefined,()=>"s_test");
+  t.after(() => view.close());
+  const browser = await chromium.launch({channel:"chrome"});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(view.url+"#write="+view.writeKey+"&view=work");
+  await page.locator("#mode-label").getByText("Operator mode",{exact:true}).waitFor();
+  await page.goto(view.url+"?operator#worker/worker-activity");
+  const feed = page.locator("#agent-feed");
+  await feed.getByText("Arcade is ready.",{exact:true}).waitFor();
+  await feed.locator(".worker-work > summary").click();
+  assert.equal(await feed.getByText("Arcade is ready.",{exact:true}).count(),1);
+  const command = feed.locator("details.activity-failure").filter({has:page.locator(".activity-command")});
+  await command.locator("summary").click();
+  await command.getByText("cat activity.txt",{exact:true}).waitFor();
+  await command.getByText("Exit code 0",{exact:true}).waitFor();
+  const diff = feed.locator("details.activity-failure").filter({hasText:"Submitted diff"});
+  await diff.locator("summary").click();
+  assert.deepEqual(await diff.locator(".patch-add code,.patch-remove code").allTextContents(),["-pending","+ready"]);
+  const viewOnly = await browser.newPage();
+  const payload = await (await viewOnly.request.get(view.url+"snapshot.json")).json();
+  assert.ok(payload.tasks[0].trace.every(event => !event.toolDetails));
+  await page.goto(view.url+"#task/work-1");
+  await page.getByRole("tab",{name:"Activity"}).click();
+  assert.equal(await page.locator(".activity-tool-details").count(),0);
+});

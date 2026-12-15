@@ -622,6 +622,13 @@ export class GitTeam {
     return { head: await run(["rev-parse", "HEAD"]), dirty: hasUncommittedChanges(await run(statusArgs)) };
   }
 
+  async submissionPatch(submission: CodeSubmission): Promise<string> {
+    if (!objectId.test(submission.base) || !objectId.test(submission.commit)) return "";
+    // The submission was exported into the repository, including for a sandbox assignment.
+    return git(this.repository.root, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", submission.base, submission.commit, "--"],
+      AbortSignal.timeout(4000));
+  }
+
   async checkVerification(workspace: GitAssignment, commit: string): Promise<void> {
     const { target, path } = workspace;
     const run = (args: string[]) => target ? this.remoteGit(target, path, args) : git(path, args);

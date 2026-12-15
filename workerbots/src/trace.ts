@@ -3,7 +3,15 @@ import type { ApprovalDecision, Json, MailroomSnapshot, MailroomTraceEvent, RunE
 import { writeJsonAtomic } from "./config.js";
 import type { WorkSnapshot } from "./work-board.js";
 
-export type TraceEvent = MailroomTraceEvent & { callId?: string; cardId?: string; fileName?: string; workerName?:string; failureReason?:string; commandName?:string; compoundCommand?:boolean; commentary?: string };
+export type ActivityEdit = { path: string; before: string; after: string };
+export type ActivityDetails = {
+  command?: string;
+  exitCode?: number;
+  output?: string;
+  patch?: string;
+  edits?: ActivityEdit[];
+};
+export type TraceEvent = MailroomTraceEvent & { toolDetails?: ActivityDetails; finalReply?: boolean; callId?: string; cardId?: string; fileName?: string; workerName?:string; failureReason?:string; commandName?:string; compoundCommand?:boolean; commentary?: string };
 export type TraceStatus = "running" | "waiting" | RunResult["status"];
 type PublicMessage = { time:string; text:string };
 export type TraceTurn = {
@@ -101,6 +109,26 @@ export function commandTarget(input:unknown):Pick<TraceEvent,"commandName"|"file
   const target=simple && last && /^(?:[a-zA-Z0-9_.-]+\/)*[a-zA-Z0-9_-]+\.(?:html|css|js|mjs|ts|tsx|json|md|txt|png|webp|jpe?g)$/i.test(last)
     ? {fileName:last.split("/").at(-1)} : {};
   return {commandName:name,...(simple?{}:{compoundCommand:true}),...target};
+}
+
+/** Keep previews small enough for the persisted worker trace and Board polling. */
+export function activityPreview(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value.trim()) return;
+  return value.length > 6000 ? value.slice(0, 6000) + "\n… (preview truncated)" : value;
+}
+
+export function commandDetails(command?: unknown, output?: unknown, exitCode?: unknown): ActivityDetails {
+  return {
+    command: activityPreview(command),
+    output: activityPreview(output),
+    exitCode: typeof exitCode === "number" && Number.isSafeInteger(exitCode) ? exitCode : undefined,
+  };
+}
+
+export function activityEdit(path: unknown, before: unknown, after: unknown): ActivityEdit | undefined {
+  if (typeof path !== "string" || typeof before !== "string" || typeof after !== "string" ||
+    before === after || before.length + after.length > 8000) return;
+  return {path: path.split(/[\\/]/).at(-1)!.slice(0, 240), before, after};
 }
 
 export function failureReason(output:unknown,exit?:unknown):string {

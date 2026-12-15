@@ -1579,6 +1579,15 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 .activity-failure summary::after { content:"›"; color:var(--muted); margin-inline-start:4px }
 .activity-failure[open] summary::after { transform:rotate(90deg) }
 .activity-failure p { margin:4px 0 0 24px; color:var(--muted); font-size:12px }
+.turn-tool > details { width:100%; min-width:0 }
+.activity-tool-details { margin:5px 0 8px 24px; border:1px solid var(--line); border-radius:7px; overflow:hidden; background:var(--surface-muted) }
+.activity-command,.activity-output { margin:0; padding:8px 10px; overflow:auto; max-height:280px; white-space:pre; font-size:12px }
+.activity-output { border-top:1px solid var(--line) }
+.activity-patch { overflow:auto; max-height:320px; padding:5px 0; font:12px/1.6 ui-monospace,monospace }
+.patch-line { display:flex; gap:8px; min-width:max-content; padding-inline:8px; white-space:pre }
+.patch-gutter { color:var(--muted); opacity:.68; user-select:none }
+.patch-add { background:light-dark(#e6f6ea,#183023) }
+.patch-remove { background:light-dark(#ffebea,#3d2329) }
 .turn-tool-label { overflow-wrap:anywhere }
 .turn-tool small { font-size:11px; padding:1px 6px; border-radius:4px; background:var(--surface-muted) }
 .turn-commentary { color:var(--ink); font-size:13px }
