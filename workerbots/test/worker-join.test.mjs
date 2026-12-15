@@ -183,6 +183,9 @@ for (const pairedBuilder of [false,true]) test(pairedBuilder ? "paired Implement
   assert.equal(joined.runtime,"openworker");
   assert.equal(joined.model,"openai/fixture");
   a.child.stdin.write("Assign the fixture.\n");
+  // The first verification cannot start until the builder submits. Give
+  // each process its own progress check within the existing test deadline.
+  await check(() => sourceCommit);
   await check(() => bOutput.includes("Assignment task-2 · completed"));
   await Promise.race([secondWaiting, check(() => starts["work-3"] >= 2)]);
   const outsiderHome = join(fixture.root, "outsider-home");
