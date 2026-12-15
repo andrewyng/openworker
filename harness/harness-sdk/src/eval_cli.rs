@@ -297,14 +297,18 @@ fn parse_compare(args: &[String], own: bool) -> Result<Option<CompareArgs>, Stri
             sides.push(arg.clone());
             continue;
         }
+        match arg.as_str() {
+            "--config" if own => {
+                return Err("This program starts its own harness: it takes no --config".into())
+            }
+            "--config" | "--allow-worse" => {}
+            _ => return Err(format!("{arg} is not an option of compare")),
+        }
         let value = rest
             .next()
             .ok_or_else(|| format!("{arg} needs a value"))?
             .clone();
         match arg.as_str() {
-            "--config" if own => {
-                return Err("This program starts its own harness: it takes no --config".into())
-            }
             "--config" => out.config = Some(PathBuf::from(value)),
             "--allow-worse" => {
                 out.allow_worse = value
@@ -339,6 +343,13 @@ async fn compare(args: CompareArgs) -> Result<i32, Failure> {
     let config = config(file)?;
     let base = base(file)?;
     let state_dir = state_dir(&config, &base);
+    let default_store = state_dir.join("recording.sqlite");
+    if config.recording.is_none() && !default_store.is_file() {
+        return Err(usage(format!(
+            "No run is saved in {} yet: save runs with `eval run --save`",
+            state_dir.display()
+        )));
+    }
     let recording = recording(config.recording, &base, &state_dir, true)?;
     // Saved runs are read from the recording alone. The engine starts on a state folder of
     // its own: the runs' folder holds chats of an agent this command does not set up, which
@@ -791,6 +802,8 @@ fn recording(
         } => *file = base.join(&*file),
         crate::RecordingDatabase::Postgres { .. } => {}
     }
+    // Saved runs are kept with the evaluations, so `--save` and `compare` turn them on.
+    recording.evaluations |= needed;
     Ok(Some(recording))
 }
 

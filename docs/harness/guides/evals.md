@@ -88,8 +88,10 @@ the `record` the checks were made on.
   cancel, `session.cancel({ by: "user" })` (Rust: `session.cancel_by("user")`), and the
   reason names them ("…stopped before it finished, by user."); the run record has it as
   `stoppedBy` / `stopped_by`. `by` is your word, such as `user` or `timeout`: up to 100
-  characters, and refused if it looks like an email address or a secret. If your app stops
-  slow replies on purpose, check the time with a check of your own.
+  characters, and refused if it looks like an email address or a secret. It is kept in the
+  local journal; with sessions kept in PostgreSQL it is not kept, and the reason does not
+  name anyone. If your app stops slow replies on purpose, check the time with a check of
+  your own.
 - **Cost.** What the turn costs, plus one judge model call for each [judge check](#ask-a-model-to-judge).
   The ready-made checks call no model.
 - **What leaves the machine.** The message goes to the agent's model, as any turn does.
@@ -995,7 +997,7 @@ The config file describes the agent and its model. Paths in it are read from its
 | `sandbox` | `openshell` | `openshell` runs the agent's tools in a sandbox. `off` runs them on this machine, for trusted work only |
 | `state_dir` | `.openworker-eval` next to the config | Where the engine keeps its state; leave it out of version control |
 | `evals` | None | What run records may include, and the judge's model, as `EvalsConfig` |
-| `recording` | `recording.sqlite` in `state_dir`, with `evaluations` on, when `--save` or `compare` needs it | Where saved runs are kept, as `RecordingConfig`. A relative path is read from the config's folder |
+| `recording` | `recording.sqlite` in `state_dir` when `--save` or `compare` needs it; `--save` and `compare` turn `evaluations` on | Where saved runs are kept, as `RecordingConfig`. A relative path is read from the config's folder |
 | `trials`, `pass_mark` | 1, every trial | The same as the options below; the options win |
 
 | Option | Default | Meaning |
@@ -1544,9 +1546,11 @@ them out, and labelling a turn later does not change its digest. A conversation'
 carries every label of its turns, a later turn's value winning. Deleting a session deletes
 its labels. Labels are kept after a restart.
 
-**Helpers.** A helper's (sub-agent's) turn has no labels of its own: the engine starts it,
-not your code. It carries the labels of the turn that started it, so `listRuns` with
-`includeSubRuns` and a label finds the helper's turn too.
+**Helpers.** A helper's (sub-agent's) first turn, the task it was started with, has no
+labels of its own: the engine starts it, not your code. It carries the labels of the turn
+that started the helper, so `listRuns` with `includeSubRuns` and a label finds the helper's
+turn too. A helper's later turns, when the lead messages it again, are inbox turns: they
+carry no labels unless you add them with `labelTurn`.
 
 **Cost and what leaves the machine.** Nothing: labels are not sent to the model, to a
 judge, to the recording or to Langfuse. A check written as code sees them in the run
@@ -1886,8 +1890,8 @@ drop; again only after it recovered. It runs in your app while the harness runs;
 
 The file has one JSON object per line, oldest first: `{"recorded_ms": ..., "evaluation":
 {...}, "labels": {...}}`, the score as saved, with hashes of the session and turn IDs, not the
-IDs, and the [labels](#label-turns) of its turn while the journal still holds the turn
-(`labels` is left out when there are none). It replaces the file at that path. A score's reason can quote the conversation, so the file leaves it out
+IDs, and the [labels](#label-turns) of its turn, when the turn is among the newest 5,000 the
+journal holds (`labels` is left out when there are none, or the turn is older). It replaces the file at that path. A score's reason can quote the conversation, so the file leaves it out
 unless you ask with `includeReasons: true` / `include_reasons`.
 
 **Reading scores back.** `scores` / `scores(&ScoreQuery)` reads saved scores, newest first,
@@ -2007,8 +2011,9 @@ while developing. A new `version` alone does not allow it.
 - Conversations are found in sessions of up to 10,000 turns, from the local journal only.
 - Labels are kept in the local journal: a harness that keeps its sessions in PostgreSQL
   refuses them, in words. A turn the engine starts itself (an inbox or scheduled turn)
-  carries no labels; label it afterwards with `labelTurn`. A helper's (sub-agent's) turn
-  carries the labels of the turn that started it. A turn sent before the agent's labels
+  carries no labels; label it afterwards with `labelTurn`. A helper's (sub-agent's) first
+  turn carries the labels of the turn that started it; its later turns are inbox turns. The
+  score file from `exportScores` has labels only for the newest 5,000 turns. A turn sent before the agent's labels
   were declared carries only what was given then. Labels are not sent to Langfuse; the
   score file from `exportScores` has them.
 - `sessionRetentionDays` goes by the time of a session's last journal entry. Sessions whose

@@ -330,12 +330,17 @@ impl Host {
         ids
     }
 
-    /// Each exported score with the labels of its turn (`"labels"`), while the journal holds
-    /// the turn, so a tool reading the file can split scores by label as the app does.
-    fn with_labels(&self, mut answer: Value, until: u64) -> Value {
-        let Some(scores) = answer["scores"].as_array_mut() else {
-            return answer;
-        };
+    /// An export page with each score's turn labels (`"labels"`), while the journal holds the
+    /// turn, so a tool reading the file can split scores by label as the app does. Labels make
+    /// a score longer, so the page is held to the same budget again: past it, the page ends
+    /// early and `next_after` goes on after the last score it gives.
+    fn labelled_page<C: serde::Serialize + Copy>(
+        &self,
+        mut scores: Vec<Value>,
+        cursors: &[C],
+        mut next: Option<C>,
+        until: u64,
+    ) -> Value {
         let target =
             |s: &Value, key: &str| s["evaluation"]["target"][key].as_str().map(str::to_owned);
         let hashes: Vec<(Option<String>, Option<String>)> = scores
@@ -360,7 +365,16 @@ impl Host {
                 }
             }
         }
-        answer
+        let mut size = 0usize;
+        for (i, score) in scores.iter().enumerate() {
+            size += score.to_string().len();
+            if i > 0 && size > MAX_ANSWER_BYTES {
+                next = Some(cursors[i - 1]);
+                scores.truncate(i);
+                break;
+            }
+        }
+        json!({"version":1,"scores":scores,"next_after":next})
     }
 
     /// The recording that keeps scores, or why there is none, in words.
@@ -490,13 +504,13 @@ impl Host {
                     .context("Recording readers busy")?;
                 let mut after = q.after.unwrap_or((0, 0));
                 let reasons = q.include_reasons;
-                let answer = tokio::task::spawn_blocking(move || -> Result<Value> {
+                let (kept, cursors, next) = tokio::task::spawn_blocking(move || -> Result<(Vec<Value>, Vec<_>, Option<_>)> {
                     let _permit = permit;
                     let mut store = recorder.options.open()?;
                     let deployment = &recorder.options.deployment;
                     // Scores the filter leaves out are skipped; read on, up to ten pages, so a
                     // page is not short only because of them.
-                    let mut kept = vec![];
+                    let (mut kept, mut cursors) = (vec![], vec![]);
                     // A page stays well inside one message: past the budget it ends early,
                     // and `next_after` goes on from the last score given.
                     let mut size = 0usize;
@@ -505,7 +519,7 @@ impl Host {
                         let last = page.len() < limit as usize;
                         for row in page {
                             if kept.len() == limit as usize {
-                                return Ok(json!({"version":1,"scores":kept,"next_after":after}));
+                                return Ok((kept, cursors, Some(after)));
                             }
                             let cursor = (row.recorded_ms, row.cursor);
                             if filter.keeps(&row.evaluation) {
@@ -517,23 +531,22 @@ impl Host {
                                     json!({"recorded_ms":row.recorded_ms,"evaluation":evaluation});
                                 let length = item.to_string().len();
                                 if !kept.is_empty() && size + length > MAX_ANSWER_BYTES {
-                                    return Ok(
-                                        json!({"version":1,"scores":kept,"next_after":after}),
-                                    );
+                                    return Ok((kept, cursors, Some(after)));
                                 }
                                 size += length;
                                 kept.push(item);
+                                cursors.push(cursor);
                             }
                             after = cursor;
                         }
                         if last {
-                            return Ok(json!({"version":1,"scores":kept,"next_after":null}));
+                            return Ok((kept, cursors, None));
                         }
                     }
-                    Ok(json!({"version":1,"scores":kept,"next_after":after}))
+                    Ok((kept, cursors, Some(after)))
                 })
                 .await??;
-                Ok(self.with_labels(answer, until))
+                Ok(self.labelled_page(kept, &cursors, next, until))
             }
             _ => anyhow::bail!("Unknown trend operation"),
         }

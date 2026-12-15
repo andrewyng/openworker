@@ -309,7 +309,8 @@ export async function setup(){
   await writeFile(cases,JSON.stringify({id:'arrive',input:'When does it arrive?',checks:[{type:'reply_contains',text:'ships today'},{type:'polite'}]})+'\n');
   const saved=join(root,'report.json');
   assert.equal(await silent(['run',cases,'--setup',setup,'--save-report',saved]),PASSED);
-  assert.equal(JSON.parse(await readFile(saved,'utf8')).totals.trialsPassed,1);
+  // In the engine's field names, so the engine program reads it too.
+  assert.equal(JSON.parse(await readFile(saved,'utf8')).totals.trials_passed,1);
   assert.equal(await silent(['run',cases,'--setup',setup,'--baseline',saved]),PASSED);
   // Runs saved by name with --save, then compared by name, by file, or one of each.
   assert.equal(await silent(['run',cases,'--setup',setup,'--save','--experiment','good']),PASSED);
@@ -329,6 +330,15 @@ export async function setup(){
   assert.equal(await told(['compare','good','nope','--setup',setup]),USAGE);
   assert.match(said.join('\n'),/There is no saved run `nope`\. The newest saved runs: .*good/);
   assert.equal(await silent(['compare','good','--setup',setup]),USAGE);
+  // Two report files need no setup: the engine program compares them, as this program wrote them.
+  const worseReport=join(root,'worse-report.json');
+  assert.equal(await silent(['run',worse,'--setup',setup,'--save-report',worseReport]),FAILED);
+  const before=process.env.OPENWORKER_EXECUTABLE;
+  process.env.OPENWORKER_EXECUTABLE=process.env.OW_TS_TEST_HOST;
+  try{
+    assert.equal(await silent(['compare',saved,worseReport]),FAILED);
+    assert.equal(await silent(['compare',worseReport,saved]),PASSED);
+  }finally{if(before===undefined)delete process.env.OPENWORKER_EXECUTABLE;else process.env.OPENWORKER_EXECUTABLE=before;}
 });
 
 // Enterprise: privacy switched off, tenants kept apart, limits that hold.

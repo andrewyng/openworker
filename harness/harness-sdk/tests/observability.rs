@@ -3632,8 +3632,28 @@ async fn the_eval_command_runs_a_dataset_and_answers_with_its_exit_code() {
     assert_eq!(code, Some(3), "{out}\n{err}");
     assert!(err.contains("No trial could be made"), "{err}");
 
+    // A config whose state folder holds no saved run.
+    let mut elsewhere: serde_json::Value =
+        serde_json::from_str(&config("never", "OW_EVAL_CLI_TEST_KEY")).unwrap();
+    elsewhere["state_dir"] = json!("elsewhere");
+    std::fs::write(root.join("elsewhere.json"), elsewhere.to_string()).unwrap();
+
     // Mistakes are exit 2, said in words, and cost no model call.
     for (args, says) in [
+        (
+            vec!["compare", "base.json", "worse.json", "--save"],
+            "--save is not an option of compare",
+        ),
+        (
+            vec![
+                "compare",
+                "cases",
+                "worse-run",
+                "--config",
+                "elsewhere.json",
+            ],
+            "No run is saved in",
+        ),
         (vec!["run", "cases.jsonl"], "--config"),
         (vec!["run", "--config", "eval.json"], "dataset file"),
         (vec!["walk"], "`eval walk` is not a command"),
@@ -3685,6 +3705,8 @@ async fn the_eval_command_runs_a_dataset_and_answers_with_its_exit_code() {
         assert_eq!(code, Some(2), "{args:?}\n{out}\n{err}");
         assert!(err.contains(says), "{args:?}: {err}");
     }
+    // Looking for saved runs leaves no folder behind.
+    assert!(!root.join("elsewhere").exists());
     std::fs::write(
         root.join("ask.json"),
         config("always", "OW_EVAL_CLI_TEST_KEY"),

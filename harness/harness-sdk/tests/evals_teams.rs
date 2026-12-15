@@ -536,7 +536,7 @@ async fn a_helpers_turn_carries_the_labels_of_the_turn_that_started_it() {
     session.set_labels([("office", "london")]).await.unwrap();
     let read = json!([{"name":"coding__read_file","arguments":{"path":"proof.txt"}}]);
     let request = json!({"agent_id":"reader","system_prompt":"Read the named evidence file.",
-        "context":plan(read),"tools":["coding.read_file"],"execution":"sync"});
+        "context":plan(read.clone()),"tools":["coding.read_file"],"execution":"sync"});
     let text = plan(json!([{"name":"create_sub_agent","arguments":request}]));
     let result = tokio::time::timeout(Duration::from_secs(40), async {
         session.send(&text).await.unwrap().result().await.unwrap()
@@ -572,6 +572,56 @@ async fn a_helpers_turn_carries_the_labels_of_the_turn_that_started_it() {
         ..london
     };
     assert!(o.runs(&paris, None, 100).await.unwrap().runs.is_empty());
+
+    // A later message from the lead wakes the helper for a new turn. That turn is not the
+    // task it was started with, so it does not carry the first turn's labels.
+    session.set_labels([("office", "paris")]).await.unwrap();
+    let again =
+        json!([{"name":"send_message","arguments":{"agent_id":"reader","message":plan(read)}}]);
+    tokio::time::timeout(Duration::from_secs(40), async {
+        session
+            .send(&plan(again))
+            .await
+            .unwrap()
+            .result()
+            .await
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let everything = RunFilter {
+        include_sub_runs: true,
+        ..RunFilter::default()
+    };
+    let later = tokio::time::timeout(Duration::from_secs(40), async {
+        loop {
+            let runs = o.runs(&everything, None, 100).await.unwrap().runs;
+            if let Some(r) = runs
+                .iter()
+                .find(|r| r.session_id == helper_session && r.turn_id != helper.turn_id)
+            {
+                break r.turn_id.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("the helper's second turn is listed");
+    let labels = o
+        .turn_labels(&TraceQuery::turn(&helper_session, &later))
+        .await
+        .unwrap();
+    assert!(labels.is_empty(), "{labels:?}");
+    let london = RunFilter {
+        include_sub_runs: true,
+        labels: [("office".to_owned(), "london".to_owned())].into(),
+        ..RunFilter::default()
+    };
+    let in_london = o.runs(&london, None, 100).await.unwrap().runs;
+    assert!(
+        in_london.iter().all(|r| r.turn_id != later),
+        "{in_london:?}"
+    );
     h.shutdown().await.unwrap();
 }
 

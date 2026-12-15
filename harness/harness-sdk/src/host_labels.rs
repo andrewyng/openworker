@@ -305,9 +305,11 @@ impl Host {
         store.put_send_labels(session_id, submission_id, &serde_json::to_string(&labels)?)
     }
 
-    /// The labels a turn carries. A helper's (sub-agent's) turn has none of its own: the
-    /// engine starts it, not the app. It carries the labels of the turn that started the
-    /// helper, so `office: london` holds for the helper's work too.
+    /// The labels a turn carries. A helper's (sub-agent's) first turn, the task it was started
+    /// with, has none of its own: the engine starts it, not the app. It carries the labels of
+    /// the turn that started the helper, so `office: london` holds for the helper's work too.
+    /// A helper's later turns (messages from the lead) are not charged to the spawn, as the
+    /// trace links say, and carry only labels given with `labelTurn`.
     pub(super) fn turn_labels(&self, session_id: &str, turn_id: &str) -> Labels {
         let (mut session, mut turn) = (session_id.to_owned(), turn_id.to_owned());
         // A helper's helper goes up once more; the bound only stops a loop.
@@ -323,7 +325,7 @@ impl Host {
             if !own.is_empty() {
                 return own;
             }
-            match self.started_by(&session) {
+            match self.started_by(&session, &turn) {
                 Some(origin) => (session, turn) = origin,
                 None => return own,
             }
@@ -331,8 +333,9 @@ impl Host {
         Labels::new()
     }
 
-    /// The session and turn that started a helper's session; `None` for any other session.
-    fn started_by(&self, session_id: &str) -> Option<(String, String)> {
+    /// The session and turn that started a helper with this turn as its first task; `None`
+    /// for any other turn.
+    fn started_by(&self, session_id: &str, turn_id: &str) -> Option<(String, String)> {
         let mut store = self.store.lock().unwrap();
         let member = store.metadata(session_id).ok()?.agent_team?;
         let doc = store
@@ -340,10 +343,15 @@ impl Host {
             .ok()?;
         let doc = serde_json::from_value::<openworker_runtime::agent_team::Document>(doc).ok()?;
         let origin = doc.trace_origins.get(&member.agent_id)?;
-        Some((
-            origin.parent_session_id.clone(),
-            origin.parent_turn_id.clone(),
-        ))
+        let (parent, parent_turn) = (&origin.parent_session_id, &origin.parent_turn_id);
+        let first_task = store
+            .observation_children(parent, parent_turn)
+            .ok()?
+            .into_iter()
+            .any(|c| {
+                c.child_session_id == session_id && c.child_turn_id.as_deref() == Some(turn_id)
+            });
+        first_task.then(|| (parent.clone(), parent_turn.clone()))
     }
 }
 

@@ -298,8 +298,9 @@ impl Host {
                 for (s, _) in &members {
                     let turn = self.store.lock().unwrap().metadata(s)?.turn;
                     if let Some(t) = turn.filter(|t| !terminal(&t.status)) {
+                        // The stop wins: a note that cannot be kept never blocks it.
                         if let Some(by) = &by {
-                            self.store.lock().unwrap().set_turn_stop(s, &t.id, by)?;
+                            let _ = self.store.lock().unwrap().set_turn_stop(s, &t.id, by);
                         }
                         match self
                             .dispatch_locked(

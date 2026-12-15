@@ -15,7 +15,7 @@ import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { realpathSync, statSync } from "node:fs";
 import { resolveRuntimeExecutable } from "./runtime-package.js";
-import type { EvalChecks, EvalReport, EvalTrial } from "./evals.js";
+import { reportFromWire, reportToWire, type EvalChecks, type EvalReport, type EvalTrial } from "./evals.js";
 import type { EvalRule } from "./evaluate.js";
 
 export const PASSED = 0, FAILED = 1, USAGE = 2, BROKEN = 3;
@@ -170,7 +170,7 @@ async function runWithSetup(p: Parsed, setup: EvalSetup): Promise<number> {
   if (file === undefined || p.positional.length > 1) throw new Mistake("Give one dataset file to run");
   const dataset = await setup.harness.evals.load(file, setup.checks ? { checks: setup.checks } : {});
   const baselineFile = one(p, "--baseline");
-  const baseline = baselineFile === undefined ? undefined : JSON.parse(await readFile(baselineFile, "utf8").catch(() => { throw new Mistake(`The baseline ${baselineFile} could not be read`); })) as EvalReport;
+  const baseline = baselineFile === undefined ? undefined : await readReport(baselineFile, "baseline");
   const passMark = one(p, "--pass-mark");
   const cases = p.values.get("--case") ?? [], tags = p.values.get("--tag") ?? [];
   const options: Record<string, unknown> = {
@@ -190,7 +190,8 @@ async function runWithSetup(p: Parsed, setup: EvalSetup): Promise<number> {
   const report = await setup.harness.evals.run(dataset as never, async trial => trial.converse(await session(trial) as Parameters<EvalTrial["converse"]>[0]), options);
   console.log(report.text);
   const saveTo = one(p, "--save-report");
-  if (saveTo !== undefined) await writeFile(saveTo, JSON.stringify(report, null, 2));
+  // In the engine's field names, as `openworker-harness eval run` writes it, so either program reads it.
+  if (saveTo !== undefined) await writeFile(saveTo, JSON.stringify(reportToWire(report), null, 2));
   if (report.totals.trials > 0 && report.totals.trialsErrored === report.totals.trials) {
     console.error("No trial could be made: every one ended in an error. See the report above.");
     return BROKEN;
@@ -205,12 +206,18 @@ async function runWithSetup(p: Parsed, setup: EvalSetup): Promise<number> {
   return code;
 }
 
+/** A report file from --save-report, in the engine's field names; one in this SDK's names is read too. */
+async function readReport(file: string, what: string): Promise<EvalReport> {
+  const text = await readFile(file, "utf8").catch(() => { throw new Mistake(`The ${what} ${file} could not be read`); });
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    return parsed.schemaVersion !== undefined ? parsed as unknown as EvalReport : reportFromWire(parsed, "");
+  } catch { throw new Mistake(`The file ${file} is not a saved report`); }
+}
+
 /** A report file, else the report saved under that name. */
 async function reportOf(side: string, setup: EvalSetup): Promise<EvalReport> {
-  if (isFile(side)) {
-    const text = await readFile(side, "utf8").catch(() => { throw new Mistake(`The report ${side} could not be read`); });
-    try { return JSON.parse(text) as EvalReport; } catch { throw new Mistake(`The file ${side} is not a saved report`); }
-  }
+  if (isFile(side)) return readReport(side, "report");
   const report = await setup.harness.evals.saved(side);
   if (report !== undefined) return report;
   const names = (await setup.harness.evals.experiments({ limit: 10 }).catch(() => ({ experiments: [] }))).experiments.map(e => e.experiment);

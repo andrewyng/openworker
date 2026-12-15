@@ -183,8 +183,9 @@ console.log(await harness.observability.health()); // live check counts, judge s
 ```
 
 Labels need names declared in `labelKeys`; an undeclared name is refused. A helper's
-(sub-agent's) turn carries the labels of the turn that started it, and `exportScores` writes
-each score's turn labels. When the app stops a reply, say who did it:
+(sub-agent's) first turn carries the labels of the turn that started it (its later turns,
+from the lead's messages, carry none), and `exportScores` writes each score's turn labels
+for the newest 5,000 turns. When the app stops a reply, say who did it:
 `session.cancel({ by: 'user' })` (Rust `cancel_by`); `finished` then says "…, by user." and
 stays undecided. Live rules run
 in memory: turns that end while the app is down are not scored later. Before
