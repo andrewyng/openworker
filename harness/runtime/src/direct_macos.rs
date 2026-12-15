@@ -126,6 +126,7 @@ async fn wait_for_supervisor_exit(
             error.kind(),
             io::ErrorKind::NotFound
                 | io::ErrorKind::ConnectionRefused
+                | io::ErrorKind::NotConnected
                 | io::ErrorKind::BrokenPipe
                 | io::ErrorKind::ConnectionReset
         ) {
@@ -136,6 +137,42 @@ async fn wait_for_supervisor_exit(
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     Ok(())
+}
+
+fn received_stop(listener: &UnixListener, token: &str) -> bool {
+    received_stop_with_wait(listener, token, || {
+        std::thread::sleep(Duration::from_millis(2));
+    })
+}
+
+fn received_stop_with_wait(
+    listener: &UnixListener,
+    token: &str,
+    mut wait_for_data: impl FnMut(),
+) -> bool {
+    let Ok((mut socket, _)) = listener.accept() else {
+        return false;
+    };
+    // A stream can be accepted before the peer writes, or after the peer has
+    // written STOP and closed. Bound the whole read without relying on a
+    // socket timeout, which Darwin can reject on a disconnected socket.
+    if socket.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let expected = format!("STOP {token}\n");
+    let mut bytes = vec![0; expected.len()];
+    let mut used = 0;
+    let deadline = std::time::Instant::now() + Duration::from_millis(100);
+    while used < bytes.len() && std::time::Instant::now() < deadline {
+        match socket.read(&mut bytes[used..]) {
+            Ok(0) => return false,
+            Ok(n) => used += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => wait_for_data(),
+            Err(_) => return false,
+        }
+    }
+    used == bytes.len() && bytes == expected.as_bytes()
 }
 
 pub fn supervise(owner: u32, workspace: &Path, command: &[String], token: &str) -> Result<i32> {
@@ -160,14 +197,7 @@ pub fn supervise(owner: u32, workspace: &Path, command: &[String], token: &str) 
         if STOP.load(Ordering::SeqCst) || !owner_alive() {
             return true;
         }
-        if let Ok((mut socket, _)) = listener.accept() {
-            let _ = socket.set_read_timeout(Some(Duration::from_millis(100)));
-            let mut bytes = [0u8; 100];
-            if let Ok(n) = socket.read(&mut bytes) {
-                return &bytes[..n] == format!("STOP {token}\n").as_bytes();
-            }
-        }
-        false
+        received_stop(&listener, token)
     };
     std::io::stdout().write_all(b"READY\n")?;
     std::io::stdout().flush()?;
@@ -195,6 +225,11 @@ pub fn supervise(owner: u32, workspace: &Path, command: &[String], token: &str) 
     use std::os::unix::process::CommandExt;
     launch.process_group(0);
     crate::platform::clean_environment(&mut launch, workspace);
+    if is_coding_runner(command) {
+        if let Some(path) = std::env::var_os("OPENWORKER_CODING_PATH") {
+            launch.env("PATH", path);
+        }
+    }
     let mut child = launch
         .args(&command[1..])
         .current_dir(workspace)
@@ -220,6 +255,15 @@ pub fn supervise(owner: u32, workspace: &Path, command: &[String], token: &str) 
             || identity(child.id(), "").is_err()
         {
             break;
+        }
+    }
+    // The coding runner owns separate command groups. Let it stop them before
+    // the supervisor cleans up the MCP group's remaining processes.
+    if is_coding_runner(command) && identity(child.id(), "").is_ok() {
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while identity(child.id(), "").is_ok() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
     // Do not reap the child until cleanup finishes: its allocated PID reserves
@@ -260,23 +304,62 @@ pub fn supervise(owner: u32, workspace: &Path, command: &[String], token: &str) 
 mod tests {
     use super::*;
 
+    #[test]
+    fn stop_command_can_arrive_in_multiple_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stop.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut client = std::os::unix::net::UnixStream::connect(path).unwrap();
+        client.write_all(b"ST").unwrap();
+        // Send the suffix only once the reader has drained "ST" and hit
+        // WouldBlock. A sleeping writer can miss the 100 ms deadline on CI.
+        let mut suffix = Some(b"OP test-token\n");
+        assert!(received_stop_with_wait(&listener, "test-token", || {
+            if let Some(bytes) = suffix.take() {
+                client.write_all(bytes).unwrap();
+            }
+        }));
+        assert!(suffix.is_none());
+    }
+
+    #[test]
+    fn stop_command_survives_peer_disconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stop.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        for (message, expected) in [
+            ("STOP test-token\n", true),
+            ("STOP wrong-token\n", false),
+            ("STOP test", false),
+        ] {
+            let mut client = std::os::unix::net::UnixStream::connect(&path).unwrap();
+            client.write_all(message.as_bytes()).unwrap();
+            drop(client);
+            assert_eq!(received_stop(&listener, "test-token"), expected);
+        }
+    }
+
     #[tokio::test]
     async fn disconnected_stop_socket_still_requires_confirmed_exit() {
-        let broken_pipe = || Err(io::Error::from(io::ErrorKind::BrokenPipe));
-        let mut checks = 0;
-        wait_for_supervisor_exit(broken_pipe(), || {
-            checks += 1;
-            Ok(checks == 1)
-        })
-        .await
-        .unwrap();
-        assert_eq!(checks, 2);
+        for errno in [libc::EPIPE, libc::ENOTCONN] {
+            let disconnect = || Err(io::Error::from_raw_os_error(errno));
+            let mut checks = 0;
+            wait_for_supervisor_exit(disconnect(), || {
+                checks += 1;
+                Ok(checks == 1)
+            })
+            .await
+            .unwrap();
+            assert_eq!(checks, 2);
 
-        assert!(tokio::time::timeout(
-            Duration::from_millis(40),
-            wait_for_supervisor_exit(broken_pipe(), || Ok(true)),
-        )
-        .await
-        .is_err());
+            assert!(tokio::time::timeout(
+                Duration::from_millis(40),
+                wait_for_supervisor_exit(disconnect(), || Ok(true)),
+            )
+            .await
+            .is_err());
+        }
     }
 }

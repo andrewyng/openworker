@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="620" viewBox="0 0 1100 620" role="img" aria-labelledby="title desc">
-  <title id="title">OpenWorker Harness architecture</title>
+  <title id="title">OpenWorker agent harness architecture</title>
   <desc id="desc">Your desktop or web application uses TypeScript or Rust to control one Rust agent runtime. The harness manages model calls, durable sessions, tools and approvals. It connects to cloud or local models. Application callbacks keep app privileges; configured file and shell tools can run inside NVIDIA OpenShell, while the agent loop remains outside that sandbox.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -28,7 +28,7 @@
     <text x="598" y="209" font-size="15" fill="#586474">Embedded in-process · optional managed child</text>
 
     <rect x="40" y="264" width="1020" height="140" rx="16" fill="#202b3a"/>
-    <text x="68" y="304" font-size="24" font-weight="600" fill="#fff">OpenWorker Harness</text>
+    <text x="68" y="304" font-size="24" font-weight="600" fill="#fff">OpenWorker agent harness</text>
     <text x="910" y="303" font-size="15" fill="#c0cad7">Rust runtime</text>
     <text x="68" y="342" font-size="17" fill="#edf1f7">Model calls &amp; agent loop</text>
     <text x="392" y="342" font-size="17" fill="#edf1f7">Durable sessions &amp; recovery</text>

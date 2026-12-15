@@ -844,3 +844,85 @@ async fn resilience_stream_barrier_is_cancellable_before_any_completion() {
         "No complete response after interruption"
     );
 }
+
+#[tokio::test]
+async fn retained_context_tracks_accepted_changes_and_survives_compaction() {
+    let (_tmp, rt, sid) = fixture(model(|_, _| message("Done"), 1), None).await;
+    rt.drive(&sid, Default::default(), vec![]).await.unwrap();
+    let context = |body: Option<&str>| {
+        let entries = body
+            .map(|text| json!({"project:s": {"label":"project skill · s","text":text}}))
+            .unwrap_or(json!({}));
+        crate::turn_options::Context::from_request(&json!({"retained_context": entries})).unwrap()
+    };
+    let accept = |id: &str, body| {
+        rt.store
+            .lock()
+            .unwrap()
+            .accept_with_context(&sid, id, "Hello", None, None, context(body))
+    };
+    let (first, created, _) = accept("one", Some("first")).unwrap();
+    assert!(created);
+    assert_eq!(
+        first.history.last().unwrap(),
+        &json!({"role":"user","content":"Hello"})
+    );
+    assert!(!accept("one", Some("first")).unwrap().1);
+    assert!(accept("one", Some("changed")).is_err());
+    assert!(accept("busy", Some("never delivered")).is_err());
+    for (key, body, expected) in [
+        ("two", Some("first"), 1),
+        ("edit", Some("changed"), 2),
+        ("remove", None, 3),
+        ("restore", Some("changed"), 4),
+    ] {
+        rt.drive(&sid, Default::default(), vec![]).await.unwrap();
+        let (session, _, _) = accept(key, body).unwrap();
+        assert_eq!(
+            session
+                .history
+                .iter()
+                .filter(|v| v["_runtime_notice"] == "retained_context")
+                .count(),
+            expected
+        );
+        let state = crate::compaction::State {
+            version: 1,
+            boundary: session.history.len() - 1,
+            source_items: session.history.len(),
+            summary: String::new(),
+            users: vec![],
+            dropped: 0,
+            working_state: String::new(),
+            trimmed: false,
+            model: "test".into(),
+        };
+        let compact = crate::compaction::outbound(&session.history, Some(&state));
+        let copies = compact
+            .iter()
+            .filter(|v| v["_context_hash"].is_string())
+            .collect::<Vec<_>>();
+        assert_eq!(copies.len(), usize::from(body.is_some()));
+        let early_cut = crate::compaction::State {
+            boundary: 1,
+            ..state
+        };
+        let compact = crate::compaction::outbound(&session.history, Some(&early_cut));
+        assert_eq!(
+            compact
+                .iter()
+                .filter(|v| v["_context_hash"].is_string())
+                .count(),
+            usize::from(body.is_some())
+        );
+        if let Some(body) = body {
+            assert_eq!(
+                copies[0]["_context_hash"],
+                crate::bundle::digest(body.as_bytes())
+            );
+        }
+        assert!(!serde_json::to_string(&session.history)
+            .unwrap()
+            .contains("never delivered"));
+    }
+}

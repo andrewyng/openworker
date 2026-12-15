@@ -38,7 +38,7 @@ assert_eq!(statistics.snapshot().persisted, 1);
 ```
 
 This is a trusted low-level runtime integration, not a new high-level Rust or
-TypeScript Harness SDK option. The SDK's default remains unchanged. No prompts,
+OpenWorker harness SDK option for TypeScript. The SDK's default remains unchanged. No prompts,
 tool arguments/results, reviewer reasons or reasoning text enter the stored type;
 even an explicitly content-enabled exporter cannot add content fields to it.
 

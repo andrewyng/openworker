@@ -1,0 +1,23 @@
+{
+  "name": "workerbots",
+  "version": "0.1.0-beta.7",
+  "description": "Compatibility installer for OpenWorker Agent Teams CLI",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "bots": "bin.js",
+    "workerbots": "bin.js"
+  },
+  "dependencies": {
+    "@openworkerai/agent-teams-cli": "0.1.0-beta.7"
+  },
+  "files": [
+    "bin.js",
+    "README.md",
+    "LICENSE"
+  ]
+}

@@ -1,14 +1,19 @@
 //! Development Rust API for the same engine embedded or over managed private stdio.
 //! No request is automatically resubmitted after transport failure.
+#[cfg(any(windows, test))]
+mod acp;
 pub mod agents;
 #[cfg(feature = "evaluation-export")]
 mod evaluation_export;
 mod instrumentation;
+#[cfg(windows)]
+mod mxc_git;
 pub mod recording;
 pub use recording::{RecordingConfig, RecordingDatabase, TraceQuery};
 mod application_tools;
 mod callbacks;
 mod provider_callbacks;
+mod review_callbacks;
 mod safety_callbacks;
 pub use application_tools::{Tool, ToolContext};
 pub use openworker_runtime::inference_options::{InferenceOptions, ModelTimeouts};

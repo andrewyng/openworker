@@ -7,6 +7,7 @@ import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {runtimeArch} from '../desktop-starters/templates/shared/scripts/runtime-identity.mjs';
 import {prepare as prepareSkills} from '../../skills/prepare.mjs';
+import {stageAgentTeams} from './prepare-agent-teams.mjs';
 import {validateWindowsRuntime} from './windows-imports.mjs';
 const here=dirname(fileURLToPath(import.meta.url)),root=resolve(here,'..');
 const manifest=JSON.parse(await readFile(join(here,'manifest.json'),'utf8'));
@@ -33,19 +34,30 @@ await writeFile(join(native,'runtime.json'),JSON.stringify(metadata,null,2)+'\n'
 await writeFile(join(native,'package.json'),JSON.stringify({name,version:manifest.version,description:'OpenWorker native harness runtime',license:'MIT',os:[target.platform],cpu:[target.arch],...(target.platform==='linux'?{libc:['glibc']}:{}),files:['bin','runtime.json','LICENSE','README.md'],repository:{type:'git',url:'git+https://github.com/andrewyng/openworker.git'},publishConfig:{access:'public',tag:'beta'}},null,2)+'\n');
 await cp(join(root,'..','LICENSE'),join(native,'LICENSE'));
 await writeFile(join(native,'README.md'),`# ${name}\n\nMatching native host for @openworkerai/harness-sdk ${manifest.version}. Installed automatically for this platform.\n`);
-for(const [directory,files] of [['typescript-sdk',['dist','examples','README.md','LICENSE']],['desktop-starters',['create.mjs','templates','README.md']]]) {
+let openshell;
+if(target.platform==='linux') {
+ openshell=join(out,'openshell-runtime');
+ await cp(native,openshell,{recursive:true});
+ const pkg=JSON.parse(await readFile(join(openshell,'package.json'),'utf8'));
+ pkg.name=`@openworkerai/harness-openshell-runtime-linux-${target.arch}`;
+ pkg.description='OpenWorker Linux runner for local OpenShell on macOS';
+ pkg.os=['darwin'];delete pkg.libc;
+ await writeFile(join(openshell,'package.json'),JSON.stringify(pkg,null,2)+'\n');
+}
+for(const [source,directory,files] of [['typescript-sdk','typescript-sdk',['dist','examples','README.md','LICENSE']],['desktop-starters','desktop-starters',['create.mjs','templates','README.md']],['../workerbots/packaging/npm','workerbots',['bin.js','README.md']]]) {
  const dest=join(out,directory);await mkdir(dest);
- const pkg=JSON.parse(await readFile(join(root,directory,'package.json'),'utf8'));
+ const pkg=JSON.parse(await readFile(join(root,source,'package.json'),'utf8'));
  if(pkg.version!==manifest.version)throw Error('Release version mismatch');
  delete pkg.private;delete pkg.scripts;delete pkg.devDependencies;
  if(directory==='typescript-sdk')pkg.optionalDependencies=Object.fromEntries(manifest.targets.map(t=>[`@openworkerai/harness-runtime-${t.platform}-${t.arch}`,manifest.version]));
- for(const file of files)await cp(join(root,directory,file),join(dest,file),{recursive:true});
+ for(const file of files)await cp(join(root,source,file),join(dest,file),{recursive:true});
  await cp(join(root,'..','LICENSE'),join(dest,'LICENSE'));
  await writeFile(join(dest,'package.json'),JSON.stringify(pkg,null,2)+'\n');
 }
+await stageAgentTeams(join(out,'cli'));
 const archives=join(out,'archives');await mkdir(archives);
 const npm=process.platform==='win32'?'npm.cmd':'npm';
-for(const directory of ['native','typescript-sdk','desktop-starters'])execFileSync(npm,['pack','--ignore-scripts','--json','--pack-destination',archives],{cwd:join(out,directory),stdio:'inherit',shell:process.platform==='win32'});
+for(const directory of ['native','typescript-sdk','desktop-starters','cli','workerbots',...(openshell?['openshell-runtime']:[])])execFileSync(npm,['pack','--ignore-scripts','--json','--pack-destination',archives],{cwd:join(out,directory),stdio:'inherit',shell:process.platform==='win32'});
 const skillArchives=await prepareSkills(join(out,'skills'));
 const skillArchive=`${skillPackage.name.replace(/^@/,'').replace('/','-')}-${skillPackage.version}.tgz`;
 await cp(join(skillArchives,skillArchive),join(archives,skillArchive));

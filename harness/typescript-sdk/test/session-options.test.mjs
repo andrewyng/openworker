@@ -16,6 +16,68 @@ const initialHistory = [
   {type:"assistant",text:"Atlas was taken."},
 ];
 
+test("steering reaches the next model step of the same active submission exactly once", options, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "ow-session-steering-"));
+  const requests = [];
+  let firstRequest;
+  let release;
+  const firstStarted = new Promise((resolve) => { firstRequest = resolve; });
+  const barrier = new Promise((resolve) => { release = resolve; });
+  const server = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    requests.push(JSON.parse(raw));
+    const step = requests.length;
+    if (step === 1) {
+      firstRequest();
+      await barrier;
+    }
+    const content = step === 1 ? "Initial response." : "Update handled.";
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.end(`data: ${JSON.stringify({ id: "fixture", choices: [{ index: 0, delta: { content }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  let harness;
+  t.after(async () => {
+    release();
+    await harness?.shutdown();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
+  harness = await Harness.start({ executable: process.env.OW_TS_TEST_HOST, stateDir: root, sandbox: "off" });
+  await harness.setModelProvider({
+    name: "SteeringFixture", api: "chat-completions", baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+  });
+  const agent = harness.createAgent({
+    name: "steering-fixture", instructions: "Reply briefly.", tools: [],
+    defaultModel: { provider: "SteeringFixture", name: "fixture" },
+  });
+  const session = await agent.newSession();
+  assert.equal((await session.state()).capabilities.steering, true);
+  const run = await session.send("Inspect the work.", { submissionId: "work-turn" });
+  await firstStarted;
+  const notice = { submissionId: run.id, noticeId: "review-ready" };
+  const text = "The worker's result is ready for review.";
+  assert.deepEqual(await session.steer(text, { ...notice, submissionId: "wrong-turn" }), { accepted: false, delivered: false });
+  assert.deepEqual(await session.steer(text, notice), { accepted: true, delivered: false });
+  assert.deepEqual(await session.steer(text, notice), { accepted: true, delivered: false });
+  await assert.rejects(() => session.steer("Different content", notice));
+  release();
+  const events = [];
+  for await (const event of run.events()) events.push(event.event);
+  const result = await run.result();
+  assert.equal(result.status, "completed");
+  assert.equal(result.finalOutput, "Update handled.");
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].messages.filter((entry) => entry.content?.includes(text)).length, 0);
+  assert.equal(requests[1].messages.filter((entry) => entry.content?.includes(text)).length, 1);
+  assert.equal(events.filter((event) => event.type === "turn_started").length, 1);
+  assert.deepEqual(events.filter((event) => event.type === "turn_steering_delivered").map((event) => event.data.notice_ids), [[notice.noticeId]]);
+  assert.deepEqual(await session.steer(text, notice), { accepted: true, delivered: true });
+  assert.deepEqual(await session.steer(text, { ...notice, noticeId: "too-late" }), { accepted: false, delivered: false });
+});
+
 test("session context, import, built-ins and call limits survive the managed boundary", options, async t => {
   const root = await mkdtemp(join(tmpdir(),"ow-session-options-"));
   const requests = [];

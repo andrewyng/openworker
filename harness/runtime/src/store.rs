@@ -53,6 +53,8 @@ pub struct Interaction {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steering: Vec<SteeringNotice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_error: Option<crate::provider::Diagnostic>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,6 +89,12 @@ pub struct Turn {
     pub continuations: u32,
     #[serde(default)]
     pub reviewer_denials: u32,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SteeringNotice {
+    pub id: String,
+    pub digest: String,
+    pub text: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TurnObservation {
@@ -146,6 +154,8 @@ pub struct Session {
     pub model_selection: Option<crate::connections::Selection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer_selection: Option<crate::connections::Selection>,
+    #[serde(default)]
+    pub review_context_required: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_approver_context: Option<String>,
     #[serde(default)]
@@ -193,6 +203,9 @@ pub struct Session {
     pub package: crate::package::Manifest,
     #[serde(default)]
     pub skills: Vec<String>,
+    /// Key to (content digest, display label), committed with the corresponding history entry.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub retained_context: std::collections::BTreeMap<String, (String, String)>,
     #[serde(default)]
     pub loaded_skills: std::collections::BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -321,6 +334,16 @@ pub trait StateStore: Send {
         _call: Option<(&str, &Value)>,
     ) -> Result<Value> {
         bail!("Agent team storage unavailable")
+    }
+    fn supports_memory_management(&self) -> bool {
+        false
+    }
+    fn manage_memory(
+        &mut self,
+        _sid: &str,
+        _command: crate::assistant_tools::MemoryCommand,
+    ) -> Result<crate::assistant_tools::MemoryBank> {
+        bail!("This storage adapter does not support application memory management")
     }
     fn assistant_call(
         &mut self,
@@ -603,7 +626,7 @@ impl Store {
         rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
     }
     pub fn recent_messages(&self, sid: &str) -> Result<(Vec<Value>, bool)> {
-        let predicate = "session_id=? AND (json_extract(data,'$.role')='user' OR json_extract(data,'$.type')='message')";
+        let predicate = "session_id=? AND json_extract(data,'$._runtime_notice') IS NOT 'retained_context' AND (json_extract(data,'$.role')='user' OR json_extract(data,'$.type')='message')";
         let count: usize = self.db.query_row(
             &format!("SELECT COUNT(*) FROM history WHERE {predicate}"),
             [sid],
@@ -936,6 +959,7 @@ impl Store {
             let event: Value = serde_json::from_str(&raw)?;
             // Return the original durable identity without altering current session state.
             s.turn = Some(Turn {
+                steering: vec![],
                 provider_error: None,
                 instruction_addendum: context.instruction_addendum.clone(),
                 auto_approver_context: context.auto_approver_context.clone(),
@@ -992,6 +1016,16 @@ impl Store {
             input["_runtime_notice"] = json!("team_delivery");
             input["_team_delivery"] = delivery;
         }
+        let changes = context
+            .retained_context
+            .as_ref()
+            .map(|entries| crate::turn_options::reconcile(&mut s, entries))
+            .unwrap_or_default();
+        let tx = self.db.transaction()?;
+        if s.package.memory {
+            let bank = sqlite_assistant::load_bank(&tx, &crate::assistant_tools::scope(&s))?;
+            crate::turn_options::reconcile_memory(&mut s, &bank);
+        }
         s.history.push(input);
         // A bookkeeping decision belongs to the old turn, not the next task.
         s.compaction_action = None;
@@ -999,6 +1033,7 @@ impl Store {
             member.waiting = None;
         }
         s.turn = Some(Turn {
+            steering: vec![],
             provider_error: None,
             instruction_addendum: context.instruction_addendum.clone(),
             auto_approver_context: context.auto_approver_context.clone(),
@@ -1020,7 +1055,6 @@ impl Store {
             continuations: 0,
             reviewer_denials: 0,
         });
-        let tx = self.db.transaction()?;
         sqlite_agent_team::ensure_admission(&tx, &s)?;
         if let Some(parts) = &context.content {
             for part in parts {
@@ -1045,22 +1079,21 @@ impl Store {
             params![serde_json::to_string(&s)?, sid],
         )?;
         let tid = s.turn.as_ref().unwrap().id.clone();
+        let mut accepted = json!({"limits":limits,"safety":safety,"context_digest":context_digest});
+        if !changes.is_empty() {
+            accepted["context_changes"] = json!(changes);
+            accepted["retained_keys"] = json!(s.retained_context.keys().collect::<Vec<_>>());
+        }
         tx.execute(
             "INSERT INTO events(session_id,turn_id,kind,data) VALUES(?,?,?,?)",
-            params![
-                sid,
-                tid,
-                "turn_accepted",
-                json!({"limits":limits,"safety":safety,"context_digest":context_digest})
-                    .to_string()
-            ],
+            params![sid, tid, "turn_accepted", accepted.to_string()],
         )?;
         let e = Event {
             event_id: tx.last_insert_rowid(),
             session_id: sid.into(),
             turn_id: Some(tid),
             kind: "turn_accepted".into(),
-            data: json!({"limits":limits,"safety":safety,"context_digest":context_digest}),
+            data: accepted,
         };
         tx.commit()?;
         Ok((s, true, Some(e)))
@@ -1160,6 +1193,16 @@ impl Store {
 }
 
 impl StateStore for Store {
+    fn supports_memory_management(&self) -> bool {
+        true
+    }
+    fn manage_memory(
+        &mut self,
+        sid: &str,
+        command: crate::assistant_tools::MemoryCommand,
+    ) -> Result<crate::assistant_tools::MemoryBank> {
+        self.manage_session_memory(sid, command)
+    }
     fn supports_input_attachments(&self) -> bool {
         cfg!(feature = "attachments")
     }

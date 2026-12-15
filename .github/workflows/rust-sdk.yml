@@ -2,10 +2,10 @@ name: Rust SDK
 
 on:
   pull_request:
-    paths: ["harness/**", "docs/harness/**", "deploy/**", ".github/workflows/rust-sdk.yml"]
+    paths: ["harness/**", "workerbots/**", "docs/harness/**", "deploy/**", ".github/workflows/rust-sdk.yml"]
   push:
     branches: [main, openworker-harness-sdk]
-    paths: ["harness/**", "docs/harness/**", "deploy/**", ".github/workflows/rust-sdk.yml"]
+    paths: ["harness/**", "workerbots/**", "docs/harness/**", "deploy/**", ".github/workflows/rust-sdk.yml"]
   workflow_dispatch:
 
 permissions:
@@ -36,7 +36,8 @@ jobs:
       matrix:
         os: [macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    # macOS runs the full WorkerBots suite after the native SDK build and tests.
+    timeout-minutes: ${{ matrix.os == 'macos-15' && 60 || 35 }}
     defaults:
       run:
         working-directory: harness
@@ -92,6 +93,20 @@ jobs:
         run: |
           node --test desktop-starters/test.mjs
           node --test tests/stdio-client.test.mjs tests/release-layout.test.mjs
+      - name: WorkerBots integration on macOS
+        if: runner.os == 'macOS'
+        timeout-minutes: 30
+        run: |
+          npm --prefix ../workerbots ci
+          npm --prefix ../workerbots test
+          npm --prefix ../workerbots run test:integration
+      - name: WorkerBots native Board smoke on Windows
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        run: |
+          npm --prefix ../workerbots ci
+          npm --prefix ../workerbots run build
+          node --test --test-reporter=tap ../workerbots/test/native-smoke.test.mjs ../workerbots/test/attempt-journal.test.mjs
 
   lint:
     runs-on: ubuntu-24.04
@@ -251,6 +266,13 @@ jobs:
           node --test --test-concurrency=2 --test-reporter=tap typescript-sdk/test/chat-usage.test.mjs typescript-sdk/test/openrouter-streaming.test.mjs typescript-sdk/test/anthropic-caching.test.mjs typescript-sdk/test/gemini-compat.test.mjs typescript-sdk/test/session-options.test.mjs typescript-sdk/test/application-guidance.test.mjs typescript-sdk/test/approval-decisions.test.mjs typescript-sdk/test/stream-events.test.mjs typescript-sdk/test/attachments.test.mjs
           node --test --test-reporter=tap typescript-sdk/test/desktop-api.test.mjs typescript-sdk/test/cancel-approval.test.mjs typescript-sdk/test/registration-errors.test.mjs typescript-sdk/test/agent-team.test.mjs typescript-sdk/test/standalone-subagents.test.mjs
           node --test --test-reporter=tap typescript-sdk/test/coding.test.mjs typescript-sdk/test/assistant.test.mjs
+      - name: OpenWorker CLI
+        timeout-minutes: 20
+        run: |
+          export OW_TS_TEST_HOST="$PWD/target/release/sdk-test-host"
+          npm --prefix ../workerbots ci
+          npm --prefix ../workerbots test
+          npm --prefix ../workerbots run test:integration
       - name: Starter and partner packaging
         run: |
           node --test desktop-starters/test.mjs

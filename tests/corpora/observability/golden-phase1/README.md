@@ -4,7 +4,7 @@
 
 ## What the golden test is
 
-**Context.** OpenWorker's observability is built twice: in the desktop app's Python engine now, and in the Rust harness SDK later. Both engines send the same five recording events (`turn_started`, `turn_ended`, `step_started`, `step_updated`, `step_ended`) to a recorder, which folds them into turns and steps. If both recorders fold the same events into the same recording, the app's screens, the token numbers and the export agree whichever engine ran the work. The golden test checks exactly that: **events in, recording out** (technical design §3.2 and §14, "The shared test").
+**Context.** OpenWorker's observability is built twice: in the desktop app's Python engine now, and in the OpenWorker harness SDK for Rust later. Both engines send the same five recording events (`turn_started`, `turn_ended`, `step_started`, `step_updated`, `step_ended`) to a recorder, which folds them into turns and steps. If both recorders fold the same events into the same recording, the app's screens, the token numbers and the export agree whichever engine ran the work. The golden test checks exactly that: **events in, recording out** (technical design §3.2 and §14, "The shared test").
 
 Each scenario in this folder is one scripted run of the real engine from the Phase 1 lab ([phase-1/scenarios.md](../../phase-1/scenarios.md)), captured as:
 

@@ -8,7 +8,7 @@ async fn fixture(
     alias: &str,
     args: Value,
 ) -> (tempfile::TempDir, Arc<Runtime>, String, Value) {
-    fixture_with_runner(mode, skip, model, alias, args, false).await
+    fixture_with_runner(mode, skip, model, alias, args, false, Backend::Openshell).await
 }
 
 async fn fixture_with_runner(
@@ -18,10 +18,16 @@ async fn fixture_with_runner(
     alias: &str,
     args: Value,
     coding: bool,
+    backend: Backend,
 ) -> (tempfile::TempDir, Arc<Runtime>, String, Value) {
     let tmp = tempfile::tempdir().unwrap();
-    let runner = tmp.path().join("runner");
-    std::fs::write(&runner, b"\x7fELFtest-only-no-execution").unwrap();
+    let runner = if backend == Backend::Off {
+        std::env::current_exe().unwrap()
+    } else {
+        let runner = tmp.path().join("runner");
+        std::fs::write(&runner, b"\x7fELFtest-only-no-execution").unwrap();
+        runner
+    };
     let workspace = tmp.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
     let example_bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/assistant");
@@ -43,7 +49,9 @@ async fn fixture_with_runner(
     } else {
         example_bundle
     };
-    let rt = Runtime::open(&tmp.path().join("state"), &bundle, &runner, model).unwrap();
+    let rt =
+        Runtime::open_with_backend(&tmp.path().join("state"), &bundle, &runner, model, backend)
+            .unwrap();
     let created = rt
         .dispatch(
             "session/create",
@@ -155,6 +163,64 @@ fn seed_grant(rt: &Runtime, sid: &str, alias: &str) -> String {
     })
     .unwrap();
     id
+}
+
+#[tokio::test]
+async fn worker_mode_switch_preserves_pending_approval_and_reviews_future_calls() {
+    let seen = Arc::new(AtomicUsize::new(0));
+    let (_tmp, rt, sid, call) = fixture_with_runner(
+        Mode::Ask,
+        false,
+        reviewed(
+            r#"{"verdict":"allow","reason":"requested change"}"#,
+            seen.clone(),
+        ),
+        "write_file",
+        json!({"path":"proof.txt","content":"new"}),
+        false,
+        Backend::Off,
+    )
+    .await;
+    let first = rt.authorize_call(&sid, &call).await.unwrap();
+    assert!(first.response.is_none());
+    assert!(rt.set_approval_mode(&sid, Mode::AutoApprove).is_err());
+    assert!(rt
+        .set_future_call_approval_mode(&sid, Mode::Bypass)
+        .is_err());
+    rt.set_future_call_approval_mode(&sid, Mode::AutoApprove)
+        .unwrap();
+    assert!(rt
+        .store
+        .lock()
+        .unwrap()
+        .get(&sid)
+        .unwrap()
+        .interactions
+        .iter()
+        .any(|i| i.id == first.id && i.response.is_none()));
+    let mut next = call.clone();
+    next["call_id"] = json!("second_call");
+    let queue = |call: &Value| {
+        rt.update(&sid, "fixture_next_call", json!({}), |s| {
+            let t = s.turn.as_mut().unwrap();
+            t.status = "running".into();
+            t.queue = vec![call.clone()];
+            Ok(())
+        })
+        .unwrap();
+    };
+    queue(&next);
+    let reviewed = rt.authorize_call(&sid, &next).await.unwrap();
+    assert_eq!(reviewed.origin.as_deref(), Some("reviewer"));
+    rt.set_future_call_approval_mode(&sid, Mode::Ask).unwrap();
+    next["call_id"] = json!("third_call");
+    queue(&next);
+    assert!(rt
+        .authorize_call(&sid, &next)
+        .await
+        .unwrap()
+        .response
+        .is_none());
 }
 
 #[tokio::test]
@@ -1072,8 +1138,16 @@ async fn external_file_access_uses_exact_review_and_the_workspace_only_flag_wins
         if operation == "write" {
             args["content"] = json!("fixture");
         }
-        let (_tmp, rt, sid, call) =
-            fixture_with_runner(Mode::AutoApprove, false, model, alias, args.clone(), true).await;
+        let (_tmp, rt, sid, call) = fixture_with_runner(
+            Mode::AutoApprove,
+            false,
+            model,
+            alias,
+            args.clone(),
+            true,
+            Backend::Openshell,
+        )
+        .await;
         let mut session = rt.store.lock().unwrap().metadata(&sid).unwrap();
         assert!(!session.permissions.never_allow_read_write_outside_workspace);
         let server = rt.bundle.tools.bindings[alias].server.clone();

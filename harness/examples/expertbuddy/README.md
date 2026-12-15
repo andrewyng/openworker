@@ -2,7 +2,7 @@
 
 **A second set of eyes for the assembly line.**
 
-A sample application built with the OpenWorker Harness SDK. Photograph a part,
+A sample application built with the OpenWorker harness SDK. Photograph a part,
 review the AI’s visible findings and suggested checks, ask follow-up questions,
 and record the inspector’s decision. Six synthetic photos let you try damaged
 and healthy-looking parts without supplying your own images.

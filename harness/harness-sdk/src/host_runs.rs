@@ -176,7 +176,7 @@ impl Host {
         let started = self
             .retry_busy(
                 "turn/start",
-                json!({"session_id":sid,"submission_id":submission,"text":input,"limits":p["limits"],"safety":p["safety"],"instruction_addendum":context.instruction_addendum,"auto_approver_context":context.auto_approver_context,"compaction":context.compaction,"output":context.output,"content":context.content}),
+                json!({"session_id":sid,"submission_id":submission,"text":input,"limits":p["limits"],"safety":p["safety"],"retained_context":context.retained_context,"instruction_addendum":context.instruction_addendum,"auto_approver_context":context.auto_approver_context,"compaction":context.compaction,"output":context.output,"content":context.content}),
             )
             .await;
         match started {
@@ -297,6 +297,7 @@ impl Host {
                 "submission_id",
                 "input",
                 "limits",
+                "retained_context",
                 "instruction_addendum",
                 "auto_approver_context",
                 "compaction",
@@ -316,8 +317,20 @@ impl Host {
             .unwrap_or("message");
         let allowed: &[&str] = match kind {
             "message" => &["type", "text", "content"],
-            "answer" => &["type", "text", "interaction_id", "target_session_id"],
-            "approval" => &["type", "decision", "interaction_id", "target_session_id"],
+            "answer" => &[
+                "type",
+                "text",
+                "interaction_id",
+                "target_session_id",
+                "custom_answer",
+            ],
+            "approval" => &[
+                "type",
+                "decision",
+                "reason",
+                "interaction_id",
+                "target_session_id",
+            ],
             "steer" => bail!("Steering is not supported by this host"),
             _ => bail!("Unsupported session input type"),
         };
@@ -334,11 +347,12 @@ impl Host {
             "Safety overrides apply only to new turns"
         );
         if kind == "message" {
-            return Box::pin(self.run_start(&json!({"session_id":sid,"text":input["text"],"submission_id":text(p,"submission_id")?,"limits":p["limits"],"safety":p["safety"],"instruction_addendum":p["instruction_addendum"],"auto_approver_context":p["auto_approver_context"],"compaction":p["compaction"],"output":p["output"],"content":input["content"]}))).await;
+            return Box::pin(self.run_start(&json!({"session_id":sid,"text":input["text"],"submission_id":text(p,"submission_id")?,"limits":p["limits"],"safety":p["safety"],"retained_context":p["retained_context"],"instruction_addendum":p["instruction_addendum"],"auto_approver_context":p["auto_approver_context"],"compaction":p["compaction"],"output":p["output"],"content":input["content"]}))).await;
         }
         ensure!(
             p.get("auto_approver_context").is_none_or(Value::is_null)
                 && p.get("compaction").is_none_or(Value::is_null)
+                && p.get("retained_context").is_none_or(Value::is_null)
                 && p.get("instruction_addendum").is_none_or(Value::is_null)
                 && p.get("output").is_none_or(Value::is_null),
             "Turn context applies only to new message turns"
@@ -377,8 +391,14 @@ impl Host {
             json!({"session_id":target,"interaction_id":text(input,"interaction_id")?});
         if kind == "approval" {
             response["decision"] = input["decision"].clone();
+            if let Some(reason) = input.get("reason") {
+                response["reason"] = reason.clone();
+            }
         } else {
             response["answer"] = input["text"].clone();
+            if input["custom_answer"] == true {
+                response["custom_answer"] = json!(true);
+            }
         }
         let result = self.run_respond(&response).await?;
         Ok(
@@ -448,7 +468,7 @@ impl Host {
             Value::Null
         };
         Ok(
-            json!({"status":status,"run_id":run.as_ref().map(|r|&r["submission_id"]),"active":active,"pending":pending,"timers":timers,"compaction":lead["session"]["compaction_policy"],"capabilities":{"steering":false,"timers":timers_enabled},"can_accept_message":status=="idle","last_outcome":last_outcome,"cursor":lead["cursor"],"cursors":cursors,"board":board}),
+            json!({"status":status,"run_id":run.as_ref().map(|r|&r["submission_id"]),"active":active,"pending":pending,"timers":timers,"compaction":lead["session"]["compaction_policy"],"capabilities":{"steering":true,"timers":timers_enabled},"can_accept_message":status=="idle","last_outcome":last_outcome,"cursor":lead["cursor"],"cursors":cursors,"board":board}),
         )
     }
 
@@ -536,6 +556,17 @@ impl Host {
             p.get("auto_skip_questions").is_none_or(Value::is_boolean),
             "auto_skip_questions must be a boolean"
         );
+        let mut compaction = self.config.desktop.compaction.clone();
+        if let Some(limits) = p.get("context_limits") {
+            let window = limits["context_window"]
+                .as_u64()
+                .context("Expected an integer context window")?;
+            compaction.context_window = usize::try_from(window)?;
+            compaction.threshold_pct = limits["threshold_pct"]
+                .as_f64()
+                .context("Expected a compaction threshold")?;
+            compaction.validate()?;
+        }
         let agent = text(p, "agent")?;
         ensure!(
             self.registry.read().unwrap().agents.contains_key(agent),
@@ -608,7 +639,7 @@ impl Host {
                     "never_allow_read_write_outside_workspace": member.never_allow_read_write_outside_workspace
                         || profile.never_allow_read_write_outside_workspace
                 },
-                "compaction":self.config.desktop.compaction
+                "compaction":if id == agent { &compaction } else { &self.config.desktop.compaction }
             });
             let profile = member;
             options["auto_approver_context"] = profile
@@ -734,6 +765,11 @@ impl Host {
             }
             _ => bail!("Approvals take `decision`; questions take `answer`"),
         };
+        let reason = p.get("reason");
+        ensure!(
+            reason.is_none() || i.kind == "approval" && requested == "deny",
+            "Only a refusal accepts a reason"
+        );
         if let Some(response) = &i.response {
             ensure!(
                 response == requested,
@@ -748,7 +784,7 @@ impl Host {
                 .is_some_and(|t| t.id == i.turn_id && !terminal(&t.status)),
             "Interaction is stale: its turn has ended"
         );
-        let body = match (i.kind == "approval", p.get("decision"), p.get("answer")) {
+        let mut body = match (i.kind == "approval", p.get("decision"), p.get("answer")) {
             (true, Some(d), None) => {
                 json!({"session_id": sid, "interaction_id": id, "decision": d})
             }
@@ -757,6 +793,12 @@ impl Host {
             }
             _ => bail!("Approvals take `decision`; questions take `answer`"),
         };
+        if let Some(reason) = reason {
+            body["reason"] = reason.clone();
+        }
+        if i.kind == "question" && p["custom_answer"] == true {
+            body["custom_answer"] = json!(true);
+        }
         self.retry_busy("interaction/respond", body).await
     }
 
@@ -800,7 +842,9 @@ impl Host {
             let Ok(snap) = rt.snapshot(&sid) else {
                 continue;
             };
-            if snap["session"]["approval_mode_overridden"] == true {
+            if snap["session"]["approval_mode_overridden"] == true
+                || snap["session"]["permissions"]["mode"] != "ask"
+            {
                 continue;
             }
             for i in pending_interactions(&snap) {
@@ -1001,6 +1045,7 @@ impl Host {
                         .is_some_and(|id| self.auto_approval_failures.lock().unwrap().contains(id));
                     if raw["kind"] == "approval"
                         && snap["session"]["approval_mode_overridden"] != true
+                        && snap["session"]["permissions"]["mode"] == "ask"
                         && !requires_fresh_tool_approval(snap, tool)
                         && approvals.auto_approves(tool)
                         && !failed

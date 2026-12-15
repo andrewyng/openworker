@@ -1,0 +1,464 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium } from "playwright-core";
+import { Harness, Mailroom } from "@openworkerai/harness-sdk";
+import { openMailroomView } from "../dist/ui.js";
+import { WorkBoard } from "../dist/work-board.js";
+import { formatLeadPreferences } from "../dist/lead-preferences.js";
+import { SessionTrace } from "../dist/trace.js";
+import { cli, privateBoard, sandbox, skipWithoutHost, until } from "./helpers.mjs";
+
+test("operator manages native approval defaults, individual modes and bulk changes independently of Lead", {skip:skipWithoutHost,timeout:90000},async t=>{
+  const f=await sandbox(t);
+  let log="";
+  const team=cli(["team","--approval-mode","ask"],{cwd:f.work,env:f.env,onStdout:s=>{log=s;}});
+  t.after(()=>team.child.kill());
+  team.child.stdin.write("/board-links\n");
+  const board=await until(()=>privateBoard(log));
+  const browser=await chromium.launch({channel:"chrome"});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:1260,height:820}});
+  page.setDefaultTimeout(10000);
+  const errors=[];
+  page.on("pageerror",e=>errors.push(e.message));
+  const url=new URL(board.url);
+  url.hash="settings/approvals";
+  await page.goto(url.href);
+  const defaults=page.locator("#worker-default-mode"), first=page.locator("#worker-mode-implementer-1");
+  const all=page.locator("#apply-worker-default");
+  await first.waitFor();
+  assert.ok(await first.isDisabled() && await defaults.isDisabled() && await all.isDisabled());
+  const denied=await fetch(new URL("api/worker-access",url),{method:"POST",headers:{origin:url.origin,
+    "Content-Type":"application/json","X-OpenWorker-Write":"viewer"},body:JSON.stringify({action:"approval-default",previous:"auto-approve",mode:"ask"})});
+  assert.equal(denied.status,403);
+  await page.goto(board.url+"&view=settings%2Fapprovals");
+  await page.locator("#worker-default-mode:enabled").waitFor();
+  assert.equal(await defaults.inputValue(),"auto-approve");
+  assert.equal(await page.locator("#lead-approval-mode").inputValue(),"ask");
+  assert.deepEqual(await first.locator("option").allTextContents(),["Manual","LLM reviewer"]);
+  await first.selectOption("ask");
+  await page.getByText("implementer-1 updated for future calls.").waitFor();
+  assert.equal(await first.inputValue(),"ask");
+  assert.equal(await page.locator("#worker-mode-implementer-2").inputValue(),"auto-approve");
+  await defaults.selectOption("ask");
+  assert.ok(await all.isDisabled());
+  await page.locator("#worker-default-form button").click();
+  await page.getByText("Default saved.",{exact:false}).waitFor();
+  await all.click();
+  await page.getByText("Switch 2 native workers to Manual?").waitFor();
+  await page.locator("#cancel-worker-default").click();
+  assert.equal(await page.locator("#worker-mode-implementer-2").inputValue(),"auto-approve");
+  await all.click();
+  await page.locator("#confirm-worker-apply").click();
+  await page.getByText("Default applied to all local native workers.").waitFor();
+  assert.deepEqual(await page.locator("#worker-approval-list select").evaluateAll(rows=>rows.map(row=>row.value)),["ask","ask","ask"]);
+  await page.locator('[data-view="worker:implementer-1"]').first().click();
+  await page.locator("#compose-mode").selectOption("auto-approve");
+  await page.locator("#compose-mode:enabled").waitFor();
+  await page.goto(url.href);
+  await page.waitForFunction(()=>document.querySelector("#worker-mode-implementer-1")?.value==="auto-approve");
+  assert.equal(await defaults.inputValue(),"ask");
+  assert.equal(await page.locator("#lead-approval-mode").inputValue(),"ask");
+  assert.deepEqual(errors,[]);
+  team.child.stdin.end("/exit\n");
+  assert.equal((await team).code,0);
+});
+
+test("procedure settings keep the saved template, workspace default and active procedure separate", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "ow-procedure-settings-"));
+  const room = new Mailroom();
+  const board = new WorkBoard(join(dir, "board.json"), room, { qa: "verifier" }, () => false, () => {}, true, undefined, undefined, [], true);
+  const view = await openMailroomView(room, new SessionTrace(), () => board, undefined, () => "s_test");
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(async () => {
+    await browser.close();
+    await view.close();
+    board.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const old = board.execute({ role: "lead" }, "create", { title: "Existing ticket", criteria: "Check it" },
+    { sessionId: "s_test", turnId: "test", callId: "existing" }).item;
+  const page = await browser.newPage();
+  await page.goto(view.url + "#write=" + view.writeKey + "&view=settings%2Fprocedure");
+  await page.waitForURL(/#settings\/procedure$/);
+  const editor = page.locator("#procedure-editor");
+  const active = editor.locator(".procedure-current");
+  await active.getByText("Local worktrees", { exact: true }).waitFor();
+  assert.deepEqual(await editor.locator("form .procedure-step .step-label strong").allTextContents(), ["Assign", "Implement", "Review", "Merge and close"]);
+  const templates = editor.getByRole("group", { name: "Procedure templates" });
+  const github = templates.getByRole("button", { name: /GitHub branches/ });
+  const publish = editor.getByRole("button", { name: "Use for new tickets" });
+  await github.click();
+  const notes = editor.getByLabel("Additional instructions");
+  await notes.fill("Attach the GitHub Actions run.");
+  assert.equal(await publish.isDisabled(), true);
+  await templates.getByRole("button", { name: /Local worktrees/ }).click();
+  await editor.getByLabel("Additional instructions").waitFor();
+  assert.equal(await notes.inputValue(), "");
+  await github.click();
+  assert.equal(await notes.inputValue(), "Attach the GitHub Actions run.");
+  await editor.getByRole("button", { name: "Save template" }).click();
+  await editor.getByText("Template saved.", { exact: true }).waitFor();
+  assert.equal(board.templates().profiles[2].extra, "Attach the GitHub Actions run.");
+  assert.equal(board.templates().defaultMode, 0);
+  assert.equal(board.publishedProcedure.mode, 0);
+  await editor.getByRole("button", { name: "Make workspace default" }).click();
+  await editor.getByText("Workspace default saved.", { exact: true }).waitFor();
+  assert.equal(board.templates().defaultMode, 2);
+  assert.equal(board.publishedProcedure.mode, 0);
+  await publish.click();
+  await active.getByText("GitHub branches", { exact: true }).waitFor();
+  assert.equal(board.publishedProcedure.mode, 2);
+  assert.equal(board.snapshot().items.find(item => item.id === old.id).procedure.mode, 0);
+
+  await page.getByRole("link", { name: "Appearance" }).click();
+  await page.getByRole("heading", { name: "Appearance" }).waitFor();
+  assert.equal(await editor.isVisible(), false);
+  await page.goBack();
+  await active.getByText("GitHub branches", { exact: true }).waitFor();
+  const viewer = await browser.newPage();
+  await viewer.goto(view.url + "#settings/procedure");
+  await viewer.getByText("Active on this Board", { exact: true }).waitFor();
+  assert.equal(await viewer.getByRole("combobox", { name: "Review" }).isDisabled(), true);
+  assert.equal(await viewer.getByRole("button", { name: "Use for new tickets" }).isDisabled(), true);
+});
+
+test("Lead memory syncs with the native agent, protects unsaved drafts and blocks viewers", {
+  skip: !process.env.OW_TS_TEST_HOST, timeout: 120000,
+}, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "ow-memory-board-"));
+  const workspace = join(dir, "workspace");
+  await mkdir(workspace);
+  const room = new Mailroom();
+  const board = new WorkBoard(join(dir, "board.json"), room, {}, () => false, () => {});
+  const harness = await Harness.start({ executable: process.env.OW_TS_TEST_HOST, stateDir: join(dir, "state"), sandbox: "off", scripted: true });
+  t.after(async () => {
+    await harness.shutdown();
+    board.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const session = await harness.createAgent({
+    name: "lead", instructions: "Help plan.", memoryScope: "test/lead", approvals: { mode: "never" },
+  }).newSession({ workspace });
+  await board.bindLeadMemory(session.memory);
+  const view = await openMailroomView(room, new SessionTrace(), () => board, undefined, () => session.id);
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(async () => { await browser.close(); await view.close(); });
+  const page = await browser.newPage({ viewport: { width: 1320, height: 1010 } });
+  page.setDefaultTimeout(12000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("dialog", dialog => dialog.accept());
+  await page.goto(view.url + "#write=" + view.writeKey + "&view=settings%2Fmemory");
+  const panel = page.locator("#lead-memory");
+  const edit = name => panel.getByRole("button", { name, exact: true }).click();
+  await panel.getByText("Requirements gathering").waitFor();
+  assert.equal(await panel.getByRole("switch").count(), 6);
+  assert.equal(await panel.getByRole("switch", { checked: true }).count(), 4);
+  await edit("Edit Planning");
+  const input = panel.getByRole("textbox", { name: "What should the Lead remember?" });
+  await input.fill("Keep this draft.");
+  const plan = (await session.memory.list()).entries.find(m => m.key === "planning");
+  const run = await session.send("TEST_RESOURCE_GRANTS " + JSON.stringify([{
+    name: "memory_update", arguments: { id: plan.id, expected_revision: plan.revision, summary: plan.summary, content: "Plan in chat." },
+  }]));
+  assert.equal((await run.result()).status, "completed");
+  await panel.getByText(/This memory changed elsewhere/).waitFor();
+  assert.equal(await input.inputValue(), "Keep this draft.");
+  await edit("Reload saved version");
+  await page.waitForFunction(() => document.querySelector("#memory-content").value === "Plan in chat.");
+  await input.fill("Share a short plan before large changes.");
+  await edit("Save memory");
+  await panel.getByText("Share a short plan before large changes.").waitFor();
+  assert.equal((await session.memory.read(plan.id)).content, "Share a short plan before large changes.");
+  await edit("＋ Add memory");
+  await panel.getByLabel("Start from an example").selectOption({ index: 1 });
+  await edit("Save memory");
+  const ordinary = panel.locator("#memory-list").getByText("Use pnpm for this project.");
+  await ordinary.waitFor();
+  const toggle = panel.getByRole("switch", { name: "Always include Package manager" });
+  await toggle.click();
+  await panel.getByRole("switch", { name: "Always include Package manager", checked: true }).waitFor();
+  await edit("Edit Package manager");
+  await edit("Delete");
+  await ordinary.waitFor({ state: "hidden" });
+  await edit("Edit Planning");
+  await edit("Clear");
+  await panel.getByRole("button", { name: "Add Planning" }).waitFor();
+  await page.reload();
+  await panel.getByRole("button", { name: "Add Planning" }).waitFor();
+  assert.equal((await session.memory.read(plan.id)).alwaysInclude, false);
+  await page.setViewportSize({ width: 430, height: 860 });
+  assert.ok(await page.locator("#settings-page").evaluate(node => node.scrollWidth <= node.clientWidth));
+  assert.equal((await page.request.get(view.url + "api/lead-memory")).status(), 403);
+  assert.equal((await page.request.post(view.url + "api/lead-memory", { data: {}, headers: { origin: new URL(view.url).origin } })).status(), 403);
+  assert.doesNotMatch(await (await page.request.get(view.url + "snapshot.json")).text(), /Ask when a decision would materially/);
+  await page.locator("#board-mode summary").click();
+  await page.locator("#mode-viewer").click();
+  assert.equal(await panel.isVisible(), false);
+  assert.equal(await panel.locator(".memory-row").count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("Lead preferences preview and save workspace instructions with operator access", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "ow-lead-preferences-"));
+  const room = new Mailroom();
+  const board = new WorkBoard(join(dir, "board.json"), room, {}, () => false, () => {});
+  const view = await openMailroomView(room, new SessionTrace(), () => board, undefined, () => "s_test");
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(async () => {
+    await browser.close();
+    await view.close();
+    board.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const operator = view.url + "#write=" + view.writeKey + "&view=settings%2Flead";
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto(operator);
+  const preview = page.locator("#lead-preferences-preview");
+  const save = page.getByRole("button", { name: "Save preferences" });
+  await preview.getByText("No preferences selected.").waitFor();
+  assert.equal(await page.locator("#lead-preference-options input:checked[type=checkbox]").count(), 0);
+  assert.equal(await save.isDisabled(), true);
+  const second = await browser.newPage();
+  await second.goto(operator);
+  await second.getByText("No preferences selected.").waitFor();
+
+  const plan = "Show me a plan for larger tasks and wait for my approval before starting.";
+  const mock = "Present the screen design in chat.\nInclude the empty state.";
+  await page.getByRole("checkbox", { name: "Include Plan" }).check();
+  await page.getByRole("radio", { name: plan }).check();
+  await page.getByRole("checkbox", { name: "Include UX and mocks" }).check();
+  await page.getByRole("group", { name: "UX and mocks instructions" }).getByRole("radio", { name: "Custom instruction" }).check();
+  await page.getByRole("textbox", { name: "UX and mocks custom instruction" }).fill(mock);
+  assert.deepEqual(await preview.locator("h4").allTextContents(), ["Plan", "UX and mocks"]);
+  assert.deepEqual(await preview.locator("p").allTextContents(), [plan, mock]);
+  assert.equal(formatLeadPreferences(board.leadPreferences().preferences), "");
+  await save.click();
+  await page.getByText("Saved for the Lead’s next turn.").waitFor();
+  assert.equal(formatLeadPreferences(board.leadPreferences().preferences), "### Plan\n\n" + plan + "\n\n### UX and mocks\n\n" + mock);
+
+  await second.getByRole("checkbox", { name: "Include Tests" }).check();
+  await second.getByRole("button", { name: "Save preferences" }).click();
+  await second.getByText("Lead preferences changed in another window.").waitFor();
+  assert.equal(await second.getByRole("checkbox", { name: "Include Tests" }).isChecked(), true);
+  await second.getByRole("button", { name: "Reload saved preferences" }).click();
+  await second.locator("#lead-preferences-preview").getByRole("heading", { name: "Plan" }).waitFor();
+
+  await page.getByRole("checkbox", { name: "Include UX and mocks" }).uncheck();
+  assert.deepEqual(await preview.locator("h4").allTextContents(), ["Plan"]);
+  await save.click();
+  await page.getByText("Saved for the Lead’s next turn.").waitFor();
+  assert.equal(formatLeadPreferences(board.leadPreferences().preferences), "### Plan\n\n" + plan);
+  await page.reload();
+  await page.getByRole("checkbox", { name: "Include UX and mocks" }).check();
+  assert.equal(await page.getByRole("textbox", { name: "UX and mocks custom instruction" }).inputValue(), mock);
+  assert.equal(await page.getByRole("radio", { name: plan }).isChecked(), true);
+
+  const viewer = await browser.newPage();
+  await viewer.goto(view.url + "#settings/lead");
+  await viewer.getByRole("heading", { name: "Operating procedure" }).waitFor();
+  assert.equal(await viewer.locator('[data-settings-link="lead"]').isVisible(), false);
+  assert.equal((await viewer.request.get(view.url + "api/lead-preferences")).status(), 403);
+  assert.equal((await viewer.request.post(view.url + "api/lead-preferences", {
+    headers: { origin: new URL(view.url).origin }, data: board.leadPreferences(),
+  })).status(), 403);
+  assert.deepEqual(errors, []);
+});
+
+test("approval cards describe the action and open the requesting agent's chat", async t => {
+  const dir = await mkdtemp(join(tmpdir(),"ow-approval-view-"));
+  t.after(() => rm(dir,{recursive:true,force:true}));
+  const room = new Mailroom();
+  const board = new WorkBoard(join(dir,"board.json"),room,{qa:"verifier"},()=>true,()=>{});
+  t.after(() => board.close());
+  for (const title of ["Fix the Play button label","Verify the label"])
+    board.execute({role:"lead"},"create",{title,criteria:"Check contrast"},
+      {sessionId:"s_test",turnId:"request-turn",callId:title});
+  const trace = new SessionTrace();
+  for (const id of ["request-turn","later-turn"]) {
+    trace.startManaged(id,"Claude Code","Check the Play button");
+    trace.settle(id,{status:"completed",interruptions:[],finalOutput:"Checked the ticket."});
+  }
+  const commit = "b6354464396587b7b3f1013a9a62c24ff12e914f";
+  const approvals = [
+    {agent:"lead",tool:"workspace.integrate",turnId:"request-turn",requestKey:"fixture-merge",arguments:{id:"work-1",revision:6,commit}},
+    {agent:"lead",tool:"work__cancel",arguments:{id:"work-2",revision:4}},
+    {agent:"worker:qa",tool:"coding__run_shell",taskId:"task-1",arguments:{command:"echo '<hello>'"}},
+  ];
+  const view = await openMailroomView(room,trace,()=>board,()=>approvals);
+  t.after(()=>view.close());
+  const browser = await chromium.launch({channel:"chrome"});
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1130,height:590}});
+  const errors = [];
+  page.on("pageerror",error=>errors.push(error.message));
+  await page.goto(view.url+"#approvals");
+  const inbox = page.locator("#approval-inbox");
+  const merge = inbox.locator("article").filter({hasText:"Fix the Play button label"});
+  await merge.getByText(commit,{exact:true}).waitFor();
+  assert.deepEqual(await merge.locator("dt").allTextContents(),["Ticket","Revision","Commit"]);
+  assert.equal(await merge.getByRole("link",{name:"work-1"}).getAttribute("href"),"#task/work-1");
+  assert.equal(await inbox.locator("pre").count(),0);
+  await inbox.getByText("Cancel this ticket?").waitFor();
+  await merge.getByText("View conversation").click();
+  await page.waitForSelector('#agent-chat-link[aria-current="page"]');
+  assert.equal(await page.evaluate(()=>document.activeElement?.closest("[data-chat-row]")?.dataset.chatRow),"work-request-turn");
+  await page.getByRole("link",{name:"Board activity",exact:true}).click();
+  await page.getByText("Lead tokens",{exact:true}).waitFor();
+  await page.goto(view.url+"#lead/history/request-turn");
+  await page.waitForURL("**/#lead/chat/request-turn");
+  await page.waitForSelector('#agent-chat-link[aria-current="page"]');
+  await page.goto(view.url+"#approvals");
+  const worker=inbox.locator("article").filter({hasText:"qa"});
+  await worker.getByText("Request details").click();
+  await worker.getByText("echo '<hello>'",{exact:true}).waitFor();
+  await worker.getByText("View conversation").click();
+  await page.waitForURL("**/#worker/qa");
+  await page.waitForSelector('#agent-chat-link[aria-current="page"]');
+  assert.deepEqual(errors,[]);
+});
+
+test("operator can select a timed approval and a task receipt clears on navigation or timeout",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"ow-board-receipt-"));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const room=new Mailroom();
+  const board=new WorkBoard(join(dir,"board.json"),room,{qa:"verifier"},()=>true,()=>{});
+  t.after(()=>board.close());
+  let decision;
+  const request={agent:"lead",tool:"work__verify",requestKey:"verify-5",
+    timedScope:"Request verification · work-5",arguments:{source:"work-5"}};
+  let mode = "auto-approve";
+  let activeGrants=[];
+
+  const view=await openMailroomView(room,new SessionTrace(),()=>board,()=>decision?[]:[request],()=>"s_test",
+    (key,action,minutes,scope)=>{decision={key,action,minutes,scope};activeGrants=[{id:"fixture",range:scope,ticket:scope==="ticket"?"work-5":undefined,action:"Request verification",minutes,expiresAt:Date.now()+minutes*60000}];return true;},undefined,
+    {grants:()=>activeGrants,revoke:()=>{activeGrants=[];return true;},read:()=>({mode,editable:true}),change:next=>{mode=next;}});
+  t.after(()=>view.close());
+  const browser=await chromium.launch({channel:"chrome"});
+  t.after(()=>browser.close());
+  const context=await browser.newContext();
+  const page=await context.newPage();
+  await page.goto(view.url+"#settings/approvals");
+  await page.locator("#lead-approval-mode").waitFor();
+  assert.equal(await page.locator("#lead-approval-mode").isDisabled(),true);
+  await page.goto(view.url+"#write="+view.writeKey+"&view=settings%2Fapprovals");
+  await page.locator("#lead-approval-mode").selectOption("ask");
+  await page.locator("#lead-approval-settings button").click();
+  await page.getByText("Saved for the next turn.").waitFor();
+  assert.equal(mode,"ask");
+  await page.goto(view.url+"?operator#approvals");
+  await page.getByRole("button",{name:"Allow for…"}).click();
+  assert.equal(await page.getByLabel("Scope",{exact:true}).inputValue(),"ticket");
+  await page.getByLabel("Scope",{exact:true}).selectOption("board");
+  await page.getByLabel("Duration",{exact:true}).selectOption("30");
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith("/api/approval-decisions") && response.ok()),
+    page.getByRole("button",{name:"Allow for 30 minutes"}).click(),
+  ]);
+  assert.deepEqual(decision,{key:"verify-5",action:"once",minutes:30,scope:"board"});
+  await page.goto(view.url+"?operator#lead");
+  await page.locator("#compose-auth").hover();
+  await page.locator("#auth-tooltip").waitFor();
+  assert.match(await page.locator("#auth-tooltip").textContent(),/Whole Board.*Request verification[\s\S]*30m left/);
+  await page.goto(view.url+"?operator#approvals");
+  await page.getByRole("button",{name:"Revoke"}).click();
+  await page.locator("#active-grants").waitFor({state:"hidden"});
+  await page.goto(view.url+"?operator#work");
+  const fresh=await browser.newContext();
+  const outsider=await fresh.newPage();
+  await outsider.goto(view.url+"#work");
+  await outsider.locator("#board-mode summary").click();
+  assert.equal(await outsider.locator("#mode-write").isDisabled(),true);
+  assert.equal(await outsider.locator("#mode-help").innerText(),"Run /board in the CLI to get the operator URL.");
+  await fresh.close();
+  const viewer=await page.context().newPage();
+  await viewer.goto(view.url+"#work");
+  await viewer.locator("#new-work").waitFor();
+  assert.ok(await viewer.locator("#new-work").isDisabled());
+  assert.equal(await viewer.locator("#mode-label").innerText(),"View mode");
+  assert.ok(await viewer.locator("#board-mode summary .icon-view").isVisible());
+  const taskBounds=await viewer.locator("#new-work").boundingBox();
+  const modeBounds=await viewer.locator("#board-mode summary").boundingBox();
+  assert.ok(modeBounds.x >= taskBounds.x+taskBounds.width && modeBounds.x-taskBounds.x-taskBounds.width < 16);
+
+  await viewer.locator("#board-mode summary").click();
+  await viewer.locator("#mode-write").click();
+  assert.equal(await viewer.locator("#mode-label").textContent(),"Operator mode");
+  assert.ok(await viewer.locator("#board-mode summary .icon-operator").isVisible());
+  assert.equal(await viewer.locator("#mode-help").textContent(),"Create tasks and manage agents.");
+  assert.ok(await viewer.locator("#new-work").isEnabled());
+  await viewer.locator("#board-mode summary").click();
+  await viewer.locator("#mode-viewer").click();
+  assert.ok(await viewer.locator("#new-work").isDisabled());
+  assert.ok(await page.locator("#new-work").isEnabled());
+  await viewer.goto(view.url+"#lead");
+  await viewer.locator("#agent-text").waitFor();
+  for(const id of ["agent-text","compose-mode","agent-send","agent-attach"])
+    assert.ok(await viewer.locator("#"+id).isDisabled(),id);
+  const denied=await viewer.evaluate(async()=> (await fetch("api/cards",{method:"POST",headers:{"content-type":"application/json"},body:"{}"})).status);
+  assert.equal(denied,403);
+  await page.reload();
+  await page.locator("#new-work:enabled").waitFor();
+  assert.equal(await page.getByRole("button",{name:"Share view-only link"}).count(),0);
+  assert.ok(await page.locator("#new-work").isEnabled());
+  async function create(title){
+    await page.locator("#new-work").click();
+    await page.locator("#work-title").fill(title);
+    await page.locator("#save-work").click();
+    await page.locator("#work-receipt").waitFor({state:"visible"});
+  }
+  await create("Receipt on ticket");
+  await page.locator("#back-board").click();
+  await page.locator("#work-receipt").waitFor({state:"hidden",timeout:1500});
+  await create("Updated ticket");
+  const card=board.snapshot().items.find(item=>item.title==="Updated ticket");
+  const updated=board.browserCommand(card.id,{requestId:crypto.randomUUID(),route:"none",revision:card.revision},"s_test");
+  assert.equal(updated.status,200);
+  await page.locator("#work-receipt").waitFor({state:"hidden",timeout:3000});
+  await page.locator("#back-board").click();
+  await create("Transient receipt");
+  await page.locator("#work-receipt").waitFor({state:"hidden",timeout:6000});
+});
+
+test("operator creates a subtask, edits completion and follows the same links as a viewer",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"ow-subtasks-"));
+  const room=new Mailroom();
+  const board=new WorkBoard(join(dir,"board.json"),room,{},()=>false,()=>{});
+  const view=await openMailroomView(room,new SessionTrace(),()=>board,undefined,()=>"s");
+  const browser=await chromium.launch({channel:"chrome"});
+  t.after(async()=>{await browser.close();await view.close();board.close();await rm(dir,{recursive:true,force:true});});
+  const page=await browser.newPage();
+  page.setDefaultTimeout(7000);
+  await page.goto(view.url+"#write="+view.writeKey+"&view=work");
+  await page.locator("#new-work:enabled").click();
+  await page.locator("#work-title").fill("Launch page");
+  assert.equal(await page.locator("#work-auto-complete").isChecked(),false);
+  await page.locator("#save-work").click();
+  await page.getByRole("button",{name:/Add subtask/}).click();
+  assert.equal(await page.locator("#work-parent").inputValue(),"work-1");
+  await page.locator("#work-title").fill("Test counter");
+  await page.locator("#save-work").click();
+  await page.getByRole("link",{name:/work-1 · Launch page/}).click();
+  await page.locator(".subtask-row").waitFor();
+  assert.match(await page.locator(".subtask-row").textContent(),/Test counter/);
+  const toggle=page.locator(".subtasks input");
+  await Promise.all([page.waitForResponse(r=>r.url().endsWith("/completion") && r.ok()),toggle.check()]);
+  assert.equal(board.snapshot().items[0].autoCompleteOnSubtasksDone,true);
+  await page.locator("#back-board").click();
+  await page.locator('[data-work="work-1"] .subtask-progress').waitFor();
+  assert.equal(await page.locator('[data-work="work-1"] .subtask-progress').textContent(),"0/1");
+  const viewer=await browser.newPage({viewport:{width:410,height:840}});
+  viewer.setDefaultTimeout(7000);
+  await viewer.goto(view.url+"#task/work-1");
+  await viewer.locator(".subtasks input").waitFor();
+  assert.ok(await viewer.locator(".subtasks input").isDisabled());
+  assert.equal(await viewer.getByRole("button",{name:/Add subtask/}).count(),0);
+  await viewer.locator(".subtask-row").click();
+  await viewer.waitForURL(/#task\/work-2$/);
+});

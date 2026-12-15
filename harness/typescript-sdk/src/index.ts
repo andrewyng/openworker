@@ -3,6 +3,8 @@ import {Attachment,attachmentArgument,stageInput,userInput,type UserInput} from 
 export { Attachment } from "./attachments.js";
 export type { UserInput, InputContent, AttachmentSource } from "./attachments.js";
 import { Observability } from "./observability.js";
+import { SessionMemory } from "./memory.js";
+export * from "./memory.js";
 export * from "./observability.js";
 import { normalizeSafety, type SafetyOptions, type SafetyHandler, type SafetyContext, type SafetyDecision } from "./safety.js";
 export * from "./safety.js";
@@ -11,7 +13,7 @@ export * from "./service.js";
 export * from "./coding.js";
 export * from "./attempt-output.js";
 import { randomUUID } from "node:crypto";
-import { isAbsolute } from "node:path";
+import { isAbsolute, parse, toNamespacedPath } from "node:path";
 import { Transport } from "./transport.js";
 import { agentWire, validateCompactionTokenCount } from "./config.js";
 import {sandboxWire} from "./team-placement.js";
@@ -47,6 +49,8 @@ import {
   type TeamBoard,
   type ConnectionState,
   type AgentDefinition,
+  type ReviewContextProvider,
+  type ReviewRequest,
   type SessionOptions,
   type SessionApprovalMode,
   type CompactionReport,
@@ -131,6 +135,7 @@ export class Harness {
     return Service.connect(options);
   }
   private readonly callbackOwner = randomUUID();
+  private readonly reviewProviders = new Map<string,ReviewContextProvider>();
   private readonly callbacks = new Map<string, ApplicationTool>();
   private readonly callbackRuns = new Map<string, AbortController>();
   private readonly providerAuth = new Map<string, ProviderAuth>();
@@ -140,6 +145,10 @@ export class Harness {
     public readonly agents: readonly string[],
   ) {
     transport.onApplicationEvent((event) => {
+      if(event.kind==="review_context" || event.kind==="review_cancel"){
+        void this.reviewEvent(event).catch(()=>{});
+        return;
+      }
       if(event.kind==="safety_call"||event.kind==="safety_cancel"){void this.safetyEvent(event).catch(()=>{});return;}
       if (
         event.kind === "provider_auth" ||
@@ -192,6 +201,39 @@ export class Harness {
     } catch {
       if(!controller.signal.aborted)await this.transport.callbackMessage("safety/result",{owner:this.callbackOwner,invocation_id:id,error:true}).catch(()=>{});
     } finally {clearTimeout(timer);controller.signal.removeEventListener("abort",onAbort);this.callbackRuns.delete(id);}
+  }
+  /** @internal Register a callback on the control lane, outside model history. */
+  async bindReviewContext(sessionId:string,provider:ReviewContextProvider):Promise<void>{
+    if(this.capabilities.review_context_provider!==true)
+      throw new HarnessError("Setup","Update the runtime to use a review context provider");
+    if(typeof provider!=="function") throw new HarnessError("InvalidInput","Expected a review context provider");
+    const params={session_id:sessionId,owner:this.callbackOwner};
+    await this.request("session/review-context",params);
+    this.transport.rememberSafetyRegistration("review/"+sessionId,params,"session/review-context");
+    this.reviewProviders.set(sessionId,provider);
+  }
+  private async reviewEvent(event:Record<string,unknown>){
+    if(event.owner!==this.callbackOwner || typeof event.invocation_id!=="string")return;
+    const id=event.invocation_id;
+    if(event.kind==="review_cancel"){this.callbackRuns.get(id)?.abort();return;}
+    if(this.callbackRuns.has(id) || this.callbackRuns.size>=64)return;
+    const controller=new AbortController();
+    this.callbackRuns.set(id,controller);
+    const {signal}=controller;
+    const token={owner:this.callbackOwner,invocation_id:id};
+    const timer=setTimeout(()=>controller.abort(),5000);
+    try {
+      const request=record(event.request);
+      const handler=this.reviewProviders.get(String(request.sessionId));
+      if(!handler)throw Error("Missing provider");
+      const cancelled=new Promise<never>((_,reject)=>signal.addEventListener("abort",()=>reject(Error("Cancelled")),{once:true}));
+      const entries=await Promise.race([handler({...request,signal} as unknown as ReviewRequest),cancelled]);
+      if(!Array.isArray(entries)||entries.length>32||Buffer.byteLength(JSON.stringify(entries))>24000)
+        throw Error("Invalid evidence");
+      if(!signal.aborted)await this.transport.callbackMessage("review/context/result",{...token,entries});
+    } catch {
+      if(!signal.aborted)await this.transport.callbackMessage("review/context/result",{...token,error:true});
+    } finally {clearTimeout(timer);this.callbackRuns.delete(id);}
   }
   async registerTools(registration: ApplicationTools): Promise<void> {
     if (this.capabilities.application_callbacks !== true)
@@ -419,12 +461,16 @@ export class Harness {
         "InvalidInput",
         "Supply either apiKey or apiKeyEnv",
       );
-    const apiKey =
-      credentials?.apiKeyEnv !== undefined
-        ? process.env[credentials.apiKeyEnv]
-        : credentials?.apiKey;
-    if (credentials && !apiKey)
-      throw new HarnessError("InvalidInput", "Provider key is unavailable");
+    let credentialWire;
+    if (this.capabilities.sandbox_owned_runner === true) {
+      if (provider.auth || (credentials && (!credentials.apiKeyEnv || credentials.storage === "secure")))
+        throw new HarnessError("InvalidInput", "OpenShell providers use a sandbox environment variable in memory");
+      if (credentials) credentialWire = { api_key_env: credentials.apiKeyEnv };
+    } else if (credentials) {
+      const apiKey = credentials.apiKeyEnv === undefined ? credentials.apiKey : process.env[credentials.apiKeyEnv];
+      if (!apiKey) throw new HarnessError("InvalidInput", "Provider key is unavailable");
+      credentialWire = { api_key: apiKey, storage: credentials.storage ?? "secure" };
+    }
     await this.request("provider/set", {
       name: provider.name,
       inference_options: provider.inferenceOptions,
@@ -435,9 +481,7 @@ export class Harness {
       prompt_caching: provider.promptCaching,
       thinking: provider.thinking,
       access_token_auth: provider.auth ? true : undefined,
-      credentials: credentials
-        ? { api_key: apiKey, storage: credentials.storage ?? "secure" }
-        : undefined,
+      credentials: credentialWire,
     });
     if (provider.auth) {
       const binding = {
@@ -545,7 +589,8 @@ export class Harness {
   /** Creates a reusable handle. Await ready() or newSession() to confirm registration. */
   createAgent(definition: AgentDefinition): AgentHandle {
     validateIntegrationOptions(definition.integrations);
-    return new AgentHandle(this, structuredClone(definition));
+    const {reviewContextProvider,...rest}=definition;
+    return new AgentHandle(this, structuredClone(rest), reviewContextProvider);
   }
   async listAgents(): Promise<string[]> {
     const result = record(await this.request("agent/list", {}));
@@ -595,6 +640,8 @@ export class Harness {
     return team;
   }
   async session(agent: string, options: SessionOptions = {}): Promise<Session> {
+    if (options.contextLimits && !this.capabilities.session_context_limits)
+      throw new HarnessError("InvalidInput", "Update the runtime to set per-session context limits");
     validateIntegrationOptions(options.integrations);
     if (options.integrations !== undefined && !this.capabilities.integrations)
       throw new HarnessError("Setup", "Update the host to configure session integrations");
@@ -623,6 +670,7 @@ export class Harness {
         safety: await this.safetyOptions(options),
         compliance: options.compliance,
         auto_skip_questions: options.autoSkipQuestions,
+        context_limits: options.contextLimits && {context_window: options.contextLimits.contextWindow, threshold_pct: options.contextLimits.compactAtPercent / 100},
         auto_approver_context: options.autoApproverContext,
         compaction: options.compaction === undefined ? undefined : { additional_instructions: options.compaction.additionalInstructions },
         integrations: options.integrations,
@@ -694,6 +742,7 @@ export class AgentHandle {
   constructor(
     private readonly harness: Harness,
     definition: AgentDefinition,
+    private readonly reviewContextProvider?: ReviewContextProvider,
   ) {
     this.name = definition.name;
     this.registration = this.register(definition);
@@ -733,7 +782,9 @@ export class AgentHandle {
   }
   async newSession(options: SessionOptions = {}): Promise<Session> {
     await this.ready();
-    return this.harness.session(this.name, options);
+    const session=await this.harness.session(this.name, options);
+    if(this.reviewContextProvider)await session.setReviewContextProvider(this.reviewContextProvider);
+    return session;
   }
   async resumeSession(reference: SessionRef): Promise<Session> {
     await this.ready();
@@ -752,11 +803,37 @@ export class AgentHandle {
         "InvalidInput",
         "Session identity does not match this agent",
       );
-    return this.harness.resume(reference);
+    const session=await this.harness.resume(reference);
+    if(this.reviewContextProvider)await session.setReviewContextProvider(this.reviewContextProvider);
+    return session;
   }
 }
 
 export class Session {
+  /** Rebind after a raw resume. A missing required callback falls back to manual approval. */
+  async setReviewContextProvider(provider:ReviewContextProvider):Promise<void>{
+    await this.harness.bindReviewContext(this.id,provider);
+  }
+  /** Session-specific local application callbacks and cleanup of processes launched in this host. */
+  async setLocalToolPolicy(callbacks: string[], ownProcesses = false): Promise<void> {
+    if (this.harness.capabilities.local_tool_policy !== true)
+      throw new HarnessError("Setup", "Update the host to set a local tool policy");
+    await this.harness.request("session/local-tool-policy", { session_id: this.id, callbacks, own_processes: ownProcesses });
+  }
+  /** One-time upgrade for idle local sessions created without persistent memory. */
+  async enableLocalMemory(scope: string): Promise<void> {
+    if (this.harness.capabilities.memory_management !== true)
+      throw new HarnessError("Setup", "Update the harness host to manage session memory");
+    await this.harness.request("session/enable-local-memory", { session_id: this.id, scope });
+  }
+  /** Application access to the memory scope selected by the agent definition. */
+  get memory(): SessionMemory {
+    return new SessionMemory(async command => {
+      if (this.harness.capabilities.memory_management !== true)
+        throw new HarnessError("Setup", "Update the harness host to manage session memory");
+      return this.harness.request("session/memory", { session_id: this.id, command });
+    });
+  }
   constructor(
     private readonly harness: Harness,
     private readonly ref: SessionRef,
@@ -792,6 +869,34 @@ export class Session {
   snapshot(): Promise<unknown> {
     return this.harness.read("session/attach", { session_id: this.id });
   }
+  /** Change a session’s approval policy between turns, or opt in to subsequent calls on a running local worker. */
+  async setLocalApprovalMode(mode: "ask" | "auto-approve" | "bypass", futureCalls = false): Promise<void> {
+    if (this.harness.capabilities.session_approval_mode !== true)
+      throw new HarnessError("Setup", "Update the harness host to change approval mode in place");
+    if (futureCalls && !this.harness.capabilities.future_call_approval_mode)
+      throw new HarnessError("Setup", "Update the harness host to change approvals during a turn");
+    await this.harness.request("session/approval-mode", { session_id: this.id, mode, future_calls:futureCalls });
+  }
+  /** Before starting local tools, register the base repository for built-in Git inspection of this linked worktree. */
+  async registerLocalWorktree(projectRoot: string): Promise<void> {
+    if (this.harness.capabilities.local_worktree_registration !== true)
+      throw new HarnessError("Setup", "Update the host to register local Git worktrees");
+    if (!isAbsolute(projectRoot) || (process.platform === "win32" && parse(projectRoot).root.length === 1))
+      throw new HarnessError("InvalidInput", "The Git project root must be an absolute directory");
+    await this.harness.request("session/worktree/register", {
+      session_id: this.id,
+      // Match the drive/UNC namespace used by the runtime's canonical session path.
+      project_root: toNamespacedPath(projectRoot),
+    });
+  }
+  /** Queue a collaborator update for the next model step of this exact active submission. */
+  async steer(text: string, options: { submissionId: string; noticeId: string }): Promise<{ accepted: boolean; delivered: boolean }> {
+    if (this.harness.capabilities.session_steering !== true) return { accepted: false, delivered: false };
+    const result = record(await this.harness.request("session/steer", {
+      session_id: this.id, submission_id: options.submissionId, notice_id: options.noticeId, text,
+    }));
+    return { accepted: result.accepted === true, delivered: result.delivered === true };
+  }
   async state(): Promise<SessionState> {
     const value = record(
       await this.harness.request("session/state", { session_id: this.id }),
@@ -813,7 +918,7 @@ export class Session {
           })
         : null,
       capabilities: {
-        steering: false,
+        steering: record(value.capabilities ?? {}).steering === true,
         timers: record(value.capabilities ?? {}).timers === true,
       },
       ...(typeof compaction.enabled === "boolean" &&
@@ -848,6 +953,8 @@ export class Session {
     aborted(options.signal);
     if ((options.autoApproverContext !== undefined || options.compaction !== undefined) && this.harness.capabilities.application_guidance !== true)
       throw new HarnessError("Setup", "Update the host to configure application guidance");
+    if (options.retainedContext !== undefined && this.harness.capabilities.retained_context !== true)
+      throw new HarnessError("Setup", "Update the host to provide retained application context");
     if ((options.instructionAddendum !== undefined || options.output !== undefined) && this.harness.capabilities.turn_context !== true)
       throw new HarnessError("Setup", "Update the host to configure turn context");
     if (options.limits?.maxOutputTokensPerCall !== undefined && this.harness.capabilities.per_call_output_limit !== true)
@@ -861,7 +968,7 @@ export class Session {
       value={content:await stageInput(value as UserInput,this.id,(m,p)=>this.harness.request(m,p),options.signal)} as unknown as typeof value;
     }
     const control = value.type === "approval" || value.type === "answer";
-    if (control && (options.autoApproverContext !== undefined||options.compaction !== undefined||options.limits !== undefined||options.guardrails||options.hooks||options.blockedOutputOptions||options.instructionAddendum !== undefined||options.output !== undefined)) {
+    if (control && (options.retainedContext !== undefined || options.autoApproverContext !== undefined||options.compaction !== undefined||options.limits !== undefined||options.guardrails||options.hooks||options.blockedOutputOptions||options.instructionAddendum !== undefined||options.output !== undefined)) {
       throw new HarnessError(
         "InvalidInput",
         "Limits apply only to new message turns",
@@ -869,7 +976,7 @@ export class Session {
     }
     const allowed = control
       ? value.type === "approval"
-        ? ["type", "interactionId", "targetSessionId", "decision"]
+        ? ["type", "interactionId", "targetSessionId", "decision", "reason"]
         : ["type", "interactionId", "targetSessionId", "text"]
       : ["type", "text", "content"];
     if (Object.keys(value).some((key) => !allowed.includes(key)))
@@ -895,6 +1002,7 @@ export class Session {
         submission_id: submissionId,
         input: wire,
         limits: options.limits,
+        retained_context: options.retainedContext,
         instruction_addendum: options.instructionAddendum,
         auto_approver_context: options.autoApproverContext,
         compaction: options.compaction === undefined ? undefined : { additional_instructions: options.compaction.additionalInstructions },
@@ -1005,6 +1113,8 @@ export class Session {
     aborted(options.signal);
     if ((options.autoApproverContext !== undefined || options.compaction !== undefined) && this.harness.capabilities.application_guidance !== true)
       throw new HarnessError("Setup", "Update the host to configure application guidance");
+    if (options.retainedContext !== undefined && this.harness.capabilities.retained_context !== true)
+      throw new HarnessError("Setup", "Update the host to provide retained application context");
     let content:Record<string,unknown>[]|undefined;
     if(typeof input!=="string"){
       if(this.harness.capabilities.attachments!==true)throw new HarnessError("Setup","Host does not support attachments");
@@ -1019,6 +1129,7 @@ export class Session {
           text: typeof input==="string"?input:undefined,
           content,
           limits:options.limits,
+          retained_context: options.retainedContext,
           instruction_addendum:options.instructionAddendum,
           auto_approver_context:options.autoApproverContext,
           compaction: options.compaction === undefined ? undefined : { additional_instructions: options.compaction.additionalInstructions },
@@ -1057,8 +1168,8 @@ export class Session {
         target_session_id: interruption.session_id,
         interaction_id: interruption.id,
         ...("decision" in response
-          ? { decision: response.decision }
-          : { text: response.answer }),
+          ? { decision: response.decision, ...(response.reason !== undefined ? { reason: response.reason } : {}) }
+          : { text: response.answer, ...(response.customAnswer ? { custom_answer: true } : {}) }),
       },
     });
   }
@@ -1473,5 +1584,12 @@ export class AgentTeam {
   }
 }
 
-export { resolveRuntimeExecutable } from "./runtime-package.js";
+export { resolveOpenShellRuntime, resolveRuntimeExecutable } from "./runtime-package.js";
+export { LocalOpenShell } from "./local-openshell.js";
+export type { OpenShellProvider, OpenShellSandboxClaim, OpenShellSandboxRef, OpenShellSetupOptions, OpenShellTarget, OpenShellTargetOptions } from "./local-openshell.js";
+export { Mailroom } from "./mailroom.js";
+export type {
+  MailroomAgent, MailroomMessage, MailroomSnapshot, MailroomState, MailroomTask,
+  MailroomTraceEvent, MailroomWorker, MailroomWorkerControl,
+} from "./mailroom.js";
 export { SDK_VERSION } from "./version.js";

@@ -340,14 +340,34 @@ pub fn block(state: &State) -> String {
         state.users.join("\n"),state.dropped,REFERENCE["prompts"]["continuation"].as_str().unwrap())
 }
 pub fn outbound(raw: &[Value], state: Option<&State>) -> Vec<Value> {
-    match state {
-        Some(s) if s.boundary > 0 && s.boundary < raw.len() => {
-            let mut result = vec![json!({"role":"user","content":block(s)})];
-            result.extend_from_slice(&raw[s.boundary..]);
-            result
-        }
-        _ => raw.to_vec(),
+    let compact = state.filter(|s| s.boundary > 0 && s.boundary < raw.len());
+    let boundary = compact.map_or(0, |s| s.boundary);
+    let mut result = Vec::new();
+    if let Some(s) = compact {
+        result.push(json!({"role":"user","content":block(s)}));
     }
+    // Memory edits take effect even before compaction. Keep the audit log intact.
+    let mut latest = std::collections::BTreeMap::new();
+    for (i, row) in raw.iter().enumerate() {
+        if let Some(key) = row["_context_key"].as_str() {
+            latest.insert(key, i);
+        }
+    }
+    for (i, row) in raw.iter().enumerate() {
+        let keep = match row["_context_key"].as_str() {
+            Some(key) if key.starts_with(crate::turn_options::MEMORY_PREFIX) => {
+                latest[key] == i && row["_context_hash"].is_string()
+            }
+            Some(key) if compact.is_some() => {
+                latest[key] == i && (row["_context_hash"].is_string() || i >= boundary)
+            }
+            _ => i >= boundary,
+        };
+        if keep {
+            result.push(row.clone());
+        }
+    }
+    result
 }
 
 pub struct Candidate {
@@ -389,6 +409,9 @@ pub fn candidate(
     let mut users = prior.map_or(vec![], |s| s.users.clone());
     let mut lines = vec![];
     for msg in span {
+        if msg["_runtime_notice"] == "retained_context" {
+            continue;
+        }
         let role = msg["role"].as_str().unwrap_or("");
         let text = msg["content"]
             .as_str()
