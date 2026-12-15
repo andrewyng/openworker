@@ -140,6 +140,16 @@ async fn wait_for_supervisor_exit(
 }
 
 fn received_stop(listener: &UnixListener, token: &str) -> bool {
+    received_stop_with_wait(listener, token, || {
+        std::thread::sleep(Duration::from_millis(2));
+    })
+}
+
+fn received_stop_with_wait(
+    listener: &UnixListener,
+    token: &str,
+    mut wait_for_data: impl FnMut(),
+) -> bool {
     let Ok((mut socket, _)) = listener.accept() else {
         return false;
     };
@@ -158,9 +168,7 @@ fn received_stop(listener: &UnixListener, token: &str) -> bool {
             Ok(0) => return false,
             Ok(n) => used += n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => wait_for_data(),
             Err(_) => return false,
         }
     }
@@ -304,12 +312,15 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let mut client = std::os::unix::net::UnixStream::connect(path).unwrap();
         client.write_all(b"ST").unwrap();
-        let writer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(20));
-            client.write_all(b"OP test-token\n")
-        });
-        assert!(received_stop(&listener, "test-token"));
-        writer.join().unwrap().unwrap();
+        // Send the suffix only once the reader has drained "ST" and hit
+        // WouldBlock. A sleeping writer can miss the 100 ms deadline on CI.
+        let mut suffix = Some(b"OP test-token\n");
+        assert!(received_stop_with_wait(&listener, "test-token", || {
+            if let Some(bytes) = suffix.take() {
+                client.write_all(bytes).unwrap();
+            }
+        }));
+        assert!(suffix.is_none());
     }
 
     #[test]

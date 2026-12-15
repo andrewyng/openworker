@@ -711,7 +711,7 @@ test("native Lead retains role and personal skills across CLI resume and refresh
 test("the reviewer receives operator fields on idle and mid-turn Board triage",opts,async t=>{
   const f=await sandbox(t);
   const reviews=[];
-  let step=0,waiting=false,release;
+  let step=0,waiting=false,release,triageStep;
   const gate=new Promise(r=>{release=r;});
   const server=createServer(async(req,res)=>{
     const chunks=[];for await(const part of req)chunks.push(part);
@@ -725,9 +725,20 @@ test("the reviewer receives operator fields on idle and mid-turn Board triage",o
     }else{
       step++;
       if(step===4){waiting=true;await gate;}
-      output=step===1||step===4?tool("work__get",{id:"work-"+(step===1?1:2)})
-        :step===2||step===5?tool("coding__run_shell",{command:process.platform==="win32"?"Get-Location":"pwd"})
-        :say("Scope checked.");
+      // Creating a card queues a notice. The in-flight model request cannot
+      // know its ID until the runtime delivers that notice on a later step.
+      if(step===1){
+        output=tool("work__get",{id:"work-1"});
+      }else if(step>=4 && !triageStep){
+        const delivered=body.input.some(row=>row.role==="user" &&
+          JSON.stringify(row.content).includes("User requested triage for work-2"));
+        if(delivered)triageStep=step;
+        output=delivered?tool("work__get",{id:"work-2"}):tool("work__list",{});
+      }else if(step===2 || (triageStep && step===triageStep+1)){
+        output=tool("coding__run_shell",{command:process.platform==="win32"?"Get-Location":"pwd"});
+      }else{
+        output=say("Scope checked.");
+      }
     }
     res.writeHead(200,{"content-type":"text/event-stream"});
     res.end("data: "+JSON.stringify({type:"response.completed",response:{status:"completed",output:[output]}})+"\n\n");
@@ -758,11 +769,12 @@ test("the reviewer receives operator fields on idle and mid-turn Board triage",o
   await until(()=>waiting);
   await create(2);
   release();
-  await until(()=>step>=6);
+  await until(()=>triageStep && step>=triageStep+2,40000);
+  assert.match(output,/Work board update delivered to the active turn/);
   assert.equal(reviews.length,2);
   reviews.forEach((input,i)=>{
     assert.match(input,/operator_request/);
-    for(const field of ["Title","Details","Criteria","Note"])assert.ok(input.includes(field+(i+1)));
+    for(const field of ["Title","Details","Criteria","Note"])assert.ok(input.includes(field+(i+1)),`Missing ${field} for work-${i+1}`);
   });
   assert.doesNotMatch(reviews[0],/direct_user/);
   assert.doesNotMatch(reviews[1],/Criteria1|Details1/);
