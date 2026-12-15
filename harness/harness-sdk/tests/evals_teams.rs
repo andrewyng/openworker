@@ -102,7 +102,7 @@ async fn turn(h: &Harness, work: &Path, does: Does) -> TraceQuery {
     })
     .await
     .unwrap();
-    TraceQuery::turn(session.id(), &result.turn_id.unwrap())
+    TraceQuery::turn(session.id(), result.turn_id.unwrap())
 }
 
 fn read_by(agents: Who) -> Scorer {
@@ -392,7 +392,7 @@ async fn deleting_a_conversation_deletes_its_helpers_with_it() {
 
     // A conversation of the same agent that started no helper is deleted on its own.
     let deleted = o.delete_session(&alone.session_id).await.unwrap();
-    assert_eq!(deleted.sessions, [alone.session_id.clone()]);
+    assert_eq!(deleted.sessions, std::slice::from_ref(&alone.session_id));
     assert_eq!(deleted.scores, Some(1));
     assert!(o
         .runs(&everything(), None, 100)

@@ -265,6 +265,9 @@ pub struct Ran {
     pub from_turn_id: Option<String>,
 }
 
+/// Called after every trial with the run's progress.
+pub type OnTrial = Arc<dyn Fn(&Progress) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct Options {
     /// The experiment's name, written like a case ID. It is part of every result's ID, so
@@ -303,7 +306,7 @@ pub struct Options {
     /// scored, so sessions do not pile up over a long run.
     pub keep_sessions: bool,
     /// Called after every trial.
-    pub on_trial: Option<Arc<dyn Fn(&Progress) + Send + Sync>>,
+    pub on_trial: Option<OnTrial>,
     /// Save every check result in the engine's recording store, as an evaluation of the
     /// trial's turn, under its `evaluation_id`. Evaluation exporters then send them on.
     /// Needs recording with evaluation storage on; the run is refused before the first

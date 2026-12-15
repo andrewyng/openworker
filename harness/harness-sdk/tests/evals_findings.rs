@@ -112,7 +112,7 @@ fn workspace(_: &Harness) -> std::path::PathBuf {
 async fn turn(h: &Harness, text: &str) -> TraceQuery {
     let session = h.session("shop", workspace(h)).await.unwrap();
     let result = session.send(text).await.unwrap().result().await.unwrap();
-    TraceQuery::turn(session.id(), &result.turn_id.unwrap())
+    TraceQuery::turn(session.id(), result.turn_id.unwrap())
 }
 
 fn refused(error: openworker_sdk::Error) -> String {
@@ -685,7 +685,7 @@ async fn a_case_saved_from_a_conversation_keeps_its_earlier_messages() {
     let mut turns = vec![];
     for text in [UNANSWERED, ANSWERED] {
         let result = session.send(text).await.unwrap().result().await.unwrap();
-        turns.push(TraceQuery::turn(session.id(), &result.turn_id.unwrap()));
+        turns.push(TraceQuery::turn(session.id(), result.turn_id.unwrap()));
     }
     let o = h.observability();
     let file = root.join("cases.jsonl");

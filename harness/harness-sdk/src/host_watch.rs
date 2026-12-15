@@ -601,11 +601,14 @@ impl Host {
         let sub_run = self.is_sub_run(session_id, &session);
         let trial = !sub_run && self.is_trial(session_id, &session.workspace);
         self.conversation_turn_ended(&agent, session_id);
-        let labels = rules
+        let labels = if rules
             .iter()
             .any(|r| r.when.as_ref().is_some_and(|w| !w.labels.is_empty()))
-            .then(|| self.turn_labels(session_id, turn_id))
-            .unwrap_or_default();
+        {
+            self.turn_labels(session_id, turn_id)
+        } else {
+            Default::default()
+        };
         // Rules with conversation checks only have nothing to do per turn.
         for rule in rules
             .into_iter()
