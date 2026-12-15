@@ -17,7 +17,7 @@ export * from "./attempt-output.js";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, parse, toNamespacedPath } from "node:path";
 import { Transport } from "./transport.js";
-import { agentWire, validateCompactionTokenCount } from "./config.js";
+import { agentWire, dataOptions, validateCompactionTokenCount } from "./config.js";
 import {sandboxWire} from "./team-placement.js";
 import {
   ToolFailure,
@@ -597,6 +597,8 @@ export class Harness {
   /** Creates a reusable handle. Await ready() or newSession() to confirm registration. */
   createAgent(definition: AgentDefinition): AgentHandle {
     validateIntegrationOptions(definition.integrations);
+    if ((typeof definition.memory === "object" || definition.conversationSinks !== undefined) && this.capabilities.memory_providers !== true)
+      throw new HarnessError("Setup", "Update the host to configure memory providers and conversation sinks");
     const {reviewContextProvider,...rest}=definition;
     return new AgentHandle(this, structuredClone(rest), reviewContextProvider);
   }
@@ -648,6 +650,8 @@ export class Harness {
     return team;
   }
   async session(agent: string, options: SessionOptions = {}): Promise<Session> {
+    if (dataOptions(options) && this.capabilities.memory_providers !== true)
+      throw new HarnessError("Setup", "Update the host to configure memory providers and conversation sinks");
     if (options.contextLimits && !this.capabilities.session_context_limits)
       throw new HarnessError("InvalidInput", "Update the runtime to set per-session context limits");
     validateIntegrationOptions(options.integrations);
@@ -681,6 +685,7 @@ export class Harness {
         context_limits: options.contextLimits && {context_window: options.contextLimits.contextWindow, threshold_pct: options.contextLimits.compactAtPercent / 100},
         auto_approver_context: options.autoApproverContext,
         compaction: options.compaction === undefined ? undefined : { additional_instructions: options.compaction.additionalInstructions },
+        data_options: dataOptions(options),
         integrations: options.integrations,
         initial_history: options.initialHistory,
         name: options.name,
@@ -818,6 +823,10 @@ export class AgentHandle {
 }
 
 export class Session {
+  /** Outbox state for the current session. Sent counts acknowledged destinations. */
+  async conversationHealth(): Promise<{ pending: number; blocked: number; sent: number; gap?: number }> {
+    return this.harness.request("session/conversation-health", {session_id:this.id}) as Promise<{ pending: number; blocked: number; sent: number; gap?: number }>;
+  }
   /** Rebind after a raw resume. A missing required callback falls back to manual approval. */
   async setReviewContextProvider(provider:ReviewContextProvider):Promise<void>{
     await this.harness.bindReviewContext(this.id,provider);

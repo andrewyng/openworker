@@ -106,6 +106,10 @@ export interface ServiceOperation {
   error: string | null;
 }
 export interface ServiceSessionOptions {
+  /** Service sessions can only select operator-installed providers and sink IDs. */
+  memory?: boolean | {provider:string};
+  memoryScope?: string;
+  conversationSinks?: string[];
   workspaceId?: string;
   integrations?: Record<string, import("./types.js").IntegrationOptions>;
   limits?: TurnLimits;
@@ -773,6 +777,7 @@ export class ServiceAgent {
       Object.keys(options).some(
         (k) =>
           ![
+            "memory", "memoryScope", "conversationSinks",
             "workspaceId",
             "environmentId",
             "runtimeProfile",
