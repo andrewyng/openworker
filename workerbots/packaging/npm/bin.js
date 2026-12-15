@@ -1,2 +1,2 @@
 #!/usr/bin/env node
-import "@openworkerai/bots/cli";
+import "@openworkerai/agent-teams-cli/cli";

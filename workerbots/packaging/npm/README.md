@@ -1,3 +1,5 @@
-# WorkerBots
+# OpenWorker Agent Teams CLI compatibility installer
 
-Install with `npm install -g workerbots` and run `workerbots` in a Git project with an initial commit to open its team Board. Use `workerbots solo` for a single-agent chat. Both modes are also available under the `bots` alias. This package launches the matching version of `@openworkerai/bots`.
+Install the beta with `npm install -g @openworkerai/agent-teams-cli@beta` and run `owteams-cli` or `owteams` in your project folder. Use `owteams solo` for a single-agent chat.
+
+This compatibility package installs the matching version and provides the earlier `bots` and `workerbots` commands.

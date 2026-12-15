@@ -49,19 +49,19 @@ export async function blinkStartupEyes(terminal: NodeJS.WriteStream, color: bool
 /** The startup mark occupies 16 columns, including its two side sensors. */
 export function startupHeader(version: string, folder: string, columns: number, color: boolean): string {
   const style = makeStyle(color);
-  const name = style.bold("WorkerBots") + "  " + style.dim("v" + version);
-  const byline = style.dim("by OpenWorker");
+  const name = style.bold("OpenWorker Agent Teams CLI");
+  const versionLabel = style.dim("v" + version);
   const wide = columns >= mascotMinColumns;
   const available = Math.max(1, columns - (wide ? 18 : 0));
   const path = Array.from(folder.replace(/[\x00-\x1f\x7f-\x9f]/g, "?"));
   const location = style.dim(path.length <= available ? path.join("") : "…" + path.slice(path.length - available + 1).join(""));
-  if (!wide) return [name, byline, location].join("\n");
+  if (!wide) return [name, versionLabel, location].join("\n");
 
   const shell = (text: string) => color ? "\x1b[38;5;183m" + text + "\x1b[39m" : text;
   return [
     shell("       ▗▄"),
     shell("   ▟██████████▙") + "   " + name,
-    shell("  ▐█") + mascotVisor(false, color) + shell("█▌") + "  " + byline,
+    shell("  ▐█") + mascotVisor(false, color) + shell("█▌") + "  " + versionLabel,
     shell("   ▜▄▄▄▄▄▄▄▄▄▄▛") + "   " + location,
   ].join("\n");
 }

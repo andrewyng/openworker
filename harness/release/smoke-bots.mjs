@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import {execFile,execFileSync,spawn} from 'node:child_process';
 import {mkdtemp,mkdir,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
+import {createRequire} from 'node:module';
 import {dirname,join,resolve,delimiter} from 'node:path';
 import {promisify} from 'node:util';
 import {withCandidateRegistry} from './candidate-registry.mjs';
 
 const run=promisify(execFile);
-const [archives,keep]=process.argv.slice(2);
-if(!archives || (keep && keep!=='--keep')) throw Error('Usage: smoke-bots.mjs ARCHIVES [--keep]');
+const [candidate,keep]=process.argv.slice(2);
+if(!candidate || (keep && keep!=='--keep')) throw Error('Usage: smoke-bots.mjs CLI_TARBALL_OR_ARCHIVES [--keep]');
 const root=await mkdtemp(join(tmpdir(),'workerbots-install-'));
 const win=process.platform==='win32';
 const env={...process.env};
@@ -20,7 +21,7 @@ const npmArgs=win?[join(dirname(process.execPath),'node_modules/npm/bin/npm-cli.
 
 async function checkBoard(bin,project,env) {
   // Resolve the command through PATH on both platforms, including Windows .cmd shims.
-  const args=bin==='workerbots' ? [] : ['team'];
+  const args=[];
   const child=spawn(win?'cmd.exe':bin,win?['/d','/c',bin+'.cmd',...args]:args,
     {cwd:project,env,stdio:['pipe','pipe','pipe']});
   let output='';
@@ -29,7 +30,7 @@ async function checkBoard(bin,project,env) {
   const closed=new Promise((resolve,reject)=>{child.on('error',reject);child.on('close',resolve);});
   const timer=setTimeout(()=>child.kill(),60000);
   try {
-    child.stdin.write('/board\n');
+    child.stdin.write('/board-links\n');
     let match;
     for(let i=0;i<450;i++){
       match=output.match(/^Private operator link saved in (.+)$/m);
@@ -58,28 +59,53 @@ async function checkBoard(bin,project,env) {
   } finally { clearTimeout(timer); if(child.exitCode===null && !child.signalCode)child.kill(); }
 }
 
-try {
-  await withCandidateRegistry(resolve(archives),async registry=>{
-    for(const name of ['@openworkerai/bots','workerbots']) {
-      const prefix=join(root,name==='workerbots'?'unscoped':'scoped');
-      await mkdir(prefix);
-      await run(npm,[...npmArgs,'install','--global','--prefix',prefix,'--registry',registry,'--@openworkerai:registry='+registry,'--no-audit','--no-fund',name+'@beta'],
-        {cwd:root,env:{...env,npm_config_userconfig:join(root,'isolated.npmrc'),npm_config_cache:join(prefix,'cache')},timeout:300000});
-      const project=join(prefix,'Arcade');await mkdir(project);
-      execFileSync('git',['init','-q',project]);
-      execFileSync('git',['-C',project,'-c','user.name=WorkerBots','-c','user.email=smoke@localhost','commit','--allow-empty','-qm','Arcade fixture']);
-      const local={...env,PATH:(win?prefix:join(prefix,'bin'))+delimiter+env.PATH,
-        OPENWORKER_CLI_HOME:join(prefix,'state'),OPENWORKER_MODEL:'openai/fixture',OPENAI_API_KEY:'loopback-test',OPENAI_BASE_URL:'http://127.0.0.1:1/v1'};
-      for(const bin of ['bots','workerbots']){
-        const invoke=arg=>execFileSync(win?'cmd.exe':bin,win?['/d','/c',bin+'.cmd',arg]:[arg],{cwd:project,env:local,encoding:'utf8'});
-        assert.match(invoke('--version'),/^bots \d+\.\d+\.\d+/);
-        assert.match(invoke('--help'),/workerbots solo/);
-        const solo=execFileSync(win?'cmd.exe':bin,win?['/d','/c',bin+'.cmd','solo']:['solo'],
-          {cwd:prefix,env:local,input:'/status\n/exit\n',encoding:'utf8',timeout:60000});
-        assert.match(solo,/Session   not started yet/);
-        await checkBoard(bin,project,local);
-      }
-      console.log(name+' installed; bots and workerbots passed version, help, team startup/resume and Board avatar checks.');
-    }
+const cli = '@openworkerai/agent-teams-cli';
+const commands = ['owteams-cli','owteams'];
+
+async function checkInstall(label, registry, spec, commands) {
+  const prefix = join(root, label);
+  await mkdir(prefix);
+  await run(npm, [
+    ...npmArgs, 'install', '--global', '--prefix', prefix, '--registry', registry,
+    '--@openworkerai:registry='+registry, '--no-audit', '--no-fund', spec,
+  ], {
+    cwd:root,
+    env:{...env,npm_config_userconfig:join(root,'isolated.npmrc'),npm_config_cache:join(prefix,'cache')},
+    timeout:300000,
   });
+  const modules = win ? join(prefix,'node_modules') : join(prefix,'lib','node_modules');
+  const packageDir = label === 'unscoped'
+    ? resolve(dirname(createRequire(join(modules,'workerbots/package.json')).resolve(cli+'/cli')),'..')
+    : join(modules,cli);
+  const manifest = JSON.parse(await readFile(join(packageDir,'package.json'),'utf8'));
+  assert.equal(manifest.name,cli);
+  assert.deepEqual(manifest.bin,{'owteams-cli':'dist/main.js',owteams:'dist/main.js'});
+  assert.match(manifest.dependencies['@openworkerai/harness-sdk'],/^\d+\.\d+\.\d+-beta\.\d+$/);
+
+  const project=join(prefix,'Arcade');
+  await mkdir(project);
+  const local={...env,PATH:(win?prefix:join(prefix,'bin'))+delimiter+env.PATH,
+    OW_HOME:join(prefix,'state'),OPENWORKER_MODEL:'openai/fixture',
+    OPENAI_API_KEY:'loopback-test',OPENAI_BASE_URL:'http://127.0.0.1:1/v1'};
+  for(const bin of commands){
+    const invoke=arg=>execFileSync(win?'cmd.exe':bin,win?['/d','/c',bin+'.cmd',arg]:[arg],{cwd:project,env:local,encoding:'utf8'});
+    assert.equal(invoke('--version').trim(),'owteams-cli '+manifest.version);
+    assert.match(invoke('--help'),/owteams-cli solo/);
+    const solo=execFileSync(win?'cmd.exe':bin,win?['/d','/c',bin+'.cmd','solo']:['solo'],
+      {cwd:prefix,env:local,input:'/status\n/exit\n',encoding:'utf8',timeout:60000});
+    assert.match(solo,/Session   not started yet/);
+    await checkBoard(bin,project,local);
+  }
+  console.log(spec+' installed. '+commands.join(' and ')+' passed version, help, solo, team startup/resume and Board asset checks.');
+}
+
+try {
+  if (candidate.endsWith('.tgz')) {
+    await checkInstall('scoped','https://registry.npmjs.org',resolve(candidate),commands);
+  } else {
+    await withCandidateRegistry(resolve(candidate),async registry=>{
+      await checkInstall('scoped',registry,cli+'@beta',commands);
+      await checkInstall('unscoped',registry,'workerbots@beta',['bots','workerbots']);
+    });
+  }
 } finally { if(keep)console.log('Install prefixes: '+root);else await rm(root,{recursive:true,force:true}); }
