@@ -37,7 +37,7 @@ test("a session: approve once, approve always, refuse", opts, async (t) => {
   assert.match(r.stdout, /Allow this\? \$ echo ran > d\.txt/);
   assert.match(r.stdout, /Type y, a or n\./);
   assert.match(r.stdout, /● Write c\.txt \(1 line\)\n    \+ 3\n/, "a call that was not on a card shows its content when it runs");
-  assert.match(r.stdout, /Session saved\. Continue it with: bots -s [0-9a-f]{8}/);
+  assert.match(r.stdout, /Session saved\. Continue it with: owteams-cli -s [0-9a-f]{8}/);
 });
 
 test("a session: the agent's question takes a number or the exact option, nothing else", opts, async (t) => {
@@ -59,7 +59,7 @@ test("a session: /help, /status, /new and /sessions", opts, async (t) => {
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /\/sessions\s+List this project's sessions/);
   assert.match(r.stdout, /Session   not started yet/);
-  assert.match(r.stdout, /Approvals bypass-approvals/);
+  assert.match(r.stdout, /Approvals Bypass approvals/);
   assert.match(r.stdout, /Started a new session\./);
   assert.match(r.stdout, / 1\. [0-9a-f]{8}  TEST_RESOURCE_GRANTS .*just now, 1 turn, current/);
   assert.match(r.stdout, / 2\. [0-9a-f]{8}  TEST_RESOURCE_GRANTS .*just now, 1 turn\n/);
@@ -101,10 +101,10 @@ test("a session: /model and /approvals continue in a copy and keep the original"
   ]);
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /Now using anthropic\/claude-haiku-5-5\./);
-  assert.match(r.stdout, /Continuing in a copy of this session with approval mode bypass-approvals\. The original is kept\./);
+  assert.match(r.stdout, /Continuing in a copy of this session with approval mode Bypass approvals\. The original is kept\./);
   assert.equal((r.stdout.match(/Allow this\?/g) ?? []).length, 1);
   assert.match(r.stdout, /Model: anthropic\/claude-haiku-5-5/);
-  assert.match(r.stdout, /Approval mode: bypass-approvals/);
+  assert.match(r.stdout, /Approval mode: Bypass approvals/);
   assert.match(r.stdout, /Unknown provider "nope"/);
   assert.match(r.stdout, /Unknown mode "yolo"/);
   assert.ok(existsSync(join(s.work, "b.txt")));
@@ -130,7 +130,7 @@ test("-c brings a session back with a short recap", opts, async (t) => {
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /Session [0-9a-f]{8} · .* · last used just now/);
   assert.match(r.stdout, /Agent: Resource fixture finished/);
-  assert.match(r.stdout, /Approvals bypass-approvals/, "the session kept its mode");
+  assert.match(r.stdout, /Approvals Bypass approvals/, "the session kept its mode");
   assert.ok(existsSync(join(s.work, "b.txt")), r.stdout + r.stderr);
   const [entry] = JSON.parse((await cli(["session", "list", "--format", "json"], { cwd: s.work, env: s.env })).stdout);
   assert.equal(entry.turns, 2);
@@ -539,8 +539,9 @@ test("managed Lead ignores a replayed delivery and recovers a missing vendor ses
   assert.ok(turns[1].messages.some(message=>message.text.includes("saved vendor session was unavailable")));
 });
 
-test("native Board changes Lead policy in place and times a ticket approval", opts, async t => {
+test("a legacy runtime without local tool policy still supports timed ticket approvals", opts, async t => {
   const s = await sandbox(t);
+  s.env.NODE_OPTIONS = "--import=" + new URL("./fixtures/previous-policy.mjs", import.meta.url).href;
   const git = (...args) => execFileSync("git", ["-C", s.work, ...args]);
   git("init","-q");
   git("-c","user.name=Fixture","-c","user.email=fixture@localhost","commit","--allow-empty","-qm","seed");
@@ -604,7 +605,7 @@ test("native Board changes Lead policy in place and times a ticket approval", op
   assert.equal((await lead).code,0);
   const resumed=await session(s,["/status","/exit"],["-c"]);
   assert.equal(resumed.code,0,resumed.stderr);
-  assert.match(resumed.stdout,/Approvals\s+auto-approve/);
+  assert.match(resumed.stdout,/Approvals\s+LLM reviewer/);
 });
 
 test("a local Lead resumes its conversation and asks again for a changed Board tool",opts,async t=>{
@@ -627,7 +628,8 @@ test("a local Lead resumes its conversation and asks again for a changed Board t
   }
   const create=title=>call("work__create",{title,criteria:"Check once"});
   const first=await launch(["--board","--approval-mode","auto-approve"],{
-    ...s.env,NODE_OPTIONS:"--import="+new URL("./fixtures/previous-create-tool.mjs",import.meta.url).href,
+    ...s.env,NODE_OPTIONS:["previous-policy","previous-create-tool"].map(name=>
+      "--import="+new URL("./fixtures/"+name+".mjs",import.meta.url).href).join(" "),
   });
   first.send(plan([create("First ticket"),call("work__list",{})]));
   const granted=await first.pending();
@@ -704,4 +706,78 @@ test("native Lead retains role and personal skills across CLI resume and refresh
   }
   assert.ok(requests.at(-1).input.some(row => String(row.content).includes("<compacted-history>")));
   assert.equal(existsSync(join(s.work,".git")),false);
+});
+
+test("the reviewer receives operator fields on idle and mid-turn Board triage",opts,async t=>{
+  const f=await sandbox(t);
+  const reviews=[];
+  let step=0,waiting=false,release,triageStep;
+  const gate=new Promise(r=>{release=r;});
+  const server=createServer(async(req,res)=>{
+    const chunks=[];for await(const part of req)chunks.push(part);
+    const body=JSON.parse(Buffer.concat(chunks));
+    let output;
+    const say=text=>({type:"message",role:"assistant",content:[{type:"output_text",text}]});
+    const tool=(name,args)=>({type:"function_call",name,call_id:randomUUID(),arguments:JSON.stringify(args)});
+    if(body.text?.format?.name==="action_verdict"){
+      reviews.push(JSON.stringify(body.input));
+      output=say(JSON.stringify({verdict:"allow",reason:"Synthetic path check."}));
+    }else{
+      step++;
+      if(step===4){waiting=true;await gate;}
+      // Creating a card queues a notice. The in-flight model request cannot
+      // know its ID until the runtime delivers that notice on a later step.
+      if(step===1){
+        output=tool("work__get",{id:"work-1"});
+      }else if(step>=4 && !triageStep){
+        const delivered=body.input.some(row=>row.role==="user" &&
+          JSON.stringify(row.content).includes("User requested triage for work-2"));
+        if(delivered)triageStep=step;
+        output=delivered?tool("work__get",{id:"work-2"}):tool("work__list",{});
+      }else if(step===2 || (triageStep && step===triageStep+1)){
+        output=tool("coding__run_shell",{command:process.platform==="win32"?"Get-Location":"pwd"});
+      }else{
+        output=say("Scope checked.");
+      }
+    }
+    res.writeHead(200,{"content-type":"text/event-stream"});
+    res.end("data: "+JSON.stringify({type:"response.completed",response:{status:"completed",output:[output]}})+"\n\n");
+  });
+  server.listen(0,"127.0.0.1");await once(server,"listening");
+  let output="";
+  await writeFile(join(f.home,"config.json"),JSON.stringify({providers:[{id:"fixture",api:"responses",
+    baseUrl:"http://127.0.0.1:"+server.address().port+"/v1",apiKeyEnv:"FIXTURE_API_KEY"}]}));
+  delete f.env.ANTHROPIC_API_KEY;
+  delete f.env.OPENWORKER_CLI_SCRIPTED;
+  const lead=cli(["-m","fixture/model","--approval-mode","auto-approve"],{
+    cwd:f.work,env:{...f.env,OW_HOME:f.home,FIXTURE_API_KEY:"fixture-only"},onStdout:s=>{output=s;}});
+  t.after(()=>{release();lead.child.kill();server.closeAllConnections();server.close();});
+  lead.child.stdin.write("/board-links\n");
+  const board=await until(async()=>{
+    if(lead.child.exitCode!==null)throw Error((await lead).stderr);
+    return privateBoard(output);
+  },40000);
+  async function create(n){
+    const response=await fetch(new URL("api/cards",board.url),{method:"POST",
+      headers:{Origin:new URL(board.url).origin,"Content-Type":"application/json","X-OpenWorker-Write":board.key},
+      body:JSON.stringify({requestId:randomUUID(),route:"lead",title:"Title"+n,description:"Details"+n,criteria:"Criteria"+n,note:"Note"+n})});
+    assert.equal(response.status,201);
+  }
+  await create(1);
+  await until(()=>output.includes("Scope checked."));
+  lead.child.stdin.write("Check the path.\n");
+  await until(()=>waiting);
+  await create(2);
+  release();
+  await until(()=>triageStep && step>=triageStep+2,40000);
+  assert.match(output,/Work board update delivered to the active turn/);
+  assert.equal(reviews.length,2);
+  reviews.forEach((input,i)=>{
+    assert.match(input,/operator_request/);
+    for(const field of ["Title","Details","Criteria","Note"])assert.ok(input.includes(field+(i+1)),`Missing ${field} for work-${i+1}`);
+  });
+  assert.doesNotMatch(reviews[0],/direct_user/);
+  assert.doesNotMatch(reviews[1],/Criteria1|Details1/);
+  lead.child.stdin.end("/exit\n");
+  assert.equal((await lead).code,0);
 });

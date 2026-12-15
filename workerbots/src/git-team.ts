@@ -2,7 +2,7 @@ import { execFile as execFileCallback } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { appendFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, stat } from "node:fs/promises";
-import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, win32, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import type { LocalOpenShell, OpenShellSandboxRef } from "@openworkerai/harness-sdk";
 import { UsageError, writeJsonAtomic } from "./config.js";
@@ -11,8 +11,18 @@ const execFile = promisify(execFileCallback);
 const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const githubCredentialHelper = '!f() { if test "$1" = get && test -n "$GITHUB_TOKEN"; then printf "%s\\n" "username=x-access-token" "password=$GITHUB_TOKEN"; fi; }; f';
 const statusArgs = ["status", "--porcelain=v1", "--untracked-files=normal", "-z"];
-const gitConfig = ["-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", "-c", "submodule.recurse=false",
+const windows = process.platform === "win32";
+const gitConfig = ["-c", windows ? "core.hooksPath=NUL" : "core.hooksPath=/dev/null",
+  ...(windows ? ["-c", "core.longpaths=true"] : []), "-c", "protocol.ext.allow=never", "-c", "submodule.recurse=false",
   "-c", "fetch.fsckObjects=true"];
+function sandboxGit() {
+  if (!windows) return "git";
+  const executable = process.env.OPENWORKER_MXC_GIT ?? "C:\\Program Files\\Git\\cmd\\git.exe";
+  if (!/^[a-z]:[\\/]/i.test(executable) || win32.basename(executable).toLowerCase() !== "git.exe")
+    throw new UsageError("Set OPENWORKER_MXC_GIT to the absolute path of the Git executable mounted in MXC.");
+  return executable;
+}
+
 const mergeConfig = ["-c", "user.name=OpenWorker", "-c", "user.email=openworker@localhost",
   "-c", "rerere.enabled=false", "-c", "merge.autoStash=false"];
 const safeGitEnv = (signal?: AbortSignal) => ({
@@ -42,6 +52,23 @@ export class MergeConflict extends UsageError {
 export type GitTeamRef = { base: string; scope: string; initialMode?:number; deferred?:boolean };
 export type CodeSubmission = { id: string; base: string; commit: string; checksum?: string };
 export type GitAssignment = { path: string; base: string; reviewedParent?:string; target?: OpenShellSandboxRef };
+
+/** Snapshot tracked names only. A path-specific commit can include unstaged edits. */
+export async function commitReviewPaths(directory:string,signal:AbortSignal) {
+  const {stdout}=await execFile("git",[...gitConfig,"--no-optional-locks","-c","core.fsmonitor=false",
+    "-C",directory,"status","--porcelain=v1","--no-renames","--untracked-files=no","-z"],
+    {...safeGitEnv(signal),timeout:2000,maxBuffer:8000,encoding:"buffer"});
+  const records=new TextDecoder("utf-8",{fatal:true}).decode(stdout).split("\0");
+  if(records.pop()!=="")throw new UsageError("Incomplete Git status snapshot.");
+  const stagedPathsBeforeCommand:string[]=[], unstagedTrackedPathsBeforeCommand:string[]=[];
+  for (const record of records) {
+    if (record.length<4 || record[2]!==" " || record.slice(0,2).includes("U") || ["AA","DD"].includes(record.slice(0,2)))
+      throw new UsageError("Ambiguous Git status snapshot.");
+    if (record[0]!==" ") stagedPathsBeforeCommand.push(record.slice(3));
+    if (record[1]!==" ") unstagedTrackedPathsBeforeCommand.push(record.slice(3));
+  }
+  return {stagedPathsBeforeCommand,unstagedTrackedPathsBeforeCommand};
+}
 
 export async function gitRepository(directory: string, initialize = false, allowUnborn = false): Promise<{ root: string; head: string } | undefined> {
   let root: string;
@@ -156,14 +183,21 @@ export class GitTeam {
     const name = this.branch(ref).split("/")[1]!;
     const project = this.repository.root;
     const parent = join(parentRoot, ".openworker", "worktrees");
-    const path = join(parent, `${name}-${label}`);
+    const leaf = `${name}-${label}`;
+    let path = join(parent, leaf);
     await mkdir(parent, { recursive: true });
     if (await realpath(parent) !== parent) throw new UsageError("The team worktree folder must be inside the repository without symlinks.");
     const common = await this.commonDirectory();
-    const existing = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    const lookup = (directory: string) => lstat(directory).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return undefined;
       throw error;
     });
+    let existing = await lookup(path);
+    if (windows && !branch && !existing) {
+      // The checkout is also the worker's home. Leave room for Git's config paths.
+      path = join(parent, createHash("sha256").update(leaf).digest("hex").slice(0, 32));
+      existing = await lookup(path);
+    }
     if (existing) {
       if (!existing.isDirectory() || await realpath(await git(path, ["rev-parse", "--show-toplevel"])) !== path
         || await realpath(await git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])) !== await realpath(common))
@@ -182,11 +216,29 @@ export class GitTeam {
         if (error.code === "ENOENT") return "";
         throw error;
       });
-      if (!list.split(/\r?\n/).includes("/.openworker/worktrees/"))
-        await appendFile(file, "\n/.openworker/worktrees/\n");
+      const patterns = ["/.openworker/worktrees/"];
+      if (windows) {
+        // The runtime uses the checkout as USERPROFILE. PowerShell writes its own startup cache.
+        patterns.push("/AppData/Local/Microsoft/Windows/PowerShell/StartupProfileData-NonInteractive");
+      }
+      const existingPatterns = new Set(list.split(/\r?\n/));
+      const missing = patterns.filter(pattern => !existingPatterns.has(pattern));
+      if (missing.length) await appendFile(file, "\n" + missing.join("\n") + "\n");
     })();
     await this.exclude;
-    await git(project, ["worktree", "add", ...(branch ? ["-b", branch] : ["--detach"]), "--", path, commit]);
+    let checkout = ["--detach"];
+    let startPoint = commit;
+    if (branch) {
+      const tip = await git(project, ["rev-parse", "--verify", "--quiet", "refs/heads/" + branch]).catch(() => "");
+      if (tip && tip !== commit) throw new UsageError("The missing integration worktree's branch has moved.");
+      // Git can create the branch before it fails to create the checkout.
+      // Reuse only the original revision. Git still checks whether the branch is in use.
+      checkout = tip ? [] : ["-b", branch];
+      if (tip) startPoint = branch;
+    }
+    // Git for Windows passes this argument to its checkout subprocess in GIT_DIR.
+    const destination = windows ? relative(project, path).split(sep).join("/") : path;
+    await git(project, ["worktree", "add", ...checkout, "--", destination, startPoint]);
     return path;
   }
 
@@ -224,6 +276,12 @@ export class GitTeam {
   }
 
   private basePath(ref:GitTeamRef) { return join(this.directory, "workspace-base-"+ref.scope+".json"); }
+  // A Lead created before Git keeps its original shell root even after preparation.
+  async prepareLocalLead(ref: GitTeamRef) {
+    const path = await this.prepareProject(ref);
+    return { path, shellCwd: ref.deferred ? this.coordinator(ref) : path };
+  }
+
   private preparing = new Map<string,Promise<string>>();
 
   prepareProject(ref:GitTeamRef):Promise<string> {
@@ -248,8 +306,18 @@ export class GitTeam {
     return result;
   }
 
-  integration(ref: GitTeamRef): Promise<string> {
-    return this.localWorkspace(ref, "lead", ref.base, this.branch(ref),false,ref.deferred ? this.coordinator(ref) : this.repository.root);
+  async integration(ref: GitTeamRef): Promise<string> {
+    const branch = this.branch(ref);
+    let parent = this.repository.root;
+    if (ref.deferred) {
+      const coordinator = this.coordinator(ref);
+      // Preserve existing checkouts. New Windows checkouts avoid the extra profile nesting.
+      if (!windows || await lstat(join(coordinator, ".openworker", "worktrees", ref.scope + "-lead")).then(() => true, (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return false;
+        throw error;
+      })) parent = coordinator;
+    }
+    return this.localWorkspace(ref, "lead", ref.base, branch, false, parent);
   }
 
   private artifact(ref: GitTeamRef, id: string): string {
@@ -262,7 +330,7 @@ export class GitTeam {
 
   private async remoteGit(target: OpenShellSandboxRef, directory: string, args: string[]): Promise<string> {
     if (!this.gateway) throw new UsageError("The OpenShell gateway is unavailable.");
-    return (await this.gateway.workspaceExec(target, ["git", ...gitConfig, "-C", directory, ...args])).trim();
+    return (await this.gateway.workspaceExec(target, [sandboxGit(), ...gitConfig, "-C", directory, ...args])).trim();
   }
 
   private seed(ref: GitTeamRef, base: string): Promise<string> {
@@ -514,18 +582,18 @@ export class GitTeam {
     if(!this.gateway || !objectId.test(commit))throw new UsageError("A sandbox and a pinned commit are required.");
     if(this.githubProvider)await this.gateway.attachProvider(target,this.githubProvider);
     const repository=await this.githubRepository();
-    const directory=posix.join(target.workspace,".openworker","github",ref.scope,createHash("sha256").update(assignment).digest("hex").slice(0,16));
+    const directory=(windows ? win32 : posix).join(target.workspace,".openworker","github",ref.scope,createHash("sha256").update(assignment).digest("hex").slice(0,16));
     const url="https://github.com/"+repository+".git";
     if(branch)await git(this.repository.root,["check-ref-format","refs/heads/"+branch]);
-    await this.gateway.workspaceExec(target,["mkdir","-p",directory]);
+    if (windows) {
+      await this.gateway.workspaceExec(target,[target.executable,"mxc-checkout",target.workspace,directory,sandboxGit(),repository]);
+    } else await this.gateway.workspaceExec(target,["mkdir","-p",directory]);
     const exec=(args:string[])=>this.remoteGit(target,directory,args);
-    await exec(["init","--template=","."]);
+    if (!windows) await exec(["init","--template=","."]);
     const origin=await exec(["remote","get-url","origin"]).catch(()=>undefined);
     if(origin && origin!==url)throw new UsageError("The existing checkout has a different origin.");
     if(!origin)await exec(["remote","add","origin",url]);
-    // Store the helper expression only. Git reads the provider placeholder in the sandbox at request time.
-
-    await exec(["config","--local","credential."+url+".helper",githubCredentialHelper]);
+    if (!windows) await exec(["config","--local","credential."+url+".helper",githubCredentialHelper]);
     const existing=await exec(["rev-parse","--verify","HEAD"]).catch(()=>undefined);
     if(existing && existing!==commit && assignment!=="lead")throw new UsageError("This assignment checkout already contains another revision.");
     if(!existing){

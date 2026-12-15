@@ -427,6 +427,8 @@ impl Mcp {
         crate::platform::clean_environment(&mut launch, workspace);
         #[cfg(any(target_os = "macos", windows))]
         if is_coding_runner(command) {
+            #[cfg(windows)]
+            crate::platform::windows::configure_coding_supervisor(&mut launch)?;
             // Allow local coding commands to find installed toolchains without
             // inheriting credentials or resolving a relative PATH entry.
             if let Some(path) = std::env::var_os("PATH") {

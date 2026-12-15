@@ -7,7 +7,7 @@ shared `SKILL.md` format. It includes version-matched SDK
 snippets, a scoped file-organizer example, a complete streaming approval loop and separate track references. No OpenWorker checkout is required
 for the packaged skill, and installing it does not install the SDK or a runtime.
 
-This skill release targets SDK `0.1.0-beta.6`, including provider caching,
+This skill release targets SDK `0.1.0-beta.7`, including provider caching,
 attempt-aware streaming, per-turn session options, and auto-approver/compaction guidance.
 The [agent memory guide](openworker-harness-builder/references/memory.md) shows
 how to save and recall facts across turns and when to share them across sessions.
@@ -185,7 +185,7 @@ node skills/prepare.mjs /absolute/new-skills-candidate
 Install the resulting archive into a temporary project or use it through npm exec:
 
 ```sh
-npm exec --package /absolute/new-skills-candidate/archives/openworkerai-openworker-harness-builder-0.1.0-beta.9.tgz -- openworker-harness-builder --agent codex --project /path/to/your-app
+npm exec --package /absolute/new-skills-candidate/archives/openworkerai-openworker-harness-builder-0.1.0-beta.10.tgz -- openworker-harness-builder --agent codex --project /path/to/your-app
 ```
 
 The preparer never publishes. Source package manifests remain private; staged
