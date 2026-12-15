@@ -61,6 +61,8 @@ impl Host {
             Some(why) => Ok(invalid(format!("The session was kept: {why}"))),
             None => {
                 self.journal.lock().unwrap().deleted += done.sessions.len().max(1) as u64;
+                // Only the recording build adds to the answer.
+                #[cfg_attr(not(feature = "recording"), allow(unused_mut))]
                 let mut answer = json!({"version":1,"deleted":true,"entries":done.entries,
                     "sessions":done.sessions});
                 // What was recorded about the sessions goes with them: their steps and their
