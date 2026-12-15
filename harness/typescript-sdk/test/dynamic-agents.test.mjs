@@ -191,7 +191,8 @@ test("development tool edits preserve saved conversations and recheck approvals"
   const saved = JSON.parse(await readFile(refFile, "utf8"));
 
   await restart(false);
-  await assert.rejects(h.registerTools(files("path")), (error) => error.code === "Remote");
+  await assert.rejects(h.registerTools(files("path")), (error) =>
+    error.code === "InvalidInput" && error.message.includes("`files.move`") && error.message.includes("input schema changed"));
   await h.registerTools(files("name"));
   await h.registerTools(renamed);
   await assert.rejects(h.createAgent(newDefinition).ready(), (error) =>
