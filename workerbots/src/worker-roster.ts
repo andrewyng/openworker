@@ -1,6 +1,6 @@
 import type { Mailroom } from "@openworkerai/harness-sdk";
 import type { BoardModels } from "./board-models.js";
-import { UsageError } from "./config.js";
+import { approvalLabels, UsageError } from "./config.js";
 import type { Prompter } from "./prompter.js";
 import type { CliTeam } from "./team.js";
 import { supportsWorkerReviewer, type TeamStaffing } from "./team-personas.js";
@@ -59,7 +59,7 @@ async function createFromRoster(ui:RosterUI, view:WorkSnapshot, staffing:TeamSta
   if(!invite){
     say("  Runtime    "+(runtime==="openworker"?"OpenWorker":runtime));
     say("  Model      "+(model || (source && view.workerControls?.[source]?.model) || staffing.routes[role]?.model || "Use role default"));
-    say("  Approvals  "+(supportsWorkerReviewer(runtime)?"LLM reviewer":"Managed by runtime"));
+    say("  Approvals  "+(runtime==="openworker"?approvalLabels[staffing.defaultWorkerApproval??"auto-approve"]:supportsWorkerReviewer(runtime)?"LLM reviewer":"Managed by runtime"));
   }
   say(invite?"Enter to create invitation · Esc back":"Enter to create worker · Esc back");
   const value=await prompt.ask("  Name › ",{initial:suggestedName(source ?? role,view.roles)});
@@ -100,7 +100,7 @@ export async function workerRoster(ui:RosterUI):Promise<string|undefined>{
         const status=card?.status==="blocked" || card?.status==="needs_check" || task?.status==="waiting"?"Blocked":
           card?.status==="assigned" || task?.status==="queued"?"Queued":task?.status==="running" || card?.status==="running"?"Working":"Idle";
         const mode=current?.staffing?.managed[name]?.approvalMode;
-        return format(name,card?.id ?? "—",status,mode==="ask"?"Manual":mode==="auto-approve"?"LLM reviewer":mode==="bypass-approvals"?"Bypass":"Runtime");
+        return format(name,card?.id ?? "—",status,mode?approvalLabels[mode]:"Runtime");
       }).concat(add?["+ Add worker…"]:[]);
     };
     const options=rows();

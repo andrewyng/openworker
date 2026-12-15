@@ -154,8 +154,8 @@ export async function oneshot(options: OneshotOptions): Promise<number> {
     if (result.status === "failed") screen.line(style.red(`The run failed: ${failureText(result)}`));
     else if (result.status === "cancelled") screen.line(style.yellow("Stopped."));
     else if (result.status === "interrupted") screen.line(style.yellow(conversation.usesOpenShell
-      ? "The run is paused. Answer with `bots -c` and the same OpenShell options."
-      : "The run is paused, waiting for an answer. Open it with `bots -c` to answer."));
+      ? "The run is paused. Answer with `owteams-cli -c` and the same OpenShell options."
+      : "The run is paused, waiting for an answer. Open it with `owteams-cli -c` to answer."));
     screen.line(style.dim(`${usageLine(formatModel(conversation.choice.model), result.usage, result.ms)}${sessionId ? ` · session ${shortId(sessionId)}` : ""}`));
   }
   if (interrupted || result.status === "cancelled") return EXIT.interrupted;

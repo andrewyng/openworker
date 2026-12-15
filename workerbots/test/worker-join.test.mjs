@@ -23,6 +23,7 @@ for (const pairedBuilder of [false,true]) test(pairedBuilder ? "paired Implement
   const base = git("rev-parse", "HEAD");
   const starts = {};
   const leadUpdates = new Set();
+  let assignmentsQueued = false;
   let secondStarted;
   let releaseSecond;
   const secondWaiting = new Promise(resolve => { secondStarted = resolve; });
@@ -52,7 +53,10 @@ for (const pairedBuilder of [false,true]) test(pairedBuilder ? "paired Implement
         if (users.some(text => text.includes(card + " is ready for review"))) leadUpdates.add(card);
       }
       const workerCard = /Work board assignment (work-\d+)/.exec(users[0] ?? "")?.[1];
-      const role = isLead ? users.at(-1).includes("Assign the fixture") ? "assignment" : "lead" : workerCard;
+      // A batched "worker joined" notice can become the last user-role
+      // message between tool calls. Finish the scripted assignment exactly once.
+      const assigning = isLead && !assignmentsQueued && users.some(text => text.includes("Assign the fixture"));
+      const role = isLead ? (assigning ? "assignment" : "lead") : workerCard;
       assert(role);
       const step = starts[role] ?? 0;
       starts[role] = step + 1;
@@ -72,7 +76,8 @@ for (const pairedBuilder of [false,true]) test(pairedBuilder ? "paired Implement
           () => call("work__assign", { id: "work-3", revision: 1, worker: "qa-verifier" }),
           () => say("Fixture assignments queued."),
         ];
-        reply = steps[step]?.() ?? say("Fixture assignments already queued.");
+        reply = steps[step]();
+        if (reply.type === "message") assignmentsQueued = true;
       } else if (role === "work-1") {
         const steps = [
           () => call("coding__write_file", { path: "proof.txt", content: "verified fixture\n" }),
@@ -183,6 +188,9 @@ for (const pairedBuilder of [false,true]) test(pairedBuilder ? "paired Implement
   assert.equal(joined.runtime,"openworker");
   assert.equal(joined.model,"openai/fixture");
   a.child.stdin.write("Assign the fixture.\n");
+  // The first verification cannot start until the builder submits. Give
+  // each process its own progress check within the existing test deadline.
+  await check(() => sourceCommit);
   await check(() => bOutput.includes("Assignment task-2 · completed"));
   await Promise.race([secondWaiting, check(() => starts["work-3"] >= 2)]);
   const outsiderHome = join(fixture.root, "outsider-home");

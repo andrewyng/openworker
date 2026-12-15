@@ -29,6 +29,7 @@ fn session() -> Session {
         model_provider: Default::default(),
         model_selection: None,
         reviewer_selection: None,
+        review_context_required: false,
         auto_approver_context: None,
         scripted: true,
         workspace: "/workspace".into(),

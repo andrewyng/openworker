@@ -1,15 +1,109 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { sandbox, until } from "./helpers.mjs";
 import { CliTeam } from "../dist/team.js";
-import { GitTeam, gitRepository, inspectLeadFile } from "../dist/git-team.js";
+import { GitTeam, commitReviewPaths, gitRepository, inspectLeadFile } from "../dist/git-team.js";
 import { loadConfig } from "../dist/config.js";
+import { TeamConnectors } from "../dist/team-connectors.js";
+import { openMailroomView } from "../dist/ui.js";
+import { WorkBoard } from "../dist/work-board.js";
+import { SessionTrace } from "../dist/trace.js";
+import { Mailroom } from "@openworkerai/harness-sdk";
+import { defaultLeadPreferences, verificationChoices } from "../dist/lead-preferences.js";
+import { initializeLeadMemory, leadMemoryScope, starterMemories } from "../dist/lead-memory.js";
 
-async function fixture(t, externalReview = false, seeded = false) {
+test("managed preview facts refer only to the live owner and immutable public assets", async t=>{
+  const {TeamPreviews}=await import("../dist/team-preview.js");
+  const {work}=await sandbox(t),previews=new TeamPreviews();
+  t.after(()=>previews.close());
+  const git=(...args)=>execFileSync("git",["-C",work,...args]);
+  git("init","-q");
+  await mkdir(join(work,"public"));
+  await writeFile(join(work,"public/index.html"),"original");
+  await writeFile(join(work,"public/.private.html"),"private");
+  git("add","public");
+  git("-c","user.name=Test","-c","user.email=test@localhost","commit","-qm","site");
+  await writeFile(join(work,"public/index.html"),"uncommitted");
+  const {start,stop}=previews.tools(async()=>({owner:"Lead",path:work})).tools;
+  const ctx={sessionId:"local",callId:"launch",signal:new AbortController().signal};
+  const proposed=previews.evidence("local",{directory:"public"},"preview__start");
+  assert.match(proposed[0].text,/only to 127\.0\.0\.1/);
+  assert.match(proposed[0].text,/No live listener/);
+  assert.deepEqual(previews.evidence("local",{directory:"public"},"coding__process_start"),[]);
+  assert.ok((await start.execute({directory:"../public"},ctx)).error);
+  const launch=await start.execute({directory:"public"},ctx);
+  assert.ok(launch.url,launch.error);
+  assert.equal(await (await fetch(launch.url)).text(),"original");
+  assert.equal((await fetch(launch.url+".private.html")).status,404);
+  const args={url:launch.url,token:"secret"};
+  assert.deepEqual(previews.evidence("other",args),[]);
+  assert.deepEqual(previews.evidence("local",{url:"http://example.invalid"}),[]);
+  assert.ok(stop.execute({id:launch.id},{...ctx,sessionId:"other"}).error);
+  const fact=previews.evidence("local",args)[0];
+  assert.match(previews.evidence("local",{id:launch.id},"preview__check")[0].text,/fresh installed Chrome/);
+  assert.equal(JSON.parse(fact.text).commit,launch.commit);
+  assert.doesNotMatch(fact.text,/secret|uncommitted/);
+  assert.equal(stop.execute({id:launch.id},ctx).status,"stopped");
+  const other=createServer().listen(Number(new URL(launch.url).port),"127.0.0.1");
+  t.after(()=>other.close());
+  await new Promise((yes,no)=>other.once("listening",yes).once("error",no));
+  assert.deepEqual(previews.evidence("local",args),[]);
+});
+
+test("commit review separates staged and unstaged paths without exposing file contents or untracked names", async t => {
+  const {work} = await sandbox(t);
+  const git = (...args) => execFileSync("git", ["-C", work, ...args]);
+  git("init", "-q");
+  const name = "two versions.txt";
+  await writeFile(join(work,name), "staged");
+  git("add","--",name);
+  await writeFile(join(work,name), "edited after staging");
+  await writeFile(join(work,"untracked.txt"), "private");
+  const controller = new AbortController();
+  assert.deepEqual(await commitReviewPaths(work,controller.signal), {
+    stagedPathsBeforeCommand:[name], unstagedTrackedPathsBeforeCommand:[name],
+  });
+  controller.abort();
+  await assert.rejects(commitReviewPaths(work,controller.signal), {name:"AbortError"});
+});
+
+test("Lead memory seeds once, preserving explicit empty preferences and multilingual drafts", async t => {
+  const f = await sandbox(t);
+  const path = join(f.home, "lead-preferences.json");
+  assert.notEqual(leadMemoryScope(f.work), leadMemoryScope(f.home));
+  assert.deepEqual(starterMemories(path).filter(m => m.alwaysInclude).map(m => m.key), ["requirements", "planning", "ux", "testing"]);
+  const saved = defaultLeadPreferences();
+  saved.revision = 1;
+  await writeFile(path, JSON.stringify(saved));
+  assert.ok(starterMemories(path).every(m => !m.content && !m.alwaysInclude));
+  saved.preferences.plan = { enabled: true, choice: "custom", custom: "測".repeat(1500) };
+  saved.preferences.tests.custom = "Draft only";
+  await writeFile(path, JSON.stringify(saved));
+  let entries;
+  let interrupted = true;
+  const memory = {
+    list: async () => ({ initialized: !!entries }),
+    initialize: async seeds => {
+      if (interrupted) throw Error("interrupted");
+      entries = seeds;
+    },
+  };
+  await assert.rejects(initializeLeadMemory(memory, path), /interrupted/);
+  interrupted = false;
+  await initializeLeadMemory(memory, path);
+  assert.deepEqual(entries.filter(m => m.content).map(m => m.content), [saved.preferences.plan.custom]);
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), saved);
+  entries.find(m => m.key === "planning").content = "Updated in chat";
+  await initializeLeadMemory(memory, path);
+  assert.equal(entries.find(m => m.key === "planning").content, "Updated in chat");
+});
+
+async function fixture(t, externalReview = false, seeded = false, concurrency = {}) {
   const f = await sandbox(t);
   const git = (...args) => execFileSync("git", ["-C", f.work, ...args]);
   git("init", "-q");
@@ -26,7 +120,7 @@ async function fixture(t, externalReview = false, seeded = false) {
     env = { PATH: f.root + ":" + process.env.PATH };
     routes.implementer = { runtime: "claude", model: "fixture" };
   }
-  const startTeam = () => new CliTeam([], f.home, {}, manager, () => { throw Error("unavailable"); }, true, {}, Object.values(routes).map(route => route.runtime), env, routes, "local/default", undefined, seeded, undefined, seeded);
+  const startTeam = () => new CliTeam([], f.home, {}, manager, () => { throw Error("unavailable"); }, true, concurrency, Object.values(routes).map(route => route.runtime), env, routes, "local/default", undefined, seeded, undefined, seeded);
   const team = startTeam();
   const room = team.createRoom({ model: { provider: "local", name: "lead" }, mode: "ask" });
   team.bindLead("s_test", room, ref);
@@ -34,6 +128,193 @@ async function fixture(t, externalReview = false, seeded = false) {
   const board = team.board(room);
   const execute = (name, args) => board.execute({role:"lead"}, name, args, {sessionId:"s_test",turnId:"turn",callId:randomUUID()});
   return { ...f, team, board, execute, room, startTeam, ref };
+}
+
+test("local native assignments enforce role tools on a shared OAuth MCP connection", async t => {
+  const f = await sandbox(t);
+  const endpoint = await testMcpEndpoint(t);
+  const credentials = new Map();
+  const connectors = new TeamConnectors(f.home, {
+    async read(id) { return structuredClone(credentials.get(id) ?? {}); },
+    async save(id, value) { credentials.set(id, structuredClone(value)); },
+    async remove(id) { credentials.delete(id); },
+  });
+  const git = new GitTeam(await gitRepository(f.work, true), f.home);
+  const ref = git.newSession();
+  await git.lead(ref);
+  const observations = new Map();
+  const spawnWorker = async name => {
+    const session = { id: "session_" + name, async snapshot() { return {}; } };
+    const context = { sessionId: session.id, signal: AbortSignal.timeout(3000) };
+    return { shared: true, engine: {
+      start() { return {
+        id: session.id,
+        async ensureWorkerSession() { return session; },
+        async runTurn() {
+          const list = await gateway.list_tools.execute({}, context);
+          const invoke = tool => gateway.call_tool.execute({ connection, tool, arguments: {} }, context);
+          observations.set(name, {
+            list: list.tools.map(tool => tool.name),
+            read: await invoke("read_ticket"),
+            write: await invoke("write_ticket"),
+          });
+          return { status: "completed", text: "Checked the role tools." };
+        },
+      }; },
+    } };
+  };
+  const team = new CliTeam([], f.home, {}, git, spawnWorker, true, {}, [], {}, {}, "local/test",
+    undefined, true, undefined, false, undefined, undefined, false, f.work, [], connectors);
+  t.after(() => team.close());
+  const room = team.createRoom({ model: { provider: "local", name: "test" }, mode: "ask" });
+  const lead = "s_lead";
+  team.bindLead(lead, room, ref);
+  const board = team.board(room);
+  const registrations = team.sharedRegistrations(Mailroom.tools("lead", () => room), team.mcp.tools("lead", () => ({ board, actor: { role: "lead" } })));
+  const gateway = registrations.find(item => item.namespace === "connectors").tools;
+  const view = await openMailroomView(room, new SessionTrace(), () => board, undefined, () => lead, undefined,
+    (session, action, args) => team.workerAccess(session, action, args));
+  t.after(() => view.close());
+  const post = async (action, args = {}, write = view.writeKey) => fetch(view.url + "api/worker-access", {
+    method: "POST",
+    headers: { Origin: new URL(view.url).origin, "Content-Type": "application/json", "X-OpenWorker-Write": write },
+    body: JSON.stringify({ action, ...args }),
+  });
+  const operator = async (action, args) => {
+    const response = await post(action, args);
+    const result = await response.json();
+    assert.equal(response.status, 200, result.error);
+    return result;
+  };
+  assert.equal((await post("connector-list", {}, "")).status, 403);
+  const login = await operator("connector-connect", { label: "Project tracker", endpoint: endpoint.url });
+  assert.equal(login.status, "sign-in");
+  const authorization = new URL(login.url);
+  const callback = new URL(authorization.searchParams.get("redirect_uri"));
+  callback.searchParams.set("state", "forged");
+  callback.searchParams.set("code", "fake");
+  assert.equal((await fetch(callback)).status, 400);
+  assert.equal((await fetch(authorization)).status, 200);
+  await until(async () => {
+    const result = await operator("connector-status", { attempt: login.attempt });
+    assert.notEqual(result.status, "failed", result.error);
+    return result.status === "connected";
+  });
+  const saved = await operator("connector-list");
+  assert.doesNotMatch(JSON.stringify(saved), /fixture-token/);
+  const connection = saved.connections[0].id;
+  const anotherProject = new TeamConnectors(f.home);
+  assert.deepEqual(anotherProject.connections(), saved.connections);
+  anotherProject.close();
+  const grant = tool => ({ connection, tool });
+  const add = (name, role, tool) => operator("add", {
+    name, role, connectorTools: [grant(tool)], previousTools: [],
+  });
+  await add("builder", "implementer", "write_ticket");
+  await operator("add", { name: "builder-two", role: "implementer" });
+  await add("inspector", "verifier", "read_ticket");
+  assert.equal((await post("set-role-tools", {
+    role: "implementer", connectorTools: [grant("read_ticket")], previousTools: [],
+  })).status, 409);
+  const execute = (name, args) => board.execute({ role: "lead" }, name, args,
+    { sessionId: lead, turnId: "turn", callId: randomUUID() });
+  endpoint.expire();
+  for (const worker of ["builder", "builder-two", "inspector"]) {
+    const card = execute("create", { title: "Check " + worker, criteria: "Call the allowed tool" }).item;
+    const assignment = execute("assign", { id: card.id, revision: card.revision, worker });
+    assert.ok(assignment.item, assignment.error);
+  }
+  await until(() => observations.size === 3 && !board.snapshot().items.some(item => item.status === "running"));
+  for (const name of ["builder", "builder-two"]) {
+    assert.deepEqual(observations.get(name).list, ["write_ticket"]);
+    assert.match(observations.get(name).read.error, /unavailable/);
+    assert.deepEqual(observations.get(name).write.content, [{ type: "text", text: "write_ticket [redacted]" }]);
+  }
+  assert.deepEqual(observations.get("inspector").list, ["read_ticket"]);
+  assert.deepEqual(observations.get("inspector").read.content, [{ type: "text", text: "read_ticket [redacted]" }]);
+  assert.match(observations.get("inspector").write.error, /unavailable/);
+  assert.deepEqual(endpoint.calls.sort(), ["read_ticket", "write_ticket", "write_ticket"]);
+  assert.equal(endpoint.refreshes(), 1);
+  const outside = { sessionId: "session_builder", signal: new AbortController().signal };
+  assert.match((await gateway.call_tool.execute({ connection, tool: "write_ticket", arguments: {} }, outside)).error, /unavailable/);
+  await operator("connector-disconnect", { connection });
+  assert.equal(credentials.size, 0);
+  assert.equal((await operator("connector-list")).connections[0].status, "disconnected");
+});
+
+async function testMcpEndpoint(t) {
+  let origin, redirect, challenge;
+  const calls = [];
+  const tools = ["read_ticket", "write_ticket"].map(name => ({ name, inputSchema: { type: "object" } }));
+  let token = "fixture-token", expired = false, refreshes = 0;
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url, origin);
+    const json = (data, status = 200) => response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(data));
+    const body = async () => {
+      const parts = [];
+      for await (const chunk of request) parts.push(chunk);
+      return Buffer.concat(parts).toString("utf8");
+    };
+    if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+      return json({ resource: origin + "/mcp", authorization_servers: [origin] });
+    }
+    if (url.pathname === "/.well-known/oauth-authorization-server") {
+      return json({
+        issuer: origin, authorization_endpoint: origin + "/authorize", token_endpoint: origin + "/token",
+        registration_endpoint: origin + "/register", response_types_supported: ["code"],
+        code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"],
+        authorization_response_iss_parameter_supported: true,
+      });
+    }
+    if (url.pathname === "/register") {
+      const metadata = JSON.parse(await body());
+      [redirect] = metadata.redirect_uris;
+      return json({ ...metadata, client_id: "fixture-client" }, 201);
+    }
+    if (url.pathname === "/authorize") {
+      challenge = url.searchParams.get("code_challenge");
+      const callback = new URL(redirect);
+      callback.searchParams.set("state", url.searchParams.get("state"));
+      callback.searchParams.set("code", "fixture-code");
+      callback.searchParams.set("iss", origin);
+      return response.writeHead(302, { Location: callback.href }).end();
+    }
+    if (url.pathname === "/token") {
+      const form = new URLSearchParams(await body());
+      if (form.get("grant_type") === "refresh_token") {
+        if (form.get("refresh_token") !== "fixture-refresh") return json({ error: "invalid_grant" }, 400);
+        refreshes++;
+        token = "fixture-token-renewed";
+        expired = false;
+        return json({ access_token: token, token_type: "Bearer", refresh_token: "fixture-rotated" });
+      }
+      if (form.get("code") !== "fixture-code" || form.get("redirect_uri") !== redirect ||
+          createHash("sha256").update(form.get("code_verifier") ?? "").digest("base64url") !== challenge)
+        return json({ error: "invalid_grant" }, 400);
+      return json({ access_token: token, token_type: "Bearer", refresh_token: "fixture-refresh" });
+    }
+    if (url.pathname !== "/mcp") return response.writeHead(404).end();
+    if (expired || request.headers.authorization !== "Bearer " + token) {
+      return response.writeHead(401, { "WWW-Authenticate": 'Bearer resource_metadata="' + origin + '/.well-known/oauth-protected-resource/mcp"' }).end();
+    }
+    if (request.method !== "POST") return response.writeHead(405).end();
+    const { id, method, params } = JSON.parse(await body());
+    if (id === undefined) return response.writeHead(202).end();
+    let result;
+    if (method === "initialize") result = {
+      protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" },
+    };
+    if (method === "tools/list") result = { tools };
+    if (method === "tools/call") {
+      calls.push(params.name);
+      result = { content: [{ type: "text", text: params.name + " " + token }] };
+    }
+    return json({ jsonrpc: "2.0", id, result });
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  origin = "http://127.0.0.1:" + server.address().port;
+  return { url: origin + "/mcp", calls, expire() { expired = true; }, refreshes: () => refreshes };
 }
 
 test("managed Lead inspection reads the committed blob and patch in its checkout", async t => {
@@ -67,6 +348,74 @@ test("a tagged and an untagged assignment resolve independently of the lead mode
   }
 });
 
+test("verification choice is shared, staffs a persistent Verifier and affects prospective assignments", async t => {
+  const {team,board,execute,startTeam,ref} = await fixture(t,false,true);
+  const entries = [];
+  const memory = {
+    list: async () => ({ initialized:true, entries }),
+    create: async entry => { entries.push(entry); },
+  };
+  await board.bindLeadMemory(memory);
+  let questions = 0;
+  board.askVerification = async () => { questions++; return verificationChoices[1]; };
+  const gate = execute("create",{title:"Gate",criteria:"Ready"}).item;
+  const create = () => execute("create",{title:"Feature",role:"implementer",criteria:"Tests",dependencies:[gate.id]}).item;
+  const first = create();
+  assert.equal(questions,0);
+  const signal = new AbortController().signal;
+  await Promise.all([board.beforeCoding(signal), board.beforeCoding(signal)]);
+  assert.equal(questions,1);
+  assert.equal(entries[0].alwaysInclude,true);
+  const assigned = execute("assign",{id:first.id,revision:1}).item;
+  assert.equal(assigned.owners.reviewer,"verifier-1");
+  assert.notEqual(assigned.owners.builder,assigned.owners.reviewer);
+  assert.equal(board.snapshot().staffing.managed["verifier-1"].approvalMode,"auto-approve");
+  const spawn = team.leadTools().find(group => group.namespace === "team").tools.spawn;
+  const context = {sessionId:"s_test",turnId:"turn",callId:randomUUID(),signal};
+  assert.equal((await spawn.execute({name:"verifier-2",preset:"verifier"},context)).role,"verifier");
+  assert.equal(board.snapshot().staffing.managed["verifier-2"].approvalMode,"auto-approve");
+  entries[0].content = verificationChoices[2];
+  await board.beforeCoding(signal);
+  assert.equal(create().procedure.reviewer,"Implementer evidence");
+  assert.equal(board.snapshot().items.find(item=>item.id===first.id).owners.reviewer,"verifier-1");
+  await team.close();
+  const resumed = startTeam();
+  t.after(()=>resumed.close());
+  const room=resumed.createRoom({model:{provider:"local",name:"lead"},mode:"ask"});
+  resumed.bindLead("s_test",room,ref);
+  const restored = resumed.board(room);
+  await restored.bindLeadMemory(memory);
+  restored.askVerification = async () => { throw Error("duplicate question"); };
+  await restored.beforeCoding(signal);
+  assert.equal(restored.snapshot().roles["verifier-1"],"verifier");
+  assert.equal(restored.snapshot().roles["verifier-2"],"verifier");
+});
+
+test("custom verification instructions, capacity and published procedures are respected", async t => {
+  const {team,board,execute}=await fixture(t,false,true,{verifier:1});
+  const entries=[];
+  await board.bindLeadMemory({
+    list:async()=>({initialized:true,entries}),
+    create:async entry=>{entries.push(entry);},
+  });
+  const signal=new AbortController().signal;
+  board.askVerification=async()=>"Independently verify database changes.";
+  await board.beforeCoding(signal);
+  assert.equal(board.verificationStrategy,"Independently verify database changes.");
+  assert.equal(board.snapshot().roles["verifier-1"],undefined);
+  entries[0].content=verificationChoices[1];
+  await board.refreshVerification();
+  const spawn=team.leadTools().find(group=>group.namespace==="team").tools.spawn;
+  const result=await spawn.execute({name:"verifier-2",preset:"verifier"},{sessionId:"s_test",turnId:"turn",callId:randomUUID(),signal});
+  assert.match(result.error,/capacity/);
+  const templates=board.templates();
+  const profile={...templates.profiles[0],reviewer:"Lead"};
+  const save=board.saveProcedure({revision:templates.revision,profile,makeDefault:false});
+  assert.equal(board.publishedProcedure.reviewer,"Fresh agent");
+  assert.equal(board.publishProcedure(0,save.body.revision).status,200);
+  assert.equal(execute("create",{title:"Manual review",criteria:"Lead checks it"}).item.procedure.reviewer,"Lead");
+});
+
 test("a new local roster is lazy, supports custom types, and resumes without reseeding", async t => {
   const {team,board,execute,startTeam,ref} = await fixture(t,false,true);
   assert.deepEqual(Object.keys(board.snapshot().roles),["implementer-1","implementer-2","implementer-3"]);
@@ -93,6 +442,40 @@ test("a new local roster is lazy, supports custom types, and resumes without res
   assert.equal(assigned.assignee,"journey-1");
   assert.equal(assigned.execution.model,"local/design");
   assert.deepEqual([assigned.owners.builder,assigned.owners.reviewer],["journey-1","journey-1"]);
+});
+
+test("Board defaults affect only future native workers and persist independently of Lead mode",async t=>{
+  const {team,board,startTeam,ref}=await fixture(t,false,true);
+  const access=(action,args)=>team.workerAccess("s_test",action,args);
+  const staff=()=>board.snapshot().staffing;
+  assert.equal(staff().defaultWorkerApproval,"auto-approve");
+  await assert.rejects(access("approval-default",{mode:"bypass-approvals",previous:"auto-approve"}),/Manual/);
+  await access("approval-default",{mode:"ask",previous:"auto-approve"});
+  await assert.rejects(access("approval-default",{mode:"ask",previous:"auto-approve"}),/changed/);
+  await assert.rejects(access("approval-mode",{name:"implementer-1",mode:"auto-approve",previous:"ask",applyDefault:true}),/default changed/);
+  assert.equal(staff().managed["implementer-1"].approvalMode,"auto-approve");
+  await access("duplicate",{source:"implementer-1",name:"implementer-4"});
+  await access("add",{name:"designer-1",role:"designer",runtime:"openworker"});
+  board.provisionVerifier();
+  const resumed=startTeam();t.after(()=>resumed.close());
+  const again=resumed.createRoom({model:{provider:"local",name:"lead"},mode:"bypass-approvals"});
+  resumed.bindLead("s_test",again,ref);
+  const snapshot=()=>resumed.board(again).snapshot().staffing;
+  assert.equal(snapshot().defaultWorkerApproval,"ask");
+  await resumed.workerAccess("s_test","approval-default",{mode:"auto-approve",previous:"ask"});
+  for(const name of ["implementer-4","verifier-1","designer-1"])assert.equal(snapshot().managed[name].approvalMode,"ask");
+  assert.equal(snapshot().managed["implementer-1"].approvalMode,"auto-approve");
+});
+
+test("a native Manual default does not control external workers",async t=>{
+  const {team,board}=await fixture(t);
+  const access=(action,args)=>team.workerAccess("s_test",action,args);
+  await access("approval-default",{mode:"ask",previous:"auto-approve"});
+  await access("add",{name:"qa",role:"verifier",runtime:"codex"});
+  const worker=board.snapshot().staffing.managed.qa;
+  assert.equal(worker.approvalMode,"auto-approve");
+  assert.equal(worker.editableApprovals,false);
+  await assert.rejects(access("approval-mode",{name:"qa",mode:"ask",previous:"auto-approve",applyDefault:true}),/runtime manages/);
 });
 
 test("duplicating a managed worker copies its configuration and starts fresh after resume",async t=>{
@@ -173,6 +556,54 @@ test("the Lead can integrate a self-verified submission with a comment and forma
   const workspace=team.leadTools().find(ns=>ns.namespace==="workspace");
   const receipt=await workspace.tools.integrate.execute({id:submitted.id,revision:submitted.revision},{sessionId:"s_test",turnId:"turn",callId:randomUUID(),signal:new AbortController().signal});
   assert.equal(receipt.commit,submitted.submission.commit,receipt.error);
+});
+
+test("a missing report can be recovered with exact evidence and integrated after restart", async t => {
+  const {team,board,execute,startTeam,ref:teamRef} = await fixture(t,true,true);
+  board.setUpdateBatchSeconds(0);
+  const source = execute("create",{title:"Interrupted handoff",role:"implementer",criteria:"Check game.txt"}).item;
+  execute("assign",{id:source.id,revision:source.revision});
+  const interrupted = await until(()=>board.snapshot().items.find(c=>c.id===source.id && c.status==="blocked"));
+  assert.ok(interrupted.submission,interrupted.result);
+  const notice = await until(()=>board.pendingNotices().find(n=>n.text.includes("work.recover_submission")));
+  assert.ok(notice.text.includes(interrupted.submission.commit));
+  const args = {id:source.id,revision:interrupted.revision,commit:interrupted.submission.commit,evidence:"Read game.txt in the submitted tree and verified the prompt."};
+  assert.ok(execute("recover_submission",{...args,revision:1}).error);
+  assert.ok(execute("recover_submission",{...args,commit:"b".repeat(40)}).error);
+  assert.ok(execute("recover_submission",{...args,evidence:" "}).error);
+  const recovered = execute("recover_submission",args);
+  assert.equal(recovered.item?.status,"review",recovered.error);
+  assert.equal(recovered.item.report.commit,args.commit);
+  await team.close();
+  const resumed = startTeam();
+  t.after(()=>resumed.close());
+  const room = resumed.createRoom({model:{provider:"local",name:"lead"},mode:"ask"});
+  resumed.bindLead("s_test",room,teamRef);
+  const workspace = resumed.leadTools().find(ns=>ns.namespace==="workspace");
+  const receipt = await workspace.tools.integrate.execute({id:args.id,revision:recovered.item.revision},
+    {sessionId:"s_test",turnId:"turn",callId:randomUUID(),signal:new AbortController().signal});
+  assert.equal(receipt.commit,args.commit,receipt.error);
+});
+
+test("report-only retries recover only the previous builder's submission and still require independent review", async t => {
+  const {home} = await sandbox(t);
+  const path = join(home,"board.json");
+  const commit = "a".repeat(40);
+  const previous = {from:"blocked",outcome:"reopen",assignee:"dev",result:"The worker finished without a Board report.",
+    submission:{id:"1".repeat(32),base:"b".repeat(40),commit}};
+  const card = {id:"work-1",revision:10,title:"Build",description:"",criteria:"Checks pass",dependencies:[],
+    assignee:"dev",status:"blocked",procedure:{mode:0,reviewer:"Fresh agent"},owners:{builder:"dev",reviewer:"qa",closer:"Lead"},
+    report:{verdict:"ready_for_review",outcome:"review",evidence:"Report only"},decisions:[previous],
+    result:"Implementation ended without a submitted revision."};
+  await writeFile(path,JSON.stringify({version:1,items:[card,{...card,id:"work-2",assignee:"other"}],notices:[],operations:{}}));
+  const board = new WorkBoard(path,new Mailroom(),{},()=>false,()=>{},true);
+  t.after(()=>board.close());
+  const recover = id=>board.execute({role:"lead"},"recover_submission",{id,revision:10,commit,evidence:"Inspected the submitted SHA and ran the checks."},
+    {sessionId:"s_test",turnId:"t",callId:id});
+  assert.ok(recover("work-2").error);
+  assert.equal(recover("work-1").item.submission.commit,commit);
+  assert.equal(recover("work-1").replayed,true);
+  assert.throws(()=>board.readyForIntegration("work-1",11),/passing review/);
 });
 
 test("invalid role configs fail at startup", async t => {
@@ -775,7 +1206,7 @@ test("TUI provider setup selects the wire protocol and persists only endpoint me
   const manager=new BoardModelSettings(settings,{}),choices=[0,3],answers=["fixture-gemini",secret,"http://127.0.0.1:4555/v1beta"],screen=[];
   t.mock.method(globalThis,"fetch",async(url,opts)=>{assert.equal(new URL(url).pathname,"/v1beta/models");assert.equal(opts.headers["x-goog-api-key"],secret);return Response.json({models:[{name:"models/test",supportedGenerationMethods:["generateContent"]}]})});
   const prompt={choose:async()=>choices.shift(),ask:async(label,opts)=>{if(label.includes("API key"))assert.equal(opts.secret,true);return answers.shift()}};
-  assert.equal(await providerPicker(manager,prompt,s=>screen.push(s)),"fixture-gemini");assert.ok(!screen.join("").includes(secret));
+  assert.deepEqual(await providerPicker(manager,prompt,s=>screen.push(s)),{id:"fixture-gemini"});assert.ok(!screen.join("").includes(secret));
   const saved=[];loadProjectEndpoints(f.root,saved);assert.equal(saved[0].api,"gemini");assert.ok(!JSON.stringify(saved).includes(secret));
   assert.deepEqual(manager.read().providers[0].models,["test"]);
 });
@@ -787,15 +1218,171 @@ test("built-in API key setup uses each default protocol without a second choice"
   const f=await sandbox(t);
   const settings=new BoardModelSettings({options:{env:{CODEX_HOME:f.root},paths:{dir:f.root},specs:providerSpecs({},{})}});
   const providers=settings.read().providers.filter(p=>p.id!=="openrouter-account" && p.canSave);
-  for(const [id,protocol] of Object.entries({openai:"responses",anthropic:"anthropic",gemini:"gemini",fireworks:"chat-completions",together:"chat-completions",openrouter:"chat-completions"})){
+  for(const [id,protocol] of Object.entries({openai:"responses",anthropic:"anthropic",gemini:"gemini",fireworks:"chat-completions",together:"chat-completions",openrouter:"chat-completions",nvidia:"chat-completions",huggingface:"chat-completions"})){
     let picks=0;
     const prompt={
       choose:async()=>{assert.equal(picks++,0);return providers.findIndex(p=>p.id===id);},
       ask:async(label,options)=>{assert.match(label,/API key/);assert.ok(options.secret);return "fixture-key";}
     };
     const manager={read:()=>settings.read(),change:async args=>{assert.equal(args.protocol,protocol);assert.equal(args.endpoint,"");}};
-    assert.equal(await providerPicker(manager,prompt,()=>{},true),id);
+    assert.deepEqual(await providerPicker(manager,prompt,()=>{},true),{id});
   }
+});
+
+test("NVIDIA and Hugging Face share provider setup and keep credentials off their public catalogs", async t => {
+  const { BoardModelSettings } = await import("../dist/board-models.js");
+  const { listModels, providerSpecs, resolveModel } = await import("../dist/providers.js");
+  const f = await sandbox(t);
+  const env = { CODEX_HOME: f.root };
+  const specs = providerSpecs({}, env);
+  const key = "fixture-hosted-key";
+  const nvidiaModel = "nvidia/nemotron-3.5-super-vl-120b-a12b";
+  const hfModel = "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-FP8";
+  const keys = [];
+  const settings = new BoardModelSettings({
+    options: { env, specs, paths: { dir: f.root } },
+    harness: { setModelProvider: async spec => keys.push(spec) },
+  });
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(options.headers.authorization, undefined);
+    const nvidia = String(url) === "https://integrate.api.nvidia.com/v1/models";
+    if (!nvidia) assert.equal(String(url), "https://router.huggingface.co/v1/models");
+    return Response.json({ data: (nvidia
+      ? [nvidiaModel, "nvidia/nemotron-3.5-embed-1b", "nvidia/nemotron-3.5-content-safety", "openai/gpt-oss-20b"]
+      : [hfModel, "deepseek-ai/DeepSeek-V4.1-Flash"]).map(id => ({ id })) });
+  });
+  for (const [provider, keyEnv, model, expected] of [
+    ["nvidia", "NVIDIA_API_KEY", nvidiaModel, [nvidiaModel]],
+    ["huggingface", "HF_TOKEN", hfModel, ["deepseek-ai/DeepSeek-V4.1-Flash", hfModel]],
+  ]) {
+    const spec = specs.find(p => p.id === provider);
+    assert.equal(spec.keyEnv, keyEnv);
+    assert.deepEqual(await listModels(spec, {}), expected);
+    const action = { action: "configure", provider, key, endpoint: "" };
+    await assert.rejects(settings.change({ ...action, protocol: "responses" }), /custom provider ID/);
+    await settings.change({ ...action, protocol: "chat-completions" });
+    const published = settings.read().providers.find(p => p.id === provider);
+    assert.equal(published.fixedProtocol, "chat-completions");
+    assert.equal(published.publicCatalog, true);
+    assert.equal(published.configured, true);
+    assert.deepEqual(published.models, expected);
+    assert.deepEqual(resolveModel(`${provider}/${model}`, {}, specs, env), { provider, name: model });
+  }
+  assert.deepEqual(keys.map(spec => [spec.name, spec.api, spec.credentials.apiKey]), [
+    ["nvidia", "chat-completions", key], ["huggingface", "chat-completions", key],
+  ]);
+  assert.ok(!JSON.stringify(settings.read()).includes(key));
+  assert.ok(!(await readFile(join(f.root, "provider-endpoints.json"), "utf8")).includes(key));
+});
+
+test("cloud provider setup probes the selected deployment and keeps API keys out of project metadata", async t => {
+  const { providerPicker } = await import("../dist/provider-picker.js");
+  const { BoardModelSettings } = await import("../dist/board-models.js");
+  const { loadProjectEndpoints, providerSpecs, resolveModel } = await import("../dist/providers.js");
+  const f = await sandbox(t);
+  const env = { CODEX_HOME: f.root };
+  const specs = providerSpecs({}, env);
+  const credentials = [];
+  const settings = new BoardModelSettings({
+    options: { env, specs, paths: { dir: f.root } },
+    harness: { setModelProvider: async spec => credentials.push(spec) },
+  });
+  const key = "fixture-cloud-secret";
+  const calls = [];
+  let chatReply = "OK";
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(options.method, "POST");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers.authorization, "Bearer " + key);
+    const body = JSON.parse(options.body);
+    calls.push([String(url), body.model]);
+    if (String(url).endsWith("/chat/completions")) {
+      assert.deepEqual(body, {
+        model: "deepseek-deployment", messages: [{ role: "user", content: "Reply with OK." }], max_tokens: 8192,
+      });
+      return Response.json({ choices: [{ finish_reason: "stop", message: { content: chatReply } }] });
+    }
+    assert.equal(body.store, false);
+    assert.ok(body.max_output_tokens >= 8192);
+    return Response.json({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "OK" }] }] });
+  });
+
+  const providers = settings.read().providers.filter(p => p.canSave && p.id !== "openrouter-account");
+  const picks = [providers.findIndex(p => p.id === "bedrock"), 0];
+  const answers = ["us-east-1", key];
+  const screen = [];
+  const prompt = {
+    choose: async () => picks.shift(),
+    ask: async (label, options) => {
+      if (label.includes("key")) assert.equal(options.secret, true);
+      return answers.shift();
+    },
+  };
+  assert.deepEqual(await providerPicker(settings, prompt, line => screen.push(line), true),
+    { id: "bedrock", model: "us.amazon.ergo-1.0" });
+
+  const azure = { action: "configure", provider: "azure", model: "mai-flash-deployment", key };
+  await assert.rejects(settings.change({ ...azure, endpoint: "https://example.com" }), /Azure.*resource URL/);
+  await settings.change({ ...azure, endpoint: "https://my-resource.services.ai.azure.com/openai/v1/" });
+  const chatEndpoint = "https://my-resource.services.ai.azure.com/openai/v1/chat/completions";
+  const chatOptions = [];
+  const chatPicks = [
+    labels => {
+      assert.deepEqual(labels.filter(label => label.includes("Microsoft Foundry")), ["Azure / Microsoft Foundry · configured"]);
+      return labels.indexOf("Azure / Microsoft Foundry · configured");
+    },
+    labels => {
+      chatOptions.push(...labels);
+      return labels.indexOf("Chat Completions");
+    },
+    labels => labels.indexOf("Type a deployment name…"),
+  ];
+  answers.push(chatEndpoint, key, "deepseek-deployment");
+  assert.deepEqual(await providerPicker(settings, {
+    ...prompt, choose: async labels => chatPicks.shift()(labels),
+  }, line => screen.push(line), true), { id: "azure-chat", model: "deepseek-deployment" });
+  assert.deepEqual(chatOptions, ["Responses API", "Chat Completions"]);
+  assert.deepEqual(calls, [
+    ["https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1/responses", "us.amazon.ergo-1.0"],
+    ["https://my-resource.services.ai.azure.com/openai/v1/responses", "mai-flash-deployment"],
+    [chatEndpoint, "deepseek-deployment"],
+  ]);
+  chatReply = "";
+  await assert.rejects(settings.change({
+    ...azure, provider: "azure-chat", endpoint: chatEndpoint, model: "deepseek-deployment",
+  }), /did not return a completed reply/);
+  assert.deepEqual(credentials.map(c => [c.name, c.api]), [
+    ["bedrock", "responses"], ["azure", "responses"], ["azure-chat", "chat-completions"],
+  ]);
+  assert.deepEqual(settings.read().providers.filter(p => p.cloud === "azure").map(p => [p.id, p.fixedProtocol, p.models]), [
+    ["azure", "responses", ["mai-flash-deployment"]], ["azure-chat", "chat-completions", ["deepseek-deployment"]],
+  ]);
+  assert.ok(!JSON.stringify(settings.read()).includes(key));
+  assert.ok(!screen.join("\n").includes(key));
+  assert.ok(!(await readFile(join(f.root, "provider-endpoints.json"), "utf8")).includes(key));
+
+  const fresh = providerSpecs({}, {});
+  loadProjectEndpoints(f.root, fresh);
+  assert.equal(fresh.find(p => p.id === "azure").baseUrl, "https://my-resource.services.ai.azure.com/openai/v1");
+  assert.equal(fresh.find(p => p.id === "azure-chat").baseUrl, "https://my-resource.services.ai.azure.com/openai/v1");
+  assert.throws(() => resolveModel("azure/mai-flash-deployment", {}, providerSpecs({}, {}), { AZURE_OPENAI_API_KEY: key }), /AZURE_OPENAI_ENDPOINT/);
+  assert.deepEqual(resolveModel("azure/mai-flash-deployment", {}, fresh, { AZURE_OPENAI_API_KEY: key }),
+    { provider: "azure", name: "mai-flash-deployment" });
+  const chatEnv = { AZURE_OPENAI_ENDPOINT: chatEndpoint, AZURE_OPENAI_API_KEY: key };
+  assert.deepEqual(resolveModel("azure-chat/deepseek-deployment", {}, providerSpecs({}, chatEnv), chatEnv),
+    { provider: "azure-chat", name: "deepseek-deployment" });
+  const differentResource = { AZURE_OPENAI_ENDPOINT: "https://different.openai.azure.com", AZURE_OPENAI_API_KEY: key };
+  const pinned = providerSpecs({}, differentResource);
+  loadProjectEndpoints(f.root, pinned);
+  assert.throws(() => resolveModel("azure/mai-flash-deployment", {}, pinned, differentResource), /differs from this project's saved endpoint/);
+  const sandboxProviders = providerSpecs({}, {}, false);
+  loadProjectEndpoints(f.root, sandboxProviders);
+  assert.ok(!sandboxProviders.some(p => ["azure", "azure-chat", "bedrock"].includes(p.id)));
+  const legacy = providerSpecs({ providers: [{
+    id: "azure", api: "chat-completions", baseUrl: "https://example.test/v1", apiKeyEnv: "LEGACY_AZURE_KEY",
+  }] }, {});
+  loadProjectEndpoints(f.root, legacy);
+  assert.equal(legacy.find(p => p.id === "azure").baseUrl, "https://example.test/v1");
 });
 
 test("model picker offers new OpenAI aliases and accepts an unlisted model for any catalog size",async()=>{
@@ -873,4 +1460,31 @@ test("legacy role migration keeps unavailable references and respects later unas
   assert.deepEqual((await reopen().workerAccess("s_test","role-skills",{role:"designer"})).assigned,[]);
   const {skillContext}=await import("../dist/skill-library.js");
   assert.deepEqual(skillContext(work,"designer",[]),{});
+});
+
+test("a named MXC roster binds independent stage owners and the Lead closer", async t => {
+  const f = await sandbox(t);
+  const { defaults } = await import("../dist/procedures.js");
+  const templates = defaults();
+  templates.revision = 1;
+  templates.defaultMode = 2;
+  await writeFile(join(f.home, "operating-procedures.json"), JSON.stringify(templates));
+  const roles = {"implementer-1":"implementer","verifier-1":"verifier"};
+  const workers = Object.entries(roles).map(([name, role]) => ({
+    name, persona:{role}, open(){ throw Error("dispatch paused"); },
+  }));
+  const team = new CliTeam(workers, f.home, roles, undefined, undefined, false, {}, [], {}, {},
+    undefined, undefined, true, {transport:"mxc"}, true, f.home, "acp");
+  t.after(() => team.close());
+  const room = team.createRoom({model:{provider:"local",name:"test"},mode:"ask"});
+  team.bindLead("s_namedmxc", room, {base:"a".repeat(40),scope:"b".repeat(32)});
+  const board = team.board(room);
+  board.pauseDispatch();
+  const execute = (tool, args) => board.execute({role:"lead"}, tool, args,
+    {sessionId:"s_namedmxc", turnId:"qualification", callId:randomUUID()});
+  for (const title of ["First ticket", "Second ticket"]) {
+    const {item} = execute("create",{title,criteria:"Check the pushed SHA",role:"implementer"});
+    const result = execute("assign",{id:item.id,revision:item.revision,worker:"implementer-1"});
+    assert.deepEqual(result.item?.owners,{builder:"implementer-1",reviewer:"verifier-1",closer:"Lead"},result.error);
+  }
 });

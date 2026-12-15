@@ -457,6 +457,11 @@ export class AttemptJournal {
       return posts;
     })();
   }
+  postQuestion(sender:string,channel:string,text:string,operation:string){
+    if(this.db.prepare("SELECT 1 FROM posts WHERE board=? AND operation=?").get(this.board,operation))return false;
+    this.post(sender,channel,text,operation);
+    return true;
+  }
   post(sender: string, channel: string, text: string, operation: string) {
     return this.db.transaction(() => {
       const existing = this.db

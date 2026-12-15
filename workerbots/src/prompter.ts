@@ -385,7 +385,7 @@ export class Prompter {
       const footer=fit(hint);
       const split=footer.indexOf(" · ");
       const mode=split<0?footer:footer.slice(0,split);
-      const tone=mode==="Bypass approvals"?style.red:mode==="Auto review"?style.yellow:style.cyan;
+      const tone=mode==="Bypass approvals"?style.red:mode==="LLM reviewer"?style.yellow:style.cyan;
       const panel = this.approval && this.composer.choices ? {
         ...this.approval, selected: this.selected, choices: this.composer.choices, answer: this.rl.line, cursor: this.rl.cursor,
       } : undefined;

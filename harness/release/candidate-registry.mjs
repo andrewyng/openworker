@@ -11,7 +11,9 @@ export async function withCandidateRegistry(archives, test) {
   for (const file of await readdir(archives)) {
     if (!file.endsWith('.tgz')) continue;
     const path = join(archives,file);
-    const pkg = JSON.parse(execFileSync('tar',['-xOzf',path,'package/package.json'],{encoding:'utf8'}));
+    // GNU tar interprets a Windows drive letter as a remote host. Extract
+    // relative to the archive directory; ./ also protects colon-bearing names.
+    const pkg = JSON.parse(execFileSync('tar',['-xOzf','./'+file,'package/package.json'],{cwd:archives,encoding:'utf8'}));
     const hash = createHash('sha512');
     for await (const chunk of createReadStream(path)) hash.update(chunk);
     packages.set(pkg.name,{pkg,file,integrity:'sha512-'+hash.digest('base64')});

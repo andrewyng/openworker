@@ -86,6 +86,17 @@ impl StateStore for ScopedStore {
             .unwrap()
             .agent_team(sid, operation, args, call)
     }
+    fn supports_memory_management(&self) -> bool {
+        self.inner.lock().unwrap().supports_memory_management()
+    }
+    fn manage_memory(
+        &mut self,
+        sid: &str,
+        command: crate::assistant_tools::MemoryCommand,
+    ) -> Result<crate::assistant_tools::MemoryBank> {
+        self.metadata(sid)?;
+        self.inner.lock().unwrap().manage_memory(sid, command)
+    }
     fn assistant_call(
         &mut self,
         sid: &str,
