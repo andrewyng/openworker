@@ -1,7 +1,7 @@
 import { workshopRoles, machineRoles, avatarShade, portraitRole } from "./avatar-themes.js";
 import { leadMemoryPanel } from "./lead-memory-client.js";
 import type { TicketArtifact } from "./ticket-artifacts.js";
-import { strategies, type Strategy, modes,choices,stageOwners,stages,stepDescriptions,type Procedure } from "./procedures.js";
+import { compactPolicies, strategies, type Strategy, modes,choices,stageOwners,stages,stepDescriptions,type Procedure } from "./procedures.js";
 import { leadPreferenceChoices, leadPreferenceFields, leadPreferenceMaxLength, leadPreferenceSections, type LeadPreferences, type SavedLeadPreferences } from "./lead-preferences.js";
 import type { Attempt, ChannelPost, ConversationRoom, VideoAttachment } from "./attempt-journal.js";
 import type { Json, MailroomMessage, MailroomTask, MailroomTraceEvent } from "@openworkerai/harness-sdk";
@@ -3037,7 +3037,9 @@ const ownerLabels: Record<string, string> = {
 };
 
 function sameProcedure(a: Procedure, b: Procedure): boolean {
-  return (a.strategy ?? "auto") === (b.strategy ?? "auto") && a.mode === b.mode && a.builder === b.builder && a.reviewer === b.reviewer &&
+  return (a.planMilestones ?? true)===(b.planMilestones ?? true) && !!a.reviewPlan===!!b.reviewPlan &&
+    !!a.requireCommit===!!b.requireCommit && (a.compactPolicy ?? "auto")===(b.compactPolicy ?? "auto") &&
+    (a.strategy ?? "auto") === (b.strategy ?? "auto") && a.mode === b.mode && a.builder === b.builder && a.reviewer === b.reviewer &&
     a.closer === b.closer && a.size === b.size && a.guidance === b.guidance && a.extra === b.extra;
 }
 
@@ -3181,7 +3183,25 @@ function renderProcedures() {
   selector.value = profile.strategy ?? "auto";
   selector.onchange = () => { profile.strategy = selector.value as Strategy; updateControls(true); };
   strategy.append(selector);
-  fields.append(steps, strategy, sizing, guidance, extra, actions, status);
+  const planning = element("div",undefined,"milestone-options");
+  for (const [key,label] of [["planMilestones","Plan milestones for substantial tasks"],
+    ["reviewPlan","Review plans in chat before Lead dispatch"],
+    ["requireCommit","Require a commit for coding milestones"]] as const) {
+    const field = element("label");
+    const box = element("input");
+    box.type = "checkbox";
+    box.checked = profile[key] ?? (key==="planMilestones");
+    box.onchange = () => { profile[key]=box.checked; updateControls(true); };
+    field.append(box,document.createTextNode(label));
+    planning.append(field);
+  }
+  const context = element("label","Native worker compaction","procedure-field");
+  const policy = element("select");
+  for (const [id,label] of Object.entries(compactPolicies)) policy.add(new Option(label,id));
+  policy.value = profile.compactPolicy ?? "auto";
+  policy.onchange = () => { profile.compactPolicy=policy.value as Procedure["compactPolicy"]; updateControls(true); };
+  context.append(policy);
+  fields.append(steps, strategy, planning, context, sizing, guidance, extra, actions, status);
   form.append(fields);
   async function submit(path: string, payload: unknown, success: string, clearDraft = false) {
     if (savingProcedure || !writeKey) return;
@@ -3984,7 +4004,7 @@ function refreshRouting(): void {
 }
 
 function canParent(card:WorkItem) {
-  return card.strategy!=="single" && !card.verifies && !card.closes && card.status!=="done" && card.status!=="cancelled";
+  return !card.milestones?.length && card.strategy!=="single" && !card.verifies && !card.closes && card.status!=="done" && card.status!=="cancelled";
 }
 function openEditor(card?: WorkItem, parentId?:string): void {
   if (!writeKey) return;
@@ -4219,6 +4239,7 @@ function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
   }
   button.append(title);
   if (item.subtasks?.length) button.append(subtaskProgress(item));
+  if (item.milestones?.length) button.append(element("small",milestoneCount(item),"task-id"));
   if (item.parentId && !list) button.append(element("span","↳ "+item.parentId,"task-id"));
   const meta = element("span", undefined, "card-meta");
   const agentRole = !list && item.assignee ? data.workBoard?.roles[item.assignee] : undefined;
@@ -4632,7 +4653,33 @@ function denialSection(card:WorkItem, board:NonNullable<SessionViewSnapshot["wor
   return section;
 }
 
-const ticketTabs = ["Acceptance", "Activity", "Resources"] as const;
+function milestoneCount(card:WorkItem) {
+  const steps = card.milestones ?? [];
+  return steps.filter(m=>m.completedAt).length+" of "+steps.length+" milestones complete";
+}
+
+function milestonePanel(card:WorkItem) {
+  const steps = card.milestones;
+  if (!steps?.length) return [];
+  const list = element("ol",undefined,"milestone-list");
+  const active = steps.find(m=>!m.completedAt);
+  const external = card.execution && card.execution.runtime!=="openworker";
+  const policy = card.procedure?.compactPolicy ?? "auto";
+  for (const step of steps) {
+    const row = element("li");
+    const status = step.completedAt ? "Completed" : step===active ? "Current" : "Upcoming";
+    const heading = element("strong",step.id+" · "+step.title);
+    row.append(heading,element("small",status),element("p",step.criteria));
+    if (step.progress) row.append(element("p",step.progress));
+    if (step.evidence) row.append(element("p",step.evidence));
+    for (const sha of step.commits ?? []) row.append(element("code",sha));
+    if (!external && !step.completedAt && step!==steps.at(-1) && (policy==="every" || policy==="selected" && step.compactAfter))
+      row.append(element("small","Compact after this step"));
+    list.append(row);
+  }
+  return [element("h3",milestoneCount(card)),list];
+}
+const ticketTabs = ["Milestones", "Acceptance", "Activity", "Resources"] as const;
 type TicketTab = typeof ticketTabs[number];
 const ticketTabChoices = new Map<string, TicketTab>();
 
@@ -4652,7 +4699,7 @@ function ticketDetailTabs(
     try { selected = ticketTabs.find(tab => tab === localStorage.getItem(key)); }
     catch { /* Keep the in-memory selection when storage is unavailable. */ }
   }
-  const tabs = ticketTabs.map(label => {
+  const tabs = ticketTabs.filter(label=>label!=="Milestones" || content.Milestones.length).map(label => {
     const suffix = cardId + "-" + label.toLowerCase();
     const button = element("button", label, "ticket-tab");
     button.type = "button";
@@ -4705,7 +4752,7 @@ function ticketDetailTabs(
       target.button.focus();
     };
   }
-  activate(selected ?? "Acceptance");
+  activate(selected && tabs.some(t=>t.label===selected) ? selected : tabs[0]!.label);
   return section;
 }
 
@@ -4998,7 +5045,7 @@ function renderWork(): void {
       review.commit && "Target " + review.commit, checkoutObservation(review.observed)].filter(Boolean).join(" · "));
   }
   if (!activity.length) activity.push(element("p", "No activity recorded yet.", "ticket-empty"));
-  content.push(ticketDetailTabs(card.id, {Acceptance: acceptance, Activity: activity, Resources: resources},
+  content.push(ticketDetailTabs(card.id, {Milestones: milestonePanel(card), Acceptance: acceptance, Activity: activity, Resources: resources},
     images.length + clips.length + artifacts.length));
   if (writeKey && card.status === "backlog") {
     const change = element("button", "Change routing", "task-action");

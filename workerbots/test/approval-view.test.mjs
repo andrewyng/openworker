@@ -93,6 +93,9 @@ test("procedure settings keep the saved template, workspace default and active p
   const publish = editor.getByRole("button", { name: "Use for new tickets" });
   await github.click();
   const notes = editor.getByLabel("Additional instructions");
+  await editor.getByLabel("Execution strategy").selectOption("single");
+  await editor.getByLabel("Review plans in chat before Lead dispatch").check();
+  await editor.getByLabel("Native worker compaction").selectOption("selected");
   await notes.fill("Attach the GitHub Actions run.");
   assert.equal(await publish.isDisabled(), true);
   await templates.getByRole("button", { name: /Local worktrees/ }).click();
@@ -112,7 +115,22 @@ test("procedure settings keep the saved template, workspace default and active p
   await publish.click();
   await active.getByText("GitHub branches", { exact: true }).waitFor();
   assert.equal(board.publishedProcedure.mode, 2);
+  assert.equal(board.publishedProcedure.reviewPlan,true);
+  assert.equal(board.publishedProcedure.strategy,"single");
+  assert.equal(board.publishedProcedure.compactPolicy,"selected");
   assert.equal(board.snapshot().items.find(item => item.id === old.id).procedure.mode, 0);
+  const planned = board.execute({role:"lead"},"plan_milestones",{
+    id:old.id,revision:old.revision,milestones:[{title:"Design",criteria:"Document decisions"},{title:"Build",criteria:"Run tests"}]
+  },{sessionId:"s_test",turnId:"plan",callId:"plan"});
+  assert.ok(planned.item,planned.error);
+  const ticket = await browser.newPage();
+  await ticket.goto(view.url+"#task/"+old.id);
+  await ticket.getByRole("tab",{name:"Milestones"}).click();
+  await ticket.getByRole("heading",{name:"0 of 2 milestones complete"}).waitFor();
+  await ticket.getByText("M1 · Design").waitFor();
+  await ticket.getByRole("tab",{name:"Activity"}).click();
+  await ticket.getByText("Lead · Planned milestones").waitFor();
+  await ticket.close();
 
   await page.getByRole("link", { name: "Appearance" }).click();
   await page.getByRole("heading", { name: "Appearance" }).waitFor();

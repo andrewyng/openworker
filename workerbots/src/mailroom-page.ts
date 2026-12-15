@@ -872,6 +872,12 @@ input, select, textarea { accent-color: var(--accent); }
 .issue-content h3,.task-properties h3 { font-size:var(--section-size); line-height:var(--body-line); font-weight:600; margin:22px 0 6px; }
 .issue-content p,.issue-content li { font-size:var(--body-size); line-height:1.6; color:var(--text); }
 .issue-content p { white-space:pre-wrap; margin:0 0 8px; }
+.milestone-options { display:grid; gap:10px; font-size:13px; margin-block:14px }
+.milestone-options input { accent-color:var(--accent); margin:0 9px 0 0 }
+.milestone-list { list-style:none; padding:0 }
+.milestone-list li { padding-block:14px; border-top:1px solid var(--line); overflow-wrap:anywhere }
+.milestone-list small { margin-inline-start:12px; color:var(--muted) }
+.milestone-list code { display:block; font-size:12px }
 .ticket-tabs { margin-top:24px; }
 .ticket-tab-list { display:flex; flex-wrap:wrap; gap:4px clamp(10px,3vw,22px); border-bottom:1px solid var(--line); }
 .ticket-tab { display:inline-flex; align-items:center; gap:6px; padding:8px 2px 9px; margin-bottom:-1px; border:0; border-bottom:2px solid transparent; border-radius:0; background:transparent; color:var(--muted); font:inherit; cursor:pointer; }

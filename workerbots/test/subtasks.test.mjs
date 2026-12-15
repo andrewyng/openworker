@@ -439,8 +439,11 @@ test("parallel children have independent plans, ordered owner-only updates and r
   const complete=(params)=>f.board.execute(actor,"complete_milestone",params,ctx);
   assert.ok(complete({...args,milestone:"M4"}).error);
   assert.ok(complete({...args,commits:["invalid"]}).error);
+  f.board.setUpdateBatchSeconds(0);
   assert.equal(complete(args).item.milestones[0].evidence,args.evidence);
   assert.ok(complete(args).replayed);
+  await until(()=>f.board.pendingNotices().some(n=>n.text.includes("completed M1")));
+  assert.equal(f.board.workspaceSnapshot().leadActivity.filter(e=>e.tool==="work.complete_milestone").length,1);
   assert.ok(f.change(a,"revise_milestones",{milestones:[{...milestones[0],id:"M1"}]}).error);
   assert.equal(f.get(b).milestones[0].completedAt,undefined);
 });

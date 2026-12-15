@@ -85,6 +85,8 @@ export function applyMilestone(item: WorkItem, actor: WorkActor, name: keyof typ
     if (!Array.isArray(commits) || commits.length>32 || new Set(commits).size!==commits.length ||
       !commits.every((id):id is string=>typeof id==="string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(id)))
       return "Use distinct full Git commit IDs.";
+    if (current.coding && item.procedure?.requireCommit && !commits.length)
+      return "Include the full SHA of a commit for this coding milestone.";
     next.commits = commits;
     next.completedAt = new Date().toISOString();
   }

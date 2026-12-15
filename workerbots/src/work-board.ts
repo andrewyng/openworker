@@ -1224,10 +1224,13 @@ export class WorkBoard {
       });
     }
     const operations = operation ? { ...this.state.operations, [operation]: item.id } : this.state.operations;
-    const keep=(notice:WorkNotice)=> (preserveNotices || notice.itemId!==item.id) && (!supersede || notice.itemId!==obsolete.id);
+    const keep=(notice:WorkNotice)=> (notice.id.startsWith("milestone-") || preserveNotices || notice.itemId!==item.id) && (!supersede || notice.itemId!==obsolete.id);
     const notices = this.state.notices.filter(keep);
     const routineNotices = (this.state.routineNotices ?? []).filter(keep);
-    if (alert) (routine ? routineNotices : notices).push({ id: `board-${item.id}-${item.revision}`, itemId: item.id, text: alert });
+    if (alert) {
+      const prefix = change?.tool === "work.complete_milestone" ? "milestone" : "board";
+      (routine ? routineNotices : notices).push({id:prefix+"-"+item.id+"-"+item.revision, itemId:item.id, text:alert});
+    }
     const routineDueAt = routineNotices.length
       ? this.state.routineDueAt ?? Date.now() + (this.state.updateBatchSeconds ?? defaultBatchSeconds)*1000
       : undefined;
@@ -1606,7 +1609,16 @@ export class WorkBoard {
         case "complete_milestone": {
           const error = applyMilestone(item, actor, name, args);
           if (error) return {error};
-          if (!this.saveItem(item,operation,undefined,undefined,undefined,undefined,false,true)) return {error:saveError};
+          const step = item.milestones?.find(m=>m.id===args.milestone);
+          const next = item.milestones?.find(m=>!m.completedAt);
+          const action = name==="plan_milestones" ? "Planned milestones" : name==="revise_milestones" ? "Revised remaining milestones"
+            : (name==="complete_milestone" ? "Completed " : "Updated ")+step!.id+" · "+step!.title;
+          const actorName = actor.role==="worker" ? actor.name : "Lead";
+          const alert = name==="complete_milestone" && actor.role==="worker"
+            ? item.id+" · "+actorName+" completed "+step!.id+". "+(next ? "Continuing with "+next.id : "Preparing handoff")+". Read work.get for evidence."
+            : undefined;
+          const change = {tool:"work."+name,action:actorName+" · "+action,turn:ctx.turnId,callId:ctx.callId};
+          if (!this.saveItem(item,operation,alert,undefined,undefined,change,true,true)) return {error:saveError};
           return {item: publicItem(item), ticket_revision:item.revision};
         }
         case "set_completion": {
@@ -1838,6 +1850,7 @@ export class WorkBoard {
     if (item.execution?.source !== "joined") this.journal.start(running,this.roles[worker]);
     const taskText = [
       `Work board assignment ${item.id} · ${item.title}`,
+      !item.verifies && !item.closes ? "Read work.get and follow the current ticket plan. For substantial unplanned work, use work.plan_milestones if enabled. Refine the current step with work.update_milestone progress after inspecting the repository. Suggest changes to remaining steps in a ticket comment. For each step call work.complete_milestone with id, revision, milestone ID, evidence and any full commit IDs. Follow its continuation instructions. Keep working on this ticket without waiting for Lead acknowledgement. Complete all milestones before submission and final report." : "",
       item.muteChannels ? "Call work.mute_channel before starting and work.unmute_channel when finished. Channel history remains available." : "",
       item.handoff ? `User handoff note: ${item.handoff}` : "",
       ...notes.map(m => "Message from the user: " + this.messageInput(m)),
