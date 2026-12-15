@@ -1,6 +1,8 @@
 import { workshopRoles, machineRoles, avatarShade, portraitRole } from "./avatar-themes.js";
+import { leadMemoryPanel } from "./lead-memory-client.js";
 import type { TicketArtifact } from "./ticket-artifacts.js";
 import { modes,choices,stageOwners,stages,stepDescriptions,type Procedure } from "./procedures.js";
+import { leadPreferenceChoices, leadPreferenceFields, leadPreferenceMaxLength, leadPreferenceSections, type LeadPreferences, type SavedLeadPreferences } from "./lead-preferences.js";
 import type { Attempt, ChannelPost, ConversationRoom, VideoAttachment } from "./attempt-journal.js";
 import type { Json, MailroomMessage, MailroomTask, MailroomTraceEvent } from "@openworkerai/harness-sdk";
 import type { SessionViewSnapshot, TraceEvent, TraceStatus, TraceTurn } from "./trace.js";
@@ -74,6 +76,8 @@ const workDetail = find<HTMLElement>("work-detail");
 const workNotice = find<HTMLParagraphElement>("work-notice");
 
 let selected = "all";
+let requestedSettingsPane: string | undefined;
+let activeSettingsPane: string | undefined;
 let fullTask=false;
 let historyMode=false;
 let chatScroll=0;
@@ -372,6 +376,7 @@ function applyRoute(): void {
   chatTaskId = page === "worker" && kind === "chat" && /^task-[1-9]\d*$/.test(attempt ?? "") ? attempt : undefined;
   const target = page === "team" && (id === "lead" || (id?.startsWith("worker:") && workerNames().includes(id.slice(7)))) ? id : undefined;
   if (target !== inspected) { inspected = target; chosenTab = undefined; }
+  if (page === "settings") requestedSettingsPane = id;
   const view = page === "worker" && id && workerNames().includes(id) ? "worker:" + id
     : page==="room" && data.workBoard?.rooms?.some(r=>r.id===id) ? "room/"+id
     : data.workBoard && (page==="team" || page==="approvals") ? page
@@ -646,7 +651,7 @@ function renderWorkerBoardHistory(name: string) {
   let restoreFocus: HTMLElement | undefined;
   const body = element("div",undefined,"board-activity worker-board-history");
   for(const change of (data.workBoard?.workerControls?.[name]?.approvalChanges ?? []).slice().reverse()){
-    body.append(element("p",formatTime.format(new Date(change.time))+" · Changed approvals to "+(change.mode==="ask"?"Manual":"Auto"),"chat-note"));
+    body.append(element("p",formatTime.format(new Date(change.time))+" · Changed approvals to "+(change.mode==="ask"?"Manual":"LLM reviewer"),"chat-note"));
   }
   const timeline = workerAssignmentTimeline(name);
   const seen = new Set<string>();
@@ -1425,10 +1430,11 @@ function renderAgent(): void {
   const questionForm=find<HTMLFormElement>("board-question");questionForm.hidden=!question;
   if(question && questionForm.dataset.id!==question.id){
     questionForm.dataset.id=question.id;find("board-question-label").textContent=question.text;
-    const field=find<HTMLInputElement>("board-answer");field.value="";field.hidden=question.options.length>0;
+    const field=find<HTMLInputElement>("board-answer");field.value="";field.hidden=question.options.length>0 && !question.custom;
+    field.placeholder = question.custom ? "Custom instructions" : "";
     const choices=find("board-answer-options");choices.replaceChildren();
     for(const option of question.options){const button=element("button",option);button.type="button";button.onclick=()=>{field.value=option;questionForm.requestSubmit();};choices.append(button);}
-    questionForm.querySelector<HTMLButtonElement>("button[type=submit]")!.hidden=question.options.length>0;
+    questionForm.querySelector<HTMLButtonElement>("button[type=submit]")!.hidden=field.hidden;
     questionForm.querySelector("small")!.textContent="";
   }
   for(const control of questionForm.querySelectorAll<HTMLInputElement|HTMLButtonElement>("input,button"))control.disabled=!writeKey;
@@ -2178,6 +2184,123 @@ async function accessRequest(action:string, args:Record<string,unknown>={}) {
   if (!response.ok) throw new Error(result.error ?? "Worker access unavailable.");
   return result;
 }
+type RoleToolChoice = { connection: string; tool: string };
+type ConnectorView = {
+  id: string; label: string; endpoint: string; status: "connected" | "disconnected" | "needs-sign-in";
+  tools: { name: string; description?: string }[];
+};
+type RoleToolSettings = { connections: ConnectorView[]; assigned: RoleToolChoice[] };
+
+function connectorSetup(parent: HTMLElement, onConnected: () => Promise<void>, existing?: ConnectorView, onCancel?: () => void) {
+  const box = element("div", undefined, "connector-setup"), feedback = element("p");
+  feedback.setAttribute("role", "status");
+  const name = element("input"), endpoint = element("input");
+  name.maxLength = 80; endpoint.maxLength = 2048;
+  endpoint.placeholder = "https://example.com/mcp";
+  if (!existing) {
+    for (const [label, input] of [["Connection name", name], ["MCP endpoint", endpoint]] as const) {
+      const field = element("label", label); field.append(input); box.append(field);
+    }
+  }
+  let attempt: string | undefined;
+  let cancelled = false;
+  const cancel = modelButton("Cancel", () => {
+    cancelled = true;
+    if (attempt) void accessRequest("connector-cancel", { attempt }).catch(() => {});
+    box.remove();
+    onCancel?.();
+  });
+  const button = modelButton(existing ? "Reconnect" : "Connect", async () => {
+    button.disabled = true;
+    feedback.textContent = "Checking the connection…";
+    try {
+      const result = existing
+        ? await accessRequest("connector-reconnect", { connection: existing.id })
+        : await accessRequest("connector-connect", { label: name.value.trim(), endpoint: endpoint.value.trim() });
+      if (result.status === "sign-in") {
+        const id = String(result.attempt);
+        attempt = id;
+        if (cancelled || !box.isConnected) {
+          await accessRequest("connector-cancel", { attempt: id }).catch(() => {});
+          return;
+        }
+        const link = element("a", "Sign in in your browser");
+        link.href = result.url;
+        link.target = "_blank"; link.rel = "noopener noreferrer";
+        feedback.replaceChildren(link);
+        for (;;) {
+          await new Promise(resolve => setTimeout(resolve, 1200));
+          const dialog = box.closest("dialog");
+          if (cancelled || !box.isConnected || (dialog && !dialog.open)) {
+            await accessRequest("connector-cancel", { attempt: id }).catch(() => {});
+            return;
+          }
+          const state = await accessRequest("connector-status", { attempt: id });
+          if (state.status === "connected") break;
+          if (state.status === "failed") throw new Error(state.error ?? "Sign-in could not complete.");
+          if (state.status === "connecting") feedback.textContent = "Finishing sign-in…";
+        }
+      }
+      if (!cancelled && box.isConnected) await onConnected();
+      box.remove();
+    } catch (error) {
+      feedback.textContent = error instanceof Error ? error.message : "Could not connect to the MCP server.";
+    } finally {
+      button.disabled = false;
+    }
+  }, "work-primary");
+  box.addEventListener("keydown", event => {
+    if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+      event.preventDefault();
+      button.click();
+    }
+  });
+  box.append(button, cancel, feedback);
+  parent.replaceChildren(box);
+  (existing ? button : name).focus();
+}
+
+function mountConnectorChoices(
+  parent: HTMLElement,
+  settings: RoleToolSettings,
+  refreshChoices: () => Promise<ConnectorView[]>,
+): () => RoleToolChoice[] {
+  const selected = new Map(settings.assigned.map(grant => [grant.connection + "/" + grant.tool, grant]));
+  const list = element("div"), editor = element("div");
+  let connections = settings.connections;
+  const render = () => {
+    list.replaceChildren();
+    if (!connections.length) list.append(element("p", "Connect an MCP server to choose tools."));
+    for (const connection of connections) {
+      const group = element("details");
+      group.open = connections.length === 1 || [...selected.values()].some(grant => grant.connection === connection.id);
+      group.append(element("summary", connection.label + (connection.status === "connected" ? "" : " · " + fieldLabel(connection.status))));
+      const available = new Map(connection.tools.map(tool => [tool.name, tool.description]));
+      for (const grant of selected.values()) {
+        if (grant.connection === connection.id && !available.has(grant.tool)) available.set(grant.tool, "Unavailable");
+      }
+      for (const [tool, description] of available) {
+        const key = connection.id + "/" + tool, label = element("label"), input = element("input");
+        input.type = "checkbox"; input.checked = selected.has(key);
+        input.disabled = !input.checked && (connection.status !== "connected" || !connection.tools.some(item => item.name === tool));
+        input.onchange = () => {
+          if (input.checked) selected.set(key, { connection: connection.id, tool });
+          else {
+            selected.delete(key);
+            if (connection.status !== "connected" || !connection.tools.some(item => item.name === tool)) input.disabled = true;
+          }
+        };
+        label.append(input, element("span", tool), ...(description ? [element("small", description)] : []));
+        group.append(label);
+      }
+      list.append(group);
+    }
+  };
+  parent.replaceChildren(element("small", "Applies to all native OpenWorker agents in this role."), list,
+    modelButton("＋ Add connection", () => connectorSetup(editor, async () => { connections = await refreshChoices(); render(); })), editor);
+  render();
+  return () => [...selected.values()];
+}
 function invitationAction(id:string, action:()=>Promise<void>) {
   const button = find<HTMLButtonElement>(id);
   button.onclick=async()=>{
@@ -2254,6 +2377,11 @@ const addAgentDialog=find<HTMLDialogElement>("add-agent-dialog");
 const addAgentForm=find<HTMLFormElement>("add-agent-form");
 const agentRole=addAgentForm.elements.namedItem("role") as HTMLInputElement;
 const agentRuntime=addAgentForm.elements.namedItem("runtime") as HTMLSelectElement;
+let agentTools: { previous: RoleToolChoice[]; read: () => RoleToolChoice[] } | undefined;
+function showNativeRoleTools() {
+  const fields = find<HTMLFieldSetElement>("agent-connector-tools");
+  fields.hidden = fields.disabled = !data.modelSettings?.roleConnectors || agentRuntime.value !== "openworker";
+}
 function toggleCustomRole() {
   const fields=find<HTMLFieldSetElement>("custom-role-fields");
   fields.hidden=fields.disabled=agentRole.value!=="__custom";
@@ -2268,11 +2396,13 @@ function applyRoleSettings(){
   model.value=route?.model ?? "";
   model.placeholder="Custom model";
   mountModelPicker(model,agentRuntime.value,"Use role default");
+  showNativeRoleTools();
 }
 
 agentRuntime.onchange=()=>{
   const model=addAgentForm.elements.namedItem("model") as HTMLInputElement;
   model.value="";mountModelPicker(model,agentRuntime.value,"Use role default");
+  showNativeRoleTools();
 };
 type PickerRole={id:string;label:string;summary:string;category:string;tags:string[]};
 let pickerRoles:PickerRole[]=[];
@@ -2302,6 +2432,9 @@ async function selectRole(role:PickerRole,blank=false){
   const seq=++selection;
   find("role-library").hidden=true;find("agent-configure").hidden=false;
   find("add-agent-error").textContent="";
+  agentTools = undefined;
+  const toolOptions = find("agent-connector-options");
+  toolOptions.replaceChildren();
   const name=addAgentForm.elements.namedItem("name") as HTMLInputElement;
   const typeName=addAgentForm.elements.namedItem("typeName") as HTMLInputElement;
   const prompt=addAgentForm.elements.namedItem("system_prompt") as HTMLTextAreaElement;
@@ -2336,6 +2469,18 @@ async function selectRole(role:PickerRole,blank=false){
       mountModelPicker(addAgentForm.elements.namedItem("model") as HTMLInputElement,agentRuntime.value,"Use role default");typeName.focus();
     };
   }catch(error){if(seq===selection)find("add-agent-error").textContent=error instanceof Error?error.message:"Could not load role.";}
+  if (data.modelSettings?.roleConnectors && seq === selection) {
+    try {
+      const settings = await accessRequest("role-tools", { role: blank ? "implementer" : role.id }) as RoleToolSettings;
+      if (seq !== selection || !addAgentDialog.open) return;
+      const previous = blank ? [] : settings.assigned;
+      const read = mountConnectorChoices(toolOptions, { ...settings, assigned: previous },
+        async () => (await accessRequest("connector-list")).connections as ConnectorView[]);
+      agentTools = { previous, read };
+    } catch (error) {
+      if (seq === selection) toolOptions.textContent = error instanceof Error ? error.message : "Could not load MCP tools.";
+    }
+  }
 }
 roleSearch.oninput=renderRoles;
 roleSearch.onkeydown=event=>{if(event.key==="Enter"){event.preventDefault();find("role-results").querySelector("button")?.focus();}};
@@ -2377,9 +2522,10 @@ addAgentForm.onsubmit=async event=>{
     args.tags=fields.getAll("tags").join(",");
     args.skills=fields.getAll("skills").join(",");
   }
+  const tools = agentTools && agentRuntime.value === "openworker" ? agentTools.read() : undefined;
   submit.disabled=true;
   try {
-    await accessRequest("add",args);
+    await accessRequest("add",tools ? { ...args, connectorTools: tools, previousTools: agentRole.value === "__custom" ? [] : agentTools!.previous } : args);
     await refresh(false);
     addAgentDialog.close();go("team/worker:"+args.name);
   } catch(error){find("add-agent-error").textContent=error instanceof Error?error.message:"Could not add agent.";}
@@ -2636,6 +2782,7 @@ function selectView(view: string): void {
   find("approvals-page").hidden = view !== "approvals";
   find("settings-page").hidden = !settings;
   if (settings) renderBoardUpdateSettings();
+  else activeSettingsPane = undefined;
   find("settings-link").setAttribute("aria-current", settings ? "page" : "false");
   find("agent-view").hidden = !agent;
   find("back-board").hidden = !(working && fullTask);
@@ -2705,7 +2852,8 @@ async function checkBrowserAccess(){
   const candidate=link?.get("write") ?? storedBrowserKey();
   const route=link?.get("view") ?? "";
   if(link){
-    const destination=["lead","work","approvals","settings","team"].includes(route) || /^task\/work-[1-9]\d*$/.test(route) ? route : "work";
+    const destination=["lead","work","approvals","settings","team"].includes(route) ||
+      /^(task\/work-[1-9]\d*|settings\/(procedure|lead|memory|models|connections|approvals|appearance))$/.test(route) ? route : "work";
     history.replaceState(null,"",location.pathname+"?operator#"+destination);
   }
   let valid=false;
@@ -2744,96 +2892,215 @@ function invalidateWriteViews(): void {
   agentRevision = "";
   workRevision = "";
   backlogRevision = "";
+  if (!writeKey) resetLeadPreferences();
+  if (!writeKey) memoryPanel.reset();
 }
 
 let editorMode: number | undefined;
-let editorKey="";
-let questionKey="";
-let choiceMode=0;
-function procedureDiagram(profile:Procedure) {
-  const diagram=element("div",undefined,"procedure-diagram");
-  const owners=stageOwners(profile);
-  for(const owner of new Set(owners)){
-    const indices=owners.flatMap((who,i)=>who===owner?[i]:[]);
-    const lane=element("div",undefined,"procedure-lane"+(indices.length>1?" shared":""));
-    const actor=element("strong",owner);
-    if(indices.length>1)actor.append(element("small","same agent"));
-    lane.append(actor);
-    for(const i of indices){
-      const stage=element("span",(i+1)+". "+stages[i]);
-      stage.append(element("small",stepDescriptions[profile.mode]![i]));lane.append(stage);
-    }
-    diagram.append(lane);
-  }
-  return diagram;
+let editorKey = "";
+let editorFeedback = "";
+let savingProcedure = false;
+const procedureDrafts = new Map<number, { profile: Procedure; revision: number }>();
+let questionKey = "";
+let choiceMode: number | undefined;
+const procedureModeHelp = [
+  "Agents work in separate checkouts on this machine.",
+  "Agents work in sandboxes and return commits to the host.",
+  "Agents hand off code through branches on GitHub.",
+] as const;
+const ownerFields = ["builder", "reviewer", "closer"] as const;
+const ownerLabels: Record<string, string> = {
+  "Fresh agent": "A separate agent",
+  "Implementer evidence": "Use the implementer’s checks",
+};
+
+function sameProcedure(a: Procedure, b: Procedure): boolean {
+  return a.mode === b.mode && a.builder === b.builder && a.reviewer === b.reviewer &&
+    a.closer === b.closer && a.size === b.size && a.guidance === b.guidance && a.extra === b.extra;
 }
-function publishedProcedureDetails(profile:Procedure){
-  const details=element("details");
-  details.append(element("summary","Published procedure · Mode "+(profile.mode+1)+" · "+modes[profile.mode]));
-  details.append(procedureDiagram(profile),element("p","Task sizing · "+(profile.size==="Lead decides"?profile.size:profile.guidance)));
-  if(profile.extra)details.append(element("p",profile.extra));
-  return details;
+
+function procedureSteps(profile: Procedure, onEdit?: () => void) {
+  const list = element("ol", undefined, "procedure-steps");
+  const owners = stageOwners(profile);
+  for (const [index, stage] of stages.entries()) {
+    const row = element("li", undefined, "procedure-step");
+    const number = element("span", String(index + 1), "step-number");
+    number.setAttribute("aria-hidden", "true");
+    const label = element("div", undefined, "step-label");
+    label.append(element("strong", stage), element("small", stepDescriptions[profile.mode]![index]));
+    row.append(number, label);
+    const field = ownerFields[index - 1];
+    if (field && onEdit) {
+      const select = element("select");
+      select.setAttribute("aria-label", stage);
+      for (const owner of choices[field]) select.add(new Option(ownerLabels[owner] ?? owner, owner));
+      select.value = profile[field];
+      select.onchange = () => { profile[field] = select.value; onEdit(); };
+      row.append(select);
+    } else {
+      const owner = profile.reviewer === "Implementer evidence" && index === 2 ? "Implementer’s checks" : owners[index];
+      row.append(element("span", owner, "step-owner"));
+    }
+    list.append(row);
+  }
+  return list;
 }
 async function saveProcedureChange(path:string,payload:unknown){
   const response=await fetch("api/procedures"+path,{method:"POST",headers:{"content-type":"application/json","x-openworker-write":writeKey??""},body:JSON.stringify(payload)});
   if(!response.ok)throw Error((await response.json()).error??"Could not save procedure.");
   await refresh();
 }
-function procedureModes(current:number,select:(i:number)=>void){
-  const list=element("div",undefined,"procedure-modes");
-  modes.forEach((name,i)=>{
-    const button=element("button");button.type="button";button.setAttribute("aria-pressed",String(current===i));
-    button.append(element("small","Mode "+(i+1)),name);button.onclick=()=>select(i);list.append(button);
+function procedureModes(current: number, defaultMode: number, select: (i: number) => void) {
+  const list = element("div", undefined, "procedure-modes");
+  list.setAttribute("role", "group");
+  list.setAttribute("aria-label", "Procedure templates");
+  modes.forEach((name, i) => {
+    const button = modelButton("", () => select(i));
+    button.dataset.mode = String(i);
+    button.disabled = savingProcedure;
+    button.setAttribute("aria-pressed", String(current === i));
+    button.append(element("strong", name), element("small", procedureModeHelp[i]));
+    if (i === defaultMode) button.append(element("small", "Workspace default", "procedure-default"));
+    list.append(button);
   });
   return list;
 }
-function renderProcedures(){
-  const store=data.workBoard?.templates,host=find("procedure-editor");
-  if(!store){host.hidden=true;return}host.hidden=false;
-  editorMode??=store.defaultMode;
-  const key=JSON.stringify([store.revision,editorMode,!!writeKey,data.workBoard?.published]);
-  if(key===editorKey)return;
-  editorKey=key;
-  const profile={...store.profiles[editorMode]!};
-  const published=data.workBoard?.published;
-  const hint=element("small","Workspace default · "+modes[store.defaultMode]+(published?"  ·  Published · "+modes[published.mode]:""));
-  const form=element("form"),fields=element("fieldset");fields.disabled=!writeKey;
-  const diagram=element("div");diagram.append(procedureDiagram(profile));
-  const grid=element("div",undefined,"procedure-owners");
-  const guidance=element("label","Task sizing guidance","procedure-note");
-  for(const [field,label] of [["builder","Implement"],["reviewer","Review"],["closer","Merge and close"],["size","Task sizing"]] as const){
-    const wrap=element("label",label),select=element("select");
-    select.setAttribute("aria-label",label);
-    choices[field].forEach(v=>select.add(new Option(v,v)));select.value=profile[field];
-    select.onchange=()=>{profile[field]=select.value;diagram.replaceChildren(procedureDiagram(profile));guidance.hidden=profile.size==="Lead decides"};
-    wrap.append(select);grid.append(wrap);
+function renderProcedures() {
+  const host = find("procedure-editor");
+  const store = data.workBoard?.templates;
+  if (!store) return;
+  const published = data.workBoard?.published;
+  const mode = editorMode ?? published?.mode ?? store.defaultMode;
+  const key = JSON.stringify([store.revision, mode, !!writeKey, published, savingProcedure]);
+  if (key === editorKey) return;
+  editorKey = key;
+
+  const current = element("div", undefined, "procedure-current");
+  current.append(element("small", "Active on this Board"), element("strong", published ? modes[published.mode] : "No procedure in use"));
+  const details = element("details");
+  if (published) {
+    details.append(element("summary", "View procedure in use"), procedureSteps(published),
+      element("p", published.size === "Lead decides" ? "The Lead decides how to split work." : published.guidance));
+    if (published.extra) details.append(element("p", published.extra));
+    current.append(details);
   }
-  const input=element("textarea");input.value=profile.guidance;input.maxLength=2000;guidance.append(input);guidance.hidden=profile.size==="Lead decides";
-  const extra=element("label","Additional instructions","procedure-note"),notes=element("textarea");notes.value=profile.extra;notes.maxLength=2000;extra.append(notes);
-  const actions=element("div",undefined,"procedure-actions"),setDefault=element("input");setDefault.type="checkbox";setDefault.checked=profile.mode===store.defaultMode;setDefault.disabled=setDefault.checked;
-  const label=element("label");label.append(setDefault," Workspace default");
-  const save=element("button","Save procedure");save.type="submit";actions.append(save,label);
-  const status=element("small");status.setAttribute("role","status");
-  fields.append(grid,diagram,guidance,extra,actions,status);form.append(fields);
-  form.onsubmit=async event=>{event.preventDefault();fields.disabled=true;profile.guidance=input.value;profile.extra=notes.value;
-    try{await saveProcedureChange("",{profile,makeDefault:setDefault.checked,revision:store.revision});find("procedure-editor").querySelector('[role=status]')!.textContent="Saved."}
-    catch(error){status.textContent=String(error);fields.disabled=!writeKey}};
-  host.replaceChildren(element("h2","Operating procedures"),hint,...(published?[publishedProcedureDetails(published)]:[]),procedureModes(profile.mode,i=>{editorMode=i;renderProcedures()}),form);
+
+  const saved = store.profiles[mode]!;
+  const draft = writeKey ? procedureDrafts.get(mode) : undefined;
+  const profile = { ...(draft?.profile ?? saved) };
+  const draftRevision = draft?.revision ?? store.revision;
+  const stale = draftRevision !== store.revision;
+  const form = element("form", undefined, "procedure-form");
+  const fields = element("fieldset");
+  fields.disabled = !writeKey || savingProcedure;
+  const sizing = element("label", "Task sizing", "procedure-field");
+  const size = element("select");
+  for (const value of choices.size) size.add(new Option(value, value));
+  size.value = profile.size;
+  sizing.append(size);
+  const guidance = element("label", "How should the Lead split work?", "procedure-note");
+  const input = element("textarea");
+  input.maxLength = 2000;
+  input.required = true;
+  input.value = profile.guidance;
+  guidance.append(input);
+  const extra = element("label", "Additional instructions", "procedure-note");
+  const notes = element("textarea");
+  notes.maxLength = 2000;
+  notes.value = profile.extra;
+  extra.append(notes);
+
+  const actions = element("div", undefined, "procedure-actions");
+  const status = element("p", editorFeedback, "procedure-feedback");
+  status.setAttribute("role", "status");
+  const save = element("button", "Save template", "settings-button");
+  save.type = "submit";
+  const publish = modelButton("Use for new tickets", () => void submit("/publish", { mode, revision: store.revision },
+    "This Board will use the selected template for new tickets."), "settings-button");
+  const setDefault = modelButton("Make workspace default", () => void submit("", { profile: saved, makeDefault: true, revision: store.revision },
+    "Workspace default saved."), "settings-button");
+  setDefault.hidden = mode === store.defaultMode;
+  const discard = modelButton("Discard edits", () => {
+    procedureDrafts.delete(mode);
+    editorFeedback = "";
+    editorKey = "";
+    renderProcedures();
+    host.querySelector<HTMLElement>(".procedure-step select")?.focus();
+  }, "settings-button");
+  actions.append(save, publish, setDefault, discard, element("p", "Use for new tickets applies to this Board. The workspace default applies when starting a new Board here."));
+
+  function updateControls(editing = false) {
+    const dirty = !sameProcedure(profile, saved);
+    if (editing) {
+      if (dirty) procedureDrafts.set(mode, { profile, revision: draftRevision });
+      else procedureDrafts.delete(mode);
+      editorFeedback = "";
+    }
+    guidance.hidden = profile.size === "Lead decides";
+    details.hidden = !published || (!dirty && sameProcedure(published, saved));
+    input.disabled = guidance.hidden;
+    save.disabled = !dirty || stale;
+    save.classList.toggle("primary", dirty);
+    publish.disabled = dirty || (!!published && sameProcedure(published, saved));
+    publish.classList.toggle("primary", !dirty);
+    setDefault.disabled = dirty;
+    discard.hidden = !dirty;
+    status.textContent = editorFeedback || (dirty && stale ? "This template changed elsewhere. Discard edits to load the saved version."
+      : dirty ? "Unsaved template edits." : "");
+  }
+  size.onchange = () => { profile.size = size.value; updateControls(true); };
+  input.oninput = () => { profile.guidance = input.value; updateControls(true); };
+  notes.oninput = () => { profile.extra = notes.value; updateControls(true); };
+  const steps = procedureSteps(profile, () => updateControls(true));
+  updateControls();
+  fields.append(steps, sizing, guidance, extra, actions, status);
+  form.append(fields);
+  async function submit(path: string, payload: unknown, success: string, clearDraft = false) {
+    if (savingProcedure || !writeKey) return;
+    savingProcedure = true;
+    editorFeedback = "Saving…";
+    renderProcedures();
+    try {
+      await saveProcedureChange(path, payload);
+      if (clearDraft) procedureDrafts.delete(mode);
+      editorFeedback = success;
+    } catch (error) {
+      editorFeedback = error instanceof Error ? error.message : "The procedure could not be saved.";
+    } finally {
+      savingProcedure = false;
+      renderProcedures();
+    }
+  }
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!fields.disabled && !save.disabled) void submit("", { profile, makeDefault: false, revision: draftRevision }, "Template saved.", true);
+  };
+  const templates = procedureModes(mode, store.defaultMode, next => {
+    editorMode = next;
+    editorFeedback = "";
+    renderProcedures();
+    host.querySelector<HTMLElement>('[data-mode="' + next + '"]')?.focus();
+  });
+  host.replaceChildren(element("h2", "Operating procedure"),
+    element("p", "Choose how agents hand off work from assignment through review and merge.", "procedure-intro"),
+    current, element("h3", "Procedure templates", "procedure-templates-title"), templates, form);
 }
 function renderProcedureQuestion(){
   const box=find("procedure-question"),board=data.workBoard;
   box.hidden=!(selected==="lead" && board?.procedureRequested && board.templates);
-  if(box.hidden){questionKey="";return}
-  const store=board!.templates!,key=JSON.stringify([store.revision,choiceMode,!!writeKey,board?.procedureRequested]);
+  if(box.hidden){questionKey="";choiceMode=undefined;return}
+  const store=board!.templates!,mode=choiceMode ?? store.defaultMode,key=JSON.stringify([store.revision,mode,!!writeKey,board?.procedureRequested]);
   if(key===questionKey)return;questionKey=key;
-  const publish=element("button","Publish for new tickets");publish.disabled=!writeKey;
-  const message=element("small");publish.onclick=async()=>{publish.disabled=true;try{await saveProcedureChange("/publish",{mode:choiceMode,revision:store.revision,request:board?.procedureRequested})}catch(error){message.textContent=String(error);publish.disabled=!writeKey}};
-  const cancel=element("button","Keep current procedure");cancel.disabled=!writeKey;cancel.onclick=async()=>{
+  const publish=element("button","Use for new tickets","settings-button primary");publish.disabled=!writeKey;
+  const message=element("small");publish.onclick=async()=>{publish.disabled=true;try{await saveProcedureChange("/publish",{mode,revision:store.revision,request:board?.procedureRequested})}catch(error){message.textContent=String(error);publish.disabled=!writeKey}};
+  const cancel=element("button","Keep current procedure","settings-button");cancel.disabled=!writeKey;cancel.onclick=async()=>{
     try{await saveProcedureChange("/dismiss",{request:board?.procedureRequested})}catch(error){message.textContent=String(error)}
   };
-  const profile=store.profiles[choiceMode]!;
+  const profile=store.profiles[mode]!;
   const instructions=element("p","Task sizing · "+(profile.size==="Lead decides"?profile.size:profile.guidance)+(profile.extra?" · "+profile.extra:""));
-  box.replaceChildren(element("h2","Which operating procedure should we use?"),procedureModes(choiceMode,i=>{choiceMode=i;renderProcedureQuestion()}),procedureDiagram(profile),instructions,publish,cancel,message);
+  const actions=element("div",undefined,"procedure-actions");
+  actions.append(publish,cancel,message);
+  box.replaceChildren(element("h2","Which operating procedure should we use?"),procedureModes(mode,store.defaultMode,i=>{choiceMode=i;renderProcedureQuestion()}),procedureSteps(profile),instructions,actions);
 }
 const updateSettings = find<HTMLFormElement>("board-update-settings");
 const updateWindow = find<HTMLInputElement>("board-update-window");
@@ -2843,7 +3110,96 @@ let savingUpdateSettings = false;
 const approvalForm=find<HTMLFormElement>("lead-approval-settings");
 const approvalSelect=find<HTMLSelectElement>("lead-approval-mode");
 let savingApproval=false;
+const workerDefault=find<HTMLSelectElement>("worker-default-mode");
+const workerDefaultForm=find<HTMLFormElement>("worker-default-form");
+const applyDefault=find<HTMLButtonElement>("apply-worker-default");
+const confirmDefault=find("confirm-worker-default");
+const workerFeedback=find("worker-approval-status");
+let updatingWorkers=false;
+function renderWorkerApprovals(){
+  const staff=data.workBoard?.staffing,mode=staff?.defaultWorkerApproval;
+  find("worker-approval-settings").hidden=!mode;
+  if(!mode || !staff)return;
+  const disabled=!writeKey || updatingWorkers;
+  if(!writeKey || workerDefault.dataset.saved!==mode)workerDefault.value=mode;
+  workerDefault.dataset.saved=mode;
+  workerDefault.disabled=disabled;
+  const dirty=workerDefault.value!==mode;
+  workerDefaultForm.querySelector("button")!.disabled=disabled || !dirty;
+  const workers=Object.entries(staff.managed).filter(([,info])=>info.editableApprovals);
+  const targets=workers.filter(([,info])=>info.approvalMode!==mode);
+  applyDefault.disabled=disabled || dirty || targets.length===0;
+  const list=find("worker-approval-list");
+  const signature=JSON.stringify([mode,disabled,workers.map(([name,info])=>[name,info.approvalMode])]);
+  if(dirty || signature!==list.dataset.signature)confirmDefault.hidden=true;
+  if(signature===list.dataset.signature)return;
+  list.dataset.signature=signature;
+  list.replaceChildren();
+  for(const [name,info] of workers){
+    const row=element("div",undefined,"setting-row");
+    const portrait=element("span",undefined,"avatar worker agent-portrait");
+    setAgentPortrait(portrait,name,data.workBoard?.roles[name]??"implementer",1+Math.max(0,workerNames().indexOf(name))%4);
+    portrait.setAttribute("aria-hidden","true");
+    const label=element("label",name);
+    label.prepend(portrait);
+    const select=element("select");
+    select.id="worker-mode-"+name;
+    label.htmlFor=select.id;
+    select.add(new Option("Manual","ask"));
+    select.add(new Option("LLM reviewer","auto-approve"));
+    if(info.approvalMode==="bypass-approvals"){
+      const inherited=new Option("Bypass approvals","bypass-approvals");
+      inherited.disabled=true;
+      select.add(inherited);
+    }
+    select.value=info.approvalMode??"ask";
+    select.disabled=disabled;
+    select.onchange=()=>void updateWorkerSettings(async()=>{
+      await accessRequest("approval-mode",{name,mode:select.value,previous:info.approvalMode});
+      return name+" updated for future calls.";
+    });
+    row.append(label,select);
+    list.append(row);
+  }
+  if(!workers.length)list.append(element("p","No local workers with editable approvals.","worker-approval-note"));
+  applyDefault.onclick=()=>{
+    const count=targets.length;
+    confirmDefault.querySelector("span")!.textContent="Switch "+count+" native worker"+(count===1?"":"s")+" to "+(mode==="ask"?"Manual":"LLM reviewer")+"?";
+    confirmDefault.hidden=false;
+    find("cancel-worker-default").focus();
+  };
+  find("confirm-worker-apply").onclick=()=>void updateWorkerSettings(async()=>{
+    const changes=await Promise.allSettled(targets.map(([name,info])=>accessRequest("approval-mode",
+      {name,mode,previous:info.approvalMode,applyDefault:true})));
+    const failed=targets.filter((_,i)=>changes[i]?.status==="rejected").map(([name])=>name);
+    return failed.length?"Could not update "+failed.join(", ")+". Check their current modes.":"Default applied to all local native workers.";
+  });
+}
+async function updateWorkerSettings(change:()=>Promise<string>){
+  if(!writeKey || updatingWorkers)return;
+  updatingWorkers=true;
+  renderWorkerApprovals();
+  workerFeedback.textContent="Saving…";
+  try{workerFeedback.textContent=await change();}
+  catch(error){workerFeedback.textContent=error instanceof Error?error.message:"Could not save worker approvals.";}
+  finally{
+    await refresh(false);
+    updatingWorkers=false;
+    renderWorkerApprovals();
+  }
+}
+find("cancel-worker-default").onclick=()=>{confirmDefault.hidden=true;applyDefault.focus();};
+workerDefault.onchange=()=>{workerFeedback.textContent="";renderWorkerApprovals();};
+workerDefaultForm.onsubmit=event=>{
+  event.preventDefault();
+  const mode=workerDefault.value,previous=workerDefault.dataset.saved;
+  void updateWorkerSettings(async()=>{
+    await accessRequest("approval-default",{mode,previous});
+    return "Default saved. Existing workers keep their current modes.";
+  });
+};
 function renderApprovalSettings(){
+  renderWorkerApprovals();
   const setting=data.approvalSettings;
   approvalForm.hidden=!setting;
   if(!setting)return;
@@ -3111,16 +3467,68 @@ async function editRoleSkills(role: string) {
     find("default-feedback").textContent = "Skills saved for the role’s next turn.";
   });
 }
+async function editRoleTools(role: string) {
+  const settings = await accessRequest("role-tools", { role }) as RoleToolSettings;
+  dialogStep("Tools for " + fieldLabel(role), "Agent defaults");
+  const read = mountConnectorChoices(providerBody, settings, async () => {
+    const { connections } = await accessRequest("connector-list") as { connections: ConnectorView[] };
+    void refreshConnectorSettings();
+    return connections;
+  });
+  commitButton("Save role tools", async () => {
+    await accessRequest("set-role-tools", { role, connectorTools: read(), previousTools: settings.assigned });
+    providerDialog.close();
+    find("default-feedback").textContent = "Role tools saved.";
+  });
+}
+
+async function refreshConnectorSettings() {
+  const list = find("connector-list"), status = find("connector-settings-status");
+  status.textContent = "";
+  try {
+    const { connections } = await accessRequest("connector-list") as { connections: ConnectorView[] };
+    if (!writeKey || find("connector-settings").hidden) return;
+    list.replaceChildren();
+    if (!connections.length) list.append(element("p", "No MCP connections yet."));
+    for (const connection of connections) {
+      const row = element("div", undefined, "setting-row"), description = element("div");
+      const title = element("strong", connection.label);
+      const count = connection.tools.length;
+      const detail = element("small", connection.status === "connected" ? "Connected · " + count + (count === 1 ? " tool" : " tools") : fieldLabel(connection.status));
+      description.append(title, detail, element("small", connection.endpoint, "connector-address"));
+      const actions = element("div", undefined, "provider-toolbar");
+      actions.append(modelButton("Reconnect", () => editConnection(connection)));
+      if (connection.status !== "disconnected") actions.append(modelButton("Disconnect", async () => {
+        try {
+          await accessRequest("connector-disconnect", { connection: connection.id });
+          await refreshConnectorSettings();
+        } catch (error) {
+          status.textContent = error instanceof Error ? error.message : "Could not disconnect.";
+        }
+      }));
+      row.append(description, actions);
+      list.append(row);
+    }
+  } catch (error) {
+    status.textContent = error instanceof Error ? error.message : "Could not load MCP connections.";
+  }
+}
+function editConnection(connection?: ConnectorView) {
+  dialogStep(connection?.label ?? "Add MCP connection", "MCP connections");
+  connectorSetup(providerBody, async () => { providerDialog.close(); await refreshConnectorSettings(); }, connection, () => providerDialog.close());
+}
 let providerRevision="";
 function renderModelSettings(){
-  const settings=data.modelSettings,section=find("provider-settings");section.hidden=!settings || !data.workBoard;if(section.hidden || !settings)return;
-  const board=data.workBoard!,staff=board.staffing,signature=JSON.stringify([settings,board.roleModels,board.roleLimits,staff?.routes,staff?.types,!!writeKey]);
+  const settings=data.modelSettings;
+  if (!settings || !data.workBoard) return;
+  const board=data.workBoard;
+  const staff=board.staffing,signature=JSON.stringify([settings,board.roleModels,board.roleLimits,staff?.routes,staff?.types,!!writeKey]);
   if(signature===providerRevision)return;providerRevision=signature;
   function tab(defaults:boolean){find("connections-pane").hidden=defaults;find("defaults-pane").hidden=!defaults;find("connections-tab").setAttribute("aria-pressed",String(!defaults));find("defaults-tab").setAttribute("aria-pressed",String(defaults));}
   find("connections-tab").onclick=()=>tab(false);find("defaults-tab").onclick=()=>tab(true);
   const search=find<HTMLInputElement>("provider-search"),box=find("provider-connections"),add=find<HTMLButtonElement>("provider-add");
   add.disabled=!writeKey || !!board.sandboxTeam;add.onclick=()=>providerSetup();
-  function draw(){
+  const draw = () => {
     box.replaceChildren();
     function group(title:string,rows:{id:string;name:string;state:string;click?:()=>void}[]){
       rows=rows.filter(r=>r.name.toLowerCase().includes(search.value.trim().toLowerCase()));if(!rows.length)return;
@@ -3142,24 +3550,184 @@ function renderModelSettings(){
     group("Accounts & subscriptions",[...(settings!.providers.some(p=>p.id==="chatgpt") ? [{id:"chatgpt",name:"ChatGPT plan · native agents"}] : []),{id:"codex",name:"ChatGPT · Codex"},{id:"claude",name:"Claude Code"},{id:"openrouter-account",name:"OpenRouter account"}].map(a=>({...a,state:a.id==="chatgpt"?"Connected":a.id==="openrouter-account"?(settings!.providers.find(p=>p.id===a.id)?.configured?"Connected":"Sign in with credits"):settings!.vendorLogins[a.id]!,click:a.id==="chatgpt"?undefined:()=>accountSetup(a.id,a.name)})));
     group("Local hardware",[{id:"ollama",name:"Ollama"},{id:"llamacpp",name:"llama.cpp"},{id:"vllm",name:"vLLM"}].map(p=>({...p,state:p.id==="llamacpp"?"Planned":settings!.providers.some(s=>s.id===p.id && s.configured)?"Connected":"Connect",click:p.id==="ollama" || p.id==="vllm"?()=>localProviderSetup(p.id as "ollama"|"vllm"):undefined})));
     if(!box.childElementCount)box.append(element("p","No matching providers."));
-  }
+  };
   search.oninput=draw;draw();
   const role=find<HTMLSelectElement>("default-role"),runtime=find<HTMLSelectElement>("default-runtime"),button=find<HTMLButtonElement>("choose-role-model");
   const selected=role.value,priorRuntime=runtime.value;role.replaceChildren(...["Lead","*",...new Set([...Object.keys(staff?.catalog??{}),...Object.keys(staff?.types??{}),...Object.values(board.roles)])].map(r=>new Option(r==="*"?"Workspace":fieldLabel(r),r)));
   if([...role.options].some(o=>o.value===selected))role.value=selected;
-  function selectModel(){const lead=role.value==="Lead",previous=lead?settings!.lead.model:board.roleModels?.[runtime.value+"/"+role.value] ?? "";
+  const selectModel = () => {const lead=role.value==="Lead",previous=lead?settings.lead.model:board.roleModels?.[runtime.value+"/"+role.value] ?? "";
     find("role-model-current").textContent=previous || (!lead && role.value!=="*" && board.roleModels?.[runtime.value+"/*"]?"Workspace · "+board.roleModels[runtime.value+"/*"]:"Runtime default");button.disabled=!writeKey || (lead&&!settings!.lead.editable);
     const skills = find<HTMLButtonElement>("choose-role-skills");
     skills.disabled = !writeKey || role.value === "*" || runtime.value !== "openworker";
     skills.onclick = () => { void editRoleSkills(lead ? "lead" : role.value).catch(e => { find("default-feedback").textContent = e.message; }); };
-    button.onclick=()=>defaultPicker(role.value,runtime.value,previous);}
+    const tools = find<HTMLButtonElement>("choose-role-tools");
+    tools.hidden = !settings!.roleConnectors;
+    tools.disabled = skills.disabled;
+    tools.onclick = () => { void editRoleTools(lead ? "lead" : role.value).catch(e => { find("default-feedback").textContent = e.message; }); };
+    button.onclick=()=>defaultPicker(role.value,runtime.value,previous);};
   function selectRuntime(){const route=staff?.routes[role.value],choices=role.value==="Lead"?[settings!.lead.runtime]:route?[route.runtime]:staff?.runtimes ?? ["openworker"];runtime.replaceChildren(...choices.map(r=>new Option(r,r)));if(choices.includes(priorRuntime))runtime.value=priorRuntime;runtime.disabled=choices.length===1;selectModel();}
   role.onchange=selectRuntime;runtime.onchange=selectModel;selectRuntime();
 }
+find("add-connector").onclick = () => editConnection();
+find("refresh-connectors").onclick = () => void refreshConnectorSettings();
+
+const memoryPanel = leadMemoryPanel(() => writeKey);
+const leadPreferenceForm = find<HTMLFormElement>("lead-preferences-form");
+const leadPreferenceControls = find<HTMLFieldSetElement>("lead-preferences-fields");
+const leadPreferenceOptions = find("lead-preference-options");
+const leadPreferencePreview = find("lead-preferences-preview");
+const leadPreferenceStatus = find("lead-preferences-status");
+const leadPreferenceReload = find<HTMLButtonElement>("lead-preferences-reload");
+const leadPreferenceSave = leadPreferenceForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+let leadPreferenceRequest: AbortController | undefined;
+let savedLeadPreferences: SavedLeadPreferences | undefined;
+let leadPreferenceDraft: LeadPreferences | undefined;
+
+function resetLeadPreferences(): void {
+  leadPreferenceRequest?.abort();
+  leadPreferenceRequest = undefined;
+  savedLeadPreferences = leadPreferenceDraft = undefined;
+  leadPreferenceForm.hidden = leadPreferenceReload.hidden = true;
+  leadPreferenceStatus.textContent = "";
+  leadPreferenceOptions.replaceChildren();
+  leadPreferencePreview.replaceChildren();
+}
+
+function updateLeadPreferenceSave(): void {
+  leadPreferenceControls.disabled = !!leadPreferenceRequest;
+  leadPreferenceSave.disabled = !!leadPreferenceRequest || !leadPreferenceReload.hidden ||
+    JSON.stringify(savedLeadPreferences?.preferences) === JSON.stringify(leadPreferenceDraft);
+}
+
+function renderLeadPreferencePreview(preferences: LeadPreferences): void {
+  const sections = leadPreferenceSections(preferences).map(({ heading, body }) => {
+    const section = element("section");
+    section.append(element("h4", heading), element("p", body));
+    return section;
+  });
+  leadPreferencePreview.replaceChildren(...(sections.length ? sections : [element("p", "No preferences selected.")]));
+}
+
+function renderLeadPreferenceOptions(preferences: LeadPreferences): void {
+  leadPreferenceOptions.replaceChildren(...leadPreferenceFields.map(({ id, label, presets, example }) => {
+    const preference = preferences[id];
+    const row = element("div", undefined, "lead-preference-row");
+    const include = element("label", undefined, "lead-preference-include");
+    const checkbox = element("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = preference.enabled;
+    checkbox.setAttribute("aria-label", "Include " + label);
+    include.append(checkbox, element("span", label));
+
+    const choices = element("fieldset");
+    choices.append(element("legend", label + " instructions", "lead-preference-legend"));
+    const custom = element("div", undefined, "lead-preference-custom");
+    const textarea = element("textarea");
+    textarea.setAttribute("aria-label", label + " custom instruction");
+    textarea.placeholder = example;
+    textarea.maxLength = leadPreferenceMaxLength;
+    textarea.required = true;
+    textarea.value = preference.custom;
+    custom.append(textarea);
+
+    const update = () => {
+      choices.disabled = !preference.enabled;
+      custom.hidden = textarea.disabled = !preference.enabled || preference.choice !== "custom";
+      if (leadPreferenceReload.hidden) leadPreferenceStatus.textContent = "";
+      renderLeadPreferencePreview(preferences);
+      updateLeadPreferenceSave();
+    };
+    for (const [index, choice] of leadPreferenceChoices.entries()) {
+      const option = element("label", undefined, "lead-preference-choice");
+      const radio = element("input");
+      radio.type = "radio";
+      radio.name = "lead-preference-" + id;
+      radio.checked = preference.choice === choice;
+      radio.onchange = () => { preference.choice = choice; update(); };
+      option.append(radio, element("span", presets[index] ?? "Custom instruction"));
+      choices.append(option);
+    }
+    checkbox.onchange = () => { preference.enabled = checkbox.checked; update(); };
+    textarea.oninput = () => { preference.custom = textarea.value; update(); };
+    choices.disabled = !preference.enabled;
+    custom.hidden = textarea.disabled = !preference.enabled || preference.choice !== "custom";
+    choices.append(custom);
+    row.append(include, choices);
+    return row;
+  }));
+  renderLeadPreferencePreview(preferences);
+}
+
+async function requestLeadPreferences(save = false): Promise<void> {
+  if (!writeKey || leadPreferenceRequest) return;
+  const controller = new AbortController();
+  leadPreferenceRequest = controller;
+  leadPreferenceReload.hidden = true;
+  leadPreferenceStatus.textContent = save ? "Saving…" : "Loading preferences…";
+  updateLeadPreferenceSave();
+  try {
+    const headers = { "X-OpenWorker-Write": writeKey, "Content-Type": "application/json" };
+    const response = await fetch("api/lead-preferences", {
+      headers, cache: "no-store", signal: controller.signal,
+      ...(save && { method: "POST", body: JSON.stringify({ revision: savedLeadPreferences!.revision, preferences: leadPreferenceDraft }) }),
+    });
+    const result = await response.json();
+    if (controller.signal.aborted) return;
+    if (!response.ok) {
+      leadPreferenceReload.hidden = save && response.status !== 409;
+      throw Error(result.error ?? "Could not load Lead preferences.");
+    }
+    savedLeadPreferences = result as SavedLeadPreferences;
+    if (!save) {
+      leadPreferenceDraft = structuredClone(savedLeadPreferences.preferences);
+      renderLeadPreferenceOptions(leadPreferenceDraft);
+    }
+    leadPreferenceForm.hidden = false;
+    leadPreferenceStatus.textContent = save ? "Saved for the Lead’s next turn." : "";
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    if (!save) leadPreferenceReload.hidden = false;
+    leadPreferenceStatus.textContent = error instanceof Error ? error.message : "Could not load Lead preferences.";
+  } finally {
+    if (!controller.signal.aborted) {
+      leadPreferenceRequest = undefined;
+      updateLeadPreferenceSave();
+    }
+  }
+}
+
+leadPreferenceForm.onsubmit = event => {
+  event.preventDefault();
+  if (!leadPreferenceSave.disabled) void requestLeadPreferences(true);
+};
+leadPreferenceReload.onclick = () => void requestLeadPreferences();
+
 function renderBoardUpdateSettings(): void {
-  renderModelSettings();
+  const available = new Set<string>();
+  if (data.workBoard?.templates) available.add("procedure");
+  if (data.workBoard && writeKey) available.add(data.leadMemoryAvailable ? "memory" : "lead");
+  if (requestedSettingsPane === "lead" && data.leadMemoryAvailable) requestedSettingsPane = "memory";
+  if (data.workBoard && data.modelSettings) available.add("models");
+  if (data.workBoard && data.modelSettings?.roleConnectors && writeKey) available.add("connections");
+  if (data.approvalSettings || data.workBoard?.staffing?.defaultWorkerApproval || data.workBoard?.updateBatchSeconds !== undefined) available.add("approvals");
+  available.add("appearance");
+  const pane = requestedSettingsPane && available.has(requestedSettingsPane) ? requestedSettingsPane : [...available][0]!;
+  const changed = activeSettingsPane !== pane;
+  activeSettingsPane = pane;
+  const settings = find("settings-page");
+  for (const link of settings.querySelectorAll<HTMLElement>("[data-settings-link]")) {
+    link.hidden = !available.has(link.dataset.settingsLink!);
+    link.setAttribute("aria-current", link.dataset.settingsLink === pane ? "page" : "false");
+  }
+  for (const section of settings.querySelectorAll<HTMLElement>("[data-settings-pane]")) section.hidden = section.dataset.settingsPane !== pane;
+  if (changed) settings.scrollTop = 0;
+  if (!available.has("connections")) find("connector-list").replaceChildren();
+  if (pane === "connections" && changed) void refreshConnectorSettings();
+  if (pane === "memory" && changed) void memoryPanel.refresh();
+  if (pane === "lead" && !savedLeadPreferences && leadPreferenceStatus.textContent === "") void requestLeadPreferences();
+  if (pane === "models") renderModelSettings();
+  if (pane === "procedure") renderProcedures();
   renderApprovalSettings();
-  renderProcedures();
   const current = data.workBoard?.updateBatchSeconds;
   updateSettings.hidden = current === undefined;
   if (current === undefined) return;
@@ -3287,10 +3855,17 @@ function refreshRouting(): void {
   saveWork.disabled = sending || (!pendingCommand && needsTarget && !targetSelect.value);
 }
 
-function openEditor(card?: WorkItem): void {
+function canParent(card:WorkItem) {
+  return !card.verifies && !card.closes && card.status!=="done" && card.status!=="cancelled";
+}
+function openEditor(card?: WorkItem, parentId?:string): void {
   if (!writeKey) return;
   if (!editor.hidden) { (editor.querySelector("input:enabled") as HTMLInputElement | null)?.focus(); return; }
   editor.reset();
+  const parents = find<HTMLSelectElement>("work-parent");
+  parents.replaceChildren(new Option("None",""), ...(data.workBoard?.items ?? []).filter(canParent)
+    .map(item=>new Option(item.id+" · "+item.title,item.id)));
+  parents.value=parentId ?? "";
   find<HTMLInputElement>("mute-channels").checked=card?.muteChannels ?? false;
   for (const control of editor.querySelectorAll<HTMLInputElement>("input,textarea,select,button")) control.disabled = false;
   pendingCommand = undefined;
@@ -3331,6 +3906,8 @@ editor.addEventListener("submit", async event => {
       requestId: crypto.randomUUID(), muteChannels:find<HTMLInputElement>("mute-channels").checked, revision: editing?.revision, route,
       target: route === "role" || route === "person" ? targetSelect.value : undefined,
       title: editing ? undefined : workTitle.value.trim(),
+      parentId: editing ? undefined : find<HTMLSelectElement>("work-parent").value || undefined,
+      autoCompleteOnSubtasksDone: editing ? undefined : find<HTMLInputElement>("work-auto-complete").checked,
       criteria: editing ? undefined : find<HTMLTextAreaElement>("work-criteria").value.trim(),
       description: editing ? undefined : find<HTMLTextAreaElement>("work-description").value.trim(),
       note: route === "none" ? undefined : find<HTMLTextAreaElement>("work-note").value.trim(),
@@ -3406,6 +3983,8 @@ function restorePendingCommand(): void {
     find("editor-title").textContent = id ? "Recover routing for " + id : "Recover task creation";
     find<HTMLInputElement>("mute-channels").checked=args.muteChannels===true;
     workTitle.value = args.title ?? "";
+    find<HTMLSelectElement>("work-parent").value=args.parentId ?? "";
+    find<HTMLInputElement>("work-auto-complete").checked=!!args.autoCompleteOnSubtasksDone;
     workTitle.required = !id;
     find("create-fields").hidden = !!id;
     find<HTMLTextAreaElement>("work-description").value = args.description ?? "";
@@ -3425,9 +4004,67 @@ function restorePendingCommand(): void {
 }
 
 function assignmentLabel(item: WorkItem): string {
+  if (item.subtaskGroup) return "Subtasks";
   if (item.triage) return "Awaiting Lead assignment";
   if (item.assignee && item.status === "assigned") return "Waiting for " + item.assignee;
   return item.assignee ?? item.role ?? "Unassigned";
+}
+
+function subtaskProgress(card: WorkItem) {
+  const children=card.subtasks ?? [];
+  const done=children.filter(child=>child.status==="done").length;
+  const indicator=element("span",undefined,"subtask-progress");
+  const bar=element("progress");
+  bar.max=children.length;
+  bar.value=done;
+  bar.setAttribute("aria-label","Completed subtasks");
+  indicator.append(bar, done+"/"+children.length);
+  return indicator;
+}
+
+function taskRelationships(card:WorkItem, items:WorkItem[]) {
+  const section=element("section",undefined,"subtasks");
+  const heading=element("header");
+  const children=items.filter(item=>item.parentId===card.id);
+  if (children.length) heading.append(element("h3","Subtasks"),subtaskProgress(card));
+  if (writeKey && canParent(card)) {
+    const add=element("button","＋ Add subtask","task-action");
+    add.onclick=()=>openEditor(undefined,card.id);
+    heading.append(add);
+  }
+  section.append(heading);
+  for (const child of children) {
+    const row=routeLink("","task/"+child.id,"subtask-row");
+    row.append(element("small",child.id),element("span",child.title),element("small",workLabels[child.status]));
+    section.append(row);
+  }
+  if (children.length || card.autoCompleteOnSubtasksDone) {
+    const label=element("label"), toggle=element("input");
+    toggle.type="checkbox";
+    toggle.checked=!!card.autoCompleteOnSubtasksDone;
+    toggle.disabled=!writeKey || !canParent(card);
+    label.append(toggle,"Mark Done once all subtasks are Done");
+    const hint=element("small",card.subtaskGroup || !children.length
+      ? "Leave unchecked for the Lead to review the combined result." : "This task also needs its own review and integration.");
+    section.append(label,hint);
+    toggle.onchange=async()=>{
+      if (!writeKey) return;
+      toggle.disabled=true;
+      try {
+        const response=await fetch("api/cards/"+card.id+"/completion",{method:"POST",
+          headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey},
+          body:JSON.stringify({revision:card.revision,requestId:crypto.randomUUID(),autoCompleteOnSubtasksDone:toggle.checked})});
+        if (!response.ok) throw Error((await response.json()).error);
+        await refresh(false);
+      } catch(error) {
+        toggle.checked=!!card.autoCompleteOnSubtasksDone;
+        toggle.disabled=!writeKey;
+        hint.setAttribute("role","alert");
+        hint.textContent=(error as Error).message || "Could not save completion settings.";
+      }
+    };
+  }
+  return section;
 }
 
 function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
@@ -3449,6 +4086,8 @@ function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
     badge.title="Includes video";badge.setAttribute("aria-label","Includes video");title.append(badge);
   }
   button.append(title);
+  if (item.subtasks?.length) button.append(subtaskProgress(item));
+  if (item.parentId && !list) button.append(element("span","↳ "+item.parentId,"task-id"));
   const meta = element("span", undefined, "card-meta");
   const agentRole = !list && item.assignee ? data.workBoard?.roles[item.assignee] : undefined;
   const role = showField("role") ? item.role ?? agentRole : undefined;
@@ -3461,7 +4100,7 @@ function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
     }
     if (role) meta.append(element("span",role,"role-pill"));
   } else {
-    const owner = showField("owner") ? item.assignee ?? (item.triage ? "Awaiting Lead assignment" : "Unassigned") : undefined;
+    const owner = showField("owner") && !item.subtaskGroup ? item.assignee ?? (item.triage ? "Awaiting Lead assignment" : "Unassigned") : undefined;
     if (role || owner) {
       const pill = element("span", undefined, "agent-pill");
       if (item.assignee || role) {
@@ -4088,7 +4727,7 @@ function renderWork(): void {
   workView.classList.toggle("full-task",fullTask);
   const enteringBoard = !workColumns.querySelector("section.work-column");
   const list = workView.dataset.layout === "list";
-  const key = JSON.stringify([board, selectedWork, taskId,fullTask,list]);
+  const key = JSON.stringify([board, selectedWork, taskId,fullTask,list,!!writeKey]);
   if (workRevision === key || (fullTask && workDetail.dataset.card===card?.id && [...workDetail.querySelectorAll("video")].some(v=>!v.paused))) return;
   workDetail.dataset.card=card?.id ?? "";
   workRevision = key;
@@ -4115,6 +4754,9 @@ function renderWork(): void {
     element("h2", card.title),
   ];
   if (card.description) content.push(ticketDescription(card, board));
+  const parent=board.items.find(item=>item.id===card.parentId);
+  if (parent) content.unshift(routeLink("← "+parent.id+" · "+parent.title,"task/"+parent.id));
+  if (card.subtasks?.length || (writeKey && canParent(card))) content.push(taskRelationships(card,board.items));
   const acceptance = card.criteria ? [element("h3", "Acceptance criteria"), ticketMarkdown(card.criteria, {card:card.id, board})]
     : [element("p", "No acceptance criteria yet.", "ticket-empty")];
   const activity: HTMLElement[] = [];
@@ -4130,6 +4772,9 @@ function renderWork(): void {
   };
   if(card.procedure)property("Operating procedure", "Mode "+(card.procedure.mode+1)+" · "+modes[card.procedure.mode]);
   property("Status",workLabels[card.status]);
+  const writers={operator:"User",lead:"Lead",worker:"Worker",board:"Board",unknown:"Unknown"};
+  property("Created by",writers[card.authors?.title ?? "unknown"]);
+  if(card.authors?.handoff && card.handoff) property("Handoff from",writers[card.authors.handoff]);
   property("Assignee",assignmentLabel(card));
   if(card.owners){
     property("Implements",card.owners.builder);
@@ -4140,6 +4785,13 @@ function renderWork(): void {
   property("Runtime",card.execution?.runtime);
   property("Model",card.execution?.model);
   const linkedReviews = board.items.filter(ticket => ticket.verifies === card.id && !ticket.closes);
+  for (const [label,id] of [["Replaces",card.replaces?.id],["Superseded by",card.supersededBy]] as const) {
+    if (!id) continue;
+    const row=element("div"), value=element("dd");
+    value.append(routeLink(id,"task/"+id));
+    row.append(element("dt",label),value);
+    propertyList.append(row);
+  }
   const relatedTickets = card.verifies ? [card.verifies] : linkedReviews.map(ticket => ticket.id);
   if (relatedTickets.length) {
     const entry = element("div");
@@ -4150,7 +4802,7 @@ function renderWork(): void {
       if (ticket) link.title = ticket.title;
       const value = element("dd");
       value.append(link);
-      if (ticket) value.append(document.createTextNode(" · " + workLabels[ticket.status]));
+      if (ticket) value.append(document.createTextNode(" · " + (ticket.supersededBy ? "Superseded by "+ticket.supersededBy : workLabels[ticket.status])));
       entry.append(value);
     }
     propertyList.append(entry);
@@ -4312,6 +4964,7 @@ async function refresh(scheduleNext=true): Promise<void> {
     const room=data.workBoard?.rooms?.find(r=>selected==="room/"+r.id);
     if(room) await showRoom(room);
     if(selected==="approvals")renderGrants();
+    if (selected === "settings" && activeSettingsPane === "memory") void memoryPanel.refresh();
     if(selected==="lead" && scopeControl.matches(":hover,:focus-within"))renderScopeTooltip();
     setConnection("live", "Live");
   } catch {

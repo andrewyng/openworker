@@ -205,6 +205,7 @@ pub(crate) struct Host {
     tools: RwLock<ToolRegistry>,
     pub callbacks: Arc<crate::callbacks::Bridge>,
     pub provider_callbacks: Arc<crate::provider_callbacks::Bridge>,
+    pub review_callbacks: Arc<crate::review_callbacks::Bridge>,
     pub safety_callbacks: Arc<crate::safety_callbacks::Bridge>,
     catalog: catalog::Catalog,
     integrations: Arc<crate::integrations::Configured>,
@@ -419,6 +420,7 @@ impl Host {
         let catalog = catalog::Catalog::open(&config.state_dir)?;
         let callbacks = crate::callbacks::Bridge::new();
         let provider_callbacks = crate::provider_callbacks::Bridge::new(callbacks.events.clone());
+        let review_callbacks = crate::review_callbacks::Bridge::new(callbacks.events.clone());
         let safety_callbacks = crate::safety_callbacks::Bridge::new(callbacks.events.clone());
         let mut servers = catalog.servers()?;
         for server in &config.desktop.mcp_servers {
@@ -658,6 +660,7 @@ impl Host {
             tools: RwLock::new(registry),
             callbacks,
             provider_callbacks,
+            review_callbacks,
             safety_callbacks,
             catalog,
             integrations,
@@ -1196,6 +1199,9 @@ impl Host {
             model.probe().await?;
             return Ok(json!({"connected":true}));
         }
+        if method == "review/context/result" {
+            return self.review_callbacks.respond(p);
+        }
         if method == "safety/result" {
             return self.safety_callbacks.respond(p);
         }
@@ -1299,8 +1305,11 @@ impl Host {
                 c.insert("telemetry_export".into(), json!(cfg!(feature = "otlp")));
                 c.insert("turn_limits".into(), json!(true));
                 c.insert("retained_context".into(), json!(true));
+                let supported = self.store.lock().unwrap().supports_memory_management();
+                c.insert("memory_management".into(), json!(supported));
                 c.insert("turn_context".into(), json!(true));
                 c.insert("application_guidance".into(), json!(true));
+                c.insert("review_context_provider".into(), json!(true));
                 c.insert(
                     "integrations".into(),
                     json!(self.integrations.catalog.catalog()),
@@ -1333,6 +1342,7 @@ impl Host {
                 c.insert("provider_probe".into(), json!(true));
                 c.insert("session_send".into(), json!(true));
                 c.insert("local_application_tool_revisions".into(), json!(true));
+                c.insert("local_tool_policy".into(), json!(true));
                 c.insert("session_state".into(), json!(true));
                 c.insert("session_validate_resume".into(), json!(true));
                 c.insert("session_approval_mode".into(), json!(true));
@@ -1580,6 +1590,42 @@ impl Host {
                 .context("No agent registered; create an agent first")?
         };
         let rt = self.runtime(&coworker)?;
+        if method == "session/review-context" {
+            let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
+            let owner = openworker_runtime::runtime::text(&p, "owner", 100)?;
+            rt.bind_review_context(sid, self.review_callbacks.provider(owner))?;
+            return Ok(json!({"bound":true}));
+        }
+        if method == "session/local-tool-policy" {
+            let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
+            let names: Vec<String> = serde_json::from_value(p["callbacks"].clone())?;
+            let tools = self.catalog.tools()?;
+            ensure!(
+                names
+                    .iter()
+                    .all(|name| tools.iter().any(|t| t.qualified_name == *name)),
+                "Expected registered application callbacks"
+            );
+            rt.set_local_tool_policy(sid, names.into_iter().collect(), p["own_processes"] == true)?;
+            return Ok(json!({}));
+        }
+        if method == "session/enable-local-memory" {
+            let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
+            let scope = openworker_runtime::runtime::text(&p, "scope", 128)?;
+            rt.enable_local_memory(sid, scope)?;
+            return Ok(json!({}));
+        }
+        if method == "session/memory" {
+            let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
+            let command = serde_json::from_value(p["command"].clone())
+                .context("Invalid application memory command")?;
+            let bank = rt.store.lock().unwrap().manage_memory(sid, command)?;
+            let mut entries: Vec<_> = bank.entries.into_values().collect();
+            entries.sort_by_key(|entry| entry.revision);
+            return Ok(
+                json!({"initialized": bank.initialized, "revision": bank.revision, "entries": entries}),
+            );
+        }
         if method == "session/approval-mode" {
             let sid = openworker_runtime::runtime::text(&p, "session_id", 80)?;
             let mode = serde_json::from_value(p["mode"].clone())?;

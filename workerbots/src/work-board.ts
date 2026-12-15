@@ -2,6 +2,13 @@ import { parseLimits, type ModelLimits } from "./model-limits.js";
 import type { TeamStaffing } from "./team-personas.js";
 import { dirname, join } from "node:path";
 import { loadTemplates } from "./procedure-store.js";
+import { loadLeadPreferences, saveLeadPreferences } from "./lead-preferences-store.js";
+import { initializeLeadMemory } from "./lead-memory.js";
+import { verificationChoices } from "./lead-preferences.js";
+import { codingWorkflow } from "./operating-guide.js";
+import { addNotice, taskEvidence, type ReviewScope, type ReviewState } from "./review-context.js";
+import { completionChoice, completionError, reconcileParents, unfinishedSubtasks, validateParent } from "./subtasks.js";
+import type { SessionMemory } from "@openworkerai/harness-sdk";
 import { describeProcedure, validProfile, type Procedure, type Templates } from "./procedures.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -16,6 +23,11 @@ import type { CodeSubmission } from "./git-team.js";
 export const workStatuses = ["backlog", "assigned", "running", "blocked", "needs_check", "review", "done", "cancelled"] as const;
 export type WorkStatus = typeof workStatuses[number];
 export type WorkRole = "lead" | "worker" | "viewer";
+export type Writer = "operator" | "lead" | "worker" | "board" | "unknown";
+export type TicketEdit = {
+  field:"title"|"description"|"criteria"|"handoff"|"report"|"reviewNote"|"discussion"|"comment";
+  writer:Writer; actor?:string; revision:number; text:string;
+};
 export type WorkActor = { role: "lead" } | { role: "viewer" } | { role: "worker"; name: string; taskId: string };
 type Provenance = Pick<ToolContext, "sessionId" | "turnId" | "callId">;
 
@@ -32,6 +44,11 @@ type WorkReport = {
 };
 
 export type WorkItem = {
+  authors?: Partial<Record<TicketEdit["field"],Writer>>;
+  edits?: TicketEdit[];
+  createdInTurn?:string;
+  requestRef?:string;
+  operatorNotes?:string[];
   procedure?: Procedure;
   owners?: {builder:string; reviewer:string; closer:string};
   closes?: string;
@@ -46,7 +63,15 @@ export type WorkItem = {
   description: string;
   criteria: string;
   dependencies: string[];
+  parentId?: string;
+  autoCompleteOnSubtasksDone?: boolean;
+  completionSetBy?: "operator" | "lead";
+  autoCompleted?: boolean;
+  subtaskGroup?: boolean;
+  subtasks?: { id:string; status:WorkStatus }[];
   verifies?: string;
+  replaces?: {id:string;revision:number;commit:string};
+  supersededBy?: string;
   checkout?: "existing" | "fresh";
   submission?: CodeSubmission;
   verification?: { source: string; sourceTaskId?: string; commit?: string; builder?: string; observed?: { head: string; dirty: boolean } };
@@ -82,6 +107,7 @@ type ReviewDecision = Pick<WorkItem, "assignee" | "report" | "result" | "submiss
 
 type JoinedMembers = Record<string, { online: boolean; membership?: string; runtime?: string; model?: string }>;
 export type AgentMessage = {
+  writer?:"operator";
   source?:"CLI";
   attachment?:{id:string;filename:string;mediaType:string;bytes:number};
   id: string; agent: string; text: string; time: string; task?: string; assignment?: string;
@@ -109,13 +135,15 @@ export type WorkerControl = {
   message?: string;
 };
 export type WorkSnapshot = { roleLimits?:Record<string,ModelLimits>; roleModels?:Record<string,string>; workerControls?:Record<string,WorkerControl>; staffing?:TeamStaffing; artifacts?: TicketArtifact[]; screenshotActivity?: ReturnType<AttemptJournal["screenshotActivity"]>; sandboxTeam?: boolean; denialWatches?: Record<string,TicketWatch>; templates?: Templates; published?: Procedure; procedureRequested?: string; assignments?: WorkerAssignment[]; videos?:ReturnType<AttemptJournal["ticketVideos"]>; leadActivity?:LeadBoardChange[]; screenshots?:ReturnType<AttemptJournal["ticketImages"]>; rooms?: ReturnType<AttemptJournal["rooms"]>; agentMessages?: AgentMessage[]; telemetry?: ReturnType<AttemptJournal["snapshot"]>; channels?: ReturnType<AttemptJournal["history"]>; routingRoles?: string[]; members?: JoinedMembers; items: WorkItem[]; roles: Record<string, string>; updateBatchSeconds?: number; error?: string };
-export type WorkNotice = { id: string; itemId?: string; text: string; userMessage?: boolean };
+export type WorkNotice = { id: string; itemId?: string; itemIds?:string[]; text: string; userMessage?: boolean };
 type BrowserReceipt = { fingerprint: string; id: string; revision: number };
 type MergeDecision = {
   key: string; session: string; turn: string; card: string; revision: number; sha: string;
   status: "pending" | "allowed" | "denied" | "consumed" | "uncertain";
 };
 type WorkState = { roleLimits?:Record<string,ModelLimits>; roleModels?:Record<string,string>; workerControls?:Record<string,WorkerControl>; recoveredTurn?: string; mergeDecisions?: MergeDecision[]; published?: Procedure; procedureRequested?: string; assignments?: WorkerAssignment[]; leadActivity?:LeadBoardChange[]; agentMessages?: AgentMessage[]; browserReceipts?: Record<string, BrowserReceipt>; version: 1; items: WorkItem[]; notices: WorkNotice[]; operations: Record<string, string>;
+  operatorProcedure?: boolean;
+  reviewState?: ReviewState;
   routineNotices?: WorkNotice[]; routineDueAt?: number; snoozedUntil?: number; snoozeOperation?: string; updateBatchSeconds?: number };
 const defaultBatchSeconds = 5;
 const isRoutineBatch = (notice: WorkNotice) => notice.id.startsWith("board-batch-");
@@ -151,13 +179,21 @@ export const workTools = {
   get: { roles: ["lead", "worker", "viewer"], description: "Read a ticket. Supply its known ticket revision to skip returning the ticket when unchanged. Use zero or omit it for a full read.", properties: { id: { type: "string" }, known_ticket_revision: {type:"integer",minimum:0} }, required: ["id"] },
   create: {
     roles: ["lead"], description: "Create a backlog card with acceptance criteria and optional dependencies. Use assign to start it.",
-    properties: { mute_channels: muteChoice, role: { type: "string" }, title: { type: "string" }, description: ticketDescription, criteria: { type: "string" }, dependencies: { type: "array", items: { type: "string" } } },
+    properties: { mute_channels: muteChoice, role: { type: "string" }, title: { type: "string" }, description: ticketDescription, criteria: { type: "string" }, dependencies: { type: "array", items: { type: "string" } },
+      parentId: {type:"string", description:"Open parent ticket ID for a subtask. Assign each child separately."},
+      autoCompleteOnSubtasksDone: completionChoice },
     required: ["title", "criteria"],
+  },
+  set_completion: {
+    roles: ["lead"], description: "Change automatic completion of an open parent unless the operator has already set it.",
+    properties: { id:{type:"string"}, revision:{type:"integer"}, autoCompleteOnSubtasksDone:completionChoice },
+    required: ["id","revision","autoCompleteOnSubtasksDone"],
   },
   close_attempt: {roles:["lead"],description:"Create a merge and close assignment for the closer named on a reviewed ticket.",properties:{source:{type:"string"},title:{type:"string"},criteria:{type:"string"}},required:["source","title","criteria"]},
   verify: {
-    roles: ["lead"], description: "Link a review attempt to a source card. Describe the review procedure in the instructions. A Git reviewer can use the existing workspace or request a fresh checkout.",
+    roles: ["lead"], description: "Link a review to a source. For a blocked check, retry with work.assign on its existing ID. Only if a separate replacement is needed, pass replaces and copy its exact criteria and description.",
     properties: { checkout: { type: "string", enum: ["existing", "fresh"], description: "Git workspace preparation. By default a returning builder reuses its workspace and other reviewers receive their own checkout." }, mute_channels: muteChoice, role: { type: "string" }, source: { type: "string" }, title: { type: "string" }, criteria: { type: "string" },
+      replaces: {type:"string",description:"Blocked verification ticket ID on this same submission."},
       description: { type: "string", description: "Markdown. Open with what the verifier should confirm in plain English. Under Technical details, put checkout and commit information, then list each check as a separate bullet." } },
     required: ["source", "title", "criteria"],
   },
@@ -170,6 +206,11 @@ export const workTools = {
     roles: ["lead"], description: "Accept work after checking its criteria, or reopen it with a note. For unconfirmed work, first inspect and resolve its Mailroom task.",
     properties: { id: { type: "string" }, revision: { type: "integer" }, outcome: { type: "string", enum: ["accept", "reopen"] }, note: { type: "string" } },
     required: ["id", "revision", "outcome", "note"],
+  },
+  recover_submission: {
+    roles: ["lead"], description: "Restore a blocked implementation to review after a missing report or a report-only retry. Inspect and test the exact retained commit first. Supply the checks and observed results. Normal review and integration rules still apply.",
+    properties: { id: { type: "string" }, revision: { type: "integer" }, commit: { type: "string" }, evidence: { type: "string", maxLength: 4000 } },
+    required: ["id", "revision", "commit", "evidence"],
   },
   cancel: {
     roles: ["lead"], description: "Cancel a card whose worker is not running. Active workers can be stopped from the terminal.",
@@ -212,6 +253,19 @@ function readState(path: string): WorkState {
           (c.message===undefined || typeof c.message==="string"))))
       || !state.notices.every((notice) => notice && typeof notice.id === "string" && typeof notice.text === "string"))
       throw new Error("Invalid board journal.");
+    // Parent links only point to earlier cards. Reject corrupt graphs rather
+    // than propagating completion through a missing parent or a cycle.
+    const earlier = new Map<string, WorkItem>();
+    for (const item of state.items) {
+      const parent = item.parentId === undefined ? undefined : earlier.get(item.parentId);
+      if ((item.parentId !== undefined && (!parent || parent.verifies || item.verifies)) ||
+          (item.autoCompleteOnSubtasksDone !== undefined && typeof item.autoCompleteOnSubtasksDone !== "boolean") ||
+          (item.completionSetBy !== undefined && !["operator","lead"].includes(item.completionSetBy)) ||
+          (item.subtaskGroup !== undefined && typeof item.subtaskGroup !== "boolean") ||
+          (item.autoCompleted !== undefined && typeof item.autoCompleted !== "boolean"))
+        throw new Error("Invalid subtask state.");
+      earlier.set(item.id,item);
+    }
     return state;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { version: 1, items: [], notices: [], operations: {} };
@@ -224,8 +278,55 @@ function shortText(value: Json | undefined, max: number): string | undefined {
 }
 
 function publicItem(item: WorkItem): WorkItem {
-  const { assignedBy: _assignedBy, assignmentRef: _reference, workerSession: _workerSession, ...view } = item;
-  return view;
+  const { assignedBy: _assignedBy, assignmentRef: _reference, workerSession: _workerSession,
+    edits: _edits, createdInTurn: _turn, requestRef:_request, operatorNotes:_notes, ...view } = item;
+  return {...view,authors:item.authors ?? {title:"unknown",description:"unknown",criteria:"unknown"}};
+}
+
+// The authenticated entry point supplies the writer. Text and tool arguments
+// never choose their own provenance. Keep historical text out of public snapshots.
+function recordEdits(old:WorkItem|undefined, next:WorkItem, writer:Writer): WorkItem {
+  const edits:TicketEdit[]=[];
+  const add=(field:TicketEdit["field"],text:string,by:Writer,actor?:string)=>{
+    edits.push({field,text,writer:by,revision:next.revision,actor});
+  };
+  for (const field of ["title","description","criteria","handoff","reviewNote"] as const) {
+    if (old?.[field]===next[field]) continue;
+    if (old?.[field] && !old.authors?.[field])
+      edits.push({field,text:old[field]!,writer:"unknown",revision:old.revision});
+    add(field,next[field]??"",writer);
+  }
+  if (next.report && old?.report!==next.report) {
+    const by=writer==="board" && next.assignee ? (next.assignee==="Lead"?"lead":"worker") : writer;
+    add("report",next.report.evidence,by,by==="worker"?next.assignee:undefined);
+  }
+  for (const key of ["discussion","comments"] as const) {
+    for (const note of next[key]?.slice(old?.[key]?.length??0)??[])
+      add(key==="comments"?"comment":"discussion",note.text,note.actor==="Lead"?"lead":"worker",note.actor);
+  }
+  if (!edits.length) return next;
+  const authors={...old?.authors};
+  for (const edit of edits) authors[edit.field]=edit.writer;
+  return {...next,authors,edits:[...old?.edits??[],...edits]};
+}
+
+function missingReport(result?: string) {
+  return result === "The worker finished without a Board report." ||
+    /^(Claude Code|Codex|claude|codex|openworker) exited without a Board report\.$/.test(result ?? "");
+}
+
+function recoverableSubmission(item: WorkItem): CodeSubmission | undefined {
+  if (item.status !== "blocked" || item.verifies || item.closes || item.integrated || item.integrationUncertain ||
+      item.resolution || item.pushed || item.procedure?.mode === 2) return;
+  if (item.submission) return !item.report && missingReport(item.result) ? item.submission : undefined;
+  // A report-only retry has a new assignment. Only the immediately preceding
+  // failed handoff by the same builder can supply its missing commit.
+  const previous = item.decisions?.at(-1);
+  if (item.result === "Implementation ended without a submitted revision." &&
+      item.report?.verdict === "ready_for_review" && !item.report.commit &&
+      previous?.outcome === "reopen" && previous.from === "blocked" &&
+      previous.assignee === item.assignee && !previous.report && !previous.integrated && missingReport(previous.result))
+    return previous.submission;
 }
 
 function parseReportGit(value: Json | undefined): WorkItem["pushed"] {
@@ -264,13 +365,14 @@ export class WorkBoard {
     private readonly procedureDirectory=dirname(path),
     private readonly leadSandbox?: WorkerAssignment["sandbox"],
     private readonly staffing?:()=>TeamStaffing,
-    starterEvidence = false,
+    private readonly starterEvidence = false,
   ) {
     const fresh=!existsSync(path);
     this.state = readState(path);
     if (fresh && initializeProcedure) {
       const templates=this.templates();
       const profile=templates.profiles[templates.defaultMode]!;
+      this.state.operatorProcedure = templates.revision > 0;
       this.state.published=starterEvidence && templates.revision===0 && profile.mode===0 ? {...profile,reviewer:"Implementer evidence"} : profile;
       writeJsonAtomic(this.path,this.state);
     }
@@ -292,9 +394,64 @@ export class WorkBoard {
   }
 
   private get templatesPath():string { return join(this.procedureDirectory,"operating-procedures.json"); }
+  private get leadPreferencesPath(): string { return join(this.procedureDirectory, "lead-preferences.json"); }
+  private memory?: SessionMemory;
+  get leadMemory() { return this.memory; }
+  async bindLeadMemory(memory: SessionMemory) {
+    await initializeLeadMemory(memory, this.leadPreferencesPath);
+    this.memory = memory;
+    await this.refreshVerification();
+  }
+
+  private verification?: string;
+  private asking?: Promise<void>;
+  askVerification?: (signal: AbortSignal) => Promise<string | undefined>;
+  provisionVerifier?: () => void;
+
+  private get usesStarterReview() {
+    return this.starterEvidence && this.state.published?.reviewer === "Implementer evidence" &&
+      this.state.published.mode === 0 && !(this.state.operatorProcedure ?? (this.templates().revision > 0));
+  }
+
+  async refreshVerification(): Promise<void> {
+    if (!this.memory || !this.usesStarterReview) return;
+    const entry = (await this.memory.list()).entries.find(item => item.key === "verification");
+    this.verification = entry ? (entry.alwaysInclude ? entry.content : "") : undefined;
+    if (this.verification === verificationChoices[1]) this.provisionVerifier?.();
+  }
+
+  async beforeCoding(signal: AbortSignal): Promise<void> {
+    if (!this.memory || !this.usesStarterReview) return;
+    if (this.asking) return this.asking;
+    const memory = this.memory;
+    const ask = this.askVerification;
+    this.asking = (async () => {
+      await this.refreshVerification();
+      if (!ask || this.verification !== undefined || signal.aborted) return;
+      const answer = await ask(signal);
+      if (!answer || signal.aborted) throw new UsageError("Verification choice cancelled. Wait for the user before assigning work.");
+      if (Buffer.byteLength(answer)>6000) throw new UsageError("Use a shorter verification instruction.");
+      try {
+        await memory.create({ key:"verification", summary:"Verification strategy", content:answer, alwaysInclude:true });
+      } catch (error) {
+        await this.refreshVerification();
+        if (this.verification === undefined) throw error;
+      }
+      await this.refreshVerification();
+    })();
+    try { await this.asking; } finally { this.asking = undefined; }
+  }
+
+  get verificationStrategy() { return this.usesStarterReview ? this.verification : undefined; }
   get pendingProcedureChoice(){return this.state.procedureRequested}
-  get publishedProcedure(){return this.state.published}
+  get publishedProcedure() {
+    const published = this.state.published;
+    return published && this.verificationStrategy === verificationChoices[1]
+      ? { ...published, reviewer:"Fresh agent" } : published;
+  }
   templates():Templates { return loadTemplates(this.templatesPath); }
+  leadPreferences() { return loadLeadPreferences(this.leadPreferencesPath); }
+  saveLeadPreferences(args: Record<string, unknown>) { return saveLeadPreferences(this.leadPreferencesPath, args); }
 
   saveProcedure(args:Record<string,unknown>) {
     const templates=this.templates();
@@ -321,7 +478,7 @@ export class WorkBoard {
     const profile=typeof mode==="number" && templates.profiles[mode];
     if (!profile) return {status:400,body:{error:"Choose a procedure."}};
     const notice={id:"procedure-"+Date.now(),text:"The user published an operating procedure for new tickets. Existing tickets keep their assigned procedure."};
-    if (!this.commit({...this.state,published:profile,procedureRequested:undefined,notices:[...this.state.notices,notice]})) return {status:503,body:{error:saveError}};
+    if (!this.commit({...this.state,published:profile,operatorProcedure:true,procedureRequested:undefined,notices:[...this.state.notices,notice]})) return {status:503,body:{error:saveError}};
     this.attention();
     return {status:200,body:{mode}};
   }
@@ -361,6 +518,8 @@ export class WorkBoard {
   private view(item: WorkItem, actor: WorkActor): WorkItem {
     const view = publicItem(item);
     if (actor.role === "worker" || item.verifies) return view;
+    const children = this.state.items.filter(child=>child.parentId===item.id);
+    if (children.length) view.subtasks = children.map(({id,status})=>({id,status}));
     const reviews: NonNullable<WorkItem["reviews"]> = [];
     for (const card of this.state.items) {
       if (card.verifies !== item.id || card.closes) continue;
@@ -407,12 +566,15 @@ export class WorkBoard {
       const receipt = message.assignment && tasks.get(message.assignment);
       return receipt ? {...message, delivery: "assignment" as const, receipt} : message;
     });
-    return { ...this.snapshot(), sandboxTeam:!!this.leadSandbox, denialWatches:this.watches.tickets, templates:this.templates(),published:this.state.published,procedureRequested:this.state.procedureRequested, assignments:this.state.assignments, leadActivity:this.state.leadActivity ?? [], agentMessages, telemetry:this.journal.snapshot(), channels:this.journal.history(), rooms:this.journal.rooms(),screenshots:this.journal.ticketImages(),artifacts:this.journal.ticketArtifacts(),screenshotActivity:this.journal.screenshotActivity(),videos:this.journal.ticketVideos(),updateBatchSeconds:this.state.updateBatchSeconds ?? defaultBatchSeconds };
+    return { ...this.snapshot(), sandboxTeam:!!this.leadSandbox, denialWatches:this.watches.tickets, templates:this.templates(),published:this.publishedProcedure,procedureRequested:this.state.procedureRequested, assignments:this.state.assignments, leadActivity:this.state.leadActivity ?? [], agentMessages, telemetry:this.journal.snapshot(), channels:this.journal.history(), rooms:this.journal.rooms(),screenshots:this.journal.ticketImages(),artifacts:this.journal.ticketArtifacts(),screenshotActivity:this.journal.screenshotActivity(),videos:this.journal.ticketVideos(),updateBatchSeconds:this.state.updateBatchSeconds ?? defaultBatchSeconds };
   }
 
+  deliverPeerQuestions(){
+    for (const ref of this.channelListeners.keys()) this.flushChannel(ref);
+  }
   private postChannel(sender:string, channel:string, text:string, operation:string) {
     const post=this.journal.post(sender,channel,text,operation);
-    for (const ref of this.channelListeners.keys()) this.flushChannel(ref);
+    this.deliverPeerQuestions();
     return post;
   }
   watchChannel(ref:string, listener:(text:string,id:string)=>Promise<{accepted:boolean;delivered:boolean}>|undefined) {
@@ -430,6 +592,49 @@ export class WorkBoard {
         if (!this.closed && (receipt.delivered || !receipt.accepted)) this.journal.settleSteer(ref,post.id,receipt.delivered);
       }).catch(()=>{ /* Unknown delivery is reconciled at attempt end. */ });
     }
+  }
+  private activeReview?:string;
+  private saveScope(id:string,scope:ReviewScope,items=this.state.items) {
+    const state=this.state.reviewState;
+    const scopes={...state?.scopes,[id]:scope};
+    // Retain only origins referenced by tickets and the currently resumable turn.
+    const keep=new Set(this.state.items.map(item=>item.requestRef));
+    for(const key of Object.keys(scopes))if(key!==id && !keep.has(key))delete scopes[key];
+    if(!this.commit({...this.state,items,reviewState:{...state,scopes}}))throw new UsageError(saveError);
+  }
+  beginReviewScope(id:string,direct?:string) {
+    this.activeReview=id;
+    if(Object.hasOwn(this.state.reviewState?.scopes??{},id))return;
+    const notice=this.state.notices.find(n=>n.id===id);
+    const message=notice?.userMessage ? this.chatMessage(id.slice(5))?.text : direct;
+    const tickets=[...new Set(message?.match(/@work-[1-9]\d*\b/g)?.map(s=>s.slice(1))??[])];
+    const scope:ReviewScope={tickets,messages:[],delegated:direct===undefined && !notice?.userMessage,direct};
+    this.saveScope(id,notice?addNotice(scope,notice):scope);
+  }
+  includeNotice(id:string,noticeId:string) {
+    const notice=this.state.notices.find(n=>n.id===noticeId);
+    const scope=this.state.reviewState?.scopes[id];
+    if(!notice || !scope)return;
+    const next=addNotice(scope,notice);
+    // Carry a correction to subsequent handoffs only when this turn has one
+    // unambiguous target. Never infer authorship from a ticket's free text.
+    const message=notice.userMessage ? notice.id.slice(5) : undefined;
+    const items=message && scope.tickets.length===1 ? this.state.items.map(item=>
+      item.id===scope.tickets[0] ? {...item,operatorNotes:[...new Set([...(item.operatorNotes??[]),message])]} : item
+    ) : this.state.items;
+    this.saveScope(id,next,items);
+  }
+  recordIntegrationPath(path:string) {
+    const state=this.state.reviewState;
+    if(state && state.integration!==path && !this.commit({...this.state,reviewState:{...state,integration:path}}))
+      throw new UsageError(saveError);
+  }
+  reviewEvidence(id:string,worker?:{name:string;taskId:string}) {
+    const state=this.state.reviewState;
+    const assigned=worker && this.assignment(worker.taskId);
+    const scope=worker ? assigned && {tickets:[assigned.id],messages:[],delegated:true} : state?.scopes[id];
+    if(!state || !scope || this.closed || this.failed)throw new UsageError("Task context unavailable");
+    return taskEvidence(state,this.state.items,this.state.agentMessages??[],scope,worker);
   }
   get notice(): WorkNotice | undefined { return this.pendingNotices()[0]; }
 
@@ -464,7 +669,7 @@ export class WorkBoard {
       if (notices?.length) {
         const digest = createHash("sha256").update(JSON.stringify(notices.map(notice=>notice.id))).digest("hex").slice(0,24);
         const text = notices.length === 1 ? notices[0]!.text : "Board updates\n" + notices.map(notice=>"- "+notice.text).join("\n");
-        const batch = {id:"board-batch-"+digest,text};
+        const batch = {id:"board-batch-"+digest,text,itemIds:notices.flatMap(n=>n.itemId?[n.itemId]:[])};
         if (!this.commit({...this.state,notices:[...this.state.notices,batch],routineNotices:undefined,routineDueAt:undefined})) return;
       }
       this.attention();
@@ -749,6 +954,7 @@ export class WorkBoard {
   }
 
   readyForIntegration(id: string, revision: Json | undefined,closer="Lead"): CodeSubmission {
+    if (unfinishedSubtasks(this.state.items,id)) throw new UsageError("Complete outstanding subtasks before integration.");
     const item = this.state.items.find((entry) => entry.id === id);
     if (this.closed || this.failed || !item?.submission || item.revision !== revision || item.status !== "review")
       throw new UsageError("Read the latest source card in review before integrating.");
@@ -765,6 +971,7 @@ export class WorkBoard {
   }
 
   finishMerge(card:WorkItem,closer:string,result:{branch:string;commit:string},turn?:string){
+    if (unfinishedSubtasks(this.state.items,card.id)) throw new UsageError("Complete outstanding subtasks before closing the parent.");
     const current=this.state.items.find(i=>i.id===card.id);
     if(current?.status==="done" && current.integrated?.commit===result.commit)return publicItem(current);
     if(!current || current.revision!==card.revision || current.owners?.closer!==closer || !this.currentReview(current))
@@ -842,7 +1049,7 @@ export class WorkBoard {
       return fail(404, "Unknown agent.");
     const active = this.state.items.find(item => item.status === "running" && agent === "worker:" + item.assignee);
     if (target !== (active?.taskId ?? null)) return fail(409, "The assignment changed. Check the current task before sending.");
-    const message: AgentMessage = { id, agent, text, attachment,source,time: new Date().toISOString(), ...(active?.taskId ? {task: active.taskId} : {}) };
+    const message: AgentMessage = { id, agent, text, writer:"operator",attachment,source,time: new Date().toISOString(), ...(active?.taskId ? {task: active.taskId} : {}) };
     if(bytes && attachment)this.journal.saveChatBlob(attachment.id,bytes);
     const input=this.messageInput(message);
     const notices = agent === "lead" ? [...this.state.notices, {id: "chat-" + id, userMessage: true, text:input}] : this.state.notices;
@@ -908,9 +1115,16 @@ export class WorkBoard {
     return actor.role !== "worker" || item.assignee === actor.name;
   }
 
-  private commit(state: WorkState): boolean {
+  private commit(state: WorkState, origin?:{id:string;writer:Writer}): boolean {
     if (this.failed) return false;
     try {
+      if (state.items!==this.state.items) {
+        const prior=new Map(this.state.items.map(item=>[item.id,item]));
+        state.items=state.items.map(item=>{
+          const old=prior.get(item.id);
+          return item===old ? item : recordEdits(old,item,origin?.id===item.id?origin.writer:"board");
+        });
+      }
       writeJsonAtomic(this.path, state);
       this.state = state;
       this.syncWatches();
@@ -978,6 +1192,18 @@ export class WorkBoard {
       : [...this.state.items, item];
     const source=this.sourceFor(item);
     const stage=item.closes?"closer":"reviewer";
+    // Resolve the obsolete attempt atomically with Lead acceptance. Never
+    // manufacture a passing report or discard the original failure.
+    const link=item.replaces;
+    const obsolete=link && items.find(c=>c.id===link.id);
+    const supersede=obsolete && link && previous?.status==="review" && item.status==="done" &&
+      change?.tool==="work.review" && item.report?.verdict==="verification_passed" &&
+      item.report.commit===link.commit && item.verification?.commit===link.commit &&
+      (source?.pushed?.commit??source?.submission?.commit)===link.commit &&
+      obsolete.status==="blocked" && obsolete.revision===link.revision &&
+      obsolete.verifies===item.verifies && obsolete.verification?.commit===link.commit &&
+      obsolete.criteria===item.criteria && obsolete.description===item.description;
+    if(supersede) items=items.map(c=>c===obsolete ? {...c,status:"cancelled",revision:c.revision+1,supersededBy:item.id} : c);
     if (item.status==="assigned" && previous?.status!=="assigned" && source?.owners && item.owners &&
         item.procedure?.[stage]==="Fresh agent" && !this.acceptingWorker(source.owners[stage]) &&
         source.owners[stage]!==item.owners[stage]) {
@@ -991,8 +1217,9 @@ export class WorkBoard {
       });
     }
     const operations = operation ? { ...this.state.operations, [operation]: item.id } : this.state.operations;
-    const notices = this.state.notices.filter((notice) => preserveNotices || notice.itemId !== item.id);
-    const routineNotices = (this.state.routineNotices ?? []).filter(notice=>preserveNotices || notice.itemId!==item.id);
+    const keep=(notice:WorkNotice)=> (preserveNotices || notice.itemId!==item.id) && (!supersede || notice.itemId!==obsolete.id);
+    const notices = this.state.notices.filter(keep);
+    const routineNotices = (this.state.routineNotices ?? []).filter(keep);
     if (alert) (routine ? routineNotices : notices).push({ id: `board-${item.id}-${item.revision}`, itemId: item.id, text: alert });
     const routineDueAt = routineNotices.length
       ? this.state.routineDueAt ?? Date.now() + (this.state.updateBatchSeconds ?? defaultBatchSeconds)*1000
@@ -1003,21 +1230,30 @@ export class WorkBoard {
     const assignment = assignments?.at(-1);
     const assignmentRef = assignments !== this.state.assignments && assignment?.card === item.id &&
       assignment.time === time && item.status === "assigned" && change ? assignment.ref : undefined;
-    const leadActivity=change ? [...this.state.leadActivity ?? [], {...change,time,card:item.id,title:item.title,assignmentRef}] : this.state.leadActivity;
+    const parentChanges = reconcileParents(this.state.items, items, item, notices);
+    if(supersede)parentChanges.push({card:obsolete.id,title:obsolete.title,action:"Superseded by "+item.id});
+    const wakeForParent = notices.some(n=>n.id.startsWith("subtasks-") && !this.state.notices.includes(n));
+    const leadActivity=change || parentChanges.length ? [...this.state.leadActivity ?? [],
+      ...(change ? [{...change,time,card:item.id,title:item.title,assignmentRef}] : []),
+      ...parentChanges.map(entry=>({...entry,time}))] : this.state.leadActivity;
     if(leadActivity && source && change?.tool==="merge.focused_review")
       leadActivity.push({...change,time,card:source.id,title:source.title,action:"Sent "+item.id+" to "+item.assignee+" for focused review of "+source.submission!.commit.slice(0,8)});
-    const saved = this.commit({ ...this.state, items, operations, notices, routineNotices:routineNotices.length ? routineNotices : undefined, routineDueAt, browserReceipts, agentMessages, leadActivity, assignments });
-    if (saved && alert && !routine) this.attention();
+    const writer:Writer=receipt?"operator":change?.tool?.startsWith("work.")?"lead":"board";
+    const saved = this.commit({ ...this.state, items, operations, notices, routineNotices:routineNotices.length ? routineNotices : undefined, routineDueAt, browserReceipts, agentMessages, leadActivity, assignments },{id:item.id,writer});
+    if (saved && ((alert && !routine) || wakeForParent)) this.attention();
     return saved;
   }
 
   private assign(item: WorkItem, named: Json | undefined, ctx: Provenance): WorkItem {
+    if (item.subtaskGroup) throw new UsageError("Assign the individual subtasks of this group.");
     if (!["backlog", "blocked"].includes(item.status)) throw new UsageError("Only backlog or blocked cards can be assigned.");
     if (named !== undefined && (typeof named !== "string" || !Object.hasOwn(this.roles, named) && !(item.procedure && named==="Lead"))) throw new UsageError("Choose a named board worker from work.list.");
     if (item.dependencies.some((id) => this.state.items.find((other) => other.id === id)?.status === "cancelled"))
       throw new UsageError("A required predecessor was cancelled.");
     if (typeof named==="string" && !this.acceptingWorker(named)) throw new UsageError(named+" is unavailable for new assignments.");
     const source=this.sourceFor(item);
+    if (!source && !item.owners && item.procedure?.reviewer === "Implementer evidence" &&
+        this.verificationStrategy === verificationChoices[1]) item = {...item, procedure:{...item.procedure, reviewer:"Fresh agent"}};
     let owners=item.owners ?? source?.owners ?? (item.procedure && this.resolveOwners?.(item,named as string|undefined));
     if (source && item.verifies && !item.closes && item.procedure?.reviewer==="Implementer evidence" && owners) {
       const reviewer = named ?? item.assignee ?? this.route?.({...item,role:item.role ?? "verifier"},undefined)?.assignee;
@@ -1063,14 +1299,16 @@ export class WorkBoard {
       assignmentRef: undefined, submission: undefined, pushed:undefined, verification: undefined, integrated: undefined };
   }
 
-  browserCommand(id: string | undefined, args: Record<string, Json>, sessionId: string) {
+  browserCommand(id: string | undefined, args: Record<string, Json>, sessionId: string, completionOnly=false) {
     const fail = (status: number, error: string) => ({ status, body: { error } });
     if (this.closed || this.failed) return fail(503, "The Board is unavailable for changes.");
     const key = args.requestId;
     if (typeof key !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(key)) return fail(400, "A request ID is required.");
     const route = args.route ?? "none";
     const fingerprint = createHash("sha256").update(JSON.stringify([id, args.revision, args.title, args.description,
-      args.criteria, route, args.target, args.note, ...(args.muteChannels === undefined ? [] : [args.muteChannels])])).digest("hex");
+      args.criteria, route, args.target, args.note, ...(args.muteChannels === undefined ? [] : [args.muteChannels]),
+      ...(args.parentId===undefined && args.autoCompleteOnSubtasksDone===undefined && !completionOnly ? [] :
+        [{parentId:args.parentId,autoCompleteOnSubtasksDone:args.autoCompleteOnSubtasksDone,completionOnly}])])).digest("hex");
     const prior = this.state.browserReceipts?.[key];
     if (prior) {
       if (prior.fingerprint !== fingerprint) return fail(409, "This request ID was already used for a different change.");
@@ -1078,6 +1316,23 @@ export class WorkBoard {
     }
     const found = this.state.items.find(item => item.id === id);
     if (id && !found) return fail(404, "Unknown card.");
+    if (completionOnly) {
+      if (!found || found.revision!==args.revision) return fail(409,"Reload the current ticket before changing completion.");
+      const error=completionError(found,args.autoCompleteOnSubtasksDone,true);
+      if (error) return fail(400,error);
+      const next:WorkItem={...found,revision:found.revision+1,completionSetBy:"operator",
+        autoCompleteOnSubtasksDone:args.autoCompleteOnSubtasksDone as boolean};
+      const receipt={key,value:{id:next.id,revision:next.revision,fingerprint}};
+      if (!this.saveItem(next,undefined,undefined,receipt,undefined,undefined,false,true)) return fail(503,saveError);
+      this.schedule();
+      return {status:200,body:{id:next.id,revision:next.revision}};
+    }
+    if (found && (args.parentId!==undefined || args.autoCompleteOnSubtasksDone!==undefined))
+      return fail(400,"Routing cannot change parent or completion settings.");
+    const invalidParent=validateParent(this.state.items,args.parentId,[]);
+    if (invalidParent) return fail(400,invalidParent);
+    if (args.autoCompleteOnSubtasksDone!==undefined && typeof args.autoCompleteOnSubtasksDone!=="boolean")
+      return fail(400,"Invalid completion setting.");
     if (found && (found.revision !== args.revision || found.status !== "backlog"))
       return { status: 409, body: { error: "The card changed. Review its current state before retrying.", item: publicItem(found) } };
     if (["title", "description", "criteria", "note"].some(field => args[field] !== undefined && typeof args[field] !== "string"))
@@ -1089,7 +1344,9 @@ export class WorkBoard {
     if (!title || description === undefined || !criteria || (args.note && !handoff))
       return fail(400, "Enter a title up to 200 bytes, description up to 4000 bytes and criteria or note up to 2000 bytes.");
     let item: WorkItem = found ? { ...found, revision: found.revision + 1 } : {
-      id: `work-${this.state.items.length + 1}`, procedure:this.state.published, revision: 1, status: "backlog", title, description, criteria, dependencies: [],
+      id: `work-${this.state.items.length + 1}`, procedure:this.publishedProcedure, revision: 1, status: "backlog", title, description, criteria, dependencies: [],
+      ...(typeof args.parentId==="string" ? {parentId:args.parentId} : {}),
+      ...(typeof args.autoCompleteOnSubtasksDone==="boolean" ? {autoCompleteOnSubtasksDone:args.autoCompleteOnSubtasksDone,completionSetBy:"operator"} : {}),
     };
     if (args.muteChannels !== undefined) {
       if (typeof args.muteChannels !== "boolean") return fail(400,"Invalid channel mute preference.");
@@ -1288,13 +1545,36 @@ export class WorkBoard {
       const source = name !== "create" ? this.state.items.find((item) => item.id === args.source) : undefined;
       if (name !== "create" && (!source || source.verifies || source.status === "cancelled"))
         return { error: "Choose an existing implementation card." };
+      if (name!=="create" && (args.parentId!==undefined || args.autoCompleteOnSubtasksDone!==undefined))
+        return {error:"Verification and closing tickets link to their source, not a parent."};
+      const invalidParent=validateParent(this.state.items,args.parentId,dependencies as string[]);
+      if (invalidParent) return {error:invalidParent};
+      if (args.autoCompleteOnSubtasksDone!==undefined && typeof args.autoCompleteOnSubtasksDone!=="boolean")
+        return {error:"Invalid completion setting."};
       if(name==="close_attempt" && (!source?.owners || source.status!=="review" || !this.currentReview(source))) return {error:"Accept the review of the current revision before assigning its closer."};
       // Older saved Leads have a tool schema with only a free-form description.
       const checkout = args.checkout ?? (source && /^Checkout: (existing|fresh)$/im.exec(description)?.[1]?.toLowerCase());
       if (checkout !== undefined && (name !== "verify" || !this.git || (checkout !== "existing" && checkout !== "fresh")))
         return { error: "Choose existing or fresh checkout on a Git verification card." };
-      item = { procedure:source ? source.procedure : this.state.published, owners:source?.owners, ...(name==="close_attempt"?{closes:source!.id}:{}), id: `work-${this.state.items.length + 1}`, title, description, criteria, dependencies, ...(typeof args.role === "string" ? { role: args.role } : {}), status: "backlog", revision: 1,
+      item = { procedure:source ? source.procedure : this.publishedProcedure, owners:source?.owners, ...(name==="close_attempt"?{closes:source!.id}:{}), id: `work-${this.state.items.length + 1}`, title, description, criteria, dependencies, ...(typeof args.role === "string" ? { role: args.role } : {}), status: "backlog", revision: 1,
+        createdInTurn:ctx.turnId,
+        requestRef:this.activeReview,
+        ...(typeof args.parentId==="string" ? {parentId:args.parentId} : {}),
+        ...(typeof args.autoCompleteOnSubtasksDone==="boolean" ? {autoCompleteOnSubtasksDone:args.autoCompleteOnSubtasksDone,completionSetBy:"lead"} : {}),
         ...(args.mute_channels ? {muteChannels:true} : {}), ...(source ? { verifies: source.id, checkout: source.procedure ? "fresh" : checkout as WorkItem["checkout"] } : {}) };
+      if(name==="verify" && source){
+        const commit=source.pushed?.commit??source.submission?.commit;
+        const matching=this.state.items.filter(c=>c.verifies===source.id && !c.closes && c.status==="blocked" &&
+          c.report?.verdict==="blocked" && c.criteria===criteria && c.description===description &&
+          c.verification?.commit===commit && (commit || c.verification?.sourceTaskId===source.taskId));
+        if(args.replaces!==undefined){
+          const priorCheck=matching.find(c=>c.id===args.replaces);
+          if(!priorCheck || !commit)return {error:"Replace only a blocked verification with identical checks on the same submitted commit."};
+          item.replaces={id:priorCheck.id,revision:priorCheck.revision,commit};
+        }else if(matching.length){
+          return {error:"Retry the blocked verification with work.assign on "+matching[0]!.id+" at revision "+matching[0]!.revision};
+        }
+      }
     } else {
       if (!found) return { error: "Unknown card." };
       const plainComment = name === "comment" && args.kind === undefined;
@@ -1303,6 +1583,13 @@ export class WorkBoard {
         return { error: "The card changed. Read the latest revision and retry.", ticket_revision: found.revision, item: publicItem(found) };
       item = { ...found, revision: found.revision + 1 };
       switch (name) {
+        case "set_completion": {
+          const error=completionError(found,args.autoCompleteOnSubtasksDone,false);
+          if (error) return {error};
+          item.autoCompleteOnSubtasksDone=args.autoCompleteOnSubtasksDone as boolean;
+          item.completionSetBy="lead";
+          break;
+        }
         case "assign": {
           if (args.mute_channels !== undefined) {
             if (typeof args.mute_channels !== "boolean") return {error:"Invalid channel mute preference."};
@@ -1403,12 +1690,31 @@ export class WorkBoard {
           if (leadOwns) item.status = item.report.outcome;
           break;
         }
+        case "recover_submission": {
+          const submission = recoverableSubmission(found);
+          const evidence = shortText(args.evidence, 4000);
+          if (!this.git || !submission || submission.commit !== args.commit || !evidence)
+            return {error:"Recover only a missing handoff with the exact retained commit and your verification evidence."};
+          if (item.dependencies.some(id => !this.state.items.some(other => other.id === id && other.status === "done")))
+            return {error:"Resolve the ticket dependencies before recovering the handoff."};
+          const summary = "Lead verified retained commit " + submission.commit;
+          item.submission = submission;
+          item.report = { outcome:"review", verdict:"ready_for_review", summary, commit:submission.commit,
+            details:evidence, evidence:[summary, evidence, found.report?.evidence].filter(Boolean).join("\n\n") };
+          item.result = summary;
+          item.status = "review";
+          break;
+        }
         case "review": {
           const note = shortText(args.note, 4000);
           if (!note || (args.outcome !== "accept" && args.outcome !== "reopen")) return { error: "Provide a review note and choose accept or reopen." };
           if (item.status !== "review" && !(["blocked", "done"].includes(item.status) && args.outcome === "reopen"))
             return { error: "Accept a card in review, or reopen a card in review, blocked or done." };
-          if(args.outcome==="accept" && item.procedure?.mode===2 && !item.verifies && (!item.pushed || item.integrated?.commit!==item.pushed.commit))
+          if (args.outcome==="accept" && unfinishedSubtasks(this.state.items,item.id))
+            return {error:"Complete outstanding subtasks before closing the parent."};
+          if (args.outcome==="accept" && item.subtaskGroup && this.state.items.some(check=>check.verifies===item.id && check.status!=="done" && check.status!=="cancelled"))
+            return {error:"Complete the requested verification before closing the parent."};
+          if(args.outcome==="accept" && !item.subtaskGroup && item.procedure?.mode===2 && !item.verifies && (!item.pushed || item.integrated?.commit!==item.pushed.commit))
             return {error:"Record the merge of the verified branch before closing the source card."};
           if (args.outcome === "accept" && item.submission && (item.integrated?.submission ?? item.integrated?.commit) !== item.submission.commit)
             return { error: "Integrate the submitted commit with workspace.integrate before accepting the source card." };
@@ -1421,6 +1727,9 @@ export class WorkBoard {
             verification: item.verification, integrated: item.integrated,
           }];
           item.status = args.outcome === "accept" ? "done" : "backlog";
+          if (item.subtaskGroup && args.outcome==="reopen")
+            item.status = unfinishedSubtasks(this.state.items,item.id) ? "running" : "review";
+          item.autoCompleted = undefined;
           item.reviewNote = note;
           break;
         }
@@ -1432,14 +1741,16 @@ export class WorkBoard {
         }
       }
     }
-    const action=name==="assign" ? "Assigned to "+item.assignee : name==="review" ? (args.outcome==="reopen" ? "Reopened ticket" : item.verifies ? "Accepted review" : "Closed ticket")
+    const action=name==="set_completion" ? "Changed subtask completion" : name==="recover_submission" ? "Recovered submission "+item.submission!.commit.slice(0,8)+" for review"
+      : name==="assign" ? "Assigned to "+item.assignee : name==="review" ? (args.outcome==="reopen" ? "Reopened ticket" : item.verifies ? "Accepted review" : "Closed ticket")
       : name==="verify" ? "Created review" : name==="create" ? "Created ticket" : name==="close_attempt" ? "Assigned merge and close" : name==="comment" ? "Commented on ticket" : "Cancelled ticket";
     const plainComment = name === "comment" && args.kind === undefined;
     const change = actor.role === "lead" && name !== "report"
       ? {turn:ctx.turnId, tool:"work."+name, ...(/^[a-zA-Z0-9_-]{1,150}$/.test(ctx.callId) ? {callId:ctx.callId} : {}), action, ...(name === "review" ? {decisionRevision:item.revision} : {})}
       : undefined;
-    if (!this.saveItem(item, operation,undefined,undefined,undefined,change,false,plainComment)) return { error: saveError };
+    if (!this.saveItem(item, operation,undefined,undefined,undefined,change,false,plainComment || name==="set_completion")) return { error: saveError };
     this.schedule();
+    item=this.state.items.find(c=>c.id===item.id)!;
     return { item: publicItem(item), ticket_revision: item.revision };
   }
 
@@ -1459,7 +1770,7 @@ export class WorkBoard {
     const byReference = new Map(tasks.map((task) => [task.assignmentRef, task]));
     for (const item of this.state.items) {
       if (this.failed) return;
-      if ((item.status === "running" || item.status === "needs_check") && item.assignee!=="Lead") {
+      if (!item.subtaskGroup && (item.status === "running" || item.status === "needs_check") && item.assignee!=="Lead") {
         const task = byReference.get(item.assignmentRef);
         if (task && activeStatuses.has(task.status)) continue;
         this.settle(item, task);
@@ -1504,7 +1815,9 @@ export class WorkBoard {
       ...notes.map(m => "Message from the user: " + this.messageInput(m)),
       item.procedure ? describeProcedure(item.procedure) : "", item.description, `Acceptance criteria: ${item.criteria}`,
       item.dependencies.length ? `Accepted prerequisites: ${item.dependencies.join(", ")}. Use work.get to read their evidence.` : "",
-      item.procedure?.reviewer==="Implementer evidence" && !item.verifies ? "Verify your own work. Post a ticket comment describing your checks and observations, with document or image attachments when useful. Submit the change and include the evidence in your work.report handoff for the Lead." : "",
+      this.git && !item.closes ? codingWorkflow : "",
+      !item.verifies && !item.closes ? "Verify your own work against each acceptance criterion, even when another agent will review it. Record the checks, observed results and any missing coverage or mocks in work.report details. For code changes, test the exact revision you submit and include the full commit in the report. Submission alone does not complete the handoff." : "",
+      item.procedure?.reviewer==="Implementer evidence" && !item.verifies ? "Post a ticket comment with your findings and attach supporting documents or images when useful." : "",
       item.reviewNote ? `Lead's previous review: ${item.reviewNote}` : "",
       running.verification ? `Review ${running.verification.source} according to the Lead’s instructions.${running.verification.commit ? " Submitted commit: " + running.verification.commit : ""} Report what you actually tested.` : "",
       item.closes ? "You are the designated closer. For GitHub, use Git to merge the verified branch into the default branch and push. Then use workspace.finish_merge. For host integration use workspace.finish_merge directly." : item.procedure?.mode===2 ? "Push changes with Git. Use work.report with repository, branch and full SHA in git. Verifiers report the exact SHA they tested. Finish your turn after recording the handoff." : "Before work.report, call work.get with the last known ticket revision and check for changes and userMessages. Report with expected_ticket_revision, outcome, a brief summary and optional details. For Git verification include the full tested commit. Finish your turn after reporting.",
@@ -1526,6 +1839,16 @@ export class WorkBoard {
       result: error ?? task?.result ?? (status === "needs_check" ? unconfirmed : undefined),
     };
     const label = item.report?.verdict === "implementation_changes_required" && status === "blocked" ? "requires implementation changes" : status === "review" ? "is ready for review" : status === "needs_check" ? "needs an outcome check" : "is blocked";
-    this.saveItem(next, undefined, `${item.id} ${label}. Read the card for details.`,undefined,undefined,undefined,true);
+    const retained = recoverableSubmission(next);
+    const followUp = retained ? "Inspect and test retained commit " + retained.commit +
+      " with workspace.checkout. If it passes, use work.recover_submission with evidence to restore review without reassigning."
+      : status === "needs_check" ? "Confirm the outcome before retrying."
+      : status==="blocked" && item.verifies && !item.closes && item.report?.verdict==="blocked"
+        ? "Resolve the blocker. Retry the same checks with work.assign on this ticket, preserving its history."
+      : status === "blocked" ? "Resolve the blocker and continue other ready work."
+      : item.closes ? "Check the merge receipt and finish closing " + item.closes + "."
+      : item.verifies ? "Check the evidence and advance " + item.verifies + " if the review passes."
+      : "Check the evidence and proceed with any required review, integration and closure.";
+    this.saveItem(next, undefined, `${item.id} ${label}. Read the current card. ${followUp}`,undefined,undefined,undefined,true);
   }
 }

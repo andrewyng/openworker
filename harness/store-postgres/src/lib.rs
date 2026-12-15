@@ -696,6 +696,17 @@ impl StateStore for PostgresStore {
         let (sid, tid, call, args) = (sid.to_owned(), tid.to_owned(), call.clone(), args.clone());
         self.call(move |db| db.team_call(&sid, &tid, call, args))
     }
+    fn supports_memory_management(&self) -> bool {
+        true
+    }
+    fn manage_memory(
+        &mut self,
+        sid: &str,
+        command: openworker_runtime::assistant_tools::MemoryCommand,
+    ) -> Result<openworker_runtime::assistant_tools::MemoryBank> {
+        let sid = sid.to_owned();
+        self.call(move |db| db.manage_memory(&sid, command))
+    }
     fn assistant_call(
         &mut self,
         sid: &str,

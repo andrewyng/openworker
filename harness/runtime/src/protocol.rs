@@ -84,6 +84,7 @@ pub async fn serve_endpoint(rt: impl Endpoint + 'static) -> Result<()> {
                                 method @ ("application/result"
                                 | "application/progress"
                                 | "provider/auth/result"
+                                | "review/context/result"
                                 | "safety/result"),
                             ) = v["method"].as_str()
                             {

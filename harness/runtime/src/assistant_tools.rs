@@ -5,13 +5,22 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+#[path = "memory_management.rs"]
+mod management;
+pub use management::MemoryCommand;
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct MemoryBank {
+    #[serde(default)]
+    pub initialized: bool,
     pub revision: u64,
     pub entries: BTreeMap<String, Memory>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Memory {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, rename = "alwaysInclude")]
+    pub always_include: bool,
     pub id: String,
     pub revision: u64,
     pub summary: String,
@@ -149,6 +158,15 @@ pub fn operate(
     );
     match name {
         "memory_remember" | "memory_update" => {
+            ensure!(
+                args.as_object()
+                    .is_some_and(|fields| fields.keys().all(|key| matches!(
+                        key.as_str(),
+                        "summary" | "content"
+                    ) || (name == "memory_update"
+                        && matches!(key.as_str(), "id" | "expected_revision")))),
+                "Memory metadata is application-managed"
+            );
             let (id, revision) = if name == "memory_update" {
                 let id = text(args, "id", 80)?;
                 let old = bank.entries.get(&id).context("Memory not found")?;
@@ -161,13 +179,20 @@ pub fn operate(
                 );
                 (id(s, call, "memory"), bank.revision + 1)
             };
+            let previous = bank.entries.get(&id);
             let m = Memory {
+                key: previous.and_then(|item| item.key.clone()),
+                always_include: previous.is_some_and(|item| item.always_include),
                 id: id.clone(),
                 revision,
-                summary: text(args, "summary", 240)?,
+                summary: match previous {
+                    Some(item) if item.key.is_some() => item.summary.clone(),
+                    _ => text(args, "summary", 240)?,
+                },
                 content: text(args, "content", 2000)?,
                 updated_at: now,
             };
+            bank.check_inclusion(&m)?;
             bank.revision = revision;
             bank.entries.insert(id, m.clone());
             Ok(json!({"memory":m,"source":"agent_memory"}))
@@ -192,7 +217,7 @@ pub fn operate(
                 .collect::<Vec<_>>();
             items.sort_by_key(|m| std::cmp::Reverse(m.revision));
             Ok(
-                json!({"memories":items.into_iter().take(limit).map(|m|json!({"id":m.id,"revision":m.revision,"summary":m.summary,"excerpt":m.content.chars().take(160).collect::<String>(),"updated_at":m.updated_at})).collect::<Vec<_>>(),"source":"agent_memory"}),
+                json!({"memories":items.into_iter().take(limit).map(|m|json!({"id":m.id,"revision":m.revision,"summary":m.summary,"excerpt":m.content.chars().take(160).collect::<String>(),"updated_at":m.updated_at,"key":m.key,"alwaysInclude":m.always_include})).collect::<Vec<_>>(),"source":"agent_memory"}),
             )
         }
         "memory_forget" => {
@@ -201,6 +226,11 @@ pub fn operate(
                 bank.entries.get(&id).context("Memory not found")?.revision,
                 args,
             )?;
+            let entry = &bank.entries[&id];
+            ensure!(
+                entry.key.is_none() && !entry.always_include,
+                "Only the application can clear this memory"
+            );
             bank.entries.remove(&id);
             bank.revision += 1;
             Ok(json!({"deleted":id}))
