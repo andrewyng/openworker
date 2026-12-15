@@ -4247,7 +4247,7 @@ impl Runtime {
                             sid,
                             call,
                             "tool_unbound",
-                            &unbound_tool_message(alias, &tools),
+                            &unbound_tool_message(alias, tools),
                             true,
                         )?;
                         continue;
