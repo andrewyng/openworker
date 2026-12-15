@@ -169,6 +169,8 @@ fn kept(kind: &str) -> bool {
         )
 }
 
+/// Work on the recording store, run off the async threads.
+type StoreWork = Box<dyn FnOnce(&mut dyn openworker_observability::Store) -> Result<Value> + Send>;
 impl Host {
     pub(super) async fn run_record_dispatch(&self, p: Value) -> Result<Value> {
         let q: Query = serde_json::from_value(p)?;
@@ -356,7 +358,7 @@ impl Host {
         }
         };
         let invalid = |message: String| Ok(json!({"version":1,"invalid":message}));
-        if !piece.checks.is_empty() && !(sent == Sent::Dataset && piece.last) {
+        if !piece.checks.is_empty() && (sent != Sent::Dataset || !piece.last) {
             return invalid(
                 "`checks` goes with the last piece of a dataset text, and nowhere else".into(),
             );
@@ -600,9 +602,7 @@ impl Host {
             .acquire_owned()
             .await
             .map_err(|_| anyhow::anyhow!("Recording readers closed"))?;
-        let in_store = move |work: Box<
-            dyn FnOnce(&mut dyn openworker_observability::Store) -> Result<Value> + Send,
-        >| {
+        let in_store = move |work: StoreWork| {
             let recorder = recorder.clone();
             async move {
                 tokio::task::spawn_blocking(move || {

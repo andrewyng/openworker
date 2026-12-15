@@ -447,7 +447,11 @@ mod tests {
 
     #[test]
     fn a_report_over_nothing_says_why_nothing_was_checked() {
-        let empty = report(Checked { rule: "r".into(), ..Checked::default() }).unwrap();
+        let empty = report(Checked {
+            rule: "r".into(),
+            ..Checked::default()
+        })
+        .unwrap();
         assert!(empty.passed_all());
         assert!(empty.text().contains("no turn matched"), "{}", empty.text());
         let sampled = report(Checked {
@@ -459,7 +463,10 @@ mod tests {
         .unwrap();
         let text = sampled.text();
         assert!(text.contains("45 turns left out by the sample"), "{text}");
-        assert!(text.contains("the sample left out every turn found"), "{text}");
+        assert!(
+            text.contains("the sample left out every turn found"),
+            "{text}"
+        );
         // With something checked, no such line.
         let checked = report(Checked {
             rule: "r".into(),
@@ -474,7 +481,11 @@ mod tests {
             ..Checked::default()
         })
         .unwrap();
-        assert!(!checked.text().contains("Nothing was checked"), "{}", checked.text());
+        assert!(
+            !checked.text().contains("Nothing was checked"),
+            "{}",
+            checked.text()
+        );
     }
 
     #[test]

@@ -2623,7 +2623,7 @@ async fn past_turns_become_cases_are_scored_again_and_sessions_are_deleted() {
     for text in [answered, "Hello"] {
         let session = h.session("guide", &root.join("workspace")).await.unwrap();
         let result = session.send(text).await.unwrap().result().await.unwrap();
-        turns.push(TraceQuery::turn(session.id(), &result.turn_id.unwrap()));
+        turns.push(TraceQuery::turn(session.id(), result.turn_id.unwrap()));
         sessions.push(session);
     }
     let o = h.observability();
@@ -3297,7 +3297,7 @@ async fn evals_entry_sends_a_message_and_scores_it() {
     );
     let refused = h
         .evals()
-        .send_and_score(&session, "  ", &[finished.clone()], None)
+        .send_and_score(&session, "  ", std::slice::from_ref(&finished), None)
         .await
         .unwrap_err();
     assert!(matches!(&refused, openworker_sdk::Error::InvalidInput(m) if m.contains("message")));
@@ -3333,7 +3333,7 @@ async fn evals_entry_sends_a_message_and_scores_it() {
         .send_and_score(
             &session,
             "Something the model cannot answer.",
-            &[finished.clone()],
+            std::slice::from_ref(&finished),
             None,
         )
         .await
@@ -3357,7 +3357,7 @@ async fn evals_entry_sends_a_message_and_scores_it() {
                 turn_id: last.clone(),
                 from_turn_id: None,
             },
-            &[unchanged.clone()],
+            std::slice::from_ref(&unchanged),
             Some(Folder {
                 dir: &work,
                 before,
@@ -3376,7 +3376,7 @@ async fn evals_entry_sends_a_message_and_scores_it() {
                 turn_id: last.clone(),
                 from_turn_id: Some(first.clone()),
             },
-            &[finished.clone()],
+            std::slice::from_ref(&finished),
             None,
             None,
         )

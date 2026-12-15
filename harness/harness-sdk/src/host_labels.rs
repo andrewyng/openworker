@@ -285,8 +285,9 @@ impl Host {
             .cloned()
             .unwrap_or_default();
         let message = match message.filter(|v| !v.is_null()) {
-            Some(value) => checked(value, &declared.keys)
-                .map_err(|e| openworker_runtime::protocol::Refused(e))?,
+            Some(value) => {
+                checked(value, &declared.keys).map_err(openworker_runtime::protocol::Refused)?
+            }
             None => Labels::new(),
         };
         let mut store = self.store.lock().unwrap();
