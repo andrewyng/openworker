@@ -117,7 +117,7 @@ For local native teams, the Lead starts in Manual and new workers use LLM review
 by default. Use Settings → Approvals on the Board or press Tab on a worker in /worker.
 
 New sessions default to --sandbox off. Continuing restores the saved sandbox settings.
-OpenShell is available on macOS and Linux.
+OpenShell supports guided setup on macOS and Linux and named MXC sandboxes on Windows in Mode 3.
 `;
 
 interface Flags {
