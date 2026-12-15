@@ -89,7 +89,7 @@ export interface EngineOptions {
   workerRoles?: import("./config.js").WorkerRoles;
   defaultWorkerModel?: string;
   externalWorkerEnv?: NodeJS.ProcessEnv;
-  workerRuntimes?: import("./external-worker.js").WorkerRuntime[];
+  workerRuntimes?: import("./worker-runtime.js").WorkerRuntime[];
   boardWorkerRole?: string;
   skillProject?: string;
   workerPersona?: WorkerPersona;

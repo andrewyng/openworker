@@ -130,7 +130,12 @@ export const page = `<!doctype html>
                   <div id="role-tags" aria-label="Capabilities"></div>
                 </fieldset>
                 <label>Agent name<input name="name" required pattern="[a-z]([a-z0-9]|-){0,39}" maxlength="40"></label>
-                <label>Runtime<select name="runtime"></select></label>
+                <label id="configured-runtime">Runtime<select name="runtime"></select></label>
+                <fieldset id="local-runtime-picker" hidden>
+                  <legend>Runtime</legend>
+                  <p>Detected on the machine running the Board.</p>
+                  <div id="local-runtime-choices"></div>
+                </fieldset>
                 <label>Model<input name="model" placeholder="Use runtime default" maxlength="200"></label>
                 <fieldset id="agent-connector-tools" class="connector-tools" hidden disabled><legend>Tools</legend><div id="agent-connector-options"></div></fieldset>
                 <footer><button type="button" id="cancel-agent">Cancel</button><button type="submit" class="work-primary">Add agent</button></footer>
@@ -1262,6 +1267,15 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 #add-agent-dialog { width:min(420px,94vw); max-height:88vh; overflow:auto; padding:22px; background:var(--surface); color:var(--ink); border:1px solid var(--control-border); border-radius:12px }
 #add-agent-dialog::backdrop { background:#16131d80 }
 #add-agent-dialog {width:min(630px,94vw)}
+#local-runtime-picker { min-width:0; margin:10px 0; padding:0; border:0 }
+#local-runtime-picker > p { margin:2px 0 8px; color:var(--muted); font-size:12px }
+#local-runtime-choices { display:grid; gap:5px }
+#local-runtime-choices .runtime-choice { display:flex; align-items:center; flex-wrap:wrap; gap:5px 10px; padding:5px 10px; border:1px solid var(--control-border); border-radius:7px; min-height:39px }
+#local-runtime-choices .runtime-choice:has(input:checked) { background:var(--accent-soft); border-color:var(--accent-ink) }
+#local-runtime-choices .runtime-choice label { flex:1; display:flex; align-items:center; gap:8px; padding:0; margin:0; min-width:max-content }
+#local-runtime-choices .runtime-choice input { width:auto; margin:0; accent-color:var(--accent-ink) }
+#local-runtime-choices .runtime-status { color:var(--muted); font-size:12px }
+#local-runtime-choices a { color:var(--accent-ink); font-size:12px }
 #role-categories {display:flex;flex-wrap:wrap;gap:5px;margin:10px 0}
 #role-categories button,#back-to-roles,#customize-role {background:transparent;color:var(--muted);border:1px solid var(--line);border-radius:7px;padding:5px 9px;cursor:pointer}
 #role-categories button[aria-pressed=true] {color:var(--accent-ink);background:var(--accent-soft)}

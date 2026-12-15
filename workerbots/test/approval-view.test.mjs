@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { chromium } from "playwright-core";
 import { Harness, Mailroom } from "@openworkerai/harness-sdk";
 import { openMailroomView } from "../dist/ui.js";
@@ -461,4 +461,57 @@ test("operator creates a subtask, edits completion and follows the same links as
   assert.equal(await viewer.getByRole("button",{name:/Add subtask/}).count(),0);
   await viewer.locator(".subtask-row").click();
   await viewer.waitForURL(/#task\/work-2$/);
+});
+
+
+test("Add agent detects local runtimes without flags and refreshes the setup row", {
+  skip: skipWithoutHost || process.platform === "win32", timeout: 60_000,
+}, async t => {
+  const fixture = await sandbox(t);
+  const bin = join(fixture.root, "bin");
+  await mkdir(bin);
+  for (const name of ["claude", "codex", "opencode"]) {
+    await writeFile(join(bin, name), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  }
+  let log = "";
+  const team = cli(["team"], {
+    cwd: fixture.work, env: { ...fixture.env, HOME: fixture.home, PATH: [bin, "/usr/bin", "/bin"].join(delimiter) },
+    onStdout: text => { log = text; },
+  });
+  t.after(() => team.child.kill());
+  team.child.stdin.write("/board-links\n");
+  const board = await until(() => privateBoard(log));
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10_000);
+  await page.goto(board.url + "&view=team");
+  const open = () => page.locator("#add-agent-open").click();
+  const role = () => page.locator("#role-results").getByRole("button", { name: /Backend engineer/ }).click();
+  const agy = page.locator(".runtime-choice").filter({ has: page.getByRole("radio", { name: "Antigravity (agy)" }) });
+  await open();
+  await role();
+  for (const name of ["Claude Code", "Codex", "OpenCode"]) {
+    const radio = page.getByRole("radio", { name, exact: true });
+    assert.equal(await radio.isEnabled(), true);
+  }
+  assert.equal(await agy.getByRole("radio").isDisabled(), true);
+  await agy.getByText("Not installed", { exact: true }).waitFor();
+  assert.equal(await agy.getByRole("link", { name: "Setup guide for Antigravity (agy)" }).getAttribute("href"),
+    "https://antigravity.google/docs/cli/getting-started/");
+
+  await page.locator("#add-agent-close").click();
+  await writeFile(join(bin, "agy"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  await open();
+  await role();
+  await agy.getByText("Installed", { exact: true }).waitFor();
+  assert.equal(await agy.getByRole("link").count(), 0);
+  await agy.getByRole("radio").check();
+  await page.locator("#add-agent-form button[type=submit]").click();
+  await page.locator("#add-agent-dialog").waitFor({ state: "hidden" });
+  const snapshot = await (await fetch(new URL("snapshot.json", board.base))).json();
+  assert.equal(Object.values(snapshot.workBoard.staffing.managed).filter(worker => worker.runtime === "agy").length, 1);
+  team.child.stdin.end("/exit\n");
+  const result = await team;
+  assert.equal(result.code, 0, result.stderr);
 });

@@ -4,10 +4,11 @@ import type { ModelRef, ProviderSpec } from "./providers.js";
 import { openManagedTransport } from "./managed-transport.js";
 import type { OpenShellSession } from "./openshell.js";
 import { Readable, Writable } from "node:stream";
-import { ClientApp, ndJsonStream, type McpServer, type NewSessionRequest, type NewSessionResponse, type PromptResponse, type SessionUpdate, type SetSessionConfigOptionResponse } from "@agentclientprotocol/sdk";
+import { ClientApp, ndJsonStream, type McpServer, type NewSessionResponse, type PromptResponse, type SessionUpdate, type SetSessionConfigOptionResponse } from "@agentclientprotocol/sdk";
 import { VendorSessionMissing, UsageError } from "./config.js";
 import { failureReason, toolTarget, type TraceEvent } from "./trace.js";
 import { workerEnv } from "./external-worker.js";
+import { localWorkerExecutable } from "./worker-runtime.js";
 
 export const acpExecutable = (runtime:"claude"|"codex") => runtime === "claude" ? "claude-agent-acp" : "codex-acp";
 
@@ -15,7 +16,7 @@ export type NativeLeadOptions = {model:ModelRef;provider:ProviderSpec;keyless:bo
 
 type AcpTurn = {
   native?: NativeLeadOptions;
-  runtime:"claude"|"codex"|"openworker"; role:"lead"|"worker"; workspace:string; url:string;
+  runtime:"claude"|"codex"|"openworker"|"agy"; role:"lead"|"worker"; workspace:string; url:string;
   target?:OpenShellSession; instructions:string; prompt:string; model?:string; resume?:string;
   claudeAutoReview?:boolean; codexAutoReview?:boolean;
   signal:AbortSignal; env:NodeJS.ProcessEnv;
@@ -24,7 +25,7 @@ type AcpTurn = {
 };
 
 function publicTool(title:string, kind?:string) {
-  const board = /^(?:mcp__openworker__|openworker[./_: ]+)?(coding|work|workspace|team|browser|mailroom)[._]+([a-z_]+)$/i.exec(title);
+  const board = /^(?:mcp__openworker__|openworker[./_: ]+|MCP Tool )?(coding|work|workspace|team|browser|mailroom)[._]+([a-z_]+)$/i.exec(title);
   if(board)return board[1]+"."+board[2];
   const kinds:Record<string,string>={read:"coding.read_file",edit:"coding.edit_file",execute:"coding.run_shell",search:"coding.search_files",fetch:"browser.fetch"};
   return (kind && kinds[kind]) || "runtime.tool";
@@ -41,10 +42,16 @@ export async function runAcp(input:AcpTurn):Promise<string> {
     features:{shell_tool:input.role!=="lead",multi_agent:false,plugins:false,apps:false},
     developer_instructions:input.instructions,
   });
-  const binary=input.runtime==="openworker" ? "node" : acpExecutable(input.runtime);
+  if (input.runtime === "agy" && (input.target || input.role !== "worker"))
+    throw new UsageError("Antigravity ACP requires a local worker assignment.");
+  const binary = input.runtime === "openworker" ? "node"
+    : input.runtime === "agy" ? localWorkerExecutable("agy", input.env)
+    : acpExecutable(input.runtime);
+  if (!binary) throw new UsageError("Install the Antigravity CLI (agy) on the Board host.");
   if(input.runtime==="openworker" && (!input.target || !input.native?.provider || (input.role!=="lead" && input.target?.transport!=="mxc")))throw new UsageError("Native ACP requires an OpenShell Lead and a configured model.");
   const native=input.native && input.target ? {...input.native,role:input.role,executable:input.target.executable,stateDir:input.target.stateDir+"/acp-lead"} : undefined;
-  const transport=await openManagedTransport(binary,input.workspace,env,input.url,input.signal,input.target,[],native);
+  const args = input.runtime === "agy" ? ["acp", "--sandbox"] : [];
+  const transport=await openManagedTransport(binary,input.workspace,env,input.url,input.signal,input.target,args,native);
   const {child}=transport;
   let session:string|undefined, live=false, prose="";
   const calls = new Map<string,{label:string;done:boolean}>();
@@ -138,16 +145,39 @@ export async function runAcp(input:AcpTurn):Promise<string> {
       systemPrompt:input.instructions,
     }}}} : {};
     const params={cwd:input.workspace,mcpServers,...settings};
+    let configuration: NewSessionResponse["configOptions"];
     if (input.resume) {
       if (!init.agentCapabilities?.loadSession) throw new VendorSessionMissing("This adapter cannot reload the saved session.");
       try {
-        await connection.agent.request("session/load",{...params,sessionId:input.resume},{cancellationSignal:setup,stopWaitingOnCancel:true});
+        const loaded = await connection.agent.request<NewSessionResponse>("session/load",{...params,sessionId:input.resume},{cancellationSignal:setup,stopWaitingOnCancel:true});
+        configuration = loaded?.configOptions;
       } catch(error) {
         if ((error as {code?:number}).code===-32002) throw new VendorSessionMissing("The saved ACP session is unavailable.");
         throw error;
       }
       session=input.resume;
-    } else session=(await connection.agent.request<NewSessionResponse>("session/new",params,{cancellationSignal:setup,stopWaitingOnCancel:true})).sessionId;
+    } else {
+      const created = await connection.agent.request<NewSessionResponse>("session/new",params,{cancellationSignal:setup,stopWaitingOnCancel:true}).catch(error => {
+        if (input.runtime === "agy" && (error as {code?:number}).code === -32000)
+          throw new UsageError("Sign in to Antigravity on the Board host with agy, then retry the assignment.");
+        throw error;
+      });
+      session = created.sessionId;
+      configuration = created.configOptions;
+    }
+    if (input.runtime === "agy" && input.model) {
+      const model = configuration?.find(option => option.category === "model");
+      if (!model || model.type !== "select") throw new UsageError("This Antigravity version cannot select a model over ACP.");
+      if (model.currentValue !== input.model) {
+        const selected = await connection.agent.request<SetSessionConfigOptionResponse>("session/set_config_option",
+          {sessionId: session, configId: model.id, value: input.model},
+          {cancellationSignal: setup, stopWaitingOnCancel: true}).catch(() => {
+          throw new UsageError("Antigravity could not select this model. Choose a model from agy models.");
+        });
+        if (!selected.configOptions.some(option => option.id === model.id && option.type === "select" && option.currentValue === input.model))
+          throw new UsageError("Antigravity did not select the requested model.");
+      }
+    }
     if (autoReview) {
       let config: SetSessionConfigOptionResponse;
       try {

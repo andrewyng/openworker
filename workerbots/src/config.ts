@@ -1,3 +1,4 @@
+import { isWorkerRuntime, type WorkerRuntime } from "./worker-runtime.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -28,7 +29,7 @@ const concurrencyKeys: Record<WorkerConcurrencyKey, true> = {
   implementer: true, verifier: true, researcher: true, designer: true, custom: true,
 };
 
-export type WorkerRoute = { runtime: "openworker" | "claude" | "codex" | "opencode"; model: string; openshellProvider?: string; openshellImage?: string };
+export type WorkerRoute = { runtime: "openworker" | WorkerRuntime; model: string; openshellProvider?: string; openshellImage?: string };
 export type WorkerRoles = Record<string, WorkerRoute>;
 
 export interface CliConfig {
@@ -63,7 +64,7 @@ export function loadConfig(home: string): CliConfig {
     throw new UsageError(`${file}: approvalMode must be one of ${APPROVAL_MODES.join(", ")}`);
   if (config.workerRoles !== undefined && (!config.workerRoles || typeof config.workerRoles !== "object" || Array.isArray(config.workerRoles)
     || !Object.entries(config.workerRoles).every(([role, route]) => /^[a-z][a-z0-9-]{0,39}$/.test(role) && !Object.hasOwn(Object.prototype, role)
-      && route && ["openworker", "claude", "codex", "opencode"].includes(route.runtime)
+      && route && (route.runtime === "openworker" || isWorkerRuntime(route.runtime))
       && (route.openshellProvider === undefined || (typeof route.openshellProvider === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(route.openshellProvider)))
       && (route.openshellImage === undefined || (typeof route.openshellImage === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,254}$/.test(route.openshellImage)))
       && typeof route.model === "string" && /^[^\s\x00-\x1f-][^\s\x00-\x1f]{0,199}$/.test(route.model)

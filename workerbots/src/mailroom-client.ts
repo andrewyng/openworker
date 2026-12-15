@@ -2377,6 +2377,64 @@ const addAgentDialog=find<HTMLDialogElement>("add-agent-dialog");
 const addAgentForm=find<HTMLFormElement>("add-agent-form");
 const agentRole=addAgentForm.elements.namedItem("role") as HTMLInputElement;
 const agentRuntime=addAgentForm.elements.namedItem("runtime") as HTMLSelectElement;
+const localRuntimeChoices = find("local-runtime-choices");
+const runtimeNames: Record<string, string> = {
+  openworker: "OpenWorker", claude: "Claude Code", codex: "Codex", opencode: "OpenCode", agy: "Antigravity (agy)",
+};
+const runtimeGuides: Record<string, string> = {
+  claude: "https://code.claude.com/docs/en/overview",
+  codex: "https://developers.openai.com/codex/cli/",
+  opencode: "https://opencode.ai/docs/",
+  agy: "https://antigravity.google/docs/cli/getting-started/",
+};
+let runtimeRefresh = 0;
+function syncLocalRuntimeChoice() {
+  for (const radio of localRuntimeChoices.querySelectorAll<HTMLInputElement>("input")) {
+    radio.checked = radio.value === agentRuntime.value;
+    radio.disabled = agentRuntime.disabled || radio.dataset.installed !== "true";
+  }
+}
+function renderAgentRuntimes(staffing: NonNullable<NonNullable<typeof data.workBoard>["staffing"]>, runtimes = staffing.runtimes) {
+  const previous = agentRuntime.value;
+  const roleRuntime = staffing.routes[agentRole.value]?.runtime;
+  const options = roleRuntime && !runtimes.includes(roleRuntime) ? [...runtimes, roleRuntime] : runtimes;
+  agentRuntime.replaceChildren(...options.map(id => new Option(runtimeNames[id] ?? fieldLabel(id), id)));
+  agentRuntime.value = options.includes(previous) ? previous : roleRuntime ?? "openworker";
+  find("configured-runtime").hidden = !!staffing.localRuntimes;
+  find("local-runtime-picker").hidden = !staffing.localRuntimes;
+  localRuntimeChoices.replaceChildren(...(staffing.localRuntimes ? ["openworker", ...staffing.localRuntimes].map(id => {
+    const installed = runtimes.includes(id);
+    const row = element("div", undefined, "runtime-choice");
+    const label = element("label");
+    const radio = element("input");
+    radio.type = "radio";
+    radio.name = "local-runtime";
+    radio.value = id;
+    radio.dataset.installed = String(installed);
+    radio.onchange = () => {
+      agentRuntime.value = id;
+      selectAgentRuntime();
+    };
+    label.append(radio, document.createTextNode(runtimeNames[id]!));
+    const login = data.modelSettings?.vendorLogins[id];
+    const status = id === "openworker" ? "Built in"
+      : !installed ? "Not installed"
+      : login?.startsWith("Signed in") ? "Signed in"
+      : login === "Sign-in required" ? login : "Installed";
+    row.append(label, element("span", status, "runtime-status"));
+    if (!installed && runtimeGuides[id]) {
+      const guide = element("a", "Setup guide");
+      guide.href = runtimeGuides[id]!;
+      guide.target = "_blank";
+      guide.rel = "noopener noreferrer";
+      guide.setAttribute("aria-label", "Setup guide for " + runtimeNames[id]);
+      row.append(guide);
+    }
+    return row;
+  }) : []));
+  syncLocalRuntimeChoice();
+  if (previous && agentRuntime.value !== previous && !find("agent-configure").hidden) selectAgentRuntime();
+}
 let agentTools: { previous: RoleToolChoice[]; read: () => RoleToolChoice[] } | undefined;
 function showNativeRoleTools() {
   const fields = find<HTMLFieldSetElement>("agent-connector-tools");
@@ -2393,17 +2451,19 @@ function applyRoleSettings(){
   agentRuntime.disabled=!!route;
   model.readOnly=!!route;
   agentRuntime.value=route?.runtime ?? "openworker";
+  syncLocalRuntimeChoice();
   model.value=route?.model ?? "";
   model.placeholder="Custom model";
   mountModelPicker(model,agentRuntime.value,"Use role default");
   showNativeRoleTools();
 }
 
-agentRuntime.onchange=()=>{
+function selectAgentRuntime() {
   const model=addAgentForm.elements.namedItem("model") as HTMLInputElement;
   model.value="";mountModelPicker(model,agentRuntime.value,"Use role default");
   showNativeRoleTools();
-};
+}
+agentRuntime.onchange=selectAgentRuntime;
 type PickerRole={id:string;label:string;summary:string;category:string;tags:string[]};
 let pickerRoles:PickerRole[]=[];
 let category="All", selection=0;
@@ -2466,6 +2526,7 @@ async function selectRole(role:PickerRole,blank=false){
     customize.onclick=()=>{
       agentRole.value="__custom";toggleCustomRole();customize.hidden=true;
       agentRuntime.disabled=false;(addAgentForm.elements.namedItem("model") as HTMLInputElement).readOnly=false;
+      syncLocalRuntimeChoice();
       mountModelPicker(addAgentForm.elements.namedItem("model") as HTMLInputElement,agentRuntime.value,"Use role default");typeName.focus();
     };
   }catch(error){if(seq===selection)find("add-agent-error").textContent=error instanceof Error?error.message:"Could not load role.";}
@@ -2497,14 +2558,20 @@ find("add-agent-open").onclick=()=>{
   for(const c of ["All",...new Set(pickerRoles.map(r=>r.category))]){
     const btn=element("button",c);btn.type="button";btn.onclick=()=>{category=c;renderRoles();};filters.append(btn);
   }
-  const runtimeNames:Record<string,string>={openworker:"OpenWorker",claude:"Claude Code",codex:"Codex",antigravity:"Antigravity",opencode:"OpenCode"};
-  agentRuntime.replaceChildren(...staffing.runtimes.map(id=>new Option(runtimeNames[id] ?? fieldLabel(id),id)));
+  renderAgentRuntimes(staffing);
   const tags=find("role-tags"); tags.replaceChildren();
   for(const tag of staffing.tags){
     const label=element("label"), input=element("input");input.type="checkbox";input.name="tags";input.value=tag;
     label.append(input,document.createTextNode(tag));tags.append(label);
   }
   find("add-agent-error").textContent=""; addAgentDialog.showModal();showRoleLibrary();
+  const refreshId = ++runtimeRefresh;
+  if (staffing.localRuntimes) {
+    void accessRequest("runtimes").then(result => {
+      if (refreshId === runtimeRefresh && addAgentDialog.open)
+        renderAgentRuntimes(staffing, result.runtimes as string[]);
+    }).catch(() => { /* Keep the last detected runtime options. */ });
+  }
 };
 find("add-agent-close").onclick=()=>addAgentDialog.close();
 find("add-external").onclick=()=>find("invite-open").click();
@@ -2516,7 +2583,9 @@ addAgentForm.onsubmit=async event=>{
   const submit=addAgentForm.querySelector<HTMLButtonElement>('button[type=submit]')!;
   if(submit.disabled || !find("role-library").hidden)return;
   const fields=new FormData(addAgentForm);
+  fields.delete("local-runtime");
   const args=Object.fromEntries([...fields].map(([key,value])=>[key,String(value).trim()]));
+  delete args["local-runtime"];
   if(agentRole.value==="__custom"){
     args.role=(args.typeName ?? "").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"");
     args.tags=fields.getAll("tags").join(",");

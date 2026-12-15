@@ -10,17 +10,15 @@ import type { MailroomWorkerControl } from "@openworkerai/harness-sdk";
 import { VendorSessionMissing, UsageError } from "./config.js";
 import { commandTarget, failureReason, toolTarget, type TraceEvent } from "./trace.js";
 
-export class WorkerDisconnected extends Error {}
+import { localWorkerExecutable, type WorkerRuntime } from "./worker-runtime.js";
 
-export type WorkerRuntime = "claude" | "codex" | "opencode";
-export function isWorkerRuntime(value: unknown): value is WorkerRuntime {
-  return value === "claude" || value === "codex" || value === "opencode";
-}
+export class WorkerDisconnected extends Error {}
 
 export function workerEnv(runtime: WorkerRuntime, source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const platform = /^(?:HOME|PATH|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|LANG|LC_\w+|TERM|SystemRoot|WINDIR|USERPROFILE|APPDATA|LOCALAPPDATA|XDG_\w+|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS)$/i;
   const provider = runtime === "claude" ? /^(?:ANTHROPIC_|CLAUDE_CODE_|CLAUDE_CONFIG_DIR$)/
     : runtime === "codex" ? /^(?:OPENAI_|CODEX_HOME$)/
+      : runtime === "agy" ? /^(?:GEMINI_API_KEY$|GOOGLE_API_KEY$|GOOGLE_CLOUD_PROJECT$|GOOGLE_CLOUD_LOCATION$|GOOGLE_APPLICATION_CREDENTIALS$)/
       : /^(?:OPENCODE_|OPENAI_|ANTHROPIC_|OPENROUTER_|GEMINI_|GOOGLE_GENERATIVE_AI_)/;
   return Object.fromEntries(Object.entries(source).filter(([key]) => platform.test(key) || provider.test(key)));
 }
@@ -187,7 +185,8 @@ export async function runExternalWorker(runtime: WorkerRuntime, workspace: strin
   prompt: string, control: MailroomWorkerControl, source: NodeJS.ProcessEnv, model?: string, target?: OpenShellSession, onUsage?: (event: string, usage: TokenCounts) => void, lead?: ManagedLeadTurn, autoReview=false, limits?:ModelLimits, worker?:WorkerConversation): Promise<void> {
   control.signal.throwIfAborted();
   let directory: string | undefined;
-  let command: string = runtime;
+  if (runtime === "agy") throw new UsageError("Antigravity workers use ACP.");
+  let command: string = (target ? undefined : localWorkerExecutable(runtime, source)) ?? runtime;
   let launch = invocation(runtime, url, prompt, target ? {} : source, model, lead,autoReview,limits,worker);
   if (target) {
     directory = await mkdtemp(join(tmpdir(), "ow-worker-ssh-"));

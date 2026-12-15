@@ -105,7 +105,7 @@ A run is attended when stdin and stderr are terminals and the prompt is not pipe
 | `--sandbox off`, `--sandbox openshell` | Choose host execution or [OpenShell](#openshell). A saved team or procedure can specify its backend. |
 | `--board`, `--board-role NAME=ROLE` | Enable a Work board and optionally label each named worker. Repeat the role flag once per worker. |
 | `--lead-runtime NAME` | Choose `openworker`, `claude` or `codex` for a new Board. The saved Lead runtime stays fixed. |
-| `--worker-runtime NAME` | Enable a local vendor runtime. Repeat for `claude`, `codex` or `opencode`. OpenShell accepts `codex` here for app-server teams. |
+| `--worker-runtime NAME` | Explicitly enable a vendor worker runtime. Local teams detect installed CLIs automatically. OpenShell accepts `codex` here for app-server teams. |
 | `--harness-protocol NAME`, `--team-protocol NAME` | Choose [sandbox transports](#sandbox-transports) for the native harness and vendor team respectively. |
 | `--subagents` | Enable short-lived SDK sub-agents sharing the parent workspace and sandbox. Keep the flag when resuming. These are separate from roster workers. |
 | `--thinking` | Show reasoning when supplied by the model. |
@@ -401,10 +401,13 @@ Install the vendor CLI on the host, sign in and ensure it is on `PATH`. Choose a
 ```sh
 owteams team --lead-runtime codex --approval-mode auto-approve
 owteams team --lead-runtime claude --approval-mode ask
-owteams --board --worker-runtime claude --worker-runtime codex --worker-runtime opencode
 ```
 
-The last command enables local vendor workers. For a role-routed team, add a `workerRoles` mapping to the [profile](#example-profile). Use actual model IDs available to your vendor clients.
+In a local team, open **Team → Add agent**, pick a role, and choose Claude Code, Codex, OpenCode or Antigravity under **Runtime**. The picker looks for executables on the CLI host and refreshes each time it opens. Missing CLIs have a **Setup guide** link. Sign in using the vendor CLI before assigning work.
+
+Antigravity runs as a local managed worker via `agy acp`. The Board supplies assignment tools over MCP and displays permission requests from Antigravity. Leave the model blank to use Antigravity’s default or enter a model ID supported by your Antigravity CLI.
+
+For a role-routed team, add a `workerRoles` mapping to the [profile](#example-profile). Use model IDs available to your vendor clients.
 
 ```json
 {
@@ -415,7 +418,7 @@ The last command enables local vendor workers. For a role-routed team, add a `wo
 }
 ```
 
-The Lead can inspect roles with `team.personas`, create a worker with `team.spawn` and route `work.create` or `work.verify` by role. A managed role uses the runtime in its mapping. Re-enable the same vendor runtimes when continuing. Native OpenWorker workers still need a provider even if the Lead signs in through its own CLI.
+The Lead can inspect roles with `team.personas`, create a worker with `team.spawn` and route `work.create` or `work.verify` by role. A managed role uses the runtime in its mapping. Native OpenWorker workers still need a provider even if the Lead signs in through its own CLI.
 
 Managed vendor workers run in assignment worktrees using the host user’s permissions. A temporary MCP endpoint exposes the active card, brief messages and appropriate submission tools. Report evidence or a blocker before exiting. Use `OPENWORKER_CODEX_MODEL` for a supported Codex fallback model and `OPENWORKER_CLAUDE_SETTINGS` for an operator-controlled Claude settings file.
 

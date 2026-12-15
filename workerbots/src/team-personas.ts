@@ -9,7 +9,7 @@ export const teamPersonas = {
   researcher: "Investigate the assigned question and report findings with specific evidence and relevant file references.",
 } as const;
 
-export type WorkerPersona = { model?: string; runtime?: import("./external-worker.js").WorkerRuntime; role: string; instructions?: string; preset?: keyof typeof teamPersonas };
+export type WorkerPersona = { model?: string; runtime?: import("./worker-runtime.js").WorkerRuntime; role: string; instructions?: string; preset?: keyof typeof teamPersonas };
 export const validWorkerName = /^[a-z][a-z0-9-]{0,39}$/;
 
 export function supportsWorkerReviewer(runtime = "openworker"): boolean {
@@ -46,6 +46,7 @@ export type TeamStaffing = {
   presets: string[];
   tags: readonly string[];
   runtimes: string[];
+  localRuntimes?: readonly import("./worker-runtime.js").WorkerRuntime[];
   canAdd: boolean;
 };
 

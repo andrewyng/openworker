@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { delimiter, join, posix, win32, resolve } from "node:path";
 import { acpExecutable } from "./acp.js";
-import { isWorkerRuntime } from "./external-worker.js";
+import { isWorkerRuntime } from "./worker-runtime.js";
 import { PassThrough, Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { Attachment, LocalOpenShell, resolveRuntimeExecutable } from "@openworkerai/harness-sdk";
@@ -78,7 +78,7 @@ Choices
       --harness-protocol <name>  native (default) or acp for the native OpenShell Lead
       --team-protocol <name>     app-server (new OpenShell Codex teams), native or acp
       --lead-runtime <name>      Choose openworker (default), claude or codex for a local Board
-      --worker-runtime <name>    Enable claude, codex or opencode for local Board workers (repeatable)
+      --worker-runtime <name>    Enable claude, codex, opencode or agy for Board workers (repeatable)
       mode=team                  Start the lead, Work board and role-routed workers
       --board                    Start a Work board team for this project
 
@@ -316,7 +316,7 @@ export async function main(argv: string[]): Promise<number> {
     throw new UsageError("The Work board is available in interactive sessions.");
   const workerRuntimes = flags["worker-runtime"] ?? [];
   if (workerRuntimes.length && (command !== "chat" || !workerRuntimes.every(isWorkerRuntime) || (requestingOpenShell && workerRuntimes.some(r=>r!=="codex"))))
-    throw new UsageError("--worker-runtime accepts claude, codex or opencode locally, or codex for an OpenShell app-server team.");
+    throw new UsageError("--worker-runtime accepts claude, codex, opencode or agy locally, or codex for an OpenShell app-server team.");
   const image = flags["openshell-image"];
   const install = flags["openshell-install-runtime"];
   const provider = flags["openshell-provider"];

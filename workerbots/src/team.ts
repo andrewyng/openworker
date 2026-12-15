@@ -21,7 +21,8 @@ import { WorkBoard, boardToolNames, workTools, type WorkActor, type WorkItem, ty
 import { WorkMcp } from "./work-mcp.js";
 import { parseConnectorGrants, type ConnectorGrant } from "./connector-store.js";
 import type { TeamConnectors } from "./team-connectors.js";
-import { isWorkerRuntime, runExternalWorker, WorkerDisconnected, type WorkerRuntime } from "./external-worker.js";
+import { runExternalWorker, WorkerDisconnected } from "./external-worker.js";
+import { isWorkerRuntime, localWorkerExecutable, workerRuntimes, type WorkerRuntime } from "./worker-runtime.js";
 import { InvitedWorker } from "./invited-worker.js";
 import { MergeConflict, commitReviewPaths, type GitAssignment, type GitTeam, type GitTeamRef } from "./git-team.js";
 import { sandboxRef, validSandboxRef, type OpenShellSession } from "./openshell.js";
@@ -143,6 +144,21 @@ export class CliTeam {
   readonly mcp?: WorkMcp;
   onWaiting?: () => void;
   onBoardAttention?: (board: WorkBoard) => void;
+  private detectedRuntimes: WorkerRuntime[] = [];
+
+  private detectLocalRuntimes(): void {
+    this.detectedRuntimes = workerRuntimes.filter(runtime => localWorkerExecutable(runtime, this.externalWorkerEnv));
+  }
+
+  private get availableRuntimes(): WorkerRuntime[] {
+    return [...new Set([...this.enabledRuntimes, ...this.detectedRuntimes])];
+  }
+
+  private get addableRuntimes(): WorkerRuntime[] {
+    if (this.sharedLocal) return this.detectedRuntimes;
+    return this.availableRuntimes.filter(runtime =>
+      runtime !== "agy" && !!this.sandboxWorker && (this.protocol !== "app-server" || runtime === "codex"));
+  }
 
   constructor(
     workers: Pick<Worker, "name" | "persona" | "open" | "appServerTarget" | "mxcTarget">[],
@@ -170,6 +186,7 @@ export class CliTeam {
     this.staticWorkers = workers.map((worker) => ({ ...worker, rooms: new Map(), assignments: new Map() }));
     this.workers = [...this.staticWorkers];
     if (roles) this.mcp = new WorkMcp();
+    if (this.sharedLocal && this.git) this.detectLocalRuntimes();
   }
 
   async inspectionDirectory(room:Mailroom, fallback:string) {
@@ -361,7 +378,9 @@ export class CliTeam {
       }));
     return {types, managed, ...(this.sharedLocal && roster && this.spawnWorker ? {defaultWorkerApproval:roster.defaultWorkerApproval ?? "auto-approve"} : {}),
       routes:Object.fromEntries(Object.entries(this.workerRoles).map(([role,{runtime,model}])=>[role,{runtime,model}])), catalog:roleCatalog,presets:Object.keys(roleCatalog), tags:capabilityTags,
-      runtimes:["openworker",...this.enabledRuntimes.filter(runtime=>this.sharedLocal || (this.sandboxWorker && (this.protocol!=="app-server" || runtime==="codex")))],canAdd:!!(roster && this.spawnWorker && this.gitRefs.has(room))};
+      runtimes:["openworker", ...this.addableRuntimes],
+      ...(this.sharedLocal ? {localRuntimes: workerRuntimes} : {}),
+      canAdd:!!(roster && this.spawnWorker && this.gitRefs.has(room))};
   }
 
   private migrateRoleSkills(roster: Roster) {
@@ -405,6 +424,10 @@ export class CliTeam {
     const room = this.leadRoom(id);
     const board = room && this.board(room);
     if (!board || !this.mcp) throw new UsageError("Open a team first.");
+    if (action === "runtimes") {
+      if (this.sharedLocal) this.detectLocalRuntimes();
+      return { runtimes: ["openworker", ...this.addableRuntimes] };
+    }
     const name = String(args.name ?? "");
     const role = String(args.role ?? "verifier");
     if (action.startsWith("connector-") || action === "role-tools" || action === "set-role-tools") {
@@ -540,9 +563,10 @@ export class CliTeam {
       }
       if (mapped && runtime!==mapped.runtime) throw new UsageError("This role uses the configured runtime "+mapped.runtime+".");
       if (runtime!=="openworker") {
-        if (!isWorkerRuntime(runtime as string) || !this.enabledRuntimes.includes(runtime as WorkerRuntime) ||
-            (!this.sharedLocal && (!this.sandboxWorker || (this.protocol==="app-server" && runtime!=="codex")))) throw new UsageError("This worker runtime is unavailable.");
-        persona.runtime=runtime as WorkerRuntime;
+        const available = this.sharedLocal ? this.availableRuntimes : this.addableRuntimes;
+        if (!isWorkerRuntime(runtime) || !available.includes(runtime))
+          throw new UsageError("This worker runtime is unavailable.");
+        persona.runtime=runtime;
       }
       const model=args.model || mapped?.model;
       if (model) {
@@ -776,8 +800,10 @@ export class CliTeam {
     runtime: WorkerRuntime | "openworker", task: MailroomTask, control: MailroomWorkerControl, target?: OpenShellSession): ReturnType<MailroomWorker["run"]> {
     const board = this.board(room);
     const card = board?.assignment(task.id);
-    if (runtime !== "openworker" && !this.enabledRuntimes.includes(runtime))
-      return { status: "failed", text: `Enable this worker with --worker-runtime ${runtime}.` };
+    if (runtime === "agy" && target)
+      return { status: "failed", text: "Antigravity workers require a local team." };
+    if (runtime !== "openworker" && !this.availableRuntimes.includes(runtime))
+      return { status: "failed", text: `Install ${runtime} on the Board host or enable its configured runtime.` };
     if (!board || !card || !this.git || !this.mcp)
       return { status: "failed", text: "External workers require a Git Board assignment." };
     persona={...persona,model:card.execution?.model ?? persona.model};
@@ -868,7 +894,7 @@ export class CliTeam {
         await runCodexTurn({worker:true,limits:card.execution?.limits,target,workspace:workspace.path,url:bridge.url,prompt,
           instructions:persona.instructions??"",model:persona.model,env:{},signal:control.signal,
           resume:continuation.resume,onReady:continuation.onSession,onEvent:event=>control.record(event),confirm:async()=>false});
-      } else if ((this.protocol==="acp" || target?.transport==="mxc") && runtime!=="opencode") {
+      } else if (runtime === "agy" || ((this.protocol==="acp" || target?.transport==="mxc") && runtime!=="opencode")) {
         const model=runtime==="openworker" && persona.model ? parseModel(persona.model) : this.roomChoices.get(room)?.model;
         const provider=this.sandboxSpecs.find(s=>s.id===model?.provider);
         if(runtime==="openworker" && (!provider || !model || target?.transport!=="mxc"))throw new UsageError("Choose a configured MXC worker model.");
@@ -922,14 +948,14 @@ export class CliTeam {
         description: "List predefined personas, enabled worker runtimes, and whether this team can create custom workers.",
         inputSchema: schema({}),
         execute: action((_board, room) => ({
-          workerRoles: this.workerRoles, workerControls:_board.snapshot().workerControls ?? {}, customTypes:this.staffing(room).types, roleCatalog, personas: teamPersonas, runtimes: ["openworker", ...this.enabledRuntimes], can_spawn: !!this.spawnWorker && this.gitRefs.has(room),
+          workerRoles: this.workerRoles, workerControls:_board.snapshot().workerControls ?? {}, customTypes:this.staffing(room).types, roleCatalog, personas: teamPersonas, runtimes: ["openworker", ...this.availableRuntimes], can_spawn: !!this.spawnWorker && this.gitRefs.has(room),
         })),
       },
       spawn: {
         description: "Add one worker to this team using a predefined persona or a custom system prompt. Use the Work board to assign work.",
         inputSchema: schema({
           name: { type: "string" }, preset: { type: "string", enum: Object.keys(teamPersonas) },
-          ...(!this.managedRoles && this.enabledRuntimes.length ? { runtime: { type: "string", description: "CLI used for this worker, independent of its role. Defaults to openworker.", enum: ["openworker", ...this.enabledRuntimes] } } : {}),
+          ...(!this.managedRoles && this.availableRuntimes.length ? { runtime: { type: "string", description: "CLI used for this worker, independent of its role. Defaults to openworker.", enum: ["openworker", ...this.availableRuntimes] } } : {}),
           role: { type: "string" }, system_prompt: { type: "string" },
         }, ["name"]),
         execute: action((board, room, args, id) => {
@@ -948,7 +974,7 @@ export class CliTeam {
             persona.model = mapped.model;
           } else if (args.runtime !== undefined && args.runtime !== "openworker") {
             if (this.managedRoles) throw new UsageError("Configure a workerRoles mapping to select a different runtime for this role.");
-            if ((!this.sharedLocal && !(this.protocol==="app-server" && args.runtime==="codex")) || !isWorkerRuntime(args.runtime) || !this.enabledRuntimes.includes(args.runtime))
+            if ((!this.sharedLocal && !(this.protocol==="app-server" && args.runtime==="codex")) || !isWorkerRuntime(args.runtime) || !this.availableRuntimes.includes(args.runtime))
               throw new UsageError("This runtime is not enabled for this local Work board.");
             persona.runtime = args.runtime;
           }
