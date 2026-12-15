@@ -27,7 +27,10 @@
     "assets/providers",
     "assets/avatars",
     "skills",
-    "README.md"
+    "README.md",
+    "docs/cli-reference.md",
+    "docs/images/orbit-arcade-board.png",
+    "docs/images/orbit-arcade-team.png"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json && esbuild src/native-acp-agent.ts --bundle --platform=node --target=node20 --format=esm --banner:js=\"import {createRequire as __owRequire} from 'node:module'; const require = __owRequire(import.meta.url);\" --outfile=dist/native-acp-agent.bundle.mjs",
