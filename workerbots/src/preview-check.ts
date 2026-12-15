@@ -31,7 +31,10 @@ export function browserTools(previews:TeamPreviews,timeout=20000):ApplicationToo
       if(!preview || preview.id!==id)return {error:"No matching live preview in this session. Use preview.start first."};
       if(!Array.isArray(actions) || actions.length>12)return {error:"Supply up to twelve browser actions."};
       let browser:Browser|undefined;
-      const deadline=AbortSignal.any([signal,AbortSignal.timeout(timeout)]);
+      // Node 20 can collect an inline timeout signal while the check is active.
+      const controller=new AbortController();
+      const timer=setTimeout(()=>controller.abort(),timeout);
+      const deadline=AbortSignal.any([signal,controller.signal]);
       const cleanup=()=>{void browser?.close().catch(()=>{});};
       const current=()=>previews.current(sessionId)===preview && !deadline.aborted;
       deadline.addEventListener("abort",cleanup,{once:true});
@@ -79,6 +82,7 @@ export function browserTools(previews:TeamPreviews,timeout=20000):ApplicationToo
           "Could not launch installed Chrome. Check local availability.":!current()?"Preview stopped.":
           step?"Browser action failed. Check the visible label or key.":"Could not load the managed preview.",step,blockedRequests:blocked};
       }finally{
+        clearTimeout(timer);
         deadline.removeEventListener("abort",cleanup);
         await browser?.close().catch(()=>{});
       }
