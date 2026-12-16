@@ -726,6 +726,29 @@ test("whole-file and targeted edits compare against the specified working copy",
   assert.equal((await fileApprovalPreview("write_file",{path:"../levels.txt",content:"new"},root)).diff,undefined);
 });
 
+test("the question panel hides the draft, separates option descriptions and accepts custom text", () => {
+  const render = (columns, rows, selected, answer = "", page = 0) => {
+    const out = memory();
+    Object.assign(out.stream, {columns, rows});
+    const dock = new TerminalDock(out.stream, makeStyle(true));
+    dock.draw("› ", "saved draft", 11, "approval footer", [], true, {
+      title:"Lead · Verification", path:"", details:["Which checks should run before integration?"],
+      choices:["Let the Lead decide — Choose based on risk.", "Always verify", "Type something else"],
+      question:{custom:true, recommended:0}, selected, answer, cursor:answer.length, page,
+    });
+    return out.text;
+  };
+  const panel = render(100,32,0);
+  assert.match(panel,/Ask · Lead · Verification/);
+  assert.match(panel,/\x1b\[1mWhich checks should run before integration/);
+  assert.match(panel,/\x1b\[36m +› 1\. Let the Lead decide \(Recommended\)/);
+  assert.match(panel,/\x1b\[2m +Choose based on risk/);
+  assert.doesNotMatch(panel,/saved draft|approval footer/);
+  const narrow = render(33,12,2,"Test it locally");
+  assert.match(narrow,/Test it locally/);
+  assert.doesNotMatch(narrow,/saved draft|approval footer/);
+});
+
 test("only generated line numbers are dimmed, including when numeric file text wraps", () => {
   const panel = approvalPreview("write_file", {path:"a", content:"abc123  payload"});
   for (const color of [true, false]) {

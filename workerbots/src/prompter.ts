@@ -378,7 +378,7 @@ export class Prompter {
       for(const line of lines.slice(-limit))rows.push(style.dim(fit("  "+line.replace(/\x1b\[[0-9;]*m/g,""))));
       if(lines.length>limit)rows.unshift(style.dim("  /activity for all "+lines.length+" lines"));
     }
-    const hint = this.approval && !this.approval.command && this.composer.choices && this.selected === this.composer.choices.length - 1 && Buffer.byteLength(this.rl.line.trim()) > 2048
+    const hint = this.approval && !this.approval.question && !this.approval.command && this.composer.choices && this.selected === this.composer.choices.length - 1 && Buffer.byteLength(this.rl.line.trim()) > 2048
       ? "Shorten the reason to 2,048 bytes to confirm" : matches.length && mention ? "↑↓ choose ticket · Tab or Enter insert · Esc close" : matches.length ? "↑↓ choose · Tab fill · Esc close" : this.composer.status;
     if(this.composer.choices && !this.approval){
       const choice=Number(this.rl.line)-1;
@@ -388,6 +388,8 @@ export class Prompter {
       }
     }
     if(this.dock){
+      // Reserve one empty row between live activity and the composer.
+      if(this.busy && !this.approval)rows.unshift("");
       const footer=fit(hint);
       const split=footer.indexOf(" · ");
       const mode=split<0?footer:footer.slice(0,split);

@@ -316,6 +316,10 @@ test("tmux keeps both Lead replies visible after resizing a detached session", {
   };
   for (let i=1;i<=2;i++) {
     send(plan([]));
+    if(i===1){
+      const working=await until(()=>{const text=pane();return text.includes("Working ·") && text;});
+      assert.match(working,/Working · [^\n]+\n\n─+\n›/);
+    }
     await until(()=>(pane().match(/Worked for/g)??[]).length===i,30000);
   }
   const rendered=pane();

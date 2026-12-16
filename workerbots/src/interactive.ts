@@ -350,7 +350,11 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         const reply = await prompter.ask("  Answer: ",rich ? {
           status:"↑↓ navigate · Enter to answer · Esc to cancel",
           choices:[...question.options, ...(custom ? [verification ? "Custom instructions" : question.options.length ? "Type something else" : "Type your answer"] : [])],
-          approval:{title:worker ? "Ask · " + worker : "Ask · Next step",path:"",details:question.question.split("\n"),question:{custom}},
+          approval:{
+            title:verification ? "Lead · Verification" : worker ?? (engine.options.boardRoles ? "Lead" : "Agent"),
+            path:"",details:question.question.split("\n"),
+            question:{custom, recommended:verification ? 0 : undefined},
+          },
         } : {});
         if (reply === null || reply === INTERRUPTED) return { cancel: true };
         const answer = rich ? reply.trim() || undefined : pickAnswer(question.options, reply) ?? (verification ? reply.trim() || undefined : undefined);
