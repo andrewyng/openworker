@@ -1,3 +1,4 @@
+import { isClaudeAlias } from "./model-catalog.js";
 import { ModelOutputLimits, type OutputBudget } from "./output-limits.js";
 import { discoverSkills, skillContext } from "./skill-library.js";
 import { parseLimits, type ModelLimits } from "./model-limits.js";
@@ -578,6 +579,7 @@ export class Conversation {
   private managedAbort?: AbortController;
   private readonly managedGrants = new Set<string>();
   setLeadModel(value:unknown,limits?:unknown){
+    if (isClaudeAlias(this.entry?.leadRuntime ?? "",value)) throw new UsageError("Choose a versioned Claude model ID.");
     if(!this.entry?.leadRuntime || this.busy || typeof value!=="string" || (value && !/^[^\s-][^\s]{0,199}$/.test(value)))throw new UsageError("Choose a valid vendor model while the Lead is idle.");
     const settings=parseLimits(limits);
     if(settings && (!value || !["codex","claude"].includes(this.entry.leadRuntime) || this.engine.options.teamProtocol==="acp"))throw new UsageError("Choose a supported local model to set context limits.");

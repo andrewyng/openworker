@@ -230,6 +230,10 @@ A new profile still sees provider environment variables. For a clean onboarding 
 - **Model selection.** For a new local team, `-m` overrides `OPENWORKER_MODEL`, then the saved project model from setup, then the profile’s `model`. A saved ChatGPT plan or usable provider default may supply a fallback. Use an explicit model for reproducible jobs.
 - **Worker models.** Set a role’s model under **Settings → Models & keys → Agent defaults**. A worker-specific model takes precedence for new assignments. Running assignments keep their model. Joined workers select their own model.
 
+Provider setup preselects a compatible catalog entry. The selected model is saved per provider in the project’s `provider-defaults.json`. ChatGPT sign-in keeps a previously available plan model or picks the first visible one. A native worker inherits the project model unless assigned a role or worker override. In an idle worker’s chat, select the model name to change its next assignment.
+
+For Claude Code, choose a versioned model such as **Opus 5.5** or **Fable 5.2**. Availability depends on your account. Codex lists visible models in the order reported by the installed CLI. **Refresh models** reloads the catalog. If discovery fails, pick a saved model or enter an exact ID.
+
 ### Example profile
 
 Save this example as `config.json` in the CLI profile. It assumes a local server that exposes the model `coding-model`. Replace it with the ID your server returns. Omit `apiKeyEnv` for a keyless server.

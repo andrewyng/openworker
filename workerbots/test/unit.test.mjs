@@ -596,7 +596,7 @@ test("choosing a model: flag, then environment, then config, then the only sensi
   assert.equal(resolveModel(undefined, { model: "anthropic/b" }, specs, env).name, "b");
   assert.equal(resolveModel(undefined, {}, specs, env).name, "claude-sonnet-5-5");
   assert.throws(() => resolveModel(undefined, {}, specs, {}), /No model key found/);
-  assert.throws(() => resolveModel(undefined, {}, specs, { OPENAI_API_KEY: "k" }), /Choose a model with -m/);
+  assert.equal(resolveModel(undefined, {}, specs, { OPENAI_API_KEY: "k" }).name, "gpt-6.3-astra");
   assert.throws(() => resolveModel("openai/gpt-x", {}, specs, env), /No key for OpenAI/);
   assert.throws(() => resolveModel("nope/x", {}, specs, env), /Unknown provider/);
 });

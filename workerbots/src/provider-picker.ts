@@ -1,3 +1,4 @@
+import { suggestedModel } from "./model-catalog.js";
 import { UsageError } from "./config.js";
 import type { BoardModelSettings } from "./board-models.js";
 import { defaultBedrockRegion, geminiEndpoint, modelId, protocols, type ProviderProtocol } from "./providers.js";
@@ -89,7 +90,7 @@ export async function providerPicker(settings:BoardModelSettings,prompt:Prompter
 }
 
 /** Show the provider's catalog and keep manual entry reachable even for large catalogs. */
-export async function pickProviderModel(provider: string, catalog: readonly string[], prompt: Prompter): Promise<string | undefined> {
+export async function pickProviderModel(provider: string, catalog: readonly string[], prompt: Prompter, saved?:string): Promise<string | undefined> {
   const models = [...new Set(catalog.filter(modelId))];
   const alias = /^gpt-(\d+(?:\.\d+)?)(?:-([a-z]+))?$/;
   if (provider === "openai") {
@@ -104,7 +105,9 @@ export async function pickProviderModel(provider: string, catalog: readonly stri
   });
   const custom = Math.min(6, labels.length);
   labels.splice(custom, 0, provider === "azure" ? "Type a deployment name…" : provider === "bedrock" ? "Type an inference profile ID…" : "Type a model name…");
-  const index = await prompt.choose(labels,0);
+  const preferred = suggestedModel(provider,models,saved);
+  const at = preferred ? models.indexOf(preferred) : 0;
+  const index = await prompt.choose(labels, at >= custom && preferred ? at+1 : at);
   if (index === undefined || index < 0) return;
   if (index !== custom) return models[index > custom ? index - 1 : index];
   const value = await prompt.ask(provider === "azure" ? "Deployment name › " : provider === "bedrock" ? "Inference profile ID › " : "Model ID › ");

@@ -1,3 +1,4 @@
+import { isClaudeAlias } from "./model-catalog.js";
 import { discoverSkills, roleAssignments, setRoleSkills, skillChoices, skillRef } from "./skill-library.js";
 import { checkpoint, needsCompaction } from "./milestones.js";
 import { parseLimits, type ModelLimits } from "./model-limits.js";
@@ -166,6 +167,8 @@ export class CliTeam {
   onBoardAttention?: (board: WorkBoard) => void;
   private detectedRuntimes: WorkerRuntime[] = [];
 
+  setNativeWorkerDefault(model:string) { this.defaultWorkerModel ??= model; }
+
   private detectLocalRuntimes(): void {
     this.detectedRuntimes = workerRuntimes.filter(runtime => localWorkerExecutable(runtime, this.externalWorkerEnv));
   }
@@ -191,7 +194,7 @@ export class CliTeam {
     private readonly enabledRuntimes: WorkerRuntime[] = [],
     private readonly externalWorkerEnv = process.env,
     private readonly workerRoles: WorkerRoles = {},
-    private readonly defaultWorkerModel?: string,
+    private defaultWorkerModel?: string,
     private readonly sandboxWorker?: (name: string, ref: GitTeamRef, saved?: OpenShellSandboxRef, persona?: WorkerPersona) => Promise<OpenShellSession>,
     private readonly managedRoles = false,
     private readonly leadSandbox?: OpenShellSession,
@@ -509,6 +512,7 @@ export class CliTeam {
          !types.runtimes.includes(args.runtime) || typeof args.model!=="string" || typeof args.previous!=="string")throw new UsageError("Choose a configured role and runtime.");
       if(!this.sharedLocal && args.runtime==="openworker" && args.model && args.model.split("/")[0]!==this.roomChoices.get(room!)?.model.provider)throw new UsageError("Choose the sandbox provider.");
       if(args.limits && (this.protocol==="acp" || (!this.sharedLocal && args.runtime==="openworker")))throw new UsageError("This transport manages its context settings.");
+      if (isClaudeAlias(args.runtime,args.model)) throw new UsageError("Choose a versioned Claude model ID.");
       board.setRoleModel(role,args.runtime,args.model,args.previous,args.limits,args.previousLimits);return {saved:true};
     }
     if (action==="drain" || action==="pause" || action==="resume" || action==="model") {
@@ -518,6 +522,7 @@ export class CliTeam {
       if (action==="model") {
         const member=this.staffing(room!).managed[name];
         if (!member || typeof args.model!=="string") throw new UsageError("Choose a managed worker and a model.");
+        if (isClaudeAlias(member.runtime,args.model)) throw new UsageError("Choose a versioned Claude model ID.");
         model=args.model.trim() || undefined;
         if (model && (!/^[^\s\x00-\x1f-][^\s\x00-\x1f]{0,199}$/.test(model) || (member.runtime==="openworker" && !/^[^/]+\/.+/.test(model))))
           throw new UsageError("Enter a model name. OpenWorker uses provider/model.");
@@ -589,6 +594,7 @@ export class CliTeam {
           throw new UsageError("This worker runtime is unavailable.");
         persona.runtime=runtime;
       }
+      if (isClaudeAlias(runtime,args.model)) throw new UsageError("Choose a versioned Claude model ID.");
       const model=args.model || mapped?.model;
       if (model) {
         if (typeof model!=="string" || !/^[^\s-][^\s]{0,199}$/.test(model) || (runtime==="openworker" && !/^[^/]+\/.+/.test(model)))

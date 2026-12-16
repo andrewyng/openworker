@@ -569,10 +569,11 @@ export async function main(argv: string[]): Promise<number> {
           const provider = await providerPicker(manager,prompt,say);
           if (!provider) return EXIT.interrupted;
           const { id, model } = provider;
-          const models=manager.read().providers.find(p=>p.id===id)?.models ?? [];
+          const catalog=manager.read().providers.find(p=>p.id===id);
           if (!model) say("Choose a model for new teams in this project");
-          const selected = model ?? await pickProviderModel(id, models, prompt);
+          const selected = model ?? await pickProviderModel(id, catalog?.models ?? [], prompt, catalog?.defaultModel);
           if (!selected) return EXIT.interrupted;
+          manager.rememberModel(id,selected);
           writeJsonAtomic(join(paths.dir,"default-model.json"),id+"/"+selected);
           say("Saved "+id+"/"+selected);
         } finally {prompt.close(); await engine.close();}
@@ -765,7 +766,7 @@ export async function main(argv: string[]): Promise<number> {
       ...(openshell ? { openshell } : { mcp: loadMcp(paths) }),
       ...(openshellSettings ? { openshellSettings } : {}),
       ...(workers.length ? { workers } : {}),
-      ...(boardRoles ? { boardRoles, workerRuntimes: [...new Set([...workerRuntimes, ...Object.values(config.workerRoles ?? {}).map(r => r.runtime)].filter(isWorkerRuntime))], workerRoles: config.workerRoles, managedRoles: teamMode || entry?.managedRoles || !!config.workerRoles, defaultWorkerModel: env.OPENWORKER_MODEL ?? config.model, externalWorkerEnv } : {}),
+      ...(boardRoles ? { boardRoles, workerRuntimes: [...new Set([...workerRuntimes, ...Object.values(config.workerRoles ?? {}).map(r => r.runtime)].filter(isWorkerRuntime))], workerRoles: config.workerRoles, managedRoles: teamMode || entry?.managedRoles || !!config.workerRoles, defaultWorkerModel: flags.model ?? env.OPENWORKER_MODEL ?? config.model, externalWorkerEnv } : {}),
       ...(boardRoles && config.workerConcurrency ? { workerConcurrency: config.workerConcurrency } : {}),
       ...(git ? { git } : {}),
       ...(worktreeProject ? { worktreeProject } : {}),
@@ -826,10 +827,11 @@ export async function main(argv: string[]): Promise<number> {
           }
           if(!id)return EXIT.interrupted;
           if(!flags.model && !config.model && !env.OPENWORKER_MODEL){
-            const models=manager.read().providers.find(p=>p.id===id)?.models ?? [];
+            const catalog=manager.read().providers.find(p=>p.id===id);
             if (!verifiedModel) process.stderr.write("\nChoose your first model\n");
-            const selected = verifiedModel ?? await pickProviderModel(id, models, prompt);
+            const selected = verifiedModel ?? await pickProviderModel(id, catalog?.models ?? [], prompt, catalog?.defaultModel);
             if (!selected) return EXIT.interrupted;
+            manager.rememberModel(id,selected);
             flags.model=id+"/"+selected;
             writeJsonAtomic(join(paths.dir,"default-model.json"),flags.model);
           }

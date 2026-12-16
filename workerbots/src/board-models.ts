@@ -1,3 +1,5 @@
+import { listCodexModels } from "./codex-models.js";
+import { claudeModels, suggestedModel } from "./model-catalog.js";
 import { randomBytes, createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
@@ -10,8 +12,10 @@ import type { Engine, Conversation } from "./engine.js";
 import { builtInProtocol, cloudAddress, cloudEndpoint, ergoProfiles, hasPublicChatCatalog, listModels, modelId, probeCloudModel, registerProvider, saveProviderKey, usable, protocols, geminiEndpoint, storeEndpoint, type CloudProvider, type ProviderSpec, type ProviderProtocol } from "./providers.js";
 
 export interface BoardModels {
+  vendorDefaults?: Record<string,string | undefined>;
+  nativeDefault?: string;
   outputLimits?: ReturnType<Engine["outputLimits"]["read"]>;
-  providers:{id:string;label:string;configured:boolean;endpoint:string;cloud?:CloudProvider;address?:string;publicCatalog?:boolean;fixedProtocol?:ProviderProtocol;protocol:ProviderProtocol;models:string[];canSave:boolean}[];
+  providers:{id:string;defaultModel?:string;label:string;configured:boolean;endpoint:string;cloud?:CloudProvider;address?:string;publicCatalog?:boolean;fixedProtocol?:ProviderProtocol;protocol:ProviderProtocol;models:string[];canSave:boolean}[];
   vendorLogins:Record<string,string>;vendors:Record<string,string[]>;
   lead:{runtime:string;model:string;limits?:import("./model-limits.js").ModelLimits;editable:boolean};
   customLimits:string[];
@@ -25,29 +29,81 @@ export class BoardModelSettings {
   private readonly catalogPath:string;
   private readonly catalogs:Record<string,string[]>;
   private readonly entered=new Map<string,string>();
-  private readonly codex:string[];
+  private codex: string[];
+  private codexDefault?: string;
+  private refreshing?: Promise<void>;
+  private readonly defaultsPath: string;
+  private readonly defaults: Record<string,string>;
   private readonly vendorLogins:Record<string,string>={codex:"Unchecked",claude:"Unchecked"};
   constructor(private engine:Engine,private conversation?:Conversation){
     this.catalogPath=join(engine.options.paths.dir,"model-catalogs.json");
     this.catalogs=readJson(this.catalogPath,{});
+    this.defaultsPath=join(engine.options.paths.dir,"provider-defaults.json");
+    this.defaults=readJson(this.defaultsPath,{});
+    this.codex=this.cachedCodex();
+  }
+  private cachedCodex() {
+    const engine=this.engine;
     const cache=readJson<{models?:{slug?:string;visibility?:string}[]}>(join(engine.options.env.CODEX_HOME ?? join(homedir(),".codex"),"models_cache.json"),{});
-    this.codex=(Array.isArray(cache.models)?cache.models:[]).filter(m=>m && m.visibility!=="hide" && typeof m.slug==="string").map(m=>m.slug!);
+    return (Array.isArray(cache.models)?cache.models:[]).filter(m=>m && m.visibility!=="hide" && typeof m.slug==="string" && modelId(m.slug)).map(m=>m.slug!);
+  }
+  async refreshCodex() {
+    if (this.engine.options.openshell) throw new UsageError("Use the sandbox runtime’s model catalog.");
+    this.refreshing ??= listCodexModels(this.engine.options.externalWorkerEnv ?? this.engine.options.env)
+      .then(({models,preferred}) => {
+        this.codex=models;
+        this.codexDefault=preferred ?? models[0];
+      }).catch(()=>{
+        const cached=this.cachedCodex();
+        if(cached.length && !this.codexDefault) this.codex=cached;
+        throw new UsageError("Codex could not refresh its models. Use the saved list or enter a model ID.");
+      }).finally(()=>{this.refreshing=undefined;});
+    return this.refreshing;
+  }
+  rememberModel(id:string, model:string) {
+    const spec=this.engine.options.specs.find(s=>s.id===id);
+    if (!spec || !modelId(model)) throw new UsageError("Choose a valid model for this provider.");
+    this.defaults[id]=model;
+    // A vendor Lead can start before the operator connects a native worker account.
+    if (this.engine.options.leadRuntime && !this.engine.options.defaultWorkerModel && !this.engine.options.openshell) {
+      this.engine.options.defaultWorkerModel = id+"/"+model;
+      this.engine.team?.setNativeWorkerDefault(this.engine.options.defaultWorkerModel);
+    }
+    writeJsonAtomic(this.defaultsPath,this.defaults);
+    spec.defaultModel=model;
+  }
+  private saveCatalog(spec:ProviderSpec, models:string[], chosen?:string) {
+    this.catalogs[spec.id]=models;
+    writeJsonAtomic(this.catalogPath,this.catalogs);
+    const model=chosen ?? suggestedModel(spec.id,models,this.defaults[spec.id]);
+    if(model)this.rememberModel(spec.id,model);
+    else {
+      delete this.defaults[spec.id];
+      spec.defaultModel=undefined;
+      writeJsonAtomic(this.defaultsPath,this.defaults);
+    }
   }
   read():BoardModels {
     const {specs,env,openshell,leadRuntime}=this.engine.options;
     const runtime=leadRuntime ?? "openworker";
     const model=this.conversation?.entry?.leadModel ?? (leadRuntime==="codex"?env.OPENWORKER_CODEX_MODEL:undefined) ?? this.conversation?.entry?.vendorModel ?? (leadRuntime?"":this.conversation?.entry?.model ?? "");
-    return {outputLimits:this.engine.outputLimits?.read(),providers:specs.map(s=>{
+    const native = this.engine.options.defaultWorkerModel || (leadRuntime ? undefined :
+      model || (this.conversation?.choice?.model ? this.conversation.choice.model.provider+"/"+this.conversation.choice.model.name : undefined));
+    const fallback = specs.find(s=>usable(s,env) && s.defaultModel);
+    const nativeDefault = native && specs.some(s=>native.startsWith(s.id+"/") && usable(s,env)) ? native :
+      fallback ? fallback.id+"/"+fallback.defaultModel : undefined;
+    return {nativeDefault,outputLimits:this.engine.outputLimits?.read(),providers:specs.map(s=>{
       const cloud = s.cloud;
-      return {id:s.id,label:s.label,configured:usable(s,env),fixedProtocol:cloud?s.api:builtInProtocol(s),protocol:s.protocol ?? s.api,
+      return {id:s.id,defaultModel:this.defaults[s.id] ?? s.defaultModel,label:s.label,configured:usable(s,env),fixedProtocol:cloud?s.api:builtInProtocol(s),protocol:s.protocol ?? s.api,
         endpoint:cloud ? s.baseUrl ?? "" : new URL(s.baseUrl ?? (s.api==="anthropic"?"https://api.anthropic.com":s.api==="gemini"?geminiEndpoint:"https://api.openai.com")).origin,
         ...(cloud ? { cloud, address: cloudAddress(cloud, s.baseUrl) } : {}),
         ...(hasPublicChatCatalog(s) ? { publicCatalog: true } : {}),
-        canSave:!!s.keyEnv && !openshell,models:cloud==="bedrock"?[...ergoProfiles]:this.catalogs[s.id] ?? (s.defaultModel?[s.defaultModel]:[])};
+        canSave:!!s.keyEnv && !openshell,models:[...new Set([...(this.defaults[s.id]?[this.defaults[s.id]!]:[]),...(cloud==="bedrock"?ergoProfiles:this.catalogs[s.id] ?? (s.defaultModel?[s.defaultModel]:[]))])]};
     }),
-      vendorLogins:{...this.vendorLogins},vendors:{codex:[...new Set([...this.codex,...(runtime==="codex" && model?[model]:[])])],claude:["sonnet","opus","haiku"]},
+      vendorLogins:{...this.vendorLogins},vendors:{codex:[...new Set([...this.codex,...(runtime==="codex" && model?[model]:[])])],claude:[...claudeModels]},
+      vendorDefaults:{claude:claudeModels[0],codex:env.OPENWORKER_CODEX_MODEL || this.codexDefault || this.codex[0]},
       customLimits:[...(!openshell && this.engine.options.teamProtocol!=="acp"?["codex","claude"]:[]),...(!openshell && this.engine.harness?.capabilities?.session_context_limits?["openworker"]:[])],
-      lead:{runtime,model,limits:this.conversation?.entry?.leadLimits,editable:!!leadRuntime && !openshell},storage:process.platform==="linux"?"This process":"System credential store",
+      lead:{runtime,model:model || (!leadRuntime ? nativeDefault ?? "" : ""),limits:this.conversation?.entry?.leadLimits,editable:!!leadRuntime && !openshell},storage:process.platform==="linux"?"This process":"System credential store",
       ...(this.engine.team?.connectors ? { roleConnectors: true } : {})};
   }
   async connectLocal(id: "ollama" | "vllm", address: string) {
@@ -63,8 +119,7 @@ export class BoardModelSettings {
     await registerProvider(this.engine.harness,spec);
     const current = specs.find(p=>p.id===id);
     if (current) Object.assign(current,spec); else specs.push(spec);
-    this.catalogs[id]=models;
-    writeJsonAtomic(this.catalogPath,this.catalogs);
+    this.saveCatalog(spec,models);
     storeEndpoint(paths.dir,spec);
     return models;
   }
@@ -128,6 +183,7 @@ export class BoardModelSettings {
     await this.change({action:"save",provider:spec.id,key:info.key});
   }
   async change(args:Record<string,Json>){
+    if (args.action === "codex-models") return this.refreshCodex();
     if (args.action === "output-limit") {
       this.engine.outputLimits.set(args.model, args.tokens);
       return;
@@ -176,8 +232,7 @@ export class BoardModelSettings {
       await this.storeCredential(spec, key);
       storeEndpoint(this.engine.options.paths.dir, spec);
       Object.assign(existing, spec);
-      this.catalogs[spec.id] = [...new Set([model, ...(this.catalogs[spec.id] ?? [])])];
-      writeJsonAtomic(this.catalogPath, this.catalogs);
+      this.saveCatalog(spec,[...new Set([model,...(this.catalogs[spec.id] ?? [])])],model);
       return;
     }
     let spec=existing;
@@ -228,8 +283,7 @@ export class BoardModelSettings {
       spec.savedKey=true;
     }
     if(setup){storeEndpoint(this.engine.options.paths.dir,spec);if(existing)Object.assign(existing,spec);else this.engine.options.specs.push(spec);}
-    this.catalogs[spec.id]=models.filter(m=>typeof m==="string" && m.length<=200).slice(0,5000);
-    writeJsonAtomic(this.catalogPath,this.catalogs);
+    this.saveCatalog(spec,models.filter(m=>typeof m==="string" && modelId(m)).slice(0,5000));
   }
   private async storeCredential(spec: ProviderSpec, key: string): Promise<void> {
     try {

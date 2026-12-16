@@ -1678,3 +1678,52 @@ test("output limits are scoped to the full model ID and inherit profile settings
   limits.set(model, null);
   assert.equal(limits.forModel(model).maxOutputTokensPerCall, 24000);
 });
+
+test("Codex refresh preserves live order, pagination and defaults, with a safe fallback", {skip:process.platform==="win32"},async t=>{
+  const { BoardModelSettings }=await import("../dist/board-models.js");
+  const f=await sandbox(t);
+  await writeFile(join(f.root,"models_cache.json"),JSON.stringify({models:[{slug:"cached"},{slug:"hidden",visibility:"hide"}]}));
+  const executable=join(f.root,"codex");
+  await writeFile(executable,"#!"+process.execPath+"\n"+[
+    'require("readline").createInterface({input:process.stdin}).on("line",line=>{',
+    ' const {id,method,params}=JSON.parse(line);',
+    ' if(method==="initialized")return;',
+    ' if(method==="initialize")return console.log(JSON.stringify({id,result:{}}));',
+    ' if(method!=="model/list" || params.includeHidden)process.exit(2);',
+    ' const result=params.cursor==="two"?{data:[{id:"gpt-6.2-sol",isDefault:true}]}:',
+    ' {data:[{id:"gpt-6.3-astra"},{id:"hidden",hidden:true}],nextCursor:"two"};',
+    ' console.log(JSON.stringify({id,result}));',
+    '});'
+  ].join("\n"),{mode:0o700});
+  const settings=new BoardModelSettings({options:{env:{CODEX_HOME:f.root,HOME:f.root,PATH:f.root},paths:{dir:f.root},specs:[]}});
+  assert.deepEqual(settings.read().vendors.codex,["cached"]);
+  assert.deepEqual(settings.read().vendors.claude,["claude-sonnet-5-5","claude-opus-5-5","claude-fable-5-2","claude-haiku-5-5"]);
+  await settings.change({action:"codex-models"});
+  assert.deepEqual(settings.read().vendors.codex,["gpt-6.3-astra","gpt-6.2-sol"]);
+  assert.equal(settings.read().vendorDefaults.codex,"gpt-6.2-sol");
+  await chmod(executable,0o600);
+  await assert.rejects(settings.change({action:"codex-models"}),/saved list/);
+  assert.equal(settings.read().vendors.codex.length,2);
+});
+
+test("per-provider defaults preserve actual model IDs across restarts",async t=>{
+  const { modelName,suggestedModel }=await import("../dist/model-catalog.js");
+  const { loadProjectEndpoints,providerSpecs }=await import("../dist/providers.js");
+  const { BoardModelSettings }=await import("../dist/board-models.js");
+  const f=await sandbox(t);
+  const env={CODEX_HOME:f.root,OPENAI_API_KEY:"test"};
+  const specs=providerSpecs({},env);
+  const settings=new BoardModelSettings({options:{paths:{dir:f.root},env,specs}});
+  assert.equal(suggestedModel("openai",["text-embedding-3-small","gpt-6.3-astra"]),"gpt-6.3-astra");
+  assert.equal(suggestedModel("ollama",["embedding-small","my-local-model"]),"my-local-model");
+  assert.equal(suggestedModel("chatgpt",["my-plan-model","other"]),"my-plan-model");
+  assert.equal(suggestedModel("azure",["deployment-x"]),"deployment-x");
+  assert.equal(modelName("claude-opus-5-5"),"Opus 5.5");
+  assert.equal(modelName("claude-fable-5-2"),"Fable 5.2");
+  assert.equal(modelName("chatgpt/gpt-6.2-sol"),"GPT-6.2 Sol");
+  settings.rememberModel("openai","gpt-6.2-sol");
+  const reloaded=providerSpecs({},env);
+  loadProjectEndpoints(f.root,reloaded);
+  assert.equal(reloaded.find(p=>p.id==="openai").defaultModel,"gpt-6.2-sol");
+  assert.equal(settings.read().nativeDefault,"openai/gpt-6.2-sol");
+});

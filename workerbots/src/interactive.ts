@@ -764,7 +764,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         if(verb && target==="approvals" && outcome && !extra.length){say(await change(verb,outcome));break;}
         if (!verb) {
           verb=await workerRoster({team:engine.team,room,id:conversation.id!,prompt:prompter,rich,say,
-            models:()=>modelsFor(conversation).read(),cycle:change});
+            models:()=>modelsFor(conversation).read(),refreshCodex:()=>modelsFor(conversation).refreshCodex(),cycle:change});
           if(!verb)break;
         }
         if (verb && !target && room.snapshot().workers?.includes(verb)) {

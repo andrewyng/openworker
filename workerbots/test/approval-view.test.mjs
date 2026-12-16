@@ -70,6 +70,7 @@ test("operator manages native approval defaults, individual modes and bulk chang
   await page.getByText("Default applied to all local native workers.").waitFor();
   assert.deepEqual(await page.locator("#worker-approval-list select").evaluateAll(rows=>rows.map(row=>row.value)),["ask","ask","ask"]);
   await page.locator('[data-view="worker:implementer-1"]').first().click();
+  await page.locator("#compose-model:enabled").filter({hasText:"Sonnet 5.5"}).waitFor();
   await page.locator("#compose-mode").selectOption("auto-approve");
   await page.locator("#compose-mode:enabled").waitFor();
   await page.goto(url.href);
@@ -574,7 +575,31 @@ test("Add agent detects local runtimes without flags and refreshes the setup row
   assert.equal(await agy.getByRole("link", { name: "Setup guide for Antigravity (agy)" }).getAttribute("href"),
     "https://antigravity.google/docs/cli/getting-started/");
 
+  await page.getByRole("radio",{name:"Claude Code",exact:true}).check();
+  const picker=page.getByLabel("Choose model",{exact:true});
+  assert.equal(await picker.inputValue(),"claude-sonnet-5-5");
+  await picker.selectOption({label:"Fable 5.2"});
+  assert.equal(await page.locator('#add-agent-form input[name=model]').inputValue(),"claude-fable-5-2");
+  assert.ok((await picker.locator("option").allTextContents()).includes("Opus 5.5"));
+  await page.getByRole("radio",{name:"Codex",exact:true}).check();
+  await page.getByText(/Codex could not refresh/).waitFor();
   await page.locator("#add-agent-close").click();
+  await page.locator('[data-view="worker:implementer-1"]').first().click();
+  await page.locator("#compose-model").filter({hasText:"Sonnet 5.5"}).waitFor();
+  await page.locator("#team-link").click();
+  const empty=await browser.newPage();
+  empty.setDefaultTimeout(8000);
+  await empty.route("**/snapshot.json",async route=>{
+    const response=await route.fetch(), json=await response.json();
+    json.modelSettings.providers=[];
+    delete json.modelSettings.nativeDefault;
+    await route.fulfill({response,json});
+  });
+  await empty.goto(board.url+"&view=team");
+  await empty.locator('[data-view="worker:implementer-1"]').first().click();
+  await empty.getByRole("button",{name:"Click to configure model"}).click();
+  await empty.locator("#provider-settings").waitFor();
+  await empty.close();
   await writeFile(join(bin, "agy"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
   await open();
   await role();

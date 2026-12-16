@@ -1,3 +1,4 @@
+import { modelName } from "./model-catalog.js";
 import { workshopRoles, machineRoles, avatarShade, portraitRole } from "./avatar-themes.js";
 import { leadMemoryPanel } from "./lead-memory-client.js";
 import type { TicketArtifact } from "./ticket-artifacts.js";
@@ -312,7 +313,7 @@ function renderSessionTrace(): void {
   summary.setAttribute("aria-label", "Lead request");
   const meta = element("div", undefined, "message-meta");
   meta.append(element("strong", "Lead request"), element("span", turnLabels[turn.status], "status " + turn.status));
-  summary.append(meta, element("div", turn.model + " · " + formatTurnDate.format(new Date(turn.time)), "trace-meta"));
+  summary.append(meta, element("div", modelName(turn.model) + " · " + formatTurnDate.format(new Date(turn.time)), "trace-meta"));
   if (turn.request) summary.append(element("p", turn.request));
   const list = element("ol", undefined, "trace session-timeline");
   list.append(...events.map(timelineRow));
@@ -1525,7 +1526,7 @@ function renderAgent(): void {
   for(const control of questionForm.querySelectorAll<HTMLInputElement|HTMLButtonElement>("input,button"))control.disabled=!writeKey;
   const chat = (board?.agentMessages ?? []).filter(m=>m.agent===selected);
   const usageHour = lead && historyMode && !runId ? Math.floor(Date.now() / activityHourMs) : undefined;
-  const key = JSON.stringify([selected,historyMode,runId,chatTaskId,board,approvals,data.approvalSettings,data.modelSettings?.lead,!!writeKey,data.sessionTrace,data.messages,data.tasks,usageHour]);
+  const key = JSON.stringify([selected,historyMode,runId,chatTaskId,board,approvals,data.approvalSettings,data.modelSettings?.lead,data.modelSettings?.nativeDefault,!!writeKey,data.sessionTrace,data.messages,data.tasks,usageHour]);
   if (key === agentRevision) return;
   agentRevision = key;
   const feed = find("agent-feed");
@@ -1637,19 +1638,21 @@ function renderAgent(): void {
   feed.dataset.lastView=historyMode?"history":"chat";
   const subtitle = find("agent-subtitle");
   const lastTurn = data.sessionTrace.turns.at(-1);
-  const status = agentInfo(selected).status;
+  const info = agentInfo(selected);
+  const status = info.status;
   const dot = find("thread-icon");
   dot.dataset.status = status;
   dot.title = status;
   dot.setAttribute("aria-label", status);
   dot.setAttribute("role","img");
   dot.removeAttribute("aria-hidden");
-  const model = lead ? lastTurn?.model ?? (data.sessionTrace.runtime ? agentInfo(selected).runtime : undefined) : (active?.execution?.model ?? attempts.at(-1)?.model ?? board?.members?.[name]?.model);
+  const historical = chatTaskId ? attempts.find(a=>a.ref===data.tasks.find(t=>t.id===chatTaskId)?.assignmentRef)?.model : undefined;
+  const model = historical ?? active?.execution?.model ?? info.model;
   const context = journal?.contexts.find(c=>c.agent === (lead ? "lead" : name));
   const fmt = (n:number) => new Intl.NumberFormat(undefined,{notation:"compact",maximumFractionDigits:1}).format(n);
   const size = context?.capacity ? (context.used == null ? "" : fmt(context.used)+" / ")+fmt(context.capacity)+" context"
     : context?.used != null ? fmt(context.used)+" used" : "Context unreported";
-  subtitle.replaceChildren(element("span",model ?? "Model unreported"),element("span",size));
+  subtitle.replaceChildren(...(model ? [element("span",modelName(model))] : []),element("span",size));
   renderSessionFacts(context);
   const list=find("agent-approvals");
   list.hidden=!approvals.length;
@@ -1681,12 +1684,22 @@ function renderAgent(): void {
   find("compose-auth").tabIndex=mode.disabled ? 0 : -1;
   renderScopeTooltip();
   const picker=find<HTMLButtonElement>("compose-model"), leadModel=data.modelSettings?.lead;
-  picker.textContent=(lead ? leadModel?.model || model : model) || "Model unreported";
-  picker.disabled=!(writeKey && lead && leadModel?.editable && !settings?.busy && !input.disabled);
-  if (!picker.disabled && leadModel) {
-    picker.textContent+=" ⌄";
-    picker.onclick=()=>defaultPicker("Lead",leadModel.runtime,leadModel.model);
+  const configurable = !!writeKey && !historyMode && !chatTaskId && !input.disabled;
+  picker.textContent = model ? modelName(model) : writeKey ? "Click to configure model" : "No model configured";
+  picker.title = model ?? "";
+  picker.disabled = !configurable;
+  picker.onclick = null;
+  if (configurable) {
+    if (!model && !data.modelSettings?.providers.some(p=>p.configured) && (lead ? !leadModel?.editable : info.managed?.runtime==="openworker")) {
+      picker.onclick=()=>go("settings/models");
+    } else if (lead && leadModel?.editable && !settings?.busy) {
+      picker.onclick=()=>defaultPicker("Lead",leadModel.runtime,leadModel.model);
+    } else if (!lead && info.managed && !active) {
+      picker.onclick=()=>defaultPicker(name,info.managed!.runtime,info.controls?.model ?? "",String(info.controls?.revision ?? 0));
+    } else if (!model) picker.onclick=()=>go("settings/models");
+    else picker.disabled=true;
   }
+  if (!picker.disabled && model) picker.textContent+=" ⌄";
   input.dataset.task=active?.taskId ?? "";
   if (!historyMode) {
     layoutMessages(feed);
@@ -1890,14 +1903,6 @@ function chatRoute(agent: string): string {
   return agent === "lead" ? "lead" : "worker/" + encodeURIComponent(agent.slice(7));
 }
 
-function modelName(id: string) {
-  const claude = /^(?:anthropic\/)?claude-(opus|sonnet|haiku|fable)-(\d+)-(\d+)$/.exec(id);
-  if (claude) return fieldLabel(claude[1]!) + " " + claude[2] + "." + claude[3];
-  if (/^(chatgpt\/|openai\/)?gpt-\d/i.test(id))
-    return id.replace(/^(chatgpt|openai)\//, "").replace(/^gpt-/, "GPT-").replace(/-(astra|sol|terra|luna)$/, (_,name:string) => " " + fieldLabel(name));
-  return id;
-}
-
 function agentInfo(agent: string) {
   const lead = agent === "lead";
   const name = lead ? "Lead" : agent.slice(7);
@@ -1920,8 +1925,11 @@ function agentInfo(agent: string) {
   const measured = lead ? Boolean(journal?.totals.coordinationObservations) : attempts.some(a=>a.observations>0);
   const tokens = lead ? journal?.totals.coordination ?? 0 : attempts.reduce((sum,a)=>sum+a.input+a.output,0);
   const runtime = lead ? data.modelSettings?.lead.runtime ?? data.sessionTrace.runtime ?? "OpenWorker" : (member && member.runtime) || managed?.runtime || latest?.runtime || tasks.at(-1)?.execution?.runtime;
-  const model = lead ? data.modelSettings?.lead.model || data.sessionTrace.turns.at(-1)?.model
-    : controls?.model ?? member?.model ?? managed?.model ?? latest?.model ?? tasks.at(-1)?.execution?.model;
+  const configured = controls?.model ?? member?.model ?? managed?.model;
+  const native = managed?.runtime==="openworker";
+  const defaultAvailable = !native || !data.modelSettings || data.modelSettings.providers.some(p=>p.configured && configured?.startsWith(p.id+"/"));
+  const model = lead ? data.modelSettings?.lead.model || data.sessionTrace.turns.at(-1)?.model || (data.modelSettings?.lead.runtime==="openworker" ? data.modelSettings.nativeDefault : undefined)
+    : configured && defaultAvailable ? configured : native ? data.modelSettings?.nativeDefault : latest?.model;
   const lastTurn = lead ? data.sessionTrace.turns.at(-1) : undefined;
   const recent = attempts.filter(a=>(!model || a.model===model) && (!managed || a.runtime===managed.runtime)).at(-1);
   const connection = member ? member.online ? "Online" : member.membership === "Invited" ? "Waiting to join" : member.membership || "Offline" : undefined;
@@ -2215,8 +2223,8 @@ function renderTeamInspector() {
   identity.append(actions);
   const facts = element("dl",undefined,"team-facts");
   for (const [label,value] of [["Status",info.status],["Runtime",info.runtime],[info.managed?"Assignment model":"Model",info.model],["Running model",info.current.find(c=>c.execution?.model && c.execution.model!==info.model)?.execution?.model],["Membership",info.membership],["Connection",info.connection],["Last run",info.lastRun],["Assignments",info.lead ? undefined : fieldLabel(info.controls?.availability ?? "active")],["Reports to",info.lead?"Workspace owner":"Lead"]]) {
-    if (!value) continue;
-    facts.append(element("dt",label),element("dd",label?.toLowerCase().includes("model") ? modelName(value) : value));
+    if (!label || !value) continue;
+    facts.append(element("dt",label),element("dd",label.toLowerCase().includes("model") ? modelName(value) : value));
   }
   const tabs = element("div",undefined,"inspector-tabs");
   tabs.setAttribute("role","tablist");tabs.setAttribute("aria-label","Agent details");
@@ -3413,16 +3421,61 @@ async function saveApprovalMode(mode:string){
 }
 function mountModelPicker(input:HTMLInputElement,runtime:string,inherited:string){
   if(input.previousElementSibling?.classList.contains("model-list"))input.previousElementSibling.remove();
-  const box=element("span",undefined,"model-list"), filter=element("input"),list=element("select");
-  const settings=data.modelSettings;
-  const candidates=runtime==="openworker" ? settings?.providers.filter(p=>p.configured).flatMap(p=>p.models.map(m=>p.id+"/"+m)) : settings?.vendors[runtime];
-  const known=[...new Set([...(candidates ?? []),...(input.value?[input.value]:[])])].sort();
-  filter.type="search";filter.placeholder="Search compatible models";filter.setAttribute("aria-label",filter.placeholder);filter.hidden=known.length<=10;
+  const box=element("span",undefined,"model-list"), filter=element("input"), list=element("select");
+  const note=element("small");
+  note.setAttribute("role","status");
+  const board=data.workBoard;
+  const roleDefault=board?.roleModels?.[runtime+"/"+agentRole.value] ?? board?.roleModels?.[runtime+"/*"];
+  let touched=!!input.value;
+  filter.type="search";filter.placeholder="Search compatible models";filter.setAttribute("aria-label",filter.placeholder);
   list.setAttribute("aria-label","Choose model");list.disabled=input.readOnly || input.disabled;filter.disabled=list.disabled;
-  function draw(){list.replaceChildren(new Option(inherited,""));for(const model of known.filter(m=>m.toLowerCase().includes(filter.value.toLowerCase())))list.add(new Option(model,model));
-    list.add(new Option("Enter custom model…","__manual"));list.value=[...list.options].some(o=>o.value===input.value)?input.value:"__manual";}
-  filter.oninput=draw;list.onchange=()=>{input.hidden=list.value!=="__manual";input.value=input.hidden?list.value:"";if(!input.hidden)input.focus();};
-  draw();input.hidden=true;box.append(filter,list);input.before(box);
+  function draw(){
+    const settings=data.modelSettings;
+    const candidates=runtime==="openworker" ? settings?.providers.filter(p=>p.configured).flatMap(p=>p.models.map(m=>p.id+"/"+m)) : settings?.vendors[runtime];
+    const preferred=roleDefault ?? (runtime==="openworker" ? settings?.nativeDefault : settings?.vendorDefaults?.[runtime]);
+    // Keep native/role inheritance live. Pin vendor choices to the exact ID shown.
+    if (!touched && !input.readOnly && runtime!=="openworker" && !roleDefault) input.value=preferred ?? "";
+    const known=[...new Set([...(candidates ?? []),...(input.value?[input.value]:[])])];
+    const fallback=roleDefault ?? (runtime==="openworker" ? preferred : undefined);
+    const query=filter.value.toLowerCase().trim();
+    filter.hidden=known.length<=10 && !query;
+    list.replaceChildren();
+    if (fallback || !preferred || !input.value) list.add(new Option(fallback ? inherited+" · "+modelName(fallback) : inherited,""));
+    for(const model of known) {
+      const label=(runtime==="openworker" ? model.split("/")[0]+" · "+modelName(model.slice(model.indexOf("/")+1)) : modelName(model));
+      if(!query || (model+" "+label).toLowerCase().includes(query) || model===input.value)
+        list.add(new Option(label,model));
+    }
+    list.add(new Option("Enter custom model…","__manual"));
+    list.value=input.hidden?input.value:"__manual";
+  }
+  filter.oninput=draw;
+  list.onchange=()=>{
+    touched=true;
+    input.hidden=list.value!=="__manual";
+    input.value=input.hidden?list.value:"";
+    if(!input.hidden)input.focus();
+  };
+  input.hidden=true;
+  box.append(filter,list);
+  input.before(box);
+  draw();
+  if(runtime==="codex" && !list.disabled && writeKey && !board?.sandboxTeam){
+    const refresh=modelButton("Refresh models",reload,"refresh-models");
+    async function reload(){
+      refresh.disabled=true;
+      note.textContent="Checking Codex…";
+      try {
+        await updateModels({action:"codex-models"});
+        if (!box.isConnected || !input.hidden) return;
+        draw();
+        note.textContent=list.options.length<=2 ? "No models returned. Enter a model ID." : "";
+      } catch(error) { note.textContent=(error as Error).message; }
+      finally {refresh.disabled=false;}
+    }
+    box.append(refresh,note);
+    void reload();
+  }
 }
 async function updateModels(args:Record<string,unknown>){
   const res=await fetch("api/model-settings",{method:"POST",headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},body:JSON.stringify(args)});
@@ -3578,15 +3631,38 @@ function defaultPicker(role:string,runtime:string,previous:string,workerRevision
     dialogStep("Choose a model",caption+" · "+chosen.name+" · 2 of 3");
     const search=element("input");search.type="search";providerField("Search or enter a model ID",search);const list=element("div");providerBody.append(list);
     const prefix=runtime==="openworker"?chosen.id+"/":"";
-    const next=modelButton("Continue",()=>{if(search.value.trim())model=prefix+search.value.trim();if(!model)return;review();},"work-primary");
+    if (!model || !model.startsWith(prefix)) {
+      const preferred = runtime==="openworker" ? settings.providers.find(p=>p.id===chosen!.id)?.defaultModel : settings.vendorDefaults?.[runtime];
+      model = preferred ? prefix+preferred : "";
+    }
+    const next=modelButton("Continue",()=>{
+      const typed=search.value.trim();
+      if(typed)model=prefix+(chosen?.models.find(m=>modelName(m).toLowerCase()===typed.toLowerCase()) ?? typed);
+      if(!model)return;
+      review();
+    },"work-primary");
     const paint=()=>{list.replaceChildren();const available=new Set([...chosen!.models,...(model && model.startsWith(prefix)?[model.slice(prefix.length)]:[])]);
-      for(const m of available)if(m.toLowerCase().includes(search.value.toLowerCase())){
-        const b=modelButton(m,()=>{model=prefix+m;search.value="";paint();},"picker-choice");b.setAttribute("aria-pressed",String(model===prefix+m));list.append(b);}
+      for(const m of available)if((m+" "+modelName(m)).toLowerCase().includes(search.value.toLowerCase())){
+        const b=modelButton(modelName(m),()=>{model=prefix+m;search.value="";paint();},"picker-choice");b.setAttribute("aria-pressed",String(model===prefix+m));list.append(b);}
       next.disabled=!model && !search.value.trim();};
     search.oninput=paint;paint();providerActions.append(modelButton("Back",pickProvider),next);
+    if (runtime==="codex" && !board.sandboxTeam) {
+      const reload=modelButton("Refresh models",async()=>{
+        reload.disabled=true;
+        try {
+          await updateModels({action:"codex-models"});
+          if (!list.isConnected) return;
+          chosen!.models=data.modelSettings?.vendors.codex ?? [];
+          paint();
+          providerMessage.textContent="Models refreshed.";
+        } catch(error){if(list.isConnected)providerMessage.textContent=(error as Error).message;}
+        finally {reload.disabled=false;}
+      });
+      providerBody.insertBefore(reload,list);
+    }
   }
   function review(){
-    dialogStep("Context & compaction",caption+" · 3 of 3");providerBody.append(element("strong",model || "Runtime default"));
+    dialogStep("Context & compaction",caption+" · 3 of 3");providerBody.append(element("strong",model ? modelName(model) : "Runtime default"));
     const window=element("input"),threshold=element("input"),trigger=element("small");
     const editable=supports && !!model;
     if(editable){
@@ -3747,7 +3823,7 @@ function renderModelSettings(){
       rows=rows.filter(r=>r.name.toLowerCase().includes(search.value.trim().toLowerCase()));if(!rows.length)return;
       const grid=element("div",undefined,"provider-cards");box.append(element("h3",title),grid);
       for (const r of rows) {
-        const connected = r.state === "Connected";
+        const connected = r.state === "Connected" || r.state.startsWith("Signed in") || r.state==="CLI uses API key";
         const interactive = r.click && writeKey && !board.sandboxTeam;
         const card = connected && !interactive ? element("div",undefined,"provider-card") :
           modelButton("",()=>r.click?.(),"provider-card");
@@ -3770,7 +3846,7 @@ function renderModelSettings(){
     group("API keys",apiKeys.map(p=>({
       id:p.id,
       name:p.cloud==="azure"?"Azure / Microsoft Foundry":p.label,
-      state:p.configured?"Configured · "+(p.cloud==="azure"
+      state:p.configured && p.defaultModel ? "Default · "+modelName(p.defaultModel) : p.configured?"Configured · "+(p.cloud==="azure"
         ? new Set(azureChoices.flatMap(choice=>choice.models)).size : p.models.length)+" listed":"Add key",
       click:p.canSave?()=>providerSetup(p):undefined,
     })));
@@ -3783,7 +3859,7 @@ function renderModelSettings(){
   const selected=role.value,priorRuntime=runtime.value;role.replaceChildren(...["Lead","*",...new Set([...Object.keys(staff?.catalog??{}),...Object.keys(staff?.types??{}),...Object.values(board.roles)])].map(r=>new Option(r==="*"?"Workspace":fieldLabel(r),r)));
   if([...role.options].some(o=>o.value===selected))role.value=selected;
   const selectModel = () => {const lead=role.value==="Lead",previous=lead?settings.lead.model:board.roleModels?.[runtime.value+"/"+role.value] ?? "";
-    find("role-model-current").textContent=previous || (!lead && role.value!=="*" && board.roleModels?.[runtime.value+"/*"]?"Workspace · "+board.roleModels[runtime.value+"/*"]:"Runtime default");button.disabled=!writeKey || (lead&&!settings!.lead.editable);
+    find("role-model-current").textContent=modelName(previous) || (!lead && role.value!=="*" && board.roleModels?.[runtime.value+"/*"]?"Workspace · "+board.roleModels[runtime.value+"/*"]:"Runtime default");button.disabled=!writeKey || (lead&&!settings!.lead.editable);
     const skills = find<HTMLButtonElement>("choose-role-skills");
     skills.disabled = !writeKey || role.value === "*" || runtime.value !== "openworker";
     skills.onclick = () => { void editRoleSkills(lead ? "lead" : role.value).catch(e => { find("default-feedback").textContent = e.message; }); };
@@ -5284,7 +5360,7 @@ function renderWork(): void {
   }
   property("Role",card.role);
   property("Runtime",card.execution?.runtime);
-  property("Model",card.execution?.model);
+  property("Model",card.execution?.model && modelName(card.execution.model));
   const linkedReviews = board.items.filter(ticket => ticket.verifies === card.id && !ticket.closes);
   for (const [label,id] of [["Replaces",card.replaces?.id],["Superseded by",card.supersededBy]] as const) {
     if (!id) continue;

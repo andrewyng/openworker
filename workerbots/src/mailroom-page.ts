@@ -1466,7 +1466,9 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 #provider-settings small,#role-model-settings label {display:block;color:var(--muted);font-size:12px}
 #provider-dialog input,#provider-dialog select,#provider-settings input,#provider-settings select,.model-list select,.model-list input {box-sizing:border-box;padding:7px 9px;border:1px solid var(--control-border);border-radius:7px;color:var(--ink);background:var(--surface-subtle);max-width:100%}
 #role-model-settings label {margin:8px 0}
-.model-list {display:grid;gap:5px;margin-block:4px}
+.model-list {display:grid;gap:5px;margin-block:4px;min-width:0}
+.model-list small:empty {display:none}
+#add-agent-dialog button.refresh-models { justify-self:start; font-size:12px; color:var(--link); border:none; padding:3px 0; background:transparent }
 #provider-settings .connection form {display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 #invite-dialog::backdrop { background:#17132066 }
 #invite-dialog label { display:grid; gap:5px; margin:12px 0; color:var(--muted); font-size:13px }
