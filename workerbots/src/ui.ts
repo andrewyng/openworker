@@ -18,6 +18,7 @@ export async function openMailroomView(
   decideApproval?: (key:string,decision:"once"|"deny",minutes?:number,range?:GrantRange)=>boolean,
   workerAccess?: (session:string, action:string, args:Record<string,Json>)=>Promise<Json>,
   approvalSettings?:{grants?():ApprovalGrant[];revoke?(id:string):boolean;models?:import("./board-models.js").BoardModelSettings;question?():import("./trace.js").BoardQuestion|undefined;answer?(id:string,text:string):boolean;read():{mode:ApprovalMode;editable:boolean;busy?:boolean};change(mode:ApprovalMode):void|Promise<void>},
+  port = 0,
 ): Promise<{ url: string; writeKey?: string; close(): Promise<void> }> {
   const js = readFileSync(new URL("./mailroom-client.js", import.meta.url));
   const avatarFiles = new Set(Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>"avatars/"+theme+"/"+role+".webp")));
@@ -308,7 +309,7 @@ export async function openMailroomView(
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
+    server.listen(port, "127.0.0.1", () => {
       server.off("error", reject);
       resolve();
     });

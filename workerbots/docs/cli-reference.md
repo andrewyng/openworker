@@ -80,7 +80,7 @@ A run is attended when stdin and stderr are terminals and the prompt is not pipe
 | --- | --- |
 | `owteams [message]` | Start or resume this project’s team. An optional message starts the conversation. |
 | `owteams team`, `owteams mode=team` | Explicit team launch. Use `--board` for the lower-level Board entry point, including explicitly named workers. |
-| `owteams serve` | Run the local Board in the foreground. Configure the provider first. Keep the process alive while using the Board. |
+| `owteams serve [--port PORT]` | Start or resume the [headless Board](#headless-board-on-a-remote-host). Configure the provider first. |
 | `owteams solo [message]` | Start one agent without a Board. `owteams solo -c` continues the latest solo session. |
 | `owteams run [message]` | Run one non-team turn and exit. See [automation](#automation). |
 | `owteams session list [--format json]` | List saved sessions for this directory. `sessions` is an alias. |
@@ -122,6 +122,31 @@ owteams run -s SOLO_SESSION_ID "Now check the empty case."
 ```
 
 Run these separately. Exit the active CLI before starting another process against the same project state. A plain continuation keeps the saved model and runtime settings. A Board keeps its Lead conversation. Use `/compact` for a long session or a new directory for a separate team. A compatible local runtime may require a fresh decision the first time a changed application tool runs after resume. Finish or cancel pending turns before replacing their tools.
+
+## Headless Board on a remote host
+
+Run the normal CLI on your own machine or VM and control the team from a browser. This is a single operator session. Configure a provider on the host first, using the same account, project directory and `OW_HOME` you will use for the server. For interactive setup, run `owteams` once and exit with `/exit`.
+
+On the host, from the project directory, start the Board in a persistent terminal such as tmux.
+
+```sh
+tmux new -s owteams
+owteams serve --port 7331
+```
+
+Copy the private operator URL locally. Press **Ctrl+B**, then **D** to detach. The CLI stays in the foreground inside tmux. To stop it, reattach with `tmux attach -t owteams` and press **Ctrl+C**. For automatic startup after reboot, run the same foreground command under your service manager.
+
+On your laptop, forward the same loopback port, replacing `USER@HOST` with your SSH destination.
+
+```sh
+ssh -N -L 127.0.0.1:7331:127.0.0.1:7331 USER@HOST
+```
+
+Open the full operator URL, including its path and fragment. Keep `127.0.0.1` and the port unchanged. Use the Board for Lead chat, questions, approvals and task assignments. Closing the tunnel disconnects your browser. The host keeps working until it needs input. Reconnect with the same tunnel. Preview servers use their own ports.
+
+* Omit `--port` to pick a free port. The Board listens only on the host’s loopback interface. Both links are private. When neither output stream is a terminal, the CLI prints the path to `board-links.json`. Read its `operator` or `viewer` field on the host.
+* Restarting the CLI rotates both links. Reuse the same project and profile to resume the Board. Inspect interrupted tasks before retrying. A fixed port does not preserve a running process.
+* Local worker discovery uses the host account’s PATH and logins. Install and sign in to the desired CLIs there. OpenShell uses the same [sandbox options](#openshell) and runtime restrictions as an interactive team. Model inference runs wherever the selected provider serves the model.
 
 ## Terminal commands
 

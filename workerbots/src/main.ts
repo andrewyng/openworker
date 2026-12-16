@@ -44,7 +44,7 @@ const VERSION = (createRequire(import.meta.url)("../package.json") as { version:
 const HELP = `OpenWorker Agent Teams CLI — a coding agent and team Board in your terminal.
 
 Usage (also available as owteams)
-  owteams-cli serve                              Serve the team Board in the foreground
+  owteams-cli serve [--port PORT]                Run a headless team on 127.0.0.1 (default: random port)
   owteams-cli [options] [message]                Start or resume this project’s team Board
   owteams-cli team [--sandbox=openshell]         Explicit team launch (also mode=team)
   owteams-cli solo [options] [message]           Chat directly with one coding agent
@@ -128,6 +128,7 @@ interface Flags {
   "approval-mode"?: string;
   "reviewer-model"?: string;
   dir?: string;
+  port?: string;
   sandbox?: string;
   "openshell-sandbox"?: string;
   "openshell-gateway"?: string;
@@ -174,6 +175,7 @@ function parse(argv: string[]): { flags: Flags; words: string[] } {
         "approval-mode": { type: "string" },
         "reviewer-model": { type: "string" },
         dir: { type: "string" },
+        port: { type: "string" },
         sandbox: { type: "string" },
         "openshell-sandbox": { type: "string" },
         "openshell-gateway": { type: "string" },
@@ -286,6 +288,9 @@ export async function main(argv: string[]): Promise<number> {
     process.stdout.write(`owteams-cli ${VERSION}\n`);
     return EXIT.done;
   }
+  if (serving && words.length) throw new UsageError("owteams-cli serve starts the Board without a prompt.");
+  if (flags.port!==undefined && (!serving || !/^[1-9][0-9]{0,4}$/.test(flags.port) || Number(flags.port)>65535))
+    throw new UsageError("Use --port with owteams-cli serve and choose a port from 1 to 65535.");
   if (["join", "up", "machine", "auth", "tui"].includes(words[0] ?? ""))
     throw new UsageError(`Use the Python command \`openworker ${words[0]}\` for this action.`);
   if (command === "chat" && (flags.prompt !== undefined || flags["prompt-file"] !== undefined || flags.file || flags["auto-answer"] || flags.format !== undefined))
@@ -631,7 +636,6 @@ export async function main(argv: string[]): Promise<number> {
       if (!localCodexReview && !editableNativeBoard && flags["approval-mode"] && flags["approval-mode"] !== entry.mode)
         throw new UsageError(`This session uses approval mode ${entry.mode}. Add --fork to continue in a copy with ${flags["approval-mode"]}.`);
     }
-    if(serving && words.length)throw new UsageError("owteams-cli serve starts the Board without a prompt.");
     const workerProviderSpecs = specs;
     if (openshell) {
       const requested = flags.model ?? entry?.model ?? env.OPENWORKER_MODEL ?? config.model;
@@ -867,7 +871,7 @@ export async function main(argv: string[]): Promise<number> {
         const stop=()=>{input.end();if(conversation.busy)void conversation.cancel();};
         process.once("SIGTERM",stop);process.once("SIGINT",stop);
         try{return await interactive({engine,conversation,io:{input,output,isTTY:false,color:false},config,specs,env,
-          version:VERSION,reasoning:false,resumed:!!entry,serving:true});}
+          version:VERSION,reasoning:false,resumed:!!entry,serving:true,boardPort:flags.port ? Number(flags.port) : undefined});}
         finally{process.off("SIGTERM",stop);process.off("SIGINT",stop);input.destroy();output.end();}
       }
       return await interactive({

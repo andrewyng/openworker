@@ -31,6 +31,8 @@ You can start chatting in an empty folder. The Lead prepares Git when coding beg
 
 > Local agents run commands with your permissions. Use a folder you trust. In an existing project, commit the files you want workers to see in their separate checkouts.
 
+Want to keep the team working when you close your laptop? Run [`owteams serve` on a remote host](docs/cli-reference.md#headless-board-on-a-remote-host) and use the Board from your browser.
+
 ## Try Orbit Arcade
 
 Paste this into the Lead chat. To start from the browser instead, type `/board`, select **New task**, enter the request and choose **Let Lead assign**.

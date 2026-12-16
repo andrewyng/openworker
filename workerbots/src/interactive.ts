@@ -50,6 +50,7 @@ const COMMANDS: [string, string][] = [
 
 export interface InteractiveOptions {
   serving?:boolean;
+  boardPort?:number;
   engine: Engine;
   conversation: Conversation;
   io: Io;
@@ -187,7 +188,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         },
         read:()=>({mode:conversationForView.approvalMode,editable:conversationForView.canChangeLeadApprovalMode,busy:conversationForView.busy}),
         change:mode=>changeApprovalMode(conversationForView,mode),
-      });
+      },options.boardPort);
       views.set(room, view);
     }
     return view;
@@ -220,7 +221,9 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     const operator = view.writeKey ? view.url + "#write=" + view.writeKey + "&view=lead" : undefined;
     const terminal = options.serving ? (process.stdout.isTTY ? process.stdout : process.stderr.isTTY ? process.stderr : undefined) : io.isTTY ? io.output : undefined;
     const line = options.serving ? (text:string) => (terminal ?? process.stdout).write(text + "\n") : say;
-    line("Viewer · Work board  " + viewer);
+    // Neither capability URL belongs in a service manager's log.
+    if (options.serving && !terminal) line("Board listening on " + new URL(viewer).origin);
+    else line("Viewer · Work board  " + viewer);
     if (operator) {
       if (terminal) line("Private operator · Lead chat  " + operator);
       else {
