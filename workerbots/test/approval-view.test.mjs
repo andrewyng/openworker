@@ -538,11 +538,25 @@ test("Add agent detects local runtimes without flags and refreshes the setup row
   const page = await browser.newPage();
   page.setDefaultTimeout(10_000);
   await page.goto(board.url + "&view=team");
+  assert.equal(await page.locator(".nav-group h2").getByText("Workspace").count(),0);
+  assert.equal(await page.locator("#work-link svg").count(),1);
+  const appearance = await browser.newPage();
+  await appearance.goto(board.url.split("#")[0]+"#settings/appearance");
+  const collection = appearance.getByRole("radio",{ name:"Woodland Crew" });
+  await collection.check();
+  assert.equal(await appearance.locator("#avatar-options .avatar-samples").count(),4);
+  await appearance.reload();
+  await collection.waitFor();
+  assert.ok(await collection.isChecked());
+  await appearance.getByRole("radio",{name:"Mecha Squad"}).check();
+  assert.ok(await appearance.locator("#avatar-variants .agent-portrait").count()>0);
+  await appearance.close();
   const open = () => page.locator("#add-agent-open").click();
   const role = () => page.locator("#role-results").getByRole("button", { name: /Backend engineer/ }).click();
   const agy = page.locator(".runtime-choice").filter({ has: page.getByRole("radio", { name: "Antigravity (agy)" }) });
   await open();
   await role();
+  assert.equal(await page.locator("#local-runtime-picker").evaluate(el=>getComputedStyle(el).borderTopWidth),"0px");
   for (const name of ["Claude Code", "Codex", "OpenCode"]) {
     const radio = page.getByRole("radio", { name, exact: true });
     assert.equal(await radio.isEnabled(), true);

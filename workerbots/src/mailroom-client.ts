@@ -54,7 +54,7 @@ function bindAppearance(id: string, key: string, attribute: string): void {
 }
 
 bindAppearance("appearance", "openworker.appearance", "theme");
-bindAppearance("avatar-style", "openworker.avatarStyle", "avatars");
+
 
 const connection = find<HTMLSpanElement>("connection");
 const feed = find<HTMLOListElement>("messages");
@@ -113,8 +113,7 @@ function setAgentPortrait(avatar:HTMLElement,name:string,role:string,index:numbe
   avatar.dataset.shade=String(avatarShade(name));
 }
 
-function previewAvatars(){
-  const theme=find<HTMLSelectElement>("avatar-style").value;
+function previewAvatars(theme: string){
   const illustrated=theme==="workshop" || theme==="animal-machines";
   const roles=theme==="animal-machines"?[...machineRoles,["robot","Other roles"]]:theme==="workshop"?workshopRoles:
     [["lead","Lead"],["worker-1","Worker 1"],["worker-2","Worker 2"],["worker-3","Worker 3"],["worker-4","Worker 4"]];
@@ -134,8 +133,41 @@ function previewAvatars(){
     }
   }
 }
-find("avatar-style").addEventListener("change",previewAvatars);
-previewAvatars();
+function avatarPicker() {
+  const key = "openworker.avatarStyle";
+  const choices = [["robots","Robots"], ["animals","Woodland Crew"], ["workshop","Workshop tools"], ["animal-machines","Mecha Squad"]] as const;
+  let saved: string | null = null;
+  try { saved = localStorage.getItem(key); } catch { /* Session only. */ }
+  const active = choices.find(([value]) => value === saved)?.[0] ?? "robots";
+  function select(theme: string) {
+    document.documentElement.dataset.avatars = theme;
+    previewAvatars(theme);
+  }
+  for (const [theme, name] of choices) {
+    const row = element("label");
+    const radio = element("input");
+    radio.type = "radio";
+    radio.name = "avatar-style";
+    radio.value = theme;
+    radio.checked = theme === active;
+    radio.onchange = () => {
+      select(theme);
+      try { localStorage.setItem(key, theme); } catch { /* Session only. */ }
+    };
+    const sample = element("span", undefined, "avatar-samples");
+    sample.dataset.avatars = theme;
+    sample.setAttribute("aria-hidden", "true");
+    for (const [index,[role]] of machineRoles.entries()) {
+      const avatar = element("span", undefined, "avatar agent-portrait");
+      setAgentPortrait(avatar, role, role, index);
+      sample.append(avatar);
+    }
+    row.append(radio, element("span", name), sample);
+    find("avatar-options").append(row);
+  }
+  select(active);
+}
+avatarPicker();
 
 function workerEntry(name: string,index:number): HTMLButtonElement {
   const button = element("button", undefined, "nav-item");
@@ -2914,7 +2946,7 @@ function selectView(view: string): void {
   find("new-work").title=writeKey?"":"Viewer access";
   title.textContent = room ? room.title : view==="team"?"Team":view==="approvals"?"Approvals":settings?"Settings":working ? (fullTask?selectedWork!:"Work board") : tracing ? "Session trace" : view === "all" ? "Mailroom" : (view === "lead" ? "Lead" : view.slice(7));
   titleIcon.hidden = !agent;
-  titleIcon.textContent = agent ? "" : working ? "▥" : tracing ? "↳" : view === "all" ? "#" : view === "lead" ? "L" : "W";
+  titleIcon.textContent = "";
   titleIcon.className = agent ? "agent-dot" : "header-hash";
   thread.hidden = view !== "all";
   traceView.hidden = !tracing;
@@ -3731,8 +3763,22 @@ function renderModelSettings(){
     function group(title:string,rows:{id:string;name:string;state:string;click?:()=>void}[]){
       rows=rows.filter(r=>r.name.toLowerCase().includes(search.value.trim().toLowerCase()));if(!rows.length)return;
       const grid=element("div",undefined,"provider-cards");box.append(element("h3",title),grid);
-      for(const r of rows){const btn=modelButton("",()=>r.click?.(),"provider-card"),copy=element("span");
-        copy.append(element("strong",r.name),element("small",r.state));btn.append(providerMark(r.id),copy);btn.disabled=!r.click||!writeKey||!!board.sandboxTeam;grid.append(btn);}
+      for (const r of rows) {
+        const connected = r.state === "Connected";
+        const interactive = r.click && writeKey && !board.sandboxTeam;
+        const card = connected && !interactive ? element("div",undefined,"provider-card") :
+          modelButton("",()=>r.click?.(),"provider-card");
+        if (card instanceof HTMLButtonElement) card.disabled = !interactive;
+        const copy = element("span");
+        copy.append(element("strong",r.name),element("small",r.state));
+        card.append(providerMark(r.id),copy);
+        if (connected) {
+          const tick = element("span","✓","account-check");
+          tick.setAttribute("aria-hidden","true");
+          card.append(tick);
+        }
+        grid.append(card);
+      }
     }
     const azureChoices=settings!.providers.filter(p=>p.cloud==="azure");
     const azure=azureChoices.find(p=>p.configured) ?? azureChoices[0];

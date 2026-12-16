@@ -16,18 +16,22 @@ export const page = `<!doctype html>
     <aside class="sidebar">
       <div class="brand" role="img" aria-label="OpenWorker Agent Teams CLI">
         <span>OpenWorker</span>
-        <svg class="brand-icon rail-icon" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M8 2v2M2 8H1m14 0h-1"/>
-          <rect x="2.5" y="4.5" width="11" height="8.5" rx="2.4"/>
-          <path d="M5.7 8v1m4.6-1v1"/>
-        </svg>
-        <span>Teams CLI</span>
+        <span class="brand-product">
+          <svg class="brand-icon rail-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M8 2v2M2 8H1m14 0h-1"/>
+            <rect x="2.5" y="4.5" width="11" height="8.5" rx="2.4"/>
+            <path d="M5.7 8v1m4.6-1v1"/>
+          </svg>
+          <span>Teams CLI</span>
+        </span>
       </div>
       <nav aria-label="Workspace">
         <div class="nav-group">
-          <h2>Workspace</h2>
           <button type="button" class="nav-item" id="work-link" data-view="work" aria-pressed="false" hidden>
-            <span class="hash" aria-hidden="true">▥</span>Work board
+            <svg class="rail-icon" viewBox="0 0 20 20" aria-hidden="true">
+              <rect x="1.5" y="3" width="17" height="14" rx="2"/>
+              <path d="M7.2 3v14M12.8 3v14M3.6 7h1.5m-1.5 3h1.5M9.2 7h1.6m4.1 0h1.5"/>
+            </svg>Work board
           </button>
           <button type="button" class="nav-item" id="team-link" data-view="team" aria-pressed="false" hidden>
             <svg class="rail-icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="2" width="6" height="4" rx="1"/><path d="M10 6v4M4 14v-4h12v4"/><rect x="1" y="14" width="6" height="4" rx="1"/><rect x="13" y="14" width="6" height="4" rx="1"/></svg>Team
@@ -238,17 +242,10 @@ export const page = `<!doctype html>
                 <option value="dark">Dark</option>
               </select>
             </div>
-            <div class="setting-row">
-              <label for="avatar-style">Avatars</label>
-              <div class="avatar-setting">
-                <select id="avatar-style">
-                  <option value="robots">Robots</option>
-                  <option value="animals">Animals</option>
-                  <option value="workshop">Workshop tools</option>
-                  <option value="animal-machines">Animal machines · preview</option>
-                </select>
-              </div>
-            </div>
+            <fieldset id="avatar-collections">
+              <legend>Avatar collection</legend>
+              <div id="avatar-options"></div>
+            </fieldset>
             <div id="avatar-roster"><h3>Roster preview</h3><p id="avatar-roster-note"></p><div id="avatar-roster-grid"></div><div id="avatar-variants" aria-label="Implementer background shades"></div></div></section>
             <section id="provider-settings" data-settings-pane="models" hidden><h2>Models &amp; keys</h2>
               <nav class="model-tabs" aria-label="Model settings"><button id="connections-tab" aria-pressed="true">Connections</button><button id="defaults-tab" aria-pressed="false">Agent defaults</button></nav>
@@ -497,10 +494,6 @@ input, select, textarea { accent-color: var(--accent); }
 :where(a, button, input, select, summary, textarea):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .shell { display: grid; grid-template-columns: 238px minmax(0, 1fr); min-height: 100dvh; }
 .sidebar { background: var(--sidebar); color: var(--text); padding: 17px 12px; }
-.brand {
-  display: flex; align-items: center; gap: 10px; padding: 2px 8px 21px;
-  border-bottom: 1px solid var(--line); font-size: 16px; font-weight: 720; letter-spacing: -.025em;
-}
 .agent-overview h2 { font-size: 16px; }
 .agent-overview article { padding: 12px 0; border-bottom: 1px solid var(--line); }
 .agent-overview p { color: var(--muted); }
@@ -630,7 +623,6 @@ input, select, textarea { accent-color: var(--accent); }
 @media (max-width: 590px) {
   .shell { display: block; }
   .sidebar { padding: 9px 13px; }
-  .brand { border: 0; padding: 0 0 7px; font-size: 14px; }
   .sidebar nav, .nav-group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
   #worker-views { display: flex; flex-wrap: wrap; gap: 4px; }
   .nav-group, #work-link { margin: 0; }
@@ -739,7 +731,6 @@ input, select, textarea { accent-color: var(--accent); }
 @media (prefers-reduced-motion:reduce) { .chat-message-window { transition:none; } }
 .shell { grid-template-columns:clamp(174px,15vw,226px) minmax(0,1fr); padding:8px 8px 8px 0 }
 .sidebar { padding:14px 9px }
-.brand { border:0; padding:0 8px 14px; gap:9px; font-size:15px; font-weight:650 }
 .nav-item { font-weight:500; min-height:32px; border-radius:6px }
 .nav-item .hash { color:var(--muted); font-size:16px }
 .workspace { height:calc(100dvh - 16px); overflow:hidden; background:var(--surface); border:1px solid var(--control-border); border-radius:13px; box-shadow:0 1px 3px var(--shadow) }
@@ -1070,7 +1061,7 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
 .settings-panel>section>h2,#procedure-question h2 { font-size:22px; letter-spacing:-.025em; margin:0 0 12px }
 .procedure-intro,.procedure-actions p,.procedure-note small { color:var(--muted); font-size:13px; line-height:1.45 }
 .procedure-intro { margin:0 0 16px }
-.procedure-current { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 12px; border:1px solid var(--line); border-left:3px solid var(--accent-edge); background:var(--surface-subtle); border-radius:8px; padding:11px 13px; margin-bottom:16px }
+.procedure-current { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 12px; border:1px solid var(--line); background:var(--surface-subtle); border-radius:8px; padding:11px 13px; margin-bottom:16px }
 .procedure-current>small { color:var(--muted) }
 .procedure-current details { flex-basis:100%; font-size:13px; margin-top:2px }
 .procedure-current summary { width:fit-content; cursor:pointer; color:var(--accent-ink) }
@@ -1195,7 +1186,20 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
 #lead-approval-status:empty {display:none}
 .setting-control input { width:66px; font:inherit; color:var(--ink); background:var(--surface-subtle); border:1px solid var(--control-border); border-radius:6px; padding:5px 7px }
 .setting-status { flex-basis:100%; color:var(--muted); margin:0; font-size:12px }
-.avatar-setting,.avatar-samples { display:flex; align-items:center; gap:10px }
+#avatar-collections { border:0; padding:0; margin:20px 0 6px; min-width:0 }
+#avatar-collections legend { font-weight:600; padding:0 0 10px }
+#avatar-options { display:grid; gap:7px; max-height:340px; overflow:auto; padding:2px }
+#avatar-options label { display:flex; align-items:center; gap:12px; border:1px solid var(--line); border-radius:10px; padding:9px 14px; cursor:pointer }
+#avatar-options label:hover { background:var(--surface-muted) }
+#avatar-options label:has(:checked) { background:var(--accent-soft); border-color:var(--accent-edge) }
+#avatar-options input { accent-color:var(--accent); margin:0 }
+.avatar-samples { display:flex; align-items:center; gap:8px; margin-left:auto }
+.avatar-samples .agent-portrait { width:34px; height:34px; border-radius:50%; display:inline-flex }
+.avatar-samples .agent-portrait:first-child { width:44px; height:44px; margin-right:5px }
+@media(max-width:720px) {
+  #avatar-options label { flex-wrap:wrap; gap:6px 10px }
+  .avatar-samples { width:100%; justify-content:center; gap:5px }
+}
 .avatar-samples { gap:4px }
 .avatar-samples .avatar { width:25px; height:25px; border-radius:50%; font-size:10px }
 @media(max-width:590px) {
@@ -1205,7 +1209,13 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
  #room-navigation { margin-top:0; }
  #settings-link { grid-area:1 / 2; margin:0; }
 }
-.brand { gap:5px; font-size:13px; font-weight:680; letter-spacing:-.35px; padding:2px 0 17px; border-bottom:1px solid var(--line); margin:0 0 13px; white-space:nowrap }
+.brand {
+  display:flex; flex-direction:column; align-items:flex-start; gap:3px;
+  padding:2px 8px 0; margin:0 0 18px; color:var(--ink);
+  font-size:16px; font-weight:680; letter-spacing:-.35px; line-height:1.2; white-space:nowrap;
+}
+.brand-product { display:flex; align-items:center; gap:5px; color:var(--muted); font-size:12px; font-weight:600; letter-spacing:0 }
+.brand-product .brand-icon { width:14px; height:14px }
 .nav-group { margin-top:21px }.nav-group:first-child { margin-top:0 }
 .nav-group h2 { font-size:11px; color:var(--muted); margin:0 9px 7px }
 .nav-item { min-height:36px; margin:1px 0; padding:8px 10px; gap:10px; color:var(--text); font-size:13px; font-weight:450 }
@@ -1248,7 +1258,7 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
   background-image:url("agent-portraits.webp"); background-size:500% 200%;
   background-position:var(--portrait-x,0%) 0;
 }
-[data-avatars=animals] .agent-portrait[data-portrait]::after { background-position-y:100% }
+:is(html[data-avatars=animals] .agent-portrait:not(.avatar-samples *),.avatar-samples[data-avatars=animals] .agent-portrait)[data-portrait]::after { background-position-y:100% }
 #avatar-roster {padding:14px 0 20px;border-block-end:1px solid var(--line)}
 #avatar-roster h3 {font-size:15px;margin:0}#avatar-roster-note {color:var(--muted);font-size:13px;margin:4px 0 12px}
 #avatar-roster-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(94px,100%),1fr));gap:12px 6px}
@@ -1258,8 +1268,8 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
 #avatar-variants:empty {display:none}#avatar-variants .agent-portrait {width:28px;height:28px;border-radius:50%}
 ${avatarShades.map((shade,i)=>`[data-shade="${i}"]{--agent-shade:${shade}}`).join("\n")}
 ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
-[data-avatars="${theme}"] .agent-portrait[data-avatar-role="${role}"][data-portrait] {background-color:var(--agent-shade,#405469);color:transparent}
-[data-avatars="${theme}"] .agent-portrait[data-avatar-role="${role}"][data-portrait]::after {background-image:url("avatars/${theme}/${role}.webp");background-size:contain;background-repeat:no-repeat;background-position:center;inset:7%;border-radius:0}
+:is(html[data-avatars="${theme}"] .agent-portrait:not(.avatar-samples *),.avatar-samples[data-avatars="${theme}"] .agent-portrait)[data-avatar-role="${role}"][data-portrait] {background-color:var(--agent-shade,#405469);color:transparent}
+:is(html[data-avatars="${theme}"] .agent-portrait:not(.avatar-samples *),.avatar-samples[data-avatars="${theme}"] .agent-portrait)[data-avatar-role="${role}"][data-portrait]::after {background-image:url("avatars/${theme}/${role}.webp");background-size:contain;background-repeat:no-repeat;background-position:center;inset:7%;border-radius:0}
 `)).join("\n")}
 .agent-portrait[data-portrait="1"] { --portrait-x:25% }
 .agent-portrait[data-portrait="2"] { --portrait-x:50% }
@@ -1330,7 +1340,8 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 #add-agent-dialog { width:min(420px,94vw); max-height:88vh; overflow:auto; padding:22px; background:var(--surface); color:var(--ink); border:1px solid var(--control-border); border-radius:12px }
 #add-agent-dialog::backdrop { background:#16131d80 }
 #add-agent-dialog {width:min(630px,94vw)}
-#local-runtime-picker { min-width:0; margin:10px 0; padding:0; border:0 }
+#local-runtime-picker > legend { padding:0 }
+#add-agent-form #local-runtime-picker { min-width:0; margin:10px 0; padding:0; border:0 }
 #local-runtime-picker > p { margin:2px 0 8px; color:var(--muted); font-size:12px }
 #local-runtime-choices { display:grid; gap:5px }
 #local-runtime-choices .runtime-choice { display:flex; align-items:center; flex-wrap:wrap; gap:5px 10px; padding:5px 10px; border:1px solid var(--control-border); border-radius:7px; min-height:39px }
@@ -1429,6 +1440,10 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 .provider-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0}.provider-toolbar input{flex:1}
 .provider-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:8px;margin:8px 0 24px}
 #provider-settings .provider-card,#provider-dialog .picker-choice{display:flex;align-items:center;gap:10px;text-align:left;padding:12px;border-radius:10px}
+#provider-settings .provider-card { position:relative; min-width:0; overflow-wrap:anywhere }
+#provider-settings div.provider-card { border:1px solid var(--control-border); color:var(--ink); background:var(--surface); font-size:14px }
+#provider-settings .provider-card:has(.account-check) { padding-right:26px }
+.account-check { position:absolute; top:8px; right:8px; width:16px; height:16px; border-radius:50%; background:light-dark(#ddf4e7,#163f33); color:light-dark(#196940,#81e9b5); font:bold 12px/16px system-ui; text-align:center }
 .provider-card:disabled{opacity:.52}.provider-mark{display:grid;place-items:center;border-radius:7px;background:#f5f3f7;width:34px;height:34px;flex:none}.provider-mark img{width:23px;height:23px}
 #provider-dialog{box-sizing:border-box;width:min(480px,calc(100vw - 24px));height:min(510px,calc(100dvh - 32px));max-height:none;padding:0;border:1px solid var(--line);border-radius:14px;color:var(--ink);background:var(--surface)}
 #provider-dialog::backdrop{background:#100d1780}.provider-sheet{display:flex;flex-direction:column;height:100%;box-sizing:border-box;padding:20px}
@@ -1485,7 +1500,7 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 .approval-actions small { flex-basis:100%; text-align:end }
 @media(max-width:860px) { #team-inspector { position:absolute; right:0; top:0; bottom:0; width:min(80%,330px); box-shadow:-4px 0 14px var(--shadow) } }
 @media(max-width:590px) {
- .sidebar { padding:6px 10px }.brand { margin:0; padding:0 0 5px; border:none; font-size:15px }
+ .sidebar { padding:6px 10px }.brand { margin:0; padding:0 0 5px; font-size:15px }
  .nav-group { margin:0 }.nav-item { min-height:30px; width:auto; gap:4px; padding:4px 6px }
  .team-controls { padding:8px 12px }.team-split { flex-direction:column }
  #team-inspector { position:static; width:100%; max-height:55%; padding:12px; border-left:0; border-top:1px solid var(--line); flex:0 1 auto }
