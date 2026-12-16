@@ -1,0 +1,59 @@
+.studio-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 8px 0 12px;
+}
+.studio-tabs button {
+  padding: 4px 9px;
+  font-size: 13px;
+}
+.studio-fields {
+  border: 0;
+  padding: 0;
+  margin: 8px 0;
+}
+.studio-fields textarea {
+  min-height: 105px;
+}
+.studio-fields fieldset {
+  border: 1px solid var(--border, #dce2eb);
+  border-radius: 8px;
+  margin: 8px 0;
+}
+.studio-check {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  padding: 5px 0;
+}
+.studio-check input {
+  width: auto;
+}
+.studio-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 4px 0 10px;
+  color: inherit;
+  font: inherit;
+}
+.studio-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(220px, 1fr);
+  gap: 12px;
+}
+.studio-grid .ma-panel {
+  align-self: start;
+}
+.studio-grid article {
+  margin: 8px 0;
+}
+.studio-status {
+  color: #485970;
+  font-size: 13px;
+}
+@media (max-width: 760px) {
+  .studio-grid {
+    grid-template-columns: 1fr;
+  }
+}

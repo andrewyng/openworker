@@ -17,6 +17,7 @@ use openworker_runtime::{
     runtime::Runtime,
 };
 use openworker_store_postgres::{
+    managed_agents::{Asset, AssetKind},
     service_catalog::{
         Admission, AdmissionPreparation, Entry, Profile, Release, ReplayPreparation,
     },
@@ -122,13 +123,35 @@ pub fn release_config(config: &Config, release: &Entry, profile: &Entry) -> Resu
     manifest.standalone_subagents = r.subagents;
     manifest.memory_scope = None;
     let tools = base.tools.select(&r.tools)?;
+    let mut instructions = r.instructions;
+    for asset in &release.assets {
+        match asset.kind {
+            AssetKind::Document => {
+                instructions.push_str(&format!(
+                    "\n\nReference document: {} (revision {})\n\n{}",
+                    asset.name, asset.pin.revision, asset.content
+                ));
+            }
+            AssetKind::Skill if !manifest.skills.is_empty() => {
+                manifest.skills.push(asset.pin.id.clone())
+            }
+            AssetKind::Skill => {}
+        }
+    }
     let manifest_text = format!(
         "---\n{}\n---\n{}\n",
         serde_json::to_string(&manifest)?,
-        r.instructions
+        instructions
     );
     let tools_text = base.selection_text(&tools)?;
-    let dir = publish_bundle(config, &cache_key, &base, &manifest_text, &tools_text)?;
+    let dir = publish_bundle(
+        config,
+        &cache_key,
+        &base,
+        &manifest_text,
+        &tools_text,
+        &release.assets,
+    )?;
     config.repository_grant(&p)?;
     let mut c = config.profile_config(&p)?;
     c.bundle = dir;
@@ -143,11 +166,20 @@ pub(crate) fn publish_bundle(
     base: &Bundle,
     manifest_text: &str,
     tools_text: &str,
+    assets: &[Asset],
 ) -> Result<std::path::PathBuf> {
     ensure!(
         key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
         "Invalid cache key"
     );
+    ensure!(
+        manifest_text.len() <= 64000,
+        "Release manifest exceeds package limit"
+    );
+    let skills = assets.iter().filter(|asset| asset.kind == AssetKind::Skill);
+    for asset in skills.clone() {
+        openworker_runtime::skills::parse(&asset.content, &asset.pin.id)?;
+    }
     let root = config.state_root.join("service-bundles");
     std::fs::create_dir_all(&root)?;
     let dir = root.join(key);
@@ -161,6 +193,12 @@ pub(crate) fn publish_bundle(
                 &base.root.join("coworker/skills"),
                 &tmp.join("coworker/skills"),
             )?;
+        }
+        for asset in skills.clone() {
+            let skill = tmp.join("coworker/skills").join(&asset.pin.id);
+            std::fs::create_dir_all(skill.parent().context("Invalid skill path")?)?;
+            std::fs::create_dir(&skill)?;
+            std::fs::write(skill.join("SKILL.md"), &asset.content)?;
         }
         if let Err(e) = std::fs::rename(&tmp, &dir) {
             std::fs::remove_dir_all(&tmp)?;
@@ -176,6 +214,15 @@ pub(crate) fn publish_bundle(
             && std::fs::read_to_string(dir.join("tools.json"))? == tools_text,
         "Installed release cache changed"
     );
+    for asset in skills {
+        let skill = dir.join("coworker/skills").join(&asset.pin.id);
+        ensure!(
+            !std::fs::symlink_metadata(&skill)?.file_type().is_symlink()
+                && openworker_runtime::bundle::read_limited(&skill.join("SKILL.md"), 8000)?
+                    == asset.content.as_bytes(),
+            "Installed release skill changed"
+        );
+    }
     Ok(dir)
 }
 
@@ -317,7 +364,9 @@ pub(crate) fn admission_checks(
     )?;
     configured.model_preference(&mut session_prefs, requested)?;
     let admission = configured.admit_for_model(&agent_prefs, &session_prefs, model)?;
-    configured.checks_for_app(&admission, || Ok(principal))
+    configured
+        .checks_for_app(&admission, || Ok(principal))?
+        .merge(&release.input_guardrails())
 }
 pub(crate) async fn admit_kind(
     app: App,
@@ -355,7 +404,8 @@ pub(crate) async fn admit_with_fixture(
     if let Some(reference) = &input.workspace_id {
         crate::workspace_api::validate(&app, reference).await?;
     }
-    let release = app.store.catalog_get("release", &input.agent)?;
+    let request = crate::service::key(&app, &headers, kind)?;
+    let release = app.store.admission_release(&request, &input.agent)?;
     let r: Release =
         serde_json::from_value(release.definition.clone()).map_err(anyhow::Error::from)?;
     let implicit_default = input.runtime_profile.is_none()
@@ -398,7 +448,6 @@ pub(crate) async fn admit_with_fixture(
             .map_err(|_| ApiError(SubmissionError::InvalidRequest.into()))?;
     }
     let spec = provider(&app.config, &profile)?.spec(p.sharing.clone(), Management::Harness);
-    let request = crate::service::key(&app, &headers, kind)?;
     crate::model_registry::refresh(&app)?;
     let pinned = if input.model.is_none() {
         r.model_profile
@@ -646,7 +695,8 @@ async fn finish_ready_admission(
             "auto_skip_questions":profile.auto_skip_questions,
             "never_allow_read_write_outside_workspace":profile.never_allow_read_write_outside_workspace
         },
-        "integrations":input.integrations, "compaction":configured.configuration.compaction
+        "integrations":input.integrations, "compaction":configured.configuration.compaction,
+        "safety": release.input_guardrails()
     });
     if let Some(reference) = &input.workspace_id {
         parameters["workspace_id"] = json!(reference);
@@ -988,7 +1038,13 @@ pub async fn worker_with_options(
             let routes = store.model_routes()?;
             if registered_routes.as_ref() != Some(&routes) {
                 let template = config.api_runtime("service-worker-base", store.clone())?;
-                advertised = selector(&config, &template)?;
+                let next = selector(&config, &template)?;
+                // A model registration changes the advertised selector. Withdraw
+                // this process's old presence before advertising the new identity.
+                if registered_routes.is_some() {
+                    store.withdraw_worker()?;
+                }
+                advertised = next;
                 template.shutdown().await?;
                 let mut catalog = cache.lock().unwrap();
                 catalog.clear();

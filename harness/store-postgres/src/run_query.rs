@@ -16,8 +16,17 @@ pub struct Cursor {
     pub session_id: String,
     pub sequence: i64,
 }
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum View {
+    #[default]
+    Runs,
+    Sessions,
+    SessionTurns,
+}
 #[derive(Clone)]
 pub struct Search {
+    pub view: View,
     pub text: String,
     pub agent: Option<String>,
     pub from_ms: Option<i64>,
@@ -29,6 +38,7 @@ pub struct Search {
 impl Default for Search {
     fn default() -> Self {
         Self {
+            view: View::Runs,
             text: String::new(),
             agent: None,
             from_ms: None,
@@ -74,6 +84,8 @@ impl Search {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Run {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_number: Option<i64>,
     pub session_id: String,
     pub turn_id: String,
     pub submission_id: String,
@@ -101,6 +113,7 @@ const COLUMNS:&str="q.session_id,q.turn_id,q.id,left(s.data->>'name',512),left(s
  (extract(epoch FROM q.created)*1000000)::bigint,q.sequence";
 fn run(row: &postgres::Row) -> Run {
     Run {
+        turn_number: None,
         session_id: row.get(0),
         turn_id: row.get(1),
         submission_id: row.get(2),
@@ -138,9 +151,26 @@ impl Database {
         let as_of = query.as_of_us.unwrap_or(now);
         ensure!(as_of <= now, SubmissionError::InvalidRequest);
         let after = query.after.as_ref();
-        let sql=format!("SELECT {COLUMNS} FROM submissions q JOIN sessions s ON s.id=q.session_id
+        // Select the latest eligible turn per session before applying the page cursor.
+        // An earlier turn of a session on page one must never reappear on page two.
+        let source = if query.view == View::Sessions {
+            "sessions s CROSS JOIN LATERAL (SELECT * FROM submissions sub WHERE sub.session_id=s.id AND sub.created<=TIMESTAMPTZ 'epoch'+$8::bigint*INTERVAL '1 microsecond' ORDER BY sub.created DESC,sub.sequence DESC LIMIT 1) q"
+        } else {
+            "submissions q JOIN sessions s ON s.id=q.session_id"
+        };
+        let text_filter=match query.view {
+            View::Runs=>"($4='' OR strpos(lower(concat_ws(' ',s.data->>'name',s.id,q.turn_id,q.id)),lower($4))>0)",
+            View::Sessions=>"($4='' OR strpos(lower(concat_ws(' ',s.data->>'name',s.id,s.data->>'model')),lower($4))>0)",
+            View::SessionTurns=>"s.id=$4",
+        };
+        let ordinal = if query.view == View::Runs {
+            "NULL::bigint"
+        } else {
+            "(SELECT count(*) FROM submissions t WHERE t.session_id=s.id AND t.sequence<=q.sequence)"
+        };
+        let sql=format!("SELECT {COLUMNS},{ordinal} FROM {source}
           WHERE ($1::boolean OR ($2::text IS NOT NULL AND EXISTS(SELECT 1 FROM api_session_owners o WHERE o.session_id=s.id AND o.principal=$2)) OR s.id=ANY($3::text[]))
-          AND ($4='' OR strpos(lower(concat_ws(' ',s.data->>'name',s.id,q.turn_id,q.id)),lower($4))>0)
+          AND {text_filter}
           AND ($5::text IS NULL OR s.data->>'coworker'=$5)
           AND ($6::bigint IS NULL OR q.created>=TIMESTAMPTZ 'epoch'+$6*INTERVAL '1 millisecond')
           AND ($7::bigint IS NULL OR q.created<=TIMESTAMPTZ 'epoch'+$7*INTERVAL '1 millisecond')
@@ -175,7 +205,14 @@ impl Database {
         } else {
             None
         };
-        let mut runs: Vec<_> = rows.iter().map(run).collect();
+        let mut runs: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                let mut item = run(row);
+                item.turn_number = row.get(9);
+                item
+            })
+            .collect();
         if !runs.is_empty() {
             let sessions: BTreeSet<_> = runs.iter().map(|r| r.session_id.as_str()).collect();
             let hits = crate::guardrail_query::hit_sessions(
@@ -211,6 +248,35 @@ impl Database {
     }
 }
 impl PostgresStore {
+    /// Explicit drill-down into the same scoped journal exposed by session events.
+    /// Never join calls by tool name. Repeated calls to one tool have distinct IDs.
+    pub fn tool_call_detail(
+        &self,
+        sid: String,
+        turn: String,
+        hash: String,
+    ) -> Result<serde_json::Value> {
+        ensure!(
+            hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+            SubmissionError::InvalidRequest
+        );
+        self.call(move|db|{
+            let mut tx=db.client.transaction()?;
+            auth::guard(&mut tx,db.auth.as_ref(),Action::Read,Some(&sid),None)?;
+            let rows=tx.query("SELECT kind,data->>'name',data->>'call_id',
+                CASE WHEN octet_length((data->'arguments')::text)<=64000 THEN data->'arguments' END,
+                CASE WHEN octet_length((data->'result')::text)<=64000 THEN data->'result' END
+                FROM events WHERE session_id=$1 AND turn_id=$2 AND kind IN ('tool_started','tool_finished')
+                AND encode(sha256(convert_to(data->>'call_id','UTF8')),'hex')=$3 ORDER BY cursor DESC LIMIT 2",
+                &[&sid,&turn,&hash])?;
+            ensure!(!rows.is_empty(),SubmissionError::NotFound);
+            let mut detail=serde_json::json!({"call_id":rows[0].get::<_,Option<String>>(2)});
+            for row in rows {let kind:String=row.get(0);let (key,index)=if kind=="tool_started"{("input",3)}else{("output",4)};
+                detail[key]=row.get::<_,Option<serde_json::Value>>(index).unwrap_or_default();
+            }
+            Ok(detail)
+        })
+    }
     pub fn search_runs(&self, query: Search) -> Result<Page> {
         query.validate()?;
         self.call(move |db| db.search_runs(query))

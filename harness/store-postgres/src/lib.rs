@@ -19,6 +19,7 @@ pub mod guardrail_query;
 mod ingress;
 mod input_attachments;
 mod input_safety;
+pub mod managed_agents;
 pub mod model_registry;
 mod observers;
 mod operations;

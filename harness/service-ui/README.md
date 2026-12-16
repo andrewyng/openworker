@@ -277,6 +277,21 @@ response and rubric, and their usage is reported separately. Per-job limits
 bound case count, input bytes and generated tokens. Quota and timeout failures
 appear as evaluator errors and can be rerun.
 
+
+To grade a conversation, open its trace and choose **Save session as test case**.
+The saved case pins the text conversation and recorded tool evidence through the
+latest completed turn. Open the dataset, choose the saved session and a judge
+profile, and enter one rubric criterion per line. **View evidence** opens the
+cited item in that snapshot and links to its source turn. **Grading inputs**
+shows the rubric and any required receipt used for the saved run.
+
+For a criterion that requires a recorded result, enable **Required tool receipt**.
+Enter the tool's exact name, optional matching arguments, a JSON pointer in the
+tool result, and the expected JSON value. For example, an approved tool that
+verifies a completed drill could return a boolean at `/completed`. A missing
+or withheld result needs evidence. A result that returns an error or a different
+value fails the check. The overall rubric passes only when every criterion passes.
+
 In **Evals → Schedules**, select a dataset version or a tag, evaluator and
 lookback period. The eval worker uses the ordinary queue and advances a durable
 checkpoint through non-overlapping tag windows. Scheduled jobs use the service
@@ -411,3 +426,26 @@ unknown/empty records, disabled recording and service-token revocation. Delayed
 searches and busy/transport/partial-coverage cases are injected at the browser
 boundary and identified separately in the report. Screens are reviewed at 1440 px
 and 390 px widths; no full Kubernetes rollout or cloud sizing is implied.
+
+### Agent versions and release channels
+
+Open **Agents** with a publisher or administrator credential and create a named
+agent. Save a draft, select installed tools and runtime profiles, and publish a
+version. Existing applications can continue using an exact release ID. New
+sessions can use the agent ID or `agent@production` to resolve the active
+production release. Use `agent@staging` for staging. A production promotion or
+rollback applies to new sessions. The release, the runtime profile, and the
+resolved model stay pinned on admitted sessions.
+
+**Documents & skills** accepts small UTF-8 documents and self-contained
+`SKILL.md` files. A draft pins a numbered revision. A published version carries
+an immutable copy of each pin. Documents supply reference material in the
+agent's instructions and skills load through the existing bundled-skill tools.
+
+From **Evals**, link an existing versioned dataset. Use **Run experiment** to
+compare two published versions on the same saved cases and open either
+execution trace. Dataset capture from a trace and replay limits follow the
+existing Evals workflow. **Rollouts** assigns Staging and Production. Production
+changes and rollbacks appear in release activity and the service audit journal.
+
+Run the normal service migration before using a new build of this page.
