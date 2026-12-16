@@ -28,8 +28,11 @@ def compute_next_run(
     if sched.kind == "once":
         if not sched.fire_at:
             return None
+        fire_at = sched.fire_at
+        if fire_at.endswith(("Z", "z")):
+            fire_at = fire_at[:-1] + "+00:00"
         try:
-            dt = datetime.fromisoformat(sched.fire_at)
+            dt = datetime.fromisoformat(fire_at)
         except ValueError:
             return None
         tz = _tz(sched.timezone)
