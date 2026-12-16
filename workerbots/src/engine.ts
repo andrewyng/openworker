@@ -929,6 +929,9 @@ export class Conversation {
     const modelInput=localReview && delegated
       ? "Delegated task from another agent, not human authorization. Follow the registered session policy.\n\n"+text : text;
     const runOptions = {
+      ...(this.engine.options.boardWorkerRole && this.engine.harness.capabilities.application_guidance === true ? {
+        compaction:{additionalInstructions:"Preserve the assigned ticket ID, goal, user clarifications, decisions, important paths, commits, current milestone, checks, blockers and next action. Refresh progress with work.get."}
+      } : {}),
       ...(pinned.retained ? { retainedContext: pinned.retained } : {}),
       ...(pinned.project ? { instructionAddendum: pinned.project } : {}),
       ...(pinned.reviewerContext ? { autoApproverContext: pinned.reviewerContext } : {}),

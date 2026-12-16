@@ -4,7 +4,7 @@ import {createServer} from "node:http";
 import {once} from "node:events";
 import {createHash,randomUUID} from "node:crypto";
 import {execFileSync} from "node:child_process";
-import {mkdir,readdir,stat,writeFile} from "node:fs/promises";
+import {mkdir,readdir,stat,writeFile,readFile} from "node:fs/promises";
 import {join} from "node:path";
 import {SignJWT,generateKeyPair,exportJWK} from "jose";
 import {cli,sandbox,skipWithoutHost,until,privateBoard} from "./helpers.mjs";
@@ -14,6 +14,9 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
   const git=(...args)=>execFileSync("git",["-C",f.work,...args]);
   const {publicKey,privateKey}=await generateKeyPair("RS256",{extractable:true});
   const jwk={...await exportJWK(publicKey),kid:"fixture",alg:"RS256"};
+  const contract=JSON.parse(await readFile(new URL("../../harness/runtime/src/contracts/compaction.json",import.meta.url),"utf8"));
+  const summary=contract.cases.find(entry=>entry.op==="quality" && entry.expected).text;
+  let compactions=0, midStep=false;
   let login, failure, exchanges=0, submitted, workerStep=0, leadStep=0, reviews=0, reviewedCommit=false,asked=false,answered=false;
   const call=(name,args)=>({type:"function_call",namespace:"openworker",name,call_id:randomUUID(),arguments:JSON.stringify(args)});
   const say=text=>({type:"message",role:"assistant",content:[{type:"output_text",text}]});
@@ -63,6 +66,12 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
         return res.writeHead(200,{"content-type":"text/event-stream"}).end("data: "+JSON.stringify({type:"response.completed",response:{status:"completed",
           output:[say("The file contained Hello.")],usage:{input_tokens:20,output_tokens:5}}})+"\n\n");
       }
+      if (!payload.tools?.length) {
+        compactions++;
+        if (workerStep===10) midStep=true;
+        return res.writeHead(200,{"content-type":"text/event-stream"}).end("data: "+JSON.stringify({type:"response.completed",
+          response:{status:"completed",output:[say(summary)],usage:{input_tokens:300,output_tokens:80}}})+"\n\n");
+      }
       assert.equal(payload.tools[0]?.type,"namespace");
       const names=payload.tools[0].tools.map(tool=>tool.name);
       const output=payload.input.filter(i=>i.type==="function_call_output").at(-1);
@@ -81,7 +90,9 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
           assert.ok(prior.shellCwd && prior.path && prior.path!==prior.shellCwd);
           reply=call("work__create",{title:"Add a welcome file",criteria:"hello.txt contains Hello",role:"implementer",parentId:"work-1"});
         }
-        else if(leadStep===2)reply=call("work__assign",{id:prior.item.id,revision:prior.item.revision,worker:"implementer-1"});
+        else if(leadStep===2)reply=call("work__plan_milestones",{id:prior.item.id,revision:prior.item.revision,
+          milestones:["Plan","Write","Test"].map(title=>({title,criteria:"Complete "+title,compactAfter:true}))});
+        else if(leadStep===3)reply=call("work__assign",{id:prior.item.id,revision:prior.item.revision,worker:"implementer-1"});
         else if(submitted && payload.input.some(i=>i.role==="user" && JSON.stringify(i).includes("work-2 is ready for review"))){
           assert.match(JSON.stringify(payload.input),/continue the user's existing request through completion/);
           if(!asked){asked=true;reply=call("team__ask_peer",{ticket:"work-2",question:"What did the check show?"});}
@@ -101,8 +112,23 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
           assert.match(JSON.stringify(payload.input),/Verify your own work against each acceptance criterion/);
           assert.match(JSON.stringify(payload.input),/Keep local Git commits separate/);
         }
+        if (workerStep===3 || workerStep===7) {
+          assert.match(JSON.stringify(payload.input),/Continue the same assignment work-2/);
+          assert.match(JSON.stringify(payload.input),/<compacted-history>/);
+        }
+        const finish = milestone => call("work__complete_milestone",{id:"work-2",revision:prior.item.revision,milestone,evidence:"Checked "+milestone});
         const steps=[
+          ()=>call("work__get",{id:"work-2"}),
+          ()=>finish("M1"),
+          ()=>say("Planned."),
           ()=>call("coding__write_file",{path:"hello.txt",content:"Hello\n"}),
+          ()=>call("work__get",{id:"work-2"}),
+          ()=>finish("M2"),
+          ()=>say("Written."),
+          ()=>call("work__get",{id:"work-2"}),
+          ()=>call("work__update_milestone",{id:"work-2",revision:prior.item.revision,milestone:"M3",progress:"Verify hello.txt against the original requirement."}),
+          ()=>call("work__get",{id:"work-2"}),
+          ()=>finish("M3"),
           ()=>call("coding__run_shell",{command:"git add -- hello.txt"}),
           ()=>call("coding__run_shell",{command:"git -c user.name=Fixture -c user.email=fixture@localhost commit -qm Welcome -- hello.txt && git show HEAD:hello.txt"}),
           ()=>call("workspace__submit",{}),
@@ -112,7 +138,8 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
         reply=(steps[workerStep++] ?? steps.at(-1))();
       }
       res.writeHead(200,{"content-type":"text/event-stream"});
-      res.end("data: "+JSON.stringify({type:"response.completed",response:{status:"completed",output:[reply],usage:{input_tokens:20,output_tokens:5}}})+"\n\n");
+      const forceAuto = !names.includes("work__assign") && workerStep===10;
+      res.end("data: "+JSON.stringify({type:"response.completed",response:{status:"completed",output:[reply],usage:{input_tokens:forceAuto ? 150000 : 20,output_tokens:5}}})+"\n\n");
     }catch(error){failure=error;res.writeHead(500).end();}
   });
   server.listen(0,"127.0.0.1");await once(server,"listening");
@@ -148,6 +175,16 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
     body:JSON.stringify({action:"set-role-skills",role:"implementer",skills:["project:welcome-check"],previous:[]})});
   assert.equal((await setSkills("viewer")).status,403);
   assert.equal((await setSkills(board.key)).status,200);
+  const workerModel=await fetch(new URL("api/worker-access",board.url),{method:"POST",
+    headers:{origin:new URL(board.url).origin,"Content-Type":"application/json","X-OpenWorker-Write":board.key},
+    body:JSON.stringify({action:"model",name:"implementer-1",revision:0,model:"chatgpt/fixture-model",
+      limits:{contextWindow:24000,compactAtPercent:50}})});
+  assert.equal(workerModel.status,200);
+  const profile=(await snapshot()).workBoard.published;
+  const procedure=async(path,args)=>fetch(new URL("api/procedures"+path,board.url),{method:"POST",
+    headers:{origin:new URL(board.url).origin,"Content-Type":"application/json","X-OpenWorker-Write":board.key},body:JSON.stringify(args)});
+  assert.equal((await procedure("",{profile:{...profile,compactPolicy:"selected"},revision:0,makeDefault:false})).status,200);
+  assert.equal((await procedure("/publish",{mode:0,revision:1})).status,200);
   const parent=await fetch(new URL("api/cards",board.url),{method:"POST",
     headers:{origin:new URL(board.url).origin,"Content-Type":"application/json","X-OpenWorker-Write":board.key},
     body:JSON.stringify({requestId:randomUUID(),route:"lead",title:"Have implementer-1 add and test a welcome file.",
@@ -163,6 +200,10 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
   assert.ok((await snapshot()).workBoard.leadActivity.some(c=>c.action==="Prepared Git workspace"));
   const state = await snapshot();
   assert.equal(item.parentId,"work-1");
+  assert.ok(midStep,"automatic compaction during M3");
+  assert.ok(compactions>=3);
+  assert.deepEqual(item.milestones.map(m=>m.compacted),["compacted","compacted",undefined]);
+  assert.equal(state.tasks.filter(task=>task.worker==="implementer-1").length,1);
   assert.equal(state.workBoard.items[0].status,"done");
   assert.equal(state.workBoard.items[0].autoCompleted,true);
   assert.ok(state.workBoard.telemetry.contexts.find(c=>c.agent==="implementer-1")?.skills.some(s=>s.name==="welcome-check" && s.source==="project"));

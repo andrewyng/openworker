@@ -4670,6 +4670,7 @@ function milestonePanel(card:WorkItem) {
     const status = step.completedAt ? "Completed" : step===active ? "Current" : "Upcoming";
     const heading = element("strong",step.id+" · "+step.title);
     row.append(heading,element("small",status),element("p",step.criteria));
+    if (step.compacted==="compacted") row.append(element("small","Context compacted"));
     if (step.progress) row.append(element("p",step.progress));
     if (step.evidence) row.append(element("p",step.evidence));
     for (const sha of step.commits ?? []) row.append(element("code",sha));

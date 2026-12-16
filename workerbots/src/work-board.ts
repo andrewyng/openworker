@@ -9,7 +9,7 @@ import { codingWorkflow } from "./operating-guide.js";
 import { addNotice, taskEvidence, type ReviewScope, type ReviewState } from "./review-context.js";
 import { completionChoice, completionError, reconcileParents, unfinishedSubtasks, validateParent } from "./subtasks.js";
 import type { SessionMemory } from "@openworkerai/harness-sdk";
-import { applyMilestone, milestoneTools, type Milestone } from "./milestones.js";
+import { needsCompaction, applyMilestone, milestoneTools, type Milestone } from "./milestones.js";
 import { strategies, isStrategy, type Strategy, describeProcedure, validProfile, type Procedure, type Templates } from "./procedures.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -687,6 +687,15 @@ export class WorkBoard {
     return this.state.items.find((item) => item.taskId === taskId && item.status === "running");
   }
 
+  recordBoundary(taskId:string, stepId:string, outcome:"compacted"|"no_history") {
+    const card = this.assignment(taskId);
+    const step = card?.milestones?.find(m=>m.id===stepId);
+    if (!card || !step?.completedAt || this.closed) throw new UsageError("The milestone assignment changed.");
+    const milestones = card.milestones!.map(m=>m===step ? {...step,compacted:outcome} : m);
+    if (!this.saveItem({...card,milestones,revision:card.revision+1},undefined,undefined,undefined,undefined,undefined,false,true))
+      throw new UsageError(saveError);
+  }
+
   recordWorkerSession(taskId:string, session:string):void {
     const item=this.assignment(taskId);
     if(!item || !/^[a-zA-Z0-9_-]{1,160}$/.test(session))throw new UsageError("Invalid worker conversation.");
@@ -845,7 +854,7 @@ export class WorkBoard {
 
   submit(taskId: string, submission: CodeSubmission): WorkItem | undefined {
     const item = this.assignment(taskId);
-    if (this.closed || !item || item.verifies) return undefined;
+    if (this.closed || !item || item.verifies || item.milestones?.some(m=>!m.completedAt)) return undefined;
     if (item.submission?.id === submission.id) return publicItem(item);
     const next = { ...item, revision: item.revision + 1, submission, integrated: undefined };
     return this.saveItem(next) ? publicItem(next) : undefined;
@@ -1619,7 +1628,10 @@ export class WorkBoard {
             : undefined;
           const change = {tool:"work."+name,action:actorName+" · "+action,turn:ctx.turnId,callId:ctx.callId};
           if (!this.saveItem(item,operation,alert,undefined,undefined,change,true,true)) return {error:saveError};
-          return {item: publicItem(item), ticket_revision:item.revision};
+          const pause = name==="complete_milestone" && step && next && needsCompaction(item,step);
+          return {item: publicItem(item), ticket_revision:item.revision,
+            continuation:pause ? "End this turn now with a brief progress message. The host will compact and resume. Do not submit or report yet."
+              : next ? "Continue with "+next.id+" on this assignment." : "Complete submission and report."};
         }
         case "set_completion": {
           const error=completionError(found,args.autoCompleteOnSubtasksDone,false);

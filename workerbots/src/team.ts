@@ -1,4 +1,5 @@
 import { discoverSkills, roleAssignments, setRoleSkills, skillChoices, skillRef } from "./skill-library.js";
+import { checkpoint, needsCompaction } from "./milestones.js";
 import { parseLimits, type ModelLimits } from "./model-limits.js";
 import {roleCatalog} from "./role-catalog.js";
 import {roleInstructions} from "./role-skills.js";
@@ -1134,6 +1135,7 @@ export class CliTeam {
     const card = binding?.board.assignment(binding.actor.taskId);
     if (!binding?.workspace || !binding.ref || !card || card.verifies || card.procedure?.mode===2 || !authorized())
       return { error: "Only the current implementation worker can submit a revision." };
+    if (card.milestones?.some(m=>!m.completedAt)) return {error:"Complete the remaining milestones before submission."};
     try {
       const id = createHash("sha256").update(binding.ref.scope + "/" + card.assignmentRef).digest("hex").slice(0, 32);
       if (card.submission?.id === id)
@@ -1303,7 +1305,7 @@ export class CliTeam {
           control.signal.addEventListener("abort", stop, { once: true });
           try {
             const trace = journalTrace(card?.execution?.model ?? formatModel(choice.model));
-            const result = await active.runTurn(task.text, {
+            const handlers: TurnHandlers = {
               reviewContextProvider: board && card && !active.usesOpenShell ? async request=>{
                 const args=request.arguments;
                 const command=args && typeof args==="object" && !Array.isArray(args) && args.command;
@@ -1341,7 +1343,31 @@ export class CliTeam {
               },
               onApproval: (approval, _worker, _room, options) => this.approval(member.name, approval, control, room, task.id, false, options?.localWorkspace),
               onQuestion: (question) => this.question(member.name, question, control),
-            });
+            };
+            let prompt = task.text;
+            let completed = card?.milestones?.filter(m=>m.completedAt).length ?? 0;
+            let result;
+            // Continue only after durable forward progress. A turn without a
+            // checkpoint or final report still follows the ordinary failure path.
+            for (;;) {
+              control.signal.throwIfAborted();
+              result = await active.runTurn(prompt, handlers);
+              const current = board?.assignment(task.id);
+              if (!board || !current?.milestones || current.report || result.status!=="completed") break;
+              const finished = current.milestones.filter(m=>m.completedAt);
+              if (finished.length<=completed) break;
+              completed = finished.length;
+              const step = finished.at(-1)!;
+              if (completed < current.milestones.length && needsCompaction(current,step)) {
+                control.signal.throwIfAborted();
+                const outcome = await active.compact("Keep decisions, user clarifications, changed files and incomplete work. "+checkpoint(current));
+                board.recordBoundary(task.id,step.id,outcome);
+                control.record({kind:"model",label:outcome==="compacted" ? "Compacted after "+step.id : "No history to compact",time:new Date().toISOString()});
+              }
+              const latest = board.assignment(task.id);
+              if (!latest || latest.workerSession!==sessionId) throw new UsageError("The worker assignment changed.");
+              prompt = checkpoint(latest);
+            }
             if (result.status === "completed" && workspace && card?.execution) {
               const current = board?.assignment(task.id);
               if (!current?.report) return { status: "failed", text: "The worker finished without a Board report." } as const;
