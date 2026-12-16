@@ -605,6 +605,11 @@ test("managed worker tool details and the final reply appear in the agent sessio
   assert.equal(await page.locator(".activity-tool-details").count(),0);
 });
 
+async function properties(page) {
+  return page.locator(".task-properties dl > div").evaluateAll(rows=>Object.fromEntries(
+    rows.map(row=>[row.querySelector("dt").textContent,row.querySelector("dd").textContent])));
+}
+
 test("solo operator routes and completes personal work and answers from For you",async t=>{
   const dir=await mkdtemp(join(tmpdir(),"ow-operator-"));
   const room=new Mailroom();
@@ -623,6 +628,10 @@ test("solo operator routes and completes personal work and answers from For you"
   assert.ok(await page.locator("#work-strategy").isHidden());
   await page.locator("#save-work").click();
   await page.getByRole("heading",{name:"Assigned to you"}).waitFor();
+  const owned=await properties(page);
+  assert.equal(owned.Assignee,"You");
+  assert.equal(owned.Status,"Assigned");
+  assert.equal(owned["Needs input"],undefined);
   const viewer=await browser.newPage();
   viewer.setDefaultTimeout(5000);
   await viewer.goto(view.url+"#task/work-1");
@@ -649,6 +658,12 @@ test("solo operator routes and completes personal work and answers from For you"
   await page.getByRole("button",{name:"For you · 1"}).click();
   assert.equal(await page.locator(".work-card").count(),1);
   await page.locator(".work-card").first().click();
+  await page.getByRole("heading",{name:"Lead requested a review"}).waitFor();
+  const triage=await properties(page);
+  assert.equal(triage.Status,"Backlog");
+  assert.equal(triage.Assignee,"Unassigned");
+  assert.equal(triage["Needs input"],"You");
+  assert.equal(triage["Requested by"],"Lead");
   await page.getByRole("button",{name:"View attachments"}).click();
   await page.getByRole("link",{name:"mobile-layout.txt"}).waitFor();
   await page.getByRole("button",{name:"Request changes"}).click();
@@ -663,6 +678,66 @@ test("solo operator routes and completes personal work and answers from For you"
   await page.getByLabel("Your answer").fill("Play now");
   await page.getByRole("button",{name:"Send answer"}).click();
   await page.locator(".operator-panel").waitFor({state:"hidden"});
+  const answered=await properties(page);
+  assert.equal(answered["Needs input"],undefined);
+  assert.equal(answered["Requested by"],undefined);
+  assert.equal(answered.Status,"Backlog");
   assert.deepEqual(board.snapshot().items[1].humanHistory.map(r=>r.outcome),["changes","approve","answer"]);
   assert.deepEqual(errors,[]);
+});
+
+test("an implementation question keeps its owner and workflow stage in Board, list and ticket views",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"ow-worker-question-"));
+  const name="implementer-1";
+  const room=new Mailroom([{name,run:async(task,control)=>{
+    await new Promise(resolve=>setImmediate(resolve));
+    board.recordWorkerSession(task.id,"test_session");
+    const {id,revision}=board.assignment(task.id);
+    const asked=board.execute({role:"worker",name,taskId:task.id},"request_input",{
+      id,revision,kind:"question",prompt:"Should the leaderboard show ties?"
+    },{sessionId:"test_session",turnId:"question",callId:crypto.randomUUID()});
+    assert.ok(asked.item,asked.error);
+    await board.waitForOperator(task.id,control.signal);
+    return {status:"completed",text:"Answered"};
+  }}]);
+  const board=new WorkBoard(join(dir,"board.json"),room,{[name]:"implementer"},()=>true,()=>{},false,
+    ()=>({assignee:name,execution:{runtime:"openworker",source:"named"}}));
+  const view=await openMailroomView(room,new SessionTrace(),()=>board,undefined,()=>"s");
+  const browser=await chromium.launch({channel:"chrome"});
+  t.after(async()=>{await browser.close();await view.close();await room.close();board.close();await rm(dir,{recursive:true,force:true});});
+  const command=board.browserCommand(undefined,{requestId:crypto.randomUUID(),title:"Add an arcade leaderboard",
+    description:"Rank players by their best score and highlight the current player.",route:"person",target:name},"s");
+  assert.equal(command.status,201);
+  await until(()=>board.snapshot().items[0].humanRequest);
+  const page=await browser.newPage();
+  page.setDefaultTimeout(6000);
+  await page.goto(view.url+"#write="+view.writeKey+"&view=work");
+  const card=page.locator('[data-work="work-1"]');
+  await card.getByText("Waiting for your answer").waitFor();
+  assert.match(await card.textContent(),/implementer-1/);
+  await page.locator(".view-switch").getByText("List",{exact:true}).click();
+  await card.locator(".owner-pill").waitFor();
+  assert.equal(await card.locator(".owner-pill").textContent(),name);
+  assert.equal(await card.locator(".operator-label").textContent(),"Waiting for your answer");
+  await card.click();
+  await page.getByLabel("Your answer").waitFor();
+  const current=await properties(page);
+  assert.equal(current.Status,"In progress");
+  assert.equal(current.Assignee,name);
+  assert.equal(current["Needs input"],"You");
+  assert.equal(current["Requested by"],name);
+  const viewer=await browser.newPage({viewport:{width:410,height:840}});
+  viewer.setDefaultTimeout(6000);
+  await viewer.goto(view.url+"#task/work-1");
+  await viewer.getByText("Waiting for the local operator.").waitFor();
+  const readOnly=await properties(viewer);
+  assert.equal(readOnly.Assignee,name);
+  assert.equal(readOnly.Status,"In progress");
+  assert.equal(readOnly["Needs input"],"Local operator");
+  assert.equal(await viewer.getByRole("button",{name:"Send answer"}).count(),0);
+  await page.getByLabel("Your answer").fill("Yes, use the same rank for equal scores.");
+  await page.getByRole("button",{name:"Send answer"}).click();
+  await page.locator(".operator-panel").waitFor({state:"hidden"});
+  assert.equal((await properties(page)).Assignee,name);
+  assert.equal((await properties(page))["Needs input"],undefined);
 });

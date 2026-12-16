@@ -268,7 +268,7 @@ Use **Team → Add agent** to add a managed worker or invite another client. Cus
 
 In **New task**, choose **You** to take a task yourself. No worker starts. Open **For you** on the Work board and mark it done when you finish, or return it to Backlog. A dependent ticket waits for completion.
 
-For design sign-off, tell the Lead “Have the designer attach the mock to the ticket and ask me to review it before implementation.” The builder keeps the ticket. In **For you**, open the ticket, inspect the mock, and choose **Approve** or **Request changes**. For a question, choose **Send answer**. A waiting local worker continues in its session. A response to the Lead sends a Board update. Tool approvals stay separate.
+For design sign-off, tell the Lead “Have the designer attach the mock to the ticket and ask me to review it before implementation.” The builder keeps the ticket. **Status** shows the workflow stage, **Assignee** shows who owns the work, and **Needs input** identifies who should respond. A Lead question during triage can leave the assignee unassigned. In **For you**, open the ticket, inspect the mock, and choose **Approve** or **Request changes**. For a question, choose **Send answer**. A waiting local worker continues in its session. A response to the Lead sends a Board update. Tool approvals stay separate.
 
 **You** is the local operator. Anyone using the private operator link has the same authority. A view-only session can read the ticket. This workflow needs no GitHub account or additional sign-in.
 

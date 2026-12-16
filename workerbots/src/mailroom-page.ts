@@ -864,7 +864,12 @@ input, select, textarea { accent-color: var(--accent); }
 .operator-panel textarea { display:block;width:100%;min-height:68px;resize:vertical;margin:10px 0;padding:9px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--ink);font:inherit }
 .operator-actions { display:flex;flex-wrap:wrap;gap:8px;align-items:center }
 .operator-panel small { color:var(--muted);display:block;margin-top:8px }
-.work-card .operator-label { font-size:12px;color:var(--accent-ink);font-weight:600 }
+.work-card .operator-label { display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink);font-weight:500 }
+.work-card .operator-label::before { content:"";width:7px;height:7px;border-radius:50%;background:var(--warning-mark);flex:none }
+@container(max-width:680px) {
+  .work-board[data-layout=list] .work-card:has(.operator-label) { flex-wrap:wrap }
+  .work-board[data-layout=list] .operator-label { order:1;flex-basis:100%;padding-left:19px }
+}
 @media(max-width:650px){.work-tools:has(#for-operator:not([hidden])) #work-count {display:none}}
 .subtasks { margin:20px 0; font-size:var(--section-size); }
 .subtasks header { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px }

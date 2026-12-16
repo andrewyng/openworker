@@ -2943,7 +2943,7 @@ const workStages: { title: string; name: string; statuses: WorkStatus[] }[] = [
 ];
 
 const workLabels: Record<WorkStatus, string> = {
-  backlog: "Backlog", assigned: "Queued", running: "Running", blocked: "Blocked",
+  backlog: "Backlog", assigned: "Queued", running: "In progress", blocked: "Blocked",
   needs_check: "Needs check", review: "In review", done: "Done", cancelled: "Cancelled",
 };
 
@@ -4168,10 +4168,15 @@ operatorFilter.onclick=()=>{operatorOnly=!operatorOnly;workRevision="";renderWor
 
 function assignmentLabel(item: WorkItem): string {
   if (item.humanTask) return writeKey ? "You" : "Local operator";
-  if (item.subtaskGroup) return "Subtasks";
+  return item.assignee ?? "Unassigned";
+}
+
+function operatorLabel(item:WorkItem) {
+  if (item.humanRequest?.kind==="review") return writeKey ? "Waiting for your review" : "Waiting for operator review";
+  if (item.humanRequest) return writeKey ? "Waiting for your answer" : "Waiting for operator input";
+  if (item.humanTask && item.status==="assigned") return writeKey ? "Your task" : "Operator task";
   if (item.triage) return "Awaiting Lead assignment";
-  if (item.assignee && item.status === "assigned") return "Waiting for " + item.assignee;
-  return item.assignee ?? item.role ?? "Unassigned";
+  return undefined;
 }
 
 function subtaskProgress(card: WorkItem) {
@@ -4250,8 +4255,7 @@ function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
     badge.title="Includes video";badge.setAttribute("aria-label","Includes video");title.append(badge);
   }
   button.append(title);
-  if (forOperator(item)) button.append(element("span",!writeKey ? "Waiting for operator" :
-    item.humanTask ? "Your task" : item.humanRequest?.kind==="review" ? "Review requested" : "Waiting for your answer","operator-label"));
+  const attention=operatorLabel(item);
   if (item.subtasks?.length) button.append(subtaskProgress(item));
   if (item.milestones?.length) button.append(element("small",milestoneCount(item),"task-id"));
   if (item.parentId && !list) button.append(element("span","↳ "+item.parentId,"task-id"));
@@ -4259,7 +4263,8 @@ function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
   const agentRole = !list && item.assignee ? data.workBoard?.roles[item.assignee] : undefined;
   const role = showField("role") ? item.role ?? agentRole : undefined;
   if (list) {
-    if (showField("owner")) {
+    if (attention) button.append(element("span",attention,"operator-label"));
+    if (showField("owner") && !item.subtaskGroup) {
       const owner = element("span",assignmentLabel(item),"owner-pill");
       owner.dataset.initial = (item.assignee ?? "–").charAt(0).toUpperCase();
       owner.title = assignmentLabel(item);
@@ -4267,7 +4272,7 @@ function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
     }
     if (role) meta.append(element("span",role,"role-pill"));
   } else {
-    const owner = showField("owner") && !item.subtaskGroup ? item.humanTask ? assignmentLabel(item) : item.assignee ?? (item.triage ? "Awaiting Lead assignment" : "Unassigned") : undefined;
+    const owner = showField("owner") && !item.subtaskGroup ? assignmentLabel(item) : undefined;
     if (role || owner) {
       const pill = element("span", undefined, "agent-pill");
       if (item.assignee || role) {
@@ -4286,6 +4291,7 @@ function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
     }
   }
   if (meta.childElementCount) button.append(meta);
+  if (!list && attention) button.append(element("span",attention,"operator-label"));
   const usage=data.workBoard?.telemetry?.byCard[item.id];
   const exact=usage?.measured ? (usage.implementation+usage.review).toLocaleString()+" tokens"+(usage.partial?" · partial":"") : "";
   if (showField("usage") && exact && usage) {
@@ -4297,7 +4303,7 @@ function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
     value.setAttribute("aria-label",exact);
     button.append(value);
   }
-  button.title=[item.title,workLabels[item.status],showField("owner") && assignmentLabel(item),showField("role") && item.role,button.dataset.usage].filter(Boolean).join(" · ");
+  button.title=[item.title,workLabels[item.status],showField("owner") && !item.subtaskGroup && assignmentLabel(item),attention,showField("role") && item.role,button.dataset.usage].filter(Boolean).join(" · ");
   return button;
 }
 
@@ -5054,13 +5060,17 @@ function renderWork(): void {
     entry.append(element("dt", label), element("dd", value));
     propertyList.append(entry);
   };
+  property("Status",card.humanTask && card.status==="assigned" ? "Assigned" : workLabels[card.status]);
+  if (!card.subtaskGroup) property("Assignee",assignmentLabel(card));
+  if (card.humanRequest) {
+    property("Needs input",writeKey ? "You" : "Local operator");
+    property("Requested by",card.humanRequest.by);
+  } else if (card.triage) property("Triage","Awaiting Lead assignment");
   if(!card.humanTask && card.procedure)property("Operating procedure", "Mode "+(card.procedure.mode+1)+" · "+modes[card.procedure.mode]);
-  property("Status",forOperator(card) ? writeKey ? "Waiting for you" : "Waiting for operator" : workLabels[card.status]);
   if (!card.humanTask && !card.verifies) property("Execution strategy",strategies[card.strategy ?? "auto"]);
   const writers={operator:"User",lead:"Lead",worker:"Worker",board:"Board",unknown:"Unknown"};
   property("Created by",writers[card.authors?.title ?? "unknown"]);
   if(card.authors?.handoff && card.handoff) property("Handoff from",writers[card.authors.handoff]);
-  property("Assignee",assignmentLabel(card));
   if(card.owners){
     property("Implements",card.owners.builder);
     property("Reviews",card.owners.reviewer);
