@@ -1639,3 +1639,25 @@ test("two managed builders resume their own milestones and integrate both parall
   for(const {id} of children)
     assert.equal(execFileSync("git",["-C",work,"show",merged+":"+id+".txt"],{encoding:"utf8"}).trim(),"draft for "+id);
 });
+
+test("managed builder resumes the same assignment for changes and human sign-off",async t=>{
+  const {team,board,execute,room}=await fixture(t,true,true);
+  const card=execute("create",{title:"Human sign-off",role:"implementer",criteria:"Review before implementation"}).item;
+  assert.ok(execute("assign",{id:card.id,revision:card.revision}).item);
+  const get=()=>board.snapshot().items[0];
+  const waiting=()=>until(()=>room.snapshot().tasks[0]?.status==="waiting" && get().humanRequest);
+  assert.equal((await waiting()).prompt,"Mock 1");
+  const {taskId,assignee,revision}=get();
+  board.respondAsOperator(card.id,{action:"changes",revision,note:"Larger"});
+  assert.equal((await waiting()).prompt,"Mock 2");
+  assert.equal(get().taskId,taskId);
+  assert.equal(get().assignee,assignee);
+  assert.equal(get().submission,undefined);
+  assert.throws(()=>board.respondAsOperator(card.id,{action:"approve",revision}));
+  board.respondAsOperator(card.id,{action:"approve",revision:get().revision});
+  await until(()=>["review","blocked"].includes(get().status));
+  assert.equal(get().status,"review",get().result);
+  assert.ok(get().submission.commit);
+  assert.equal(room.snapshot().tasks.length,1);
+  assert.equal(get().taskId,taskId);
+});

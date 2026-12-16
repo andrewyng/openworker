@@ -44,7 +44,11 @@ type WorkReport = {
   git?: NonNullable<WorkItem["pushed"]>;
 };
 
+type HumanRequest = { kind:"question"|"review"; prompt:string; by:string; taskId?:string; at:string };
 export type WorkItem = {
+  humanTask?: boolean;
+  humanRequest?: HumanRequest;
+  humanHistory?: (HumanRequest & {outcome:string; note:string; answeredAt:string})[];
   milestones?: Milestone[];
   milestoneSequence?: number;
   authors?: Partial<Record<TicketEdit["field"],Writer>>;
@@ -164,6 +168,11 @@ const muteChoice = { type: "boolean", description: "Ask the worker to mute ordin
 const ticketDescription = { type: "string", description: "Markdown. Start with the goal and context in plain English. Put task-specific methods or constraints under Technical details. Use blank lines between paragraphs." };
 export const workTools = {
   ...milestoneTools,
+  request_input: {
+    roles:["lead","worker"], description:"Ask the local operator a question or request design sign-off on your current ticket. Include the artifact or preview location. End your turn after posting. The answer resumes the assignment. This never grants tool permissions.",
+    properties:{id:{type:"string"},revision:{type:"integer"},kind:{type:"string",enum:["question","review"]},prompt:{type:"string"}},
+    required:["id","revision","kind","prompt"],
+  },
   share_screenshot: {roles:["lead","worker"],description:"Post one of your captured Board screenshots to a channel or conversation with a short message.",properties:{channel:channelName,screenshot:{type:"string"},text:{type:"string"}},required:["channel","screenshot","text"]},
   list_conversations: { roles:["lead","worker"], description:"List team agents, public channels, and your own DM and group IDs. Use read_channel and post_channel with an ID.",properties:{},required:[] },
   open_conversation: { roles:["lead","worker"], description:"Open a DM with one other agent or a named group with selected teammates. Use the returned id as channel in read_channel and post_channel. The operator can observe.",properties:{members:{type:"array",items:{type:"string"}},title:{type:"string"}},required:["members"] },
@@ -208,7 +217,7 @@ export const workTools = {
     required: ["source", "title", "criteria"],
   },
   assign: {
-    roles: ["lead"], description: "Assign a card using its role mapping, choose a configured role for triage, or explicitly select a named worker. It starts when dependencies are accepted and the worker is free.",
+    roles: ["lead"], description: "Assign a card using its role mapping, choose a configured role for triage, or explicitly select a named worker. Use worker You only for a separate human task. Agent work starts when dependencies are accepted and the worker is free.",
     properties: { mute_channels:muteChoice, id: { type: "string" }, revision: { type: "integer" }, worker: { type: "string" }, role: { type: "string" } },
     required: ["id", "revision"],
   },
@@ -705,6 +714,69 @@ export class WorkBoard {
       throw new UsageError(saveError);
   }
 
+  private readonly inputWaiters = new Map<string,()=>void>();
+
+  // A waiting worker retains its Mailroom assignment. A stopped attempt must
+  // never receive an answer intended for a later attempt on the same ticket.
+  async waitForOperator(taskId:string,signal:AbortSignal) {
+    signal.throwIfAborted();
+    if (!this.assignment(taskId)?.humanRequest) return;
+    await new Promise<void>(resolve=>{
+      const wake=()=>{
+        this.inputWaiters.delete(taskId);
+        signal.removeEventListener("abort",wake);
+        resolve();
+      };
+      this.inputWaiters.set(taskId,wake);
+      signal.addEventListener("abort",wake,{once:true});
+    });
+    signal.throwIfAborted();
+    if (this.closed || !this.assignment(taskId)) throw new UsageError("The assignment ended.");
+  }
+
+  // Called only by the write-authorized Board route. There is no agent tool
+  // for supplying a response or completing the operator’s work.
+  respondAsOperator(id:string,args:Record<string,Json>) {
+    const card=this.state.items.find(c=>c.id===id);
+    if (this.closed || this.failed || !card || card.revision!==args.revision)
+      throw new UsageError("This ticket changed. Refresh it before responding.");
+    const note=args.note===undefined || args.note==="" ? "" : shortText(args.note,4000);
+    if (note===undefined) throw new UsageError("Enter a note up to 4000 bytes.");
+    const next:WorkItem={...card,revision:card.revision+1};
+    const request=card.humanRequest;
+    const action=args.action;
+    let label:string;
+    if (card.humanTask && card.status==="assigned" && card.assignee==="You") {
+      if (action==="complete") {
+        if (!card.dependencies.every(dep=>this.state.items.some(c=>c.id===dep && c.status==="done")))
+          throw new UsageError("Finish the prerequisites first.");
+        next.status="done";
+        next.result=note || "Completed by the operator.";
+        label="You completed the task";
+      } else if (action==="return") {
+        next.status="backlog";
+        next.humanTask=undefined;
+        next.assignee=undefined;
+        if (note) next.discussion=[...card.discussion ?? [],{actor:"You",text:note,at:new Date().toISOString()}];
+        label="You returned the task to Backlog";
+      } else throw new UsageError("Choose Complete or Return to backlog.");
+    } else if (request && (!request.taskId || this.assignment(request.taskId)===card)) {
+      if (request.kind==="review" ? action!=="approve" && action!=="changes" : action!=="answer")
+        throw new UsageError("Choose a response for this request.");
+      if (action!=="approve" && !note) throw new UsageError("Enter an answer or describe the requested changes.");
+      label=action==="approve" ? "You approved the review" : action==="changes" ? "You requested changes" : "You answered the question";
+      next.humanRequest=undefined;
+      next.humanHistory=[...card.humanHistory ?? [],{...request,outcome:String(action),note,answeredAt:new Date().toISOString()}];
+    } else throw new UsageError("There is no active request for this ticket.");
+    const alert=request?.taskId || action==="return" ? undefined :
+      id+" · "+label+". Read work.get and continue within the original scope. This is not tool authorization.";
+    if (!this.saveItem(next,undefined,alert,undefined,undefined,{tool:"operator.respond",action:label}))
+      throw new UsageError(saveError);
+    if (request?.taskId) this.inputWaiters.get(request.taskId)?.();
+    this.schedule();
+    return {id,revision:next.revision};
+  }
+
   resumeCheckpoint(id:string, revision:number, sessionId:string) {
     const card=this.state.items.find(item=>item.id===id);
     if (!card || card.revision!==revision || !canResume(card) || this.closed || this.failed)
@@ -873,7 +945,7 @@ export class WorkBoard {
     const card=this.state.items.find(i=>i.id===id && i.status==="running" && i.assignee==="Lead");
     const selfHandoff=card && !card.verifies && outcome==="review" && card.procedure?.reviewer==="Implementer evidence";
     const report:WorkReport=selfHandoff ? {evidence,outcome,details:evidence,verdict:"ready_for_review",commit:card.submission?.commit ?? card.pushed?.commit} : {evidence,outcome};
-    if(!card || !this.saveItem({...card,revision:card.revision+1,status:outcome,report},undefined,"Lead stage "+outcome+" for "+id))throw new UsageError("The Lead stage changed.");
+    if(!card || card.humanRequest || !this.saveItem({...card,revision:card.revision+1,status:outcome,report},undefined,"Lead stage "+outcome+" for "+id))throw new UsageError("The Lead stage changed.");
     return publicItem(this.state.items.find(i=>i.id===id)!);
   }
 
@@ -890,7 +962,7 @@ export class WorkBoard {
 
   submit(taskId: string, submission: CodeSubmission): WorkItem | undefined {
     const item = this.assignment(taskId);
-    if (this.closed || !item || item.verifies || item.milestones?.some(m=>!m.completedAt)) return undefined;
+    if (this.closed || !item || item.humanRequest || item.verifies || item.milestones?.some(m=>!m.completedAt)) return undefined;
     if (item.submission?.id === submission.id) return publicItem(item);
     const next = { ...item, revision: item.revision + 1, submission, integrated: undefined };
     return this.saveItem(next) ? publicItem(next) : undefined;
@@ -1158,6 +1230,7 @@ export class WorkBoard {
     try { this.reconcile(); } catch { this.failed=true; }
     this.closed = true;
     clearTimeout(this.noticeTimer);
+    for (const wake of this.inputWaiters.values()) wake();
     this.unsubscribe();
     this.watches.close();
     this.journal.close();
@@ -1213,6 +1286,7 @@ export class WorkBoard {
   }
 
   private assignmentHistory(item: WorkItem, previous: WorkItem | undefined, time: string) {
+    if (item.humanTask || previous?.humanTask) return this.state.assignments;
     const history = this.state.assignments ?? [];
     if (item.status==="running" && item.assignee==="Lead" && item.assignmentRef && item.assignmentRef!==previous?.assignmentRef && this.leadSandbox) {
       const {id,name,gateway,gatewayWorkspace}=this.leadSandbox;
@@ -1295,11 +1369,19 @@ export class WorkBoard {
       leadActivity.push({...change,time,card:source.id,title:source.title,action:"Sent "+item.id+" to "+item.assignee+" for focused review of "+source.submission!.commit.slice(0,8)});
     const writer:Writer=receipt?"operator":change?.tool?.startsWith("work.")?"lead":"board";
     const saved = this.commit({ ...this.state, items, operations, notices, routineNotices:routineNotices.length ? routineNotices : undefined, routineDueAt, browserReceipts, agentMessages, leadActivity, assignments },{id:item.id,writer});
-    if (saved && ((alert && !routine) || wakeForParent)) this.attention();
+    const operatorNeeded=(item.humanTask && !previous?.humanTask) || (item.humanRequest && !previous?.humanRequest);
+    if (saved && ((alert && !routine) || wakeForParent || operatorNeeded)) this.attention();
     return saved;
   }
 
   private assign(item: WorkItem, named: Json | undefined, ctx: Provenance): WorkItem {
+    if (item.humanRequest) throw new UsageError("Wait for the operator’s response first.");
+    if (named==="You") {
+      if (item.status!=="backlog" || item.subtaskGroup || item.verifies || item.closes || item.assignee ||
+          item.owners || item.milestones?.length || item.implementationOwner || item.submission || item.pushed || item.taskId)
+        throw new UsageError("Choose an unstarted task for the operator. Ask for input on existing work.");
+      return {...item,humanTask:true,assignee:"You",role:undefined,status:"assigned",triage:undefined,assignedBy:undefined};
+    }
     if (canResume(item)) throw new UsageError("Use Resume on the ticket to keep the original worker and checkout.");
     if (item.strategy === "single" && item.implementationOwner) {
       if (named && named !== item.implementationOwner) throw new UsageError("This ticket is reserved for "+item.implementationOwner+".");
@@ -1395,6 +1477,7 @@ export class WorkBoard {
     if (invalidParent) return fail(400,invalidParent);
     if (args.autoCompleteOnSubtasksDone!==undefined && typeof args.autoCompleteOnSubtasksDone!=="boolean")
       return fail(400,"Invalid completion setting.");
+    if (found?.humanRequest) return fail(409,"Answer the pending request before routing.");
     if (found && (found.revision !== args.revision || found.status !== "backlog"))
       return { status: 409, body: { error: "The card changed. Review its current state before retrying.", item: publicItem(found) } };
     if (["title", "description", "criteria", "note"].some(field => args[field] !== undefined && typeof args[field] !== "string"))
@@ -1419,6 +1502,8 @@ export class WorkBoard {
     }
     item.triage = undefined;
     item.role = undefined;
+    if ((route==="human" || args.target==="You") && found?.assignee)
+      return fail(409,"Choose an unstarted task for the operator.");
     item.assignee = undefined;
     item.execution = undefined;
     item.handoff = route === "none" ? undefined : handoff;
@@ -1426,6 +1511,9 @@ export class WorkBoard {
     if (route === "lead") {
       item.triage = "pending";
       notice = `User requested triage for ${item.id} r${item.revision}: ${item.title}. ${handoff ? "Handoff note: " + handoff + "\n" : ""}Read the card. Assign it only if it still awaits Lead triage at revision ${item.revision}.`;
+    } else if (route === "human") {
+      try { item=this.assign(item,"You",{sessionId,turnId:"browser",callId:key}); }
+      catch(error) { return fail(400,error instanceof UsageError ? error.message : "Cannot assign this task."); }
     } else if (route === "person" || route === "role") {
       if (typeof args.target !== "string") return fail(400, "Select an assignment target.");
       if (route === "role") {
@@ -1437,7 +1525,8 @@ export class WorkBoard {
       } catch (error) { return fail(400, error instanceof UsageError ? error.message : "Could not provision this assignment."); }
     } else if (route !== "none") return fail(400, "Unknown routing choice.");
     const receipt = { id: item.id, revision: item.revision, fingerprint };
-    if (!this.saveItem(item, undefined, notice, { key, value: receipt })) return fail(503, saveError);
+    if (!this.saveItem(item, undefined, notice, { key, value: receipt },undefined,
+      item.humanTask ? {tool:"operator.assign",action:"Assigned to You"} : undefined)) return fail(503, saveError);
     this.schedule();
     return { status: found ? 200 : 201, body: { id: item.id, revision: item.revision } };
   }
@@ -1574,6 +1663,7 @@ export class WorkBoard {
     const operation = createHash("sha256").update(JSON.stringify([ctx.sessionId, ctx.turnId, ctx.callId, name])).digest("hex");
     const prior = this.state.items.find((item) => item.id === this.state.operations[operation] && this.visible(actor, item));
     if (name === "upload_artifact") {
+      if (found?.humanRequest) return {error:"Wait for the operator before attaching another revision."};
       if (!found || (actor.role === "worker" && this.assignment(actor.taskId)?.id !== found.id))
         return { error: "Attach files to your current ticket." };
       const filename = shortText(args.filename, 160);
@@ -1608,7 +1698,7 @@ export class WorkBoard {
         || !dependencies.every((id): id is string => typeof id === "string" && this.state.items.some((other) => other.id === id && other.status !== "cancelled")))
         return { error: "Dependencies must be up to 16 distinct existing card IDs." };
       const source = name !== "create" ? this.state.items.find((item) => item.id === args.source) : undefined;
-      if (name !== "create" && (!source || source.verifies || source.status === "cancelled"))
+      if (name !== "create" && (!source || source.humanTask || source.humanRequest || source.verifies || source.status === "cancelled"))
         return { error: "Choose an existing implementation card." };
       if (name!=="create" && (args.parentId!==undefined || args.autoCompleteOnSubtasksDone!==undefined))
         return {error:"Verification and closing tickets link to their source, not a parent."};
@@ -1648,7 +1738,26 @@ export class WorkBoard {
       if (expected !== found.revision)
         return { error: "The card changed. Read the latest revision and retry.", ticket_revision: found.revision, item: publicItem(found) };
       item = { ...found, revision: found.revision + 1 };
+      if (item.humanTask && !plainComment) return {error:"Only the operator can complete or return a human task."};
+      if (item.humanRequest && !plainComment) return {error:"Wait for the operator to answer this ticket."};
       switch (name) {
+        case "request_input": {
+          const prompt=shortText(args.prompt,4000);
+          if (!prompt || (args.kind!=="question" && args.kind!=="review")) return {error:"Provide a question or review request."};
+          const worker=actor.role==="worker";
+          if (item.resolution || item.closes || item.verifies || item.subtaskGroup || item.report || item.submission || item.pushed ||
+              (worker ? this.assignment(actor.taskId)?.id!==item.id || item.execution?.source==="joined" ||
+                !item.workerSession || !["openworker","codex","claude","agy"].includes(item.execution?.runtime ?? "") ||
+                (item.runtimeManagedContext && item.execution?.runtime==="openworker") :
+                item.status!=="backlog" && !(item.status==="running" && item.assignee==="Lead")))
+            return {error:"Ask on a Lead backlog ticket or your own active, resumable assignment before submission."};
+          const by=worker ? actor.name : "Lead";
+          item.humanRequest={kind:args.kind,prompt,by,at:new Date().toISOString(),taskId:worker ? actor.taskId : undefined};
+          const action=by+(args.kind==="review" ? " requested your review" : " asked you a question");
+          if (!this.saveItem(item,operation,undefined,undefined,undefined,{action,tool:"work.request_input",turn:ctx.turnId}))
+            return {error:saveError};
+          return {item:publicItem(item),ticket_revision:item.revision,continuation:"End your turn. Wait for the operator’s response."};
+        }
         case "plan_milestones":
         case "revise_milestones":
         case "update_milestone":
@@ -1874,7 +1983,7 @@ export class WorkBoard {
     for(const source of this.state.items)this.queueResolutionReviews(source);
     for (const item of this.state.items) {
       if (this.failed) return;
-      if (item.status !== "assigned" || !item.assignee || !item.assignedBy) continue;
+      if (item.humanTask || item.status !== "assigned" || !item.assignee || !item.assignedBy) continue;
       if ([...item.dependencies, item.verifies].some((id) => this.state.items.find((other) => other.id === id)?.status === "cancelled")) {
         this.settle(item, undefined, "A required predecessor was cancelled.");
         continue;
@@ -1900,6 +2009,8 @@ export class WorkBoard {
     if (item.execution?.source !== "joined") this.journal.start(running,this.roles[worker]);
     const taskText = [
       `Work board assignment ${item.id} · ${item.title}`,
+      !item.verifies && !item.closes && !item.resolution && item.execution?.source!=="joined" && item.execution?.runtime!=="opencode"
+        ? "If the user requires a mock sign-off or you need a human decision, call work.request_input with kind review or question and the exact prompt on this assignment. Attach the mock or link its preview before asking. End your turn after posting. Respond to requested changes before asking for approval again. Human responses do not grant tool permissions." : "",
       !item.verifies && !item.closes ? "Read work.get and follow the current ticket plan. For substantial unplanned work, use work.plan_milestones if enabled. Refine the current step with work.update_milestone progress after inspecting the repository. Suggest changes to remaining steps in a ticket comment. For each step call work.complete_milestone with id, revision, milestone ID, evidence and any full commit IDs. Follow its continuation instructions. Keep working on this ticket without waiting for Lead acknowledgement. Complete all milestones before submission and final report." : "",
       item.muteChannels ? "Call work.mute_channel before starting and work.unmute_channel when finished. Channel history remains available." : "",
       item.handoff ? `User handoff note: ${item.handoff}` : "",
@@ -1926,7 +2037,7 @@ export class WorkBoard {
     if (item.status === status) return;
     if (item.assignmentRef) this.journal.finish(item.assignmentRef,task?.status==="failed" || task?.status==="cancelled" ? task.status : status);
     const next = {
-      ...item, status, revision: item.revision + 1,
+      ...item, humanRequest:undefined, status, revision: item.revision + 1,
       taskId: task?.id ?? item.taskId,
       result: error ?? task?.result ?? (status === "needs_check" ? unconfirmed : undefined),
     };

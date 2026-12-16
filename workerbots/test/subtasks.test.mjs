@@ -447,3 +447,50 @@ test("parallel children have independent plans, ordered owner-only updates and r
   assert.ok(f.change(a,"revise_milestones",{milestones:[{...milestones[0],id:"M1"}]}).error);
   assert.equal(f.get(b).milestones[0].completedAt,undefined);
 });
+
+test("solo operator owns work without dispatch and unlocks dependent work once",async t=>{
+  const f=await fixture(t);
+  const id=f.create({title:"Check the hardware"});
+  const assigned=f.change(id,"assign",{worker:"You"}).item;
+  assert.equal(assigned.assignee,"You");
+  assert.equal(assigned.execution,undefined);
+  assert.equal(assigned.taskId,undefined);
+  assert.ok(f.change(id,"review",{outcome:"accept",note:"Assume done"}).error);
+  assert.ok(f.change(id,"cancel").error);
+  assert.ok(f.call("verify",{source:id,title:"Check",criteria:"Check"}).error);
+  assert.ok(f.call("create",{parentId:id,title:"Split",criteria:"Check"}).error);
+  const next=f.create({dependencies:[id]});
+  f.change(next,"assign",{worker:"dev"});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.room.snapshot().tasks.length,0);
+  f.restart();
+  const args={action:"complete",revision:assigned.revision,note:"Tested on the device"};
+  f.board.respondAsOperator(id,args);
+  assert.throws(()=>f.board.respondAsOperator(id,args),/changed/);
+  assert.equal(f.get(id).result,args.note);
+  assert.equal(f.get(id).status,"done");
+  await until(()=>f.get(next).status==="review");
+  assert.deepEqual(f.room.snapshot().tasks.map(task=>task.worker),["dev"]);
+});
+
+test("operator answers survive restart and stale sign-offs cannot approve a different revision",async t=>{
+  const f=await fixture(t);
+  const id=f.create();
+  const request=()=>f.change(id,"request_input",{kind:"review",prompt:"Approve the preview?"}).item;
+  const review=request();
+  assert.ok(f.change(id,"assign",{worker:"dev"}).error);
+  assert.ok(f.change(id,"cancel").error);
+  assert.throws(()=>f.board.respondAsOperator(id,{revision:review.revision,action:"changes"}));
+  assert.throws(()=>f.board.respondAsOperator(id,{revision:review.revision,action:"answer",note:"yes"}));
+  f.restart();
+  f.board.respondAsOperator(id,{revision:review.revision,action:"changes",note:"Use larger type"});
+  assert.equal(f.get(id).humanHistory[0].note,"Use larger type");
+  const revised=request();
+  assert.throws(()=>f.board.respondAsOperator(id,{revision:review.revision,action:"approve"}));
+  f.board.respondAsOperator(id,{revision:revised.revision,action:"approve"});
+  assert.equal(f.get(id).status,"backlog");
+  assert.equal(f.get(id).humanHistory.length,2);
+  assert.equal(f.get(id).humanRequest,undefined);
+  assert.ok(f.board.pendingNotices().some(n=>n.text.includes("approved")));
+  assert.equal(f.room.snapshot().tasks.length,0);
+});

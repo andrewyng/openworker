@@ -354,6 +354,7 @@ export const page = `<!doctype html>
               <label><input type="radio" name="layout" value="list"><span><i class="icon-list" aria-hidden="true"></i> List</span></label>
             </fieldset>
             <span id="work-count"></span>
+            <button type="button" id="for-operator" class="work-primary" aria-pressed="false" hidden></button>
             <details id="display-options"><summary><i class="icon-display" aria-hidden="true"></i> Display</summary>
               <fieldset><legend>Visible fields</legend>
                 <label><input type="checkbox" value="id" checked> Task ID</label>
@@ -379,6 +380,7 @@ export const page = `<!doctype html>
             <fieldset class="route-choices"><legend>Assign to</legend>
               <label><input type="radio" name="route" value="none" checked> Unassigned</label>
               <label><input type="radio" name="route" value="lead"> Let Lead assign</label>
+              <label><input type="radio" name="route" value="human"> You</label>
               <label><input type="radio" name="route" value="role"> Role</label>
               <label><input type="radio" name="route" value="person"> Named worker</label>
             </fieldset>
@@ -856,6 +858,14 @@ input, select, textarea { accent-color: var(--accent); }
 .work-detail { flex:1; min-width:0; min-height:0; overflow:hidden }
 .inspect-body { overflow:auto; height:100%; display:grid; grid-template-columns:minmax(0,720px) minmax(145px,220px); justify-content:start; align-content:start; align-items:start; gap:clamp(24px,5vw,90px); padding:var(--content-top) var(--content-gutter) 36px; scrollbar-gutter:stable; overflow-wrap:anywhere }
 .issue-content { min-width:0; }
+#for-operator[aria-pressed=true],.operator-panel .primary { color:var(--accent-ink);background:var(--accent-soft);border-color:var(--accent) }
+.operator-panel { margin:16px 0;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface-muted);overflow-wrap:anywhere }
+.issue-content .operator-panel h3 { margin:0 0 6px }
+.operator-panel textarea { display:block;width:100%;min-height:68px;resize:vertical;margin:10px 0;padding:9px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--ink);font:inherit }
+.operator-actions { display:flex;flex-wrap:wrap;gap:8px;align-items:center }
+.operator-panel small { color:var(--muted);display:block;margin-top:8px }
+.work-card .operator-label { font-size:12px;color:var(--accent-ink);font-weight:600 }
+@media(max-width:650px){.work-tools:has(#for-operator:not([hidden])) #work-count {display:none}}
 .subtasks { margin:20px 0; font-size:var(--section-size); }
 .subtasks header { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px }
 .subtasks header h3 { margin:0 }

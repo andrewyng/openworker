@@ -21,6 +21,20 @@ async function run() {
   }
   const first = await call("work_get", { id });
   let card = first.item;
+  if (card.title==="Human sign-off") {
+    const session="review-"+id;
+    console.log(JSON.stringify({type:"system",subtype:"init",session_id:session}));
+    const count=card.humanHistory?.length ?? 0;
+    if (count) {
+      assert.equal(process.argv[process.argv.indexOf("--resume")+1],session);
+      assert.ok(prompt.includes(count===1 ? "Larger" : "approve"));
+    }
+    if (count<2) {
+      await call("work_request_input",{id,revision:card.revision,kind:"review",prompt:"Mock "+(count+1)});
+      console.log(JSON.stringify({type:"result",usage:{input_tokens:10,output_tokens:2}}));
+      return;
+    }
+  }
   if (card.milestones?.length) {
     const session = "fixture-" + id;
     console.log(JSON.stringify({type:"system",subtype:"init",session_id:session}));

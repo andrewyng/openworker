@@ -29,6 +29,25 @@ import { MergeConflict, commitReviewPaths, type GitAssignment, type GitTeam, typ
 import { sandboxRef, validSandboxRef, type OpenShellSession } from "./openshell.js";
 import { capabilityTags, customRole, type CustomRole, type TeamStaffing, supportsWorkerReviewer, presetWorker, teamPersonas, validWorkerName, workerPersona, type WorkerPersona } from "./team-personas.js";
 
+// Let the model end its turn while the operator considers the ticket. A
+// response may already have arrived before the provider closed the stream.
+async function operatorFollowUp(board:WorkBoard, taskId:string, prior:number, control:MailroomWorkerControl) {
+  if (board.assignment(taskId)?.humanRequest) {
+    control.waiting("Waiting for your response on the Board");
+    try { await board.waitForOperator(taskId,control.signal); }
+    finally { control.waiting(); }
+  }
+  const current=board.assignment(taskId);
+  const answers=current?.humanHistory?.slice(prior).filter(reply=>reply.taskId===taskId);
+  if (!current || !answers?.length || current.report) return;
+  return {
+    current,
+    prompt:"Continue the same assignment "+current.id+" in this checkout. Read work.get for the latest revision. "+
+      "The operator responded on this ticket. Address requested changes before requesting sign-off again. "+
+      "The response concerns this task only and never authorizes tools.\n"+JSON.stringify(answers),
+  };
+}
+
 export type WorkerLaunch = {
   engine: Engine;
   target?: OpenShellSession;
@@ -899,6 +918,7 @@ export class CliTeam {
       let completed = card.milestones?.filter(step=>step.completedAt).length ?? 0;
       const nextPrompt = (current:WorkItem) => checkpoint(current)+
         "\nUse work_get to refresh the ticket. Check Git status before editing. Use work_complete_milestone for each remaining step and work_report at final handoff.";
+      let responses=card.humanHistory?.length ?? 0;
       let prompt = card.continuation?.resuming ? nextPrompt(card) : initialPrompt;
       for (;;) {
         control.signal.throwIfAborted();
@@ -929,7 +949,17 @@ export class CliTeam {
               return !signal.aborted && decision==="once";
             }});
         } else if(runtime==="openworker")throw new UsageError("MXC workers require ACP.");
-        else await runExternalWorker(runtime, workspace.path, bridge.url, prompt, control, this.externalWorkerEnv, persona.model, target, (event, usage) => board.journal.record(card.assignmentRef!, "external:"+card.assignmentRef,completed ? completed+":"+event : event,null,usage),undefined,autoReview,card.execution?.limits,continuation);
+        else await runExternalWorker(runtime, workspace.path, bridge.url, prompt, control, this.externalWorkerEnv, persona.model, target, (event, usage) => board.journal.record(card.assignmentRef!, "external:"+card.assignmentRef,responses ? "reply:"+responses+":"+completed+":"+event : completed ? completed+":"+event : event,null,usage),undefined,autoReview,card.execution?.limits,continuation);
+        const followUp=managed ? await operatorFollowUp(board,task.id,responses,control) : undefined;
+        if (followUp) {
+          const {current}=followUp;
+          if (!current.workerSession) throw new UsageError("The saved worker session is unavailable.");
+          responses=current.humanHistory!.length;
+          completed=current.milestones?.filter(step=>step.completedAt).length ?? 0;
+          resume=current.workerSession;
+          prompt=followUp.prompt;
+          continue;
+        }
         const current = board.assignment(task.id);
         if (!managed || !current?.milestones || current.report || current.resolution) break;
         const finished = current.milestones.filter(step=>step.completedAt);
@@ -1046,6 +1076,7 @@ export class CliTeam {
             throw new UsageError("The Lead sandbox selection must match the published procedure.");
           const source=board.sourceFor(card),evidence=typeof args.evidence==="string"?args.evidence.trim():"";
           if(args.action!=="open" && (!evidence || evidence.length>4000))throw new UsageError("Provide a short account of what you did.");
+          if(card.humanRequest)throw new UsageError("Wait for the operator’s response first.");
           if(args.action==="blocked")return board.finishLeadStage(card.id,evidence,"blocked");
           if(args.action==="finish" && card.milestones?.some(m=>!m.completedAt))
             throw new UsageError("Complete the remaining milestones before finishing this stage.");
@@ -1163,6 +1194,7 @@ export class CliTeam {
     const card = binding?.board.assignment(binding.actor.taskId);
     if (!binding?.workspace || !binding.ref || !card || card.verifies || card.procedure?.mode===2 || !authorized())
       return { error: "Only the current implementation worker can submit a revision." };
+    if (card.humanRequest) return {error:"Wait for the operator’s response before submission."};
     if (card.milestones?.some(m=>!m.completedAt)) return {error:"Complete the remaining milestones before submission."};
     try {
       const id = createHash("sha256").update(binding.ref.scope + "/" + card.assignmentRef).digest("hex").slice(0, 32);
@@ -1375,6 +1407,7 @@ export class CliTeam {
             const restoring = card?.continuation?.resuming;
             let pending = restoring ? await active.unfinished() : undefined;
             let prompt = restoring ? checkpoint(card)+" Inspect Git status and recent commits before continuing. Preserve prior changes." : task.text;
+            let responses=card?.humanHistory?.length ?? 0;
             let completed = card?.milestones?.filter(m=>m.completedAt).length ?? 0;
             let result;
             // Continue only after durable forward progress. A turn without a
@@ -1383,6 +1416,16 @@ export class CliTeam {
               control.signal.throwIfAborted();
               result = pending ? await active.continueTurn(handlers,pending) : await active.runTurn(prompt, handlers);
               pending = undefined;
+              if (board && result.status==="completed") {
+                const followUp=await operatorFollowUp(board,task.id,responses,control);
+                if (followUp) {
+                  if (followUp.current.workerSession!==sessionId) throw new UsageError("The worker assignment changed.");
+                  responses=followUp.current.humanHistory!.length;
+                  completed=followUp.current.milestones?.filter(step=>step.completedAt).length ?? 0;
+                  prompt=followUp.prompt;
+                  continue;
+                }
+              }
               const current = board?.assignment(task.id);
               if (!board || !current?.milestones || current.report || result.status!=="completed") break;
               const finished = current.milestones.filter(m=>m.completedAt);

@@ -2717,7 +2717,7 @@ function renderTeam() {
   renderBacklog();
   if(backlogOpen){restorePendingCommand();refreshRouting();}
   const workers=workerNames();
-  find("team-count").textContent=agentCountLabel(workers.length+1);
+  find("team-count").textContent=(writeKey ? "You" : "Local operator")+" · "+agentCountLabel(workers.length+1);
   const roster=find("team-roster");
   roster.dataset.mode=teamLayout;
   roster.classList.toggle("directory",teamLayout!=="canvas");
@@ -3990,9 +3990,12 @@ function refreshRouting(): void {
     targetSelect.dataset.options = key;
   }
   find("target-field").hidden = !needsTarget;
-  find("note-field").hidden = route === "none";
+  const human=route==="human";
+  find("note-field").hidden = human || route === "none";
+  for (const id of ["work-strategy","mute-channels","work-auto-complete"]) find(id).closest("label")!.hidden=human;
   const busy = data.sessionTrace.turns.some(turn => turn.status === "running" || turn.status === "waiting");
   let message = "Save in Backlog. Nobody is notified.";
+  if (human) message="This is your task. Mark it done on the Board when you finish. No agent will start.";
   if (route === "lead") message = busy ? "The Lead is working. Send this card and note at the next steering point, or queue them for its next turn."
     : "Wake the Lead with this card and your note so it can choose a worker.";
   if (route === "role") message = names.length ? "The CLI dispatches to an eligible worker as capacity becomes available." : "This Board has no configured worker roles.";
@@ -4004,7 +4007,7 @@ function refreshRouting(): void {
 }
 
 function canParent(card:WorkItem) {
-  return !card.milestones?.length && card.strategy!=="single" && !card.verifies && !card.closes && card.status!=="done" && card.status!=="cancelled";
+  return !card.humanTask && !card.humanRequest && !card.milestones?.length && card.strategy!=="single" && !card.verifies && !card.closes && card.status!=="done" && card.status!=="cancelled";
 }
 function openEditor(card?: WorkItem, parentId?:string): void {
   if (!writeKey) return;
@@ -4054,14 +4057,14 @@ editor.addEventListener("submit", async event => {
   if (!pendingCommand) {
     const route = routeInputs.find(input => input.checked)!.value;
     const args = {
-      requestId: crypto.randomUUID(), strategy:find<HTMLSelectElement>("work-strategy").value, muteChannels:find<HTMLInputElement>("mute-channels").checked, revision: editing?.revision, route,
+      requestId: crypto.randomUUID(), strategy:route==="human" ? undefined : find<HTMLSelectElement>("work-strategy").value, muteChannels:route!=="human" && find<HTMLInputElement>("mute-channels").checked, revision: editing?.revision, route,
       target: route === "role" || route === "person" ? targetSelect.value : undefined,
       title: editing ? undefined : workTitle.value.trim(),
       parentId: editing ? undefined : find<HTMLSelectElement>("work-parent").value || undefined,
-      autoCompleteOnSubtasksDone: editing ? undefined : find<HTMLInputElement>("work-auto-complete").checked,
+      autoCompleteOnSubtasksDone: editing || route==="human" ? undefined : find<HTMLInputElement>("work-auto-complete").checked,
       criteria: editing ? undefined : find<HTMLTextAreaElement>("work-criteria").value.trim(),
       description: editing ? undefined : find<HTMLTextAreaElement>("work-description").value.trim(),
-      note: route === "none" ? undefined : find<HTMLTextAreaElement>("work-note").value.trim(),
+      note: route === "none" || route==="human" ? undefined : find<HTMLTextAreaElement>("work-note").value.trim(),
     };
     rememberCommand({ url: editing ? "api/cards/" + editing.id + "/assign" : "api/cards", body: JSON.stringify(args) });
   }
@@ -4088,6 +4091,7 @@ editor.addEventListener("submit", async event => {
       const submitted = JSON.parse(command.body);
       closeEditor();
       backlogFeedback(submitted.route==="lead" ? receipt.id+" sent to Lead for triage." :
+        submitted.route==="human" ? receipt.id+" assigned to you." :
         submitted.route==="person" ? receipt.id+" assigned to "+submitted.target+"." :
         submitted.route==="role" ? receipt.id+" routed to "+submitted.target+"." : receipt.id+" saved in backlog.");
       find("backlog-create").focus();
@@ -4155,7 +4159,15 @@ function restorePendingCommand(): void {
   } catch { /* Ignore an unreadable tab-local draft. */ }
 }
 
+function forOperator(item:WorkItem) {
+  return item.humanTask && item.status==="assigned" || !!item.humanRequest;
+}
+let operatorOnly=false;
+const operatorFilter=find<HTMLButtonElement>("for-operator");
+operatorFilter.onclick=()=>{operatorOnly=!operatorOnly;workRevision="";renderWork();};
+
 function assignmentLabel(item: WorkItem): string {
+  if (item.humanTask) return writeKey ? "You" : "Local operator";
   if (item.subtaskGroup) return "Subtasks";
   if (item.triage) return "Awaiting Lead assignment";
   if (item.assignee && item.status === "assigned") return "Waiting for " + item.assignee;
@@ -4238,6 +4250,8 @@ function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
     badge.title="Includes video";badge.setAttribute("aria-label","Includes video");title.append(badge);
   }
   button.append(title);
+  if (forOperator(item)) button.append(element("span",!writeKey ? "Waiting for operator" :
+    item.humanTask ? "Your task" : item.humanRequest?.kind==="review" ? "Review requested" : "Waiting for your answer","operator-label"));
   if (item.subtasks?.length) button.append(subtaskProgress(item));
   if (item.milestones?.length) button.append(element("small",milestoneCount(item),"task-id"));
   if (item.parentId && !list) button.append(element("span","↳ "+item.parentId,"task-id"));
@@ -4253,13 +4267,15 @@ function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
     }
     if (role) meta.append(element("span",role,"role-pill"));
   } else {
-    const owner = showField("owner") && !item.subtaskGroup ? item.assignee ?? (item.triage ? "Awaiting Lead assignment" : "Unassigned") : undefined;
+    const owner = showField("owner") && !item.subtaskGroup ? item.humanTask ? assignmentLabel(item) : item.assignee ?? (item.triage ? "Awaiting Lead assignment" : "Unassigned") : undefined;
     if (role || owner) {
       const pill = element("span", undefined, "agent-pill");
       if (item.assignee || role) {
         const icon = element("span", undefined, "robot-icon");
         icon.setAttribute("aria-hidden","true");
-        icon.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><path d="M8 2v2M2 8H1m14 0h-1"/><rect x="2.5" y="4.5" width="11" height="8.5" rx="2.4"/><path d="M5.7 8v1m4.6-1v1"/></svg>';
+        icon.innerHTML = item.humanTask
+          ? '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="5" r="3"/><path d="M2 15a6 5 0 0 1 12 0"/></svg>'
+          : '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><path d="M8 2v2M2 8H1m14 0h-1"/><rect x="2.5" y="4.5" width="11" height="8.5" rx="2.4"/><path d="M5.7 8v1m4.6-1v1"/></svg>';
         pill.append(icon);
       }
       if (role) pill.append(element("span",role,"agent-role"));
@@ -4337,7 +4353,7 @@ function renderWorkGroups(items: WorkItem[], list: boolean): HTMLElement[] {
     const statuses = list ? stage.statuses.map(status => [status]) : [stage.statuses];
     for (const group of statuses) {
       const cards = items.filter(item => group.includes(item.status));
-      if (list && !cards.length) continue;
+      if ((list || operatorOnly) && !cards.length) continue;
       const column = element(list ? "details" : "section",undefined,"work-column");
       column.dataset.stage = stage.name;
       const key = group[0]!;
@@ -4906,6 +4922,64 @@ function ticketActivity(card: WorkItem, board: NonNullable<SessionViewSnapshot["
   return timeline;
 }
 
+function operatorPanel(card:WorkItem,board:NonNullable<typeof data.workBoard>) {
+  const request=card.humanRequest;
+  const panel=element("section",undefined,"operator-panel");
+  const review=request?.kind==="review";
+  panel.append(element("h3",request ? request.by+(review ? " requested a review" : " asked a question") :
+    writeKey ? "Assigned to you" : "Assigned to the local operator"));
+  if (request) panel.append(ticketMarkdown(request.prompt,{card:card.id,board}));
+  if (review && [board.screenshots,board.videos,board.artifacts].some(files=>files?.some(file=>file.card===card.id))) {
+    const resources=element("button","View attachments","task-action");
+    resources.type="button";
+    resources.onclick=()=>{
+      const tab=find<HTMLButtonElement>("ticket-tab-"+card.id+"-resources");
+      tab.click();
+      tab.focus();
+    };
+    panel.append(resources);
+  }
+  if (!writeKey) {
+    panel.append(element("small","Waiting for the local operator."));
+    return panel;
+  }
+  const input=element("textarea");
+  input.placeholder=!request ? "Completion note (optional)" : review ? "Feedback for the agent" : "Your answer";
+  input.setAttribute("aria-label",input.placeholder);
+  input.maxLength=4000;
+  const actions=element("div",undefined,"operator-actions");
+  const status=element("small");
+  status.setAttribute("role","status");
+  const choices=!request ? [["complete","Mark done"],["return","Return to backlog"]] :
+    review ? [["approve","Approve"],["changes","Request changes"]] : [["answer","Send answer"]];
+  for (const [action,label] of choices) {
+    const button=element("button",label,"work-primary"+(actions.childElementCount ? "" : " primary"));
+    button.type="button";
+    button.onclick=async()=>{
+      if (!writeKey) return;
+      const note=input.value.trim();
+      if (!note && (action==="answer" || action==="changes")) {
+        status.textContent=review ? "Describe what should change." : "Enter your answer.";
+        input.focus();return;
+      }
+      for (const b of actions.querySelectorAll("button")) b.disabled=true;
+      try {
+        const res=await fetch("api/cards/"+card.id+"/respond",{method:"POST",
+          headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey},
+          body:JSON.stringify({revision:card.revision,action,note})});
+        if (!res.ok) throw new Error((await res.json()).error);
+        await refresh(false);
+      } catch(error) {
+        status.textContent=error instanceof Error ? error.message : "Refresh this task before trying again.";
+        for (const b of actions.querySelectorAll("button")) b.disabled=false;
+      }
+    };
+    actions.append(button);
+  }
+  panel.append(input,actions,status);
+  return panel;
+}
+
 function renderWork(): void {
   const board = data.workBoard;
   if (!board) return;
@@ -4921,6 +4995,9 @@ function renderWork(): void {
   const list = workView.dataset.layout === "list";
   const key = JSON.stringify([board, selectedWork, taskId,fullTask,list,!!writeKey]);
   if (workRevision === key || (fullTask && workDetail.dataset.card===card?.id && [...workDetail.querySelectorAll("video")].some(v=>!v.paused))) return;
+  const draft=workDetail.dataset.card===card?.id && writeKey
+    ? workDetail.querySelector<HTMLTextAreaElement>(".operator-panel textarea") : null;
+  const restoreFocus=draft && draft===document.activeElement;
   workDetail.dataset.card=card?.id ?? "";
   workRevision = key;
   descriptionObserver?.disconnect();
@@ -4929,7 +5006,12 @@ function renderWork(): void {
   workNotice.textContent = board.error ?? "";
   const focused = document.activeElement instanceof HTMLButtonElement ? document.activeElement.dataset.work : undefined;
   const focusedGroup = document.activeElement?.closest("summary")?.parentElement?.dataset.status;
-  workColumns.replaceChildren(...renderWorkGroups(board.items,list));
+  const mine=board.items.filter(forOperator);
+  if (!writeKey || !mine.length) operatorOnly=false;
+  operatorFilter.hidden=!writeKey || !mine.length;
+  operatorFilter.textContent="For you · "+mine.length;
+  operatorFilter.setAttribute("aria-pressed",String(operatorOnly));
+  workColumns.replaceChildren(...renderWorkGroups(operatorOnly ? mine : board.items,list));
   if (focusedGroup) workColumns.querySelector<HTMLElement>(`[data-status="${focusedGroup}"] summary`)?.focus({preventScroll:true});
   if (enteringBoard && !fullTask && !list) {
     const first = workColumns.querySelector<HTMLElement>(".work-column:has(.work-card)");
@@ -4946,6 +5028,16 @@ function renderWork(): void {
     element("h2", card.title),
   ];
   if (card.description) content.push(ticketDescription(card, board));
+  if (forOperator(card)) {
+    const panel=operatorPanel(card,board);
+    panel.dataset.prompt=card.humanRequest?.at ?? "task";
+    const field=panel.querySelector("textarea");
+    if (draft && field && draft.closest<HTMLElement>(".operator-panel")?.dataset.prompt===panel.dataset.prompt) {
+      field.value=draft.value;
+      if (restoreFocus) queueMicrotask(()=>{field.focus({preventScroll:true});field.setSelectionRange(draft.selectionStart,draft.selectionEnd);});
+    }
+    content.push(panel);
+  }
   const parent=board.items.find(item=>item.id===card.parentId);
   if (parent) content.unshift(routeLink("← "+parent.id+" · "+parent.title,"task/"+parent.id));
   if (card.subtasks?.length || (writeKey && canParent(card))) content.push(taskRelationships(card,board.items));
@@ -4962,9 +5054,9 @@ function renderWork(): void {
     entry.append(element("dt", label), element("dd", value));
     propertyList.append(entry);
   };
-  if(card.procedure)property("Operating procedure", "Mode "+(card.procedure.mode+1)+" · "+modes[card.procedure.mode]);
-  property("Status",workLabels[card.status]);
-  if (!card.verifies) property("Execution strategy",strategies[card.strategy ?? "auto"]);
+  if(!card.humanTask && card.procedure)property("Operating procedure", "Mode "+(card.procedure.mode+1)+" · "+modes[card.procedure.mode]);
+  property("Status",forOperator(card) ? writeKey ? "Waiting for you" : "Waiting for operator" : workLabels[card.status]);
+  if (!card.humanTask && !card.verifies) property("Execution strategy",strategies[card.strategy ?? "auto"]);
   const writers={operator:"User",lead:"Lead",worker:"Worker",board:"Board",unknown:"Unknown"};
   property("Created by",writers[card.authors?.title ?? "unknown"]);
   if(card.authors?.handoff && card.handoff) property("Handoff from",writers[card.authors.handoff]);
@@ -5049,13 +5141,18 @@ function renderWork(): void {
   const displayedReport = currentAttempt && board.assignments?.some(assignment => assignment.ref === currentAttempt &&
     assignment.updates?.some(update => update.kind === "report"));
   if (card.report && !displayedReport) activity.push(ticketReport(card.report, card.id, board));
-  if(!card.report)field("Worker result", card.result);
+  if(!card.report)field(card.humanTask ? "Completion note" : "Worker result", card.result);
   if (card.submission && !card.reviews?.some(review => review.current))
     field("Verification", "No accepted review for this commit.");
   for (const review of card.reviews ?? []) {
     const kind = !review.builder ? "Reviewed" : review.builder === review.reviewer ? "Self-reviewed" : "Independently reviewed";
     field(review.current ? kind : "Prior review", [review.card, review.reviewer,
       review.commit && "Target " + review.commit, checkoutObservation(review.observed)].filter(Boolean).join(" · "));
+  }
+  for (const reply of card.humanHistory ?? []) {
+    const label=reply.outcome==="approve" ? "Approved" : reply.outcome==="changes" ? "Changes requested" : "Answered";
+    activity.push(element("h3",reply.by+" · "+label),element("p",reply.prompt));
+    if (reply.note) activity.push(element("p",reply.note));
   }
   if (!activity.length) activity.push(element("p", "No activity recorded yet.", "ticket-empty"));
   content.push(ticketDetailTabs(card.id, {Milestones: milestonePanel(card), Acceptance: acceptance, Activity: activity, Resources: resources},
@@ -5079,7 +5176,7 @@ function renderWork(): void {
     };
     content.push(resume,status);
   }
-  if (writeKey && card.status === "backlog") {
+  if (writeKey && !card.humanRequest && card.status === "backlog") {
     const change = element("button", "Change routing", "task-action");
     change.onclick = () => openEditor(card);
     content.push(change);

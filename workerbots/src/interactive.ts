@@ -835,6 +835,14 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       } else {
         await engine.team?.answerWaiting(handlers);
         const board = conversation.workBoard;
+        for (const ticket of board?.snapshot().items ?? []) {
+          if (!ticket.humanRequest && !(ticket.humanTask && ticket.status==="assigned")) continue;
+          const id=conversation.id+"/operator/"+ticket.id+"/"+(ticket.humanRequest?.at ?? ticket.revision);
+          if (attemptedNotices.has(id)) continue;
+          attemptedNotices.add(id);
+          const reason=ticket.humanRequest ? ticket.humanRequest.kind==="review" ? "Review requested" : "Question" : "Assigned to you";
+          say(style.cyan(reason+" · "+ticket.id+" · /board → For you"));
+        }
         const merge = board?.pendingLeadMerges[0];
         if (board && merge && !attemptedNotices.has(merge.key)) {
           attemptedNotices.add(merge.key);

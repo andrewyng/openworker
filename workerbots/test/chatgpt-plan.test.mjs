@@ -129,6 +129,9 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
           ()=>call("work__update_milestone",{id:"work-2",revision:prior.item.revision,milestone:"M3",progress:"Verify hello.txt against the original requirement."}),
           ()=>call("work__get",{id:"work-2"}),
           ()=>finish("M3"),
+          ()=>call("work__request_input",{id:"work-2",revision:prior.item.revision,kind:"question",prompt:"Which greeting should I keep?"}),
+          ()=>say("Waiting for a reply on the ticket."),
+          ()=>{assert.match(JSON.stringify(payload.input),/Keep the Hello greeting/);return call("work__get",{id:"work-2"});},
           ()=>call("coding__run_shell",{command:"git add -- hello.txt"}),
           ()=>call("coding__run_shell",{command:"git -c user.name=Fixture -c user.email=fixture@localhost commit -qm Welcome -- hello.txt && git show HEAD:hello.txt"}),
           ()=>call("workspace__submit",{}),
@@ -190,6 +193,13 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
     body:JSON.stringify({requestId:randomUUID(),route:"lead",title:"Have implementer-1 add and test a welcome file.",
       criteria:"Integrate the welcome file after checking the results.",autoCompleteOnSubtasksDone:true})});
   assert.equal(parent.status,201);
+  const waiting=await check(state=>state.tasks.some(t=>t.status==="waiting") &&
+    state.workBoard.items.find(i=>i.id==="work-2" && i.humanRequest));
+  assert.equal(waiting.humanRequest.kind,"question");
+  const answer=await fetch(new URL("api/cards/work-2/respond",board.url),{method:"POST",
+    headers:{origin:new URL(board.url).origin,"Content-Type":"application/json","X-OpenWorker-Write":board.key},
+    body:JSON.stringify({action:"answer",revision:waiting.revision,note:"Keep the Hello greeting"})});
+  assert.equal(answer.status,200);
   const item=await check(s=>{
     const task=s.tasks.find(t=>t.status==="failed");
     if(task)throw Error(task.result);
@@ -201,6 +211,8 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
   const state = await snapshot();
   assert.equal(item.parentId,"work-1");
   assert.equal(item.strategy,"single");
+  assert.equal(item.taskId,waiting.taskId);
+  assert.equal(item.humanHistory[0].note,"Keep the Hello greeting");
   assert.equal(item.implementationOwner,"implementer-1");
   assert.ok(midStep,"automatic compaction during M3");
   assert.ok(compactions>=3);
