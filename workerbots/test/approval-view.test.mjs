@@ -581,6 +581,16 @@ test("Add agent detects local runtimes without flags and refreshes the setup row
   await picker.selectOption({label:"Fable 5.2"});
   assert.equal(await page.locator('#add-agent-form input[name=model]').inputValue(),"claude-fable-5-2");
   assert.ok((await picker.locator("option").allTextContents()).includes("Opus 5.5"));
+  await page.locator('#add-agent-form input[name="name"]').fill("fable-worker");
+  await page.locator("#add-agent-form button[type=submit]").click();
+  await page.locator("#add-agent-dialog").waitFor({state:"hidden"});
+  const saved = await (await fetch(new URL("snapshot.json",board.base))).json();
+  assert.equal(saved.workBoard.staffing.managed["fable-worker"].model,"claude-fable-5-2");
+  await page.locator('[data-view="worker:fable-worker"]').first().click();
+  await page.locator("#compose-model").filter({hasText:"Fable 5.2"}).waitFor();
+  await page.locator("#team-link").click();
+  await open();
+  await role();
   await page.getByRole("radio",{name:"Codex",exact:true}).check();
   await page.getByText(/Codex could not refresh/).waitFor();
   await page.locator("#add-agent-close").click();

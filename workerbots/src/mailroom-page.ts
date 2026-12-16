@@ -1034,6 +1034,7 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
  scrollbar-width:thin; padding:2px;
 }
 #agent-scroll {max-height:clamp(145px,24vh,260px); scrollbar-gutter:stable; overscroll-behavior:contain}
+@media(min-width:591px){#agent-scroll:not(:has(#worker-views > :nth-child(6))) {max-height:none}}
 #agent-scroll.long-roster {overflow-y:scroll;scrollbar-color:var(--control-border) var(--surface-subtle)}
 #agent-scroll .agent-portrait {width:28px;height:28px;flex:none;border:0;background:transparent}
 #agent-scroll .agent-portrait::after {inset:0;border-radius:50%}
@@ -1191,16 +1192,18 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
 #avatar-options label { display:flex; align-items:center; gap:12px; border:1px solid var(--line); border-radius:10px; padding:9px 14px; cursor:pointer }
 #avatar-options label:hover { background:var(--surface-muted) }
 #avatar-options label:has(:checked) { background:var(--accent-soft); border-color:var(--accent-edge) }
-#avatar-options input { accent-color:var(--accent); margin:0 }
+#avatar-options input { appearance:none; display:grid; place-items:center; margin:0; width:17px; height:17px; border-radius:50%; border:1px solid var(--control-border); cursor:pointer }
+#avatar-options input:checked { background:var(--link); border-color:var(--link) }
+#avatar-options input:checked::before { content:""; width:7px; height:4px; border:solid var(--surface); border-width:0 0 2px 2px; transform:translateY(-1px) rotate(-45deg) }
+#avatar-options input:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
 .avatar-samples { display:flex; align-items:center; gap:8px; margin-left:auto }
 .avatar-samples .agent-portrait { width:34px; height:34px; border-radius:50%; display:inline-flex }
 .avatar-samples .agent-portrait:first-child { width:44px; height:44px; margin-right:5px }
 @media(max-width:720px) {
   #avatar-options label { flex-wrap:wrap; gap:6px 10px }
   .avatar-samples { width:100%; justify-content:center; gap:5px }
+  .avatar-samples .agent-portrait { width:27px; height:27px }
 }
-.avatar-samples { gap:4px }
-.avatar-samples .avatar { width:25px; height:25px; border-radius:50%; font-size:10px }
 @media(max-width:590px) {
  .sidebar { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; }
  .sidebar nav { grid-column:1 / -1; max-height:32dvh; }
@@ -1498,6 +1501,8 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 .auth-wrap:hover #auth-tooltip,.auth-wrap:focus-within #auth-tooltip {display:block}
 #compose-model {min-width:0;max-width:42%;overflow:hidden;text-overflow:ellipsis;background:transparent;color:var(--ink);font-weight:500;padding:5px}
 #compose-model:disabled {opacity:1}
+#compose-model[data-unset=true]:enabled { color:var(--link); white-space:normal; line-height:1.25 }
+@media(max-width:590px){#agent-compose footer:has(#compose-model[data-unset=true]){flex-wrap:wrap} #compose-model[data-unset=true] {max-width:100%; margin-left:auto}}
 #agent-delivery:not(:empty),#agent-send-status:not(:empty){display:block;margin:7px 4px 0}
 #active-grants {margin-top:30px}
 .grant-row {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 0;border-top:1px solid var(--line)}

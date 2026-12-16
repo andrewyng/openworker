@@ -1646,13 +1646,16 @@ function renderAgent(): void {
   dot.setAttribute("aria-label", status);
   dot.setAttribute("role","img");
   dot.removeAttribute("aria-hidden");
-  const historical = chatTaskId ? attempts.find(a=>a.ref===data.tasks.find(t=>t.id===chatTaskId)?.assignmentRef)?.model : undefined;
+  const historicalRef = chatTaskId && data.tasks.find(t=>t.id===chatTaskId)?.assignmentRef;
+  const historical = historicalRef ? attempts.find(a=>a.ref===historicalRef)?.model : undefined;
   const model = historical ?? active?.execution?.model ?? info.model;
   const context = journal?.contexts.find(c=>c.agent === (lead ? "lead" : name));
   const fmt = (n:number) => new Intl.NumberFormat(undefined,{notation:"compact",maximumFractionDigits:1}).format(n);
   const size = context?.capacity ? (context.used == null ? "" : fmt(context.used)+" / ")+fmt(context.capacity)+" context"
-    : context?.used != null ? fmt(context.used)+" used" : "Context unreported";
-  subtitle.replaceChildren(...(model ? [element("span",modelName(model))] : []),element("span",size));
+    : context?.used != null ? fmt(context.used)+" used" : undefined;
+  subtitle.replaceChildren();
+  if (model) subtitle.append(element("span",modelName(model)));
+  if (size) subtitle.append(element("span",size));
   renderSessionFacts(context);
   const list=find("agent-approvals");
   list.hidden=!approvals.length;
@@ -1687,6 +1690,7 @@ function renderAgent(): void {
   const configurable = !!writeKey && !historyMode && !chatTaskId && !input.disabled;
   picker.textContent = model ? modelName(model) : writeKey ? "Click to configure model" : "No model configured";
   picker.title = model ?? "";
+  picker.dataset.unset = String(!model);
   picker.disabled = !configurable;
   picker.onclick = null;
   if (configurable) {
@@ -1929,7 +1933,7 @@ function agentInfo(agent: string) {
   const native = managed?.runtime==="openworker";
   const defaultAvailable = !native || !data.modelSettings || data.modelSettings.providers.some(p=>p.configured && configured?.startsWith(p.id+"/"));
   const model = lead ? data.modelSettings?.lead.model || data.sessionTrace.turns.at(-1)?.model || (data.modelSettings?.lead.runtime==="openworker" ? data.modelSettings.nativeDefault : undefined)
-    : configured && defaultAvailable ? configured : native ? data.modelSettings?.nativeDefault : latest?.model;
+    : configured ? (defaultAvailable ? configured : undefined) : native ? data.modelSettings?.nativeDefault : latest?.model;
   const lastTurn = lead ? data.sessionTrace.turns.at(-1) : undefined;
   const recent = attempts.filter(a=>(!model || a.model===model) && (!managed || a.runtime===managed.runtime)).at(-1);
   const connection = member ? member.online ? "Online" : member.membership === "Invited" ? "Waiting to join" : member.membership || "Offline" : undefined;
@@ -3442,7 +3446,7 @@ function mountModelPicker(input:HTMLInputElement,runtime:string,inherited:string
     list.replaceChildren();
     if (fallback || !preferred || !input.value) list.add(new Option(fallback ? inherited+" · "+modelName(fallback) : inherited,""));
     for(const model of known) {
-      const label=(runtime==="openworker" ? model.split("/")[0]+" · "+modelName(model.slice(model.indexOf("/")+1)) : modelName(model));
+      const label=runtime==="openworker" ? model.split("/")[0]+" · "+modelName(model.slice(model.indexOf("/")+1)) : modelName(model);
       if(!query || (model+" "+label).toLowerCase().includes(query) || model===input.value)
         list.add(new Option(label,model));
     }
