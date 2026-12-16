@@ -913,6 +913,30 @@ input, select, textarea { accent-color: var(--accent); }
 .ticket-tab-panel { padding-top:16px; }
 .issue-content .ticket-tab-panel > h3:first-child { margin-top:0; }
 .issue-content .ticket-empty { color:var(--muted); }
+.ticket-handoff { margin:10px 0 0; }
+.ticket-handoff > summary,.ticket-usage > summary { cursor:pointer; width:fit-content; }
+.ticket-handoff > summary { color:var(--link); font-size:var(--metadata-size); font-weight:600; }
+.ticket-handoff[open] > summary,.ticket-usage[open] > summary { margin-bottom:6px; }
+.ticket-usage > div { color:var(--muted); }
+.ticket-delivery { margin:0; container-type:inline-size; }
+.ticket-delivery > div { display:grid; grid-template-columns:152px minmax(0,1fr); align-items:baseline; gap:16px; padding:10px 0; border-bottom:1px solid var(--line); }
+.ticket-delivery dt { color:var(--muted); }
+.ticket-delivery dd { display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px; margin:0; min-height:24px; overflow-wrap:anywhere; }
+.ticket-delivery .ticket-report { flex-basis:100%; min-width:0; margin:6px 0; }
+.delivery-ref { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:6px; min-width:0; max-width:100%; }
+.issue-content .delivery-ref code { font-size:var(--section-size); user-select:all; padding:0; background:transparent; min-width:0; max-width:100%; }
+.delivery-copy,.delivery-toggle { display:inline-flex; align-items:center; justify-content:center; cursor:pointer; border:0; border-radius:5px; height:24px; }
+.delivery-copy { width:24px; color:var(--muted); background:transparent; padding:0; }
+.delivery-copy:hover,.delivery-toggle { color:var(--accent-ink); background:var(--accent-soft); }
+.delivery-toggle { margin-left:auto; padding:0 8px; font-size:var(--metadata-size); font-weight:600; }
+.delivery-toggle:hover { background:var(--accent-hover); }
+.delivery-copy.copied g,.delivery-copy:not(.copied) svg > path { display:none; }
+.delivery-feedback { grid-column:1 / -1; font-size:var(--metadata-size); }
+.delivery-copy.copied + .delivery-feedback,.delivery-feedback:empty { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+@container (max-width:510px) {
+  .ticket-delivery > div { grid-template-columns:minmax(0,1fr); gap:4px; }
+  .delivery-copy { width:32px; height:32px; }
+}
 .ticket-timeline { list-style:none; margin:0 0 18px; padding:0; }
 .ticket-timeline li { position:relative; margin:0 0 0 5px; padding:4px 0 4px 15px; border-left:1px solid var(--line); }
 .ticket-timeline li::before { position:absolute; top:12px; left:-4px; width:7px; height:7px; border-radius:50%; background:var(--accent); content:""; }

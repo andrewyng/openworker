@@ -755,3 +755,76 @@ test("an implementation question keeps its owner and workflow stage in Board, li
   assert.equal((await properties(page)).Assignee,name);
   assert.equal((await properties(page))["Needs input"],undefined);
 });
+
+test("ticket Activity stays chronological and Delivery copies the full commit and branch in View mode", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "ow-ticket-delivery-"));
+  const room = new Mailroom();
+  const board = new WorkBoard(join(dir, "board.json"), room, {}, () => false, () => {});
+  const view = await openMailroomView(room, new SessionTrace(), () => board, undefined, () => "s_test");
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(async () => {
+    await browser.close();
+    await view.close();
+    board.close();
+    await rm(dir, {recursive:true, force:true});
+  });
+  const page = await browser.newPage({viewport:{width:1250,height:820},locale:"en-US"});
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {value: {writeText: async text => {
+      if (window.failCopy) throw Error("denied");
+      window.copied = text;
+    }}});
+  });
+  const commit = "abcd1234" + "e".repeat(32), branch = "feature/" + "x".repeat(85);
+  const at = "2026-12-15T20:00:00Z";
+  const snapshot = await (await page.request.get(view.url+"snapshot.json")).json();
+  const card = {id:"work-1", title:"Fix leaderboard", status:"done", revision:7, dependencies:[],
+    description:"Prevent duplicate submissions", criteria:"Exercise the regression test",
+    handoff:"Keep changes local.", authors:{handoff:"operator"}, assignee:"implementer-1",
+    procedure:{mode:0,reviewer:"Implementer evidence"}, submission:{commit}, integrated:{commit,branch},
+    report:{commit,verdict:"ready_for_review",summary:"Fixed the duplicate.",details:"Regression test passed."},
+    humanHistory:[{by:"Lead",prompt:"Keep the old record?",outcome:"answer",note:"Yes",answeredAt:at}],
+    decisions:[{outcome:"accept",revision:7,note:"Checked the fix",at:"2026-12-15T20:02:00Z"}]};
+  Object.assign(snapshot.workBoard, {items:[card], leadActivity:[], telemetry:{...snapshot.workBoard.telemetry,
+    attempts:[], byCard:{"work-1":{implementation:211222,review:0,measured:1,partial:true}}}});
+  await page.route("**/snapshot.json", route => route.fulfill({json:snapshot}));
+  await page.goto(view.url+"#task/work-1");
+  await page.getByRole("tab",{name:"Activity"}).click();
+  const activity = page.getByRole("tabpanel",{name:"Activity"});
+  assert.equal(await activity.locator(":scope > *").count(),1);
+  assert.match(await activity.innerText(),/Answered[\s\S]*Accepted by Lead/);
+  assert.doesNotMatch(await activity.innerText(),/Submitted commit|Handoff|Token usage|Integrated into/);
+  assert.ok(await page.getByText("Keep changes local.").isHidden());
+  await page.getByText("Handoff note · User").click();
+  await page.getByText("Keep changes local.").waitFor();
+  await page.getByText("211.2K tokens · partial",{exact:true}).click();
+  await page.getByText("211,222 implementation").waitFor();
+  await page.getByRole("tab",{name:"Resources"}).click();
+  const delivery = page.locator(".ticket-delivery");
+  await delivery.getByText("Implementer evidence").waitFor();
+  await delivery.getByText("Accepted by Lead").waitFor();
+  assert.equal(await delivery.locator("code").first().innerText(), "abcd1234");
+  for (const [name, expected] of [["Copy commit SHA",commit],["Copy branch name",branch]]) {
+    const copy = delivery.getByRole("button",{name});
+    assert.equal(await copy.innerText(),"");
+    await copy.press("Enter");
+    assert.equal(await page.evaluate(() => window.copied), expected);
+    assert.equal(await copy.getAttribute("title"),"Copied");
+  }
+  await delivery.getByRole("button",{name:"View report"}).click();
+  await delivery.getByText("Regression test passed.").waitFor();
+  await page.setViewportSize({width:390,height:844});
+  assert.ok(await delivery.evaluate(e => e.scrollWidth <= e.clientWidth));
+  await page.evaluate(() => { window.failCopy = true; });
+  await delivery.getByRole("button",{name:"Copy commit SHA"}).click();
+  await delivery.getByText("Select the full value to copy it manually.").waitFor();
+  assert.equal(await delivery.locator("code").first().innerText(), commit);
+  card.report.commit = "d".repeat(40);
+  await page.reload();
+  await page.getByRole("tab",{name:"Resources"}).click();
+  await delivery.getByText("No accepted review for this commit.").waitFor();
+  assert.deepEqual(errors,[]);
+});

@@ -4359,10 +4359,6 @@ function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
 
 
 
-function issueText(label: string, text: string): HTMLElement[] {
-  return [element("h3", label), ticketMarkdown(text)];
-}
-
 const expandedDescriptions = new Set<string>();
 let descriptionObserver: ResizeObserver | undefined;
 
@@ -4675,6 +4671,100 @@ function ticketReport(report: NonNullable<WorkItem["report"]>, card: string, boa
   }
   return body;
 }
+function deliveryReference(value: string, label: string, sha = false) {
+  const group = element("div", undefined, "delivery-ref");
+  const code = element("code", sha ? value.slice(0, 8) : value);
+  code.title = value;
+  const button = element("button", undefined, "delivery-copy");
+  button.type = "button";
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.innerHTML = '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><g><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M4 14H3a1 1 0 0 1-1-1V4a2 2 0 0 1 2-2h8a1 1 0 0 1 1 1v2"/></g><path d="m3 10 5 5 9-10"/></svg>';
+  const message = element("span", undefined, "delivery-feedback");
+  message.setAttribute("role", "status");
+  let timer: number;
+  button.onclick = async () => {
+    clearTimeout(timer);
+    try {
+      await navigator.clipboard.writeText(value);
+      button.classList.add("copied");
+      button.title = message.textContent = "Copied";
+      timer = window.setTimeout(() => {
+        button.title = label;
+        button.classList.remove("copied");
+        message.textContent = "";
+      }, 1500);
+    } catch {
+      // Clipboard access can be unavailable on a self-hosted HTTP Board.
+      button.classList.remove("copied");
+      button.title = label;
+      code.textContent = value;
+      message.textContent = "Select the full value to copy it manually.";
+    }
+  };
+  group.append(code, button, message);
+  return group;
+}
+
+function ticketDelivery(card: WorkItem, board: TicketBoard): HTMLElement[] {
+  const list = element("dl", undefined, "ticket-delivery");
+  function row(label: string, value: string | HTMLElement) {
+    const line = element("div"), body = element("dd");
+    body.append(value);
+    line.append(element("dt", label), body);
+    list.append(line);
+    return body;
+  }
+  const submitted = card.submission?.commit ?? card.pushed?.commit;
+  if (submitted) row("Submitted commit", deliveryReference(submitted, "Copy commit SHA", true));
+  if (card.verification?.commit)
+    row("Review target commit", deliveryReference(card.verification.commit, "Copy review target SHA", true));
+  const checkout = (observed: { head: string; dirty: boolean }) =>
+    "Observed HEAD " + observed.head + " · " + (observed.dirty ? "Working changes present" : "Clean checkout");
+  if (card.verification?.observed) row("Workspace at review completion", checkout(card.verification.observed));
+  if (card.integrated) {
+    row("Integrated into", deliveryReference(card.integrated.branch, "Copy branch name"));
+    if (card.integrated.commit !== submitted)
+      row("Integrated commit", deliveryReference(card.integrated.commit, "Copy integrated SHA", true));
+  }
+
+  const report = card.report;
+  const current = card.reviews?.filter(review => review.current) ?? [];
+  const evidence = card.procedure?.reviewer === "Implementer evidence" && submitted &&
+    report?.commit === submitted && report.verdict === "ready_for_review" &&
+    (report.details || (card.assignmentRef && card.discussion?.some(c => c.actor === card.assignee && c.assignmentRef === card.assignmentRef)));
+  if (report || submitted || current.length) {
+    const label = current.length ? "Accepted review" : evidence ? "Implementer evidence" :
+      report?.verdict && report.verdict !== "ready_for_review" ? reportLabels[report.verdict] :
+      submitted ? "No accepted review for this commit." : "Worker report";
+    const value = row(submitted || card.verifies || current.length ? "Verification" : "Worker result", element("span", label));
+    if (report) {
+      const panel = ticketReport(report, card.id, board);
+      panel.id = "delivery-report-" + card.id;
+      const button = element("button", undefined, "delivery-toggle");
+      button.type = "button";
+      button.setAttribute("aria-controls", panel.id);
+      const show = (open: boolean) => {
+        panel.hidden = !open;
+        button.setAttribute("aria-expanded", String(open));
+        button.textContent = open ? "Hide report" : "View report";
+      };
+      show(workDetail.querySelector("#" + CSS.escape(panel.id) + ":not([hidden])") !== null);
+      button.onclick = () => show(panel.hidden);
+      value.append(button, panel);
+    }
+  }
+  if (!report && card.result) row(card.humanTask ? "Completion note" : "Result", ticketMarkdown(card.result, {card:card.id, board}));
+  for (const review of card.reviews ?? []) {
+    const kind = !review.builder ? "Reviewed" : review.builder === review.reviewer ? "Self-reviewed" : "Independently reviewed";
+    row(review.current ? kind : "Prior review", [review.card, review.reviewer, review.commit && "Target " + review.commit,
+      review.observed && checkout(review.observed)].filter(Boolean).join(" · "));
+  }
+  const decision = card.decisions?.at(-1);
+  if (decision) row("Decision", decision.outcome === "accept" ? "Accepted by Lead" : "Reopened by Lead");
+  return list.childElementCount ? [element("h3", "Delivery"), list] : [];
+}
+
 function denialSection(card:WorkItem, board:NonNullable<SessionViewSnapshot["workBoard"]>) {
   const watch=board.denialWatches?.[card.id];
   const section=element("section",undefined,"denial-watch");
@@ -4900,6 +4990,20 @@ function ticketActivity(card: WorkItem, board: NonNullable<SessionViewSnapshot["
     rows.push({label: related ? "Verification on " + related : "Attempt by " + attempt.agent,
       time: new Date(attempt.started).toISOString(), worker: attempt.agent, ref: attempt.ref, attempt, related});
   }
+  const handoffs = [...(card.comments ?? []), ...board.items.filter(i => i.verifies === card.id)
+    .flatMap(i => (i.comments ?? []).filter(c => c.kind !== "pushed"))];
+  for (const c of handoffs) {
+    const body = element("div");
+    body.append(element("small", c.repository + " · " + c.branch + " @ " + c.commit), ticketArtifactText(c.text, card.id, board));
+    rows.push({ label: c.actor + " · " + c.kind, time: c.at, content: body });
+  }
+  for (const reply of card.humanHistory ?? []) {
+    const label = reply.outcome === "approve" ? "Approved" : reply.outcome === "changes" ? "Changes requested" : "Answered";
+    const body = element("div");
+    body.append(element("p", reply.prompt));
+    if (reply.note) body.append(element("p", reply.note));
+    rows.push({ label: reply.by + " · " + label, time: reply.answeredAt, content: body });
+  }
   for (const comment of card.discussion ?? [])
     rows.push({label: comment.actor + " commented", time: comment.at, content:ticketArtifactText(comment.text, card.id, board)});
   for (const artifact of board.artifacts ?? []) {
@@ -5084,6 +5188,18 @@ function renderWork(): void {
     element("h2", card.title),
   ];
   if (card.description) content.push(ticketDescription(card, board));
+  const writers={operator:"User",lead:"Lead",worker:"Worker",board:"Board",unknown:"Unknown"};
+  if (card.handoff) {
+    const note = element("details", undefined, "ticket-handoff");
+    const from = card.authors?.handoff;
+    note.append(element("summary", "Handoff note" + (from ? " · " + writers[from] : "")),
+      ticketMarkdown(card.handoff, {card:card.id, board}));
+    content.push(note);
+  }
+  if (card.integrationUncertain) {
+    content.push(element("h3", "Integration needs checking"),
+      element("p", "The recorded approval was used, but the team branch could not be confirmed at " + card.integrationUncertain + "."));
+  }
   if (forOperator(card)) {
     const panel=operatorPanel(card,board);
     panel.dataset.prompt=card.humanRequest?.at ?? "task";
@@ -5100,7 +5216,7 @@ function renderWork(): void {
   const acceptance = card.criteria ? [element("h3", "Acceptance criteria"), ticketMarkdown(card.criteria, {card:card.id, board})]
     : [element("p", "No acceptance criteria yet.", "ticket-empty")];
   const activity: HTMLElement[] = [];
-  const resources: HTMLElement[] = [];
+  const resources = ticketDelivery(card, board);
   const properties=element("aside",undefined,"task-properties");
   const propertyList = element("dl");
   properties.append(element("h3","Properties"), propertyList);
@@ -5112,15 +5228,26 @@ function renderWork(): void {
   };
   property("Status",card.humanTask && card.status==="assigned" ? "Assigned" : workLabels[card.status]);
   if (!card.subtaskGroup) property("Assignee",assignmentLabel(card));
+  const usage = board.telemetry?.byCard[card.id];
+  if (usage?.measured) {
+    const total = usage.implementation + usage.review;
+    const compact = new Intl.NumberFormat(undefined, {notation:"compact", maximumFractionDigits:1}).format(total);
+    const entry = element("div"), value = element("dd"), details = element("details", undefined, "ticket-usage");
+    details.append(element("summary", compact + " tokens" + (usage.partial ? " · partial" : "")),
+      element("div", usage.implementation.toLocaleString() + " implementation"),
+      element("div", usage.review.toLocaleString() + " review"),
+      element("strong", total.toLocaleString() + " total"));
+    value.append(details);
+    entry.append(element("dt", "Token usage"), value);
+    propertyList.append(entry);
+  }
   if (card.humanRequest) {
     property("Needs input",writeKey ? "You" : "Local operator");
     property("Requested by",card.humanRequest.by);
-  } else if (card.triage) property("Triage","Awaiting Lead assignment");
+  } else if (card.triage) property("Triage",card.triage === "pending" ? "Queued for the Lead" : "Delivered to the Lead");
   if(!card.humanTask && card.procedure)property("Operating procedure", "Mode "+(card.procedure.mode+1)+" · "+modes[card.procedure.mode]);
   if (!card.humanTask && !card.verifies) property("Execution strategy",strategies[card.strategy ?? "auto"]);
-  const writers={operator:"User",lead:"Lead",worker:"Worker",board:"Board",unknown:"Unknown"};
   property("Created by",writers[card.authors?.title ?? "unknown"]);
-  if(card.authors?.handoff && card.handoff) property("Handoff from",writers[card.authors.handoff]);
   if(card.owners){
     property("Implements",card.owners.builder);
     property("Reviews",card.owners.reviewer);
@@ -5152,23 +5279,18 @@ function renderWork(): void {
     }
     propertyList.append(entry);
   }
-  const field = (label: string, text?: string): void => {
-    if (text) activity.push(...issueText(label, text));
-  };
   const timeline = ticketActivity(card, board);
   if (timeline) activity.push(timeline);
-  if (card.triage) field("Awaiting Lead assignment", card.triage === "pending" ? "Queued for the Lead." : "Delivered to the Lead.");
-  field("Handoff note", card.handoff);
+  if (card.muteChannels) property("Channel updates", "Worker asked to mute during this attempt.");
+  property("Depends on", card.dependencies.join(", "));
   if(board.denialWatches?.[card.id] || board.sandboxTeam || (card.procedure && card.procedure.mode>0) ||
-    board.assignments?.some(a=>a.card===card.id && a.sandbox))activity.push(denialSection(card,board));
+    board.assignments?.some(a=>a.card===card.id && a.sandbox))resources.push(denialSection(card,board));
   for (const assignment of board.assignments ?? []) {
     if (assignment.card !== card.id || !assignment.sandbox) continue;
     const {name, id, gateway, gatewayWorkspace} = assignment.sandbox;
-    field("OpenShell sandbox · " + assignment.worker + " · " + assignment.ref,
-      name + " (" + id + ")\nGateway " + gateway + " · Workspace " + gatewayWorkspace);
+    resources.push(element("h3", "OpenShell sandbox · " + assignment.worker + " · " + assignment.ref),
+      element("p", name + " (" + id + ")\nGateway " + gateway + " · Workspace " + gatewayWorkspace));
   }
-  const handoffs=[...(card.comments??[]),...board.items.filter(i=>i.verifies===card.id).flatMap(i=>(i.comments??[]).filter(c=>c.kind!=="pushed"))].sort((a,b)=>a.at.localeCompare(b.at));
-  for(const c of handoffs)field(c.actor+" · "+c.kind,c.repository+" · "+c.branch+" @ "+c.commit+"\n"+c.text);
   const clips=board.videos?.filter(clip=>clip.card===card.id) ?? [];
   const images=board.screenshots?.filter(image=>image.card===card.id) ?? [];
   if (images.length) {
@@ -5184,36 +5306,6 @@ function renderWork(): void {
     resources.push(element("h3", "Attachments"), files);
   }
   if (!resources.length) resources.push(element("p", "No resources attached to this ticket yet.", "ticket-empty"));
-  if (card.muteChannels) field("Channel updates","Worker asked to mute during this attempt.");
-  const usage = board.telemetry?.byCard[card.id];
-  if (usage?.measured) {
-    field("Token usage", `${usage.implementation.toLocaleString()} implementation + ${usage.review.toLocaleString()} review = ${(usage.implementation + usage.review).toLocaleString()} tokens${usage.partial ? " · partial" : ""}`);
-  }
-  field("Depends on", card.dependencies.join(", "));
-  field("Submitted commit", card.submission?.commit);
-  field("Review target commit", card.verification?.commit);
-  const checkoutObservation = (observed?: { head: string; dirty: boolean }) =>
-    observed ? `Observed HEAD ${observed.head} · ${observed.dirty ? "Working changes present" : "Clean checkout"}` : undefined;
-  field("Workspace at review completion", checkoutObservation(card.verification?.observed));
-  if (card.integrationUncertain) field("Integration needs checking", "The recorded approval was used, but the team branch could not be confirmed at " + card.integrationUncertain + ".");
-  field("Integrated into", card.integrated?.branch);
-  const currentAttempt = data.tasks.find(task => task.id === card.taskId)?.assignmentRef;
-  const displayedReport = currentAttempt && board.assignments?.some(assignment => assignment.ref === currentAttempt &&
-    assignment.updates?.some(update => update.kind === "report"));
-  if (card.report && !displayedReport) activity.push(ticketReport(card.report, card.id, board));
-  if(!card.report)field(card.humanTask ? "Completion note" : "Worker result", card.result);
-  if (card.submission && !card.reviews?.some(review => review.current))
-    field("Verification", "No accepted review for this commit.");
-  for (const review of card.reviews ?? []) {
-    const kind = !review.builder ? "Reviewed" : review.builder === review.reviewer ? "Self-reviewed" : "Independently reviewed";
-    field(review.current ? kind : "Prior review", [review.card, review.reviewer,
-      review.commit && "Target " + review.commit, checkoutObservation(review.observed)].filter(Boolean).join(" · "));
-  }
-  for (const reply of card.humanHistory ?? []) {
-    const label=reply.outcome==="approve" ? "Approved" : reply.outcome==="changes" ? "Changes requested" : "Answered";
-    activity.push(element("h3",reply.by+" · "+label),element("p",reply.prompt));
-    if (reply.note) activity.push(element("p",reply.note));
-  }
   if (!activity.length) activity.push(element("p", "No activity recorded yet.", "ticket-empty"));
   content.push(ticketDetailTabs(card.id, {Milestones: milestonePanel(card), Acceptance: acceptance, Activity: activity, Resources: resources},
     images.length + clips.length + artifacts.length));
@@ -5250,6 +5342,12 @@ function renderWork(): void {
   const detailKey = card.id + "/" + fullTask;
   const focusedControl = document.activeElement?.closest<HTMLButtonElement>(".ticket-tab,.ticket-description-toggle")?.id;
   const scroll = workDetail.dataset.detail === detailKey ? workDetail.querySelector(".inspect-body")?.scrollTop ?? 0 : 0;
+  if (workDetail.dataset.detail === detailKey) {
+    for (const selector of [".ticket-handoff", ".ticket-usage"]) {
+      const details = body.querySelector<HTMLDetailsElement>(selector);
+      if (details && workDetail.querySelector(selector + "[open]")) details.open = true;
+    }
+  }
   workDetail.dataset.detail = detailKey;
   workDetail.replaceChildren(body);
   body.scrollTop=scroll;
