@@ -16,6 +16,7 @@ No judge model is called and nothing is charged. Evaluation reads a
 | File checks | Is this file there after the run? Was any file lost or changed? |
 | Your own checks | Anything your application knows how to judge, written as code |
 | Verdict | One outcome for the run, with one result and a reason per check |
+| Dataset file | A list of test cases kept next to your code: what to ask, which folder to start from, what to check |
 
 The harness builds the record and runs the ready-made checks, so a check gives the
 same result from TypeScript and from Rust. Your own checks run in your application.
@@ -80,7 +81,7 @@ println!("{:?}", verdict.outcome);
 <!-- /sdk-tabs -->
 
 Rust needs Cargo feature `evaluations`. Both SDKs need a host advertising the
-capabilities `run_record` and `scorers`; standard packaged binaries include them.
+capabilities `run_record`, `scorers` and `datasets`; standard packaged binaries include them.
 Recorded steps are written in the background: call `flush` when the turn has just ended.
 
 ## Read the run record
@@ -203,6 +204,80 @@ and load it with `scorers.fromData` or `Scorer::parse`:
 A check that is written wrongly is refused with `InvalidInput` and a message when the
 list is scored; nothing is scored in that case.
 
+## Keep cases in a dataset file
+
+A dataset file is the list of cases you run your agent on. It is a text file with one
+case per line, each line a JSON object (JSONL). Keep it next to your code:
+
+```json
+{"id": "messy-downloads", "input": "Organize this directory.", "workspace": {"dir": "fixtures/messy-downloads"}, "checks": [{"type": "finished"}, {"type": "no_files_lost"}], "tags": ["smoke"]}
+{"id": "two-notes", "input": "Organize this directory.", "workspace": {"files": [{"path": "a.txt", "text": "meeting notes"}, {"path": "b.txt", "text": "invoice 42"}]}, "checks": [{"type": "tool_not_called", "tool": "files.delete_directory", "name": "nothing deleted"}]}
+```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `id` | Yes | The case's name: letters, digits, `.`, `_`, `-`. Each case needs its own |
+| `input` | Yes | The text sent to the agent |
+| `expected` | No | A reference answer, for your own check. No ready-made check reads it |
+| `workspace` | No | The folder the run starts from. `{"dir": "..."}` names a folder next to the dataset file. `{"files": [...]}` writes small text files inline |
+| `checks` | No | Ready-made checks in their data form. A check can also carry `name` (your own name for the result) and `optional` (reported, not counted) |
+| `tags` | No | Short labels, to pick a part of the dataset |
+| `metadata` | No | Your own data for the case, returned as written |
+
+Load the file before you run anything. Every case and every check in it is checked
+first, by the same rules in both SDKs. Loading needs no recording and calls no model:
+
+<!-- sdk-tabs -->
+### TypeScript
+
+```ts
+const dataset = await harness.observability.loadDataset("evals/cases.jsonl");
+for (const testCase of dataset.cases) {
+  // Copy the case's folder, run the agent on testCase.input, read the record, then:
+  const verdict = await harness.observability.runScorers({ record, files }, [
+    ...testCase.checks,
+    scorers.maxToolCalls(20),
+  ]);
+}
+```
+
+### Rust
+
+```rust
+use openworker_sdk::{dataset, scoring::Scorer};
+
+let loaded = dataset::load("evals/cases.jsonl")?;
+for case in &loaded.dataset.cases {
+    // Copy the case's folder, run the agent on case.input, read the record, then:
+    let mut checks = Scorer::of_case(case);
+    checks.push(Scorer::parse(serde_json::json!({"type": "max_tool_calls", "max": 20}))?);
+    let verdict = harness.observability().run_scorers(&record, Some(&files), &checks, None).await?;
+}
+```
+<!-- /sdk-tabs -->
+
+A file with a mistake is refused whole. The error lists every problem with its line,
+so you can fix them in one pass:
+
+```text
+The dataset has 2 problems:
+  line 2 (case two-notes): check 1: `tool_not_caled` is not a check. The checks are: ...
+  line 5 (case big-folder): this `id` is already used on line 3; every case needs its own
+```
+
+In TypeScript the error is a `DatasetError` with the list in `problems`. In Rust,
+`dataset::parse(text)` returns the list.
+
+- A `workspace.dir` is relative to the folder of the dataset file and must stay inside
+  it. `loadDataset` and `dataset::load` check that the folder exists. Copy it before a
+  run, because a run changes its folder.
+- Paths use names that work on every system: no `..`, no drive letters, no Windows
+  device names such as `nul`. Either slash is accepted.
+- `digest` is a fingerprint of the cases. It stays the same when you only reorder fields
+  or change spacing, and changes when a case changes. Store it with your results to
+  know which version of the dataset they belong to.
+- One file holds at most 10,000 cases and 16 MiB of text.
+
 ## Write your own check
 
 `scorers.custom(name, fn, {needs})` / `Scorer::custom(name, needs, fn)` runs your code
@@ -220,8 +295,8 @@ an `error` result for that check, and the other checks still run.
 - A verdict is returned to your application and not stored. To keep a result or send
   it to Langfuse, record it with
   [`recordEvaluation`](observability.md#record-evaluations).
-- One call scores one turn. Running a list of cases, and repeating a case, is your
-  application's loop.
+- One call scores one turn. A dataset file holds the cases; running them, and repeating
+  a case, is your application's loop.
 - The service cluster does not offer the run record or these checks yet.
 
 See [observability](observability.md) for recording and [tools](tools.md#report-a-failure-from-an-application-callback)

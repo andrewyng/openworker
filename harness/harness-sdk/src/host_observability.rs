@@ -133,6 +133,15 @@ impl Host {
                 Ok(json!({"telemetry_barrier":exported,"recording_drained":drained,"guarantee":"bounded_best_effort","evaluation_delivery":"independent_durable_queue"}))
             }).await?;
         }
+        // Reading a dataset file takes nothing from a recording, so it works without one.
+        #[cfg(feature = "evaluations")]
+        if method == "observability/dataset-text" {
+            return self.pieces_dispatch(p, super::evals::Sent::Dataset);
+        }
+        #[cfg(feature = "evaluations")]
+        if method == "observability/dataset" {
+            return self.dataset_dispatch(p);
+        }
         ensure!(self.config.recording.is_some(), "Recording is disabled");
         if method == "observability/turns" {
             let q: Turns = serde_json::from_value(p)?;
@@ -178,7 +187,7 @@ impl Host {
         }
         #[cfg(feature = "evaluations")]
         if method == "observability/score-files" {
-            return self.score_files_dispatch(p);
+            return self.pieces_dispatch(p, super::evals::Sent::Listings);
         }
         #[cfg(feature = "recording")]
         if method == "observability/evidence" {

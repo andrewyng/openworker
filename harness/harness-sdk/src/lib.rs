@@ -552,6 +552,8 @@ pub use openworker_observability::run_record;
 #[cfg(feature = "evaluations")]
 pub use openworker_observability::{file_scorers, scorers};
 #[cfg(feature = "evaluations")]
+pub mod dataset;
+#[cfg(feature = "evaluations")]
 pub mod scoring;
 
 mod attachments;
