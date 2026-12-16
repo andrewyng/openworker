@@ -500,6 +500,12 @@ test("operator creates a subtask, edits completion and follows the same links as
   await page.goto(view.url+"#write="+view.writeKey+"&view=work");
   await page.locator("#new-work:enabled").click();
   await page.locator("#work-title").fill("Launch page");
+  await page.locator("#work-description").fill("Make keyboard navigation accessible.");
+  assert.equal(await page.locator("#work-description").getAttribute("rows"),"5");
+  const weight=selector=>page.locator(selector).evaluate(field=>getComputedStyle(field).fontWeight);
+  assert.equal(await weight("#work-editor label:has(#work-title)"),"600");
+  for(const id of ["title","description","criteria","parent","strategy","note"])
+    assert.equal(await weight("#work-"+id),"400",id);
   assert.equal(await page.locator("#work-auto-complete").isChecked(),false);
   await page.locator("#save-work").click();
   await page.getByRole("button",{name:/Add subtask/}).click();

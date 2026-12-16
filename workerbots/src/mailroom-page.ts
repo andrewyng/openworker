@@ -377,7 +377,7 @@ export const page = `<!doctype html>
             <h2 id="editor-title">New task</h2>
             <div id="create-fields">
               <label>Title<input id="work-title" maxlength="200" required></label>
-              <label>Description <small>optional</small><textarea id="work-description" rows="3"></textarea></label>
+              <label>Description <small>optional</small><textarea id="work-description" rows="5"></textarea></label>
               <label>Acceptance criteria <small>defaults to the title</small><textarea id="work-criteria" rows="2"></textarea></label>
               <label>Parent task <small>optional</small><select id="work-parent"></select></label>
               <label><input type="checkbox" id="work-auto-complete"> Mark Done once all subtasks are Done</label>
@@ -610,8 +610,9 @@ input, select, textarea { accent-color: var(--accent); }
 #work-editor h2 { margin:0 0 12px;font-size:19px }
 #work-editor label { display:block;font-size:13px;font-weight:600;margin:0 0 10px }
 #work-editor small { color:var(--muted);font-weight:400 }
-#work-editor input:not([type=radio]):not([type=checkbox]),#work-editor textarea,#work-editor select { display:block;font:inherit;margin-top:4px;width:100%;padding:7px;border:1px solid var(--control-border);border-radius:6px;background:var(--surface) }
+#work-editor input:not([type=radio]):not([type=checkbox]),#work-editor textarea,#work-editor select { display:block;font:inherit;font-weight:400;color:inherit;margin-top:4px;width:100%;padding:7px;border:1px solid var(--control-border);border-radius:6px;background:var(--surface) }
 #work-editor textarea { resize:vertical }
+#work-editor label:has(input[type=checkbox]),#work-editor .route-choices label { font-weight:400 }
 .route-choices { border:0;margin:0 0 12px;padding:0 }
 .route-choices legend { font-weight:650;margin-bottom:5px }
 #work-editor .route-choices label { border:1px solid var(--line);margin:0;padding:6px 8px;cursor:pointer }
