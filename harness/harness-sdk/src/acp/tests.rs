@@ -236,11 +236,15 @@ fn roundtrip(board: bool) {
                 key_env: None,
             },
         };
-        tokio::time::timeout(std::time::Duration::from_secs(35), async {
-            let id = exchange(launch(), None).await;
-            assert_eq!(exchange(launch(), Some(id.clone())).await, id);
-        })
-        .await
-        .expect("ACP exchange timed out");
+        // Each exchange starts and shuts down a separate embedded host. Give
+        // session recovery a full deadline even when initial startup is slow.
+        let deadline = std::time::Duration::from_secs(35);
+        let id = tokio::time::timeout(deadline, exchange(launch(), None))
+            .await
+            .expect("ACP session creation and prompt timed out");
+        let reopened = tokio::time::timeout(deadline, exchange(launch(), Some(id.clone())))
+            .await
+            .expect("ACP session reopen timed out");
+        assert_eq!(reopened, id);
     });
 }
