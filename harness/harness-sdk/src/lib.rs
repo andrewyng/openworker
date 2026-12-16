@@ -3,6 +3,7 @@
 #[cfg(any(windows, test))]
 mod acp;
 pub mod agents;
+mod conversation_archive;
 #[cfg(feature = "evaluation-export")]
 mod evaluation_export;
 mod instrumentation;
@@ -21,9 +22,10 @@ mod provider_callbacks;
 mod review_callbacks;
 mod safety_callbacks;
 pub use application_tools::{Tool, ToolContext, ToolFailure};
+pub use conversation::{ConversationSinkConfig, MemoryConfig};
 pub use openworker_runtime::inference_options::{InferenceOptions, ModelTimeouts};
-pub use openworker_runtime::integrations;
 pub use openworker_runtime::safety as guardrails;
+pub use openworker_runtime::{conversation, integrations, memory};
 pub mod cli;
 mod desktop;
 mod mcp;

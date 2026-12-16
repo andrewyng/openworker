@@ -98,6 +98,25 @@ export function resolveOptions(
   };
 }
 
+export function dataOptions(o: import("./types.js").MemoryAndCaptureOptions, agent = false) {
+  const memory = agent && o.memory === true && o.memoryScope === undefined ? undefined : o.memory;
+  const memoryScope = agent ? undefined : o.memoryScope;
+  const conversationSinks = o.conversationSinks;
+  if (memory === undefined && memoryScope === undefined && conversationSinks === undefined) return undefined;
+  if (memory !== undefined && typeof memory !== "boolean" &&
+    (!memory || typeof memory.provider !== "string"))
+    throw new HarnessError("InvalidInput", "Specify a memory provider");
+  const ids = new Set<string>();
+  for (const sink of conversationSinks ?? []) {
+    const id = sink.id ?? sink.provider;
+    if (!id || ids.has(id) || (sink.samplingRate !== undefined &&
+      (!Number.isFinite(sink.samplingRate) || sink.samplingRate < 0 || sink.samplingRate > 1)))
+      throw new HarnessError("InvalidInput", "Invalid sink ID or sampling rate");
+    ids.add(id);
+  }
+  return { memory, memoryScope, conversationSinks };
+}
+
 export function hostConfig(options: ResolvedHarnessOptions): object {
   for (const p of [
     options.executable,
@@ -126,6 +145,7 @@ export function hostConfig(options: ResolvedHarnessOptions): object {
   return {
     state_dir: options.stateDir,
     desktop: {
+      data_options: dataOptions(options),
       integrations: options.integrations,
       integration_policies: options.integrationPolicies,
       compliance: options.compliance ?? (options.complianceSinks?.length ? {} : undefined),
@@ -243,8 +263,9 @@ export function agentWire(a: Agent, depth = 0): object {
     provider: a.provider,
     fallback_model: a.fallbackModel,
     planning: a.planning,
-    memory: a.memory ?? (a.memoryScope !== undefined ? true : undefined),
-    memory_scope: a.memoryScope,
+    memory: typeof a.memory === "object" ? true : a.memory ?? (a.memoryScope !== undefined ? true : undefined),
+    memory_scope: a.memory === false ? undefined : a.memoryScope,
+    data_options: dataOptions(a, true),
     scheduling: a.scheduling,
     auto_skip_questions: a.autoSkipQuestions,
     never_allow_read_write_outside_workspace: a.neverAllowReadWriteOutsideWorkspace,

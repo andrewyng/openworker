@@ -176,7 +176,24 @@ export interface ApplicationGuidance {
   autoApproverContext?: string;
   compaction?: CompactionOptions;
 }
-export interface Agent extends ApplicationGuidance {
+export interface MemoryConfig {
+  provider: string;
+  /** Nonsecret, adapter-validated settings. Use references for credentials. */
+  providerOptions?: Record<string, unknown>;
+}
+export interface ConversationSinkConfig extends MemoryConfig {
+  id?: string;
+  include?: ("userText" | "assistantText" | "toolNames" | "approvalDecisions")[];
+  samplingRate?: number;
+}
+export interface MemoryAndCaptureOptions {
+  memory?: boolean | MemoryConfig;
+  memoryScope?: string;
+  /** Replaces the inherited list. An empty list disables optional sinks. */
+  conversationSinks?: ConversationSinkConfig[];
+}
+
+export interface Agent extends ApplicationGuidance, MemoryAndCaptureOptions {
   builtinTools?: { askUser?: boolean; readHistory?: boolean };
   limits?: TurnLimits;
   integrations?: Record<string, IntegrationOptions>;
@@ -189,7 +206,6 @@ export interface Agent extends ApplicationGuidance {
   provider?: Provider;
   fallbackModel?: string;
   planning?: boolean;
-  memory?: boolean;
   /** Application-owned scope, never a model-selected learner/workspace ID. */
   memoryScope?: string;
   scheduling?: boolean;
@@ -249,7 +265,7 @@ export interface SubagentOptions {
   creationGrant?: { maxCreations: number; tools: string[]; workspace?: { read?: string[]; write?: string[] } };
 }
 
-export interface SessionOptions extends SafetyOptions, ApplicationGuidance {
+export interface SessionOptions extends SafetyOptions, ApplicationGuidance, MemoryAndCaptureOptions {
   /** Labels every turn of this session carries, such as `{ feature: "billing" }`. Names must be declared on the agent. */
   labels?: Record<string, string>;
   /** Token budget and automatic compaction threshold for this new session. */
@@ -292,7 +308,7 @@ export interface Telemetry {
 }
 export interface ComplianceSink { name:string; endpoint:string; credentialEnv:string; allowLoopbackHttp?:boolean }
 export type IntegrationPolicy = "on-by-default" | "off-by-default" | "required" | "forbidden";
-export interface HarnessOptions extends SafetyOptions {
+export interface HarnessOptions extends SafetyOptions, MemoryAndCaptureOptions {
   integrations?: Record<string, IntegrationOptions>;
   integrationPolicies?: Record<string, IntegrationPolicy>;
   complianceSinks?:ComplianceSink[];

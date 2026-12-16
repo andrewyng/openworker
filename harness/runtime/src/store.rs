@@ -257,6 +257,15 @@ pub struct Event {
 /// the runtime safe for shared workers. `recover` may only touch sessions owned
 /// exclusively by this store instance. No automatic replay of tool effects.
 pub trait StateStore: Send {
+    fn claim_conversation(&mut self, _now: i64) -> Result<Option<crate::conversation::Job>> {
+        Ok(None)
+    }
+    fn settle_conversation(&mut self, _result: crate::conversation::Settlement) -> Result<()> {
+        bail!("Conversation delivery unsupported")
+    }
+    fn conversation_health(&self, _sid: &str) -> Result<Value> {
+        bail!("Conversation delivery unsupported")
+    }
     /// Stable, store-assigned app owner for cluster policies.
     fn session_app(&self, _sid: &str) -> Result<Option<String>> {
         Ok(None)
@@ -841,6 +850,7 @@ impl Store {
         sqlite_assistant::migrate(&db)?;
         sqlite_agent_team::migrate(&db)?;
         sqlite_compliance::initialize(&db)?;
+        db.execute_batch(crate::conversation::SCHEMA)?;
         sqlite_observers::initialize(&db)?;
         Ok(Self { db, _lock: lock })
     }
@@ -949,6 +959,18 @@ impl Store {
             kind: kind.into(),
             data,
         };
+        for reference in crate::conversation::pending(s, &event)? {
+            tx.execute(
+                crate::conversation::INSERT,
+                params![
+                    s.id,
+                    reference.dest,
+                    event.event_id,
+                    serde_json::to_string(&reference)?,
+                    reference.turn.is_some()
+                ],
+            )?;
+        }
         tx.commit()?;
         Ok(event)
     }
@@ -1272,9 +1294,12 @@ impl Store {
             .map(|entries| crate::turn_options::reconcile(&mut s, entries))
             .unwrap_or_default();
         let tx = self.db.transaction()?;
-        if s.package.memory {
+        if s.package.memory && s.integrations.memory_provider.is_none() {
             let bank = sqlite_assistant::load_bank(&tx, &crate::assistant_tools::scope(&s))?;
             crate::turn_options::reconcile_memory(&mut s, &bank);
+        }
+        if !s.integrations.conversation_sinks.is_empty() {
+            s.integrations.capture_start = Some(s.history.len());
         }
         s.history.push(input);
         // A bookkeeping decision belongs to the old turn, not the next task.
@@ -1443,6 +1468,69 @@ impl Store {
 }
 
 impl StateStore for Store {
+    fn claim_conversation(&mut self, now: i64) -> Result<Option<crate::conversation::Job>> {
+        use crate::conversation::*;
+        let next = self
+            .db
+            .query_row(READY, [now], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i32>(4)?,
+                ))
+            })
+            .optional()?;
+        let Some((sid, dest, seq, raw, attempt)) = next else {
+            return Ok(None);
+        };
+        let Ok(reference) = serde_json::from_str::<Reference>(&raw) else {
+            self.db.execute(GAP, params![sid, dest, seq])?;
+            return Ok(None);
+        };
+        let mut s = self.metadata(&sid)?;
+        s.history = self
+            .db
+            .prepare(HISTORY)?
+            .query_map(
+                params![sid, reference.first as i64, reference.end as i64],
+                |r| r.get::<_, String>(0),
+            )?
+            .map(|r| Ok(serde_json::from_str(&r?)?))
+            .collect::<Result<Vec<_>>>()?;
+        let Ok(job) = reference.job(&s, seq, attempt) else {
+            self.db.execute(GAP, params![sid, dest, seq])?;
+            return Ok(None);
+        };
+        self.db.execute(
+            &CLAIM.replace('$', "?"),
+            params![sid, dest, seq, now + 30000, job.lease],
+        )?;
+        Ok(Some(job))
+    }
+    fn settle_conversation(&mut self, r: crate::conversation::Settlement) -> Result<()> {
+        use crate::conversation::*;
+        let tx = self.db.transaction()?;
+        let changed = tx.execute(
+            &SETTLE.replace('$', "?"),
+            params![r.sid, r.dest, r.seq, r.state, r.due, r.lease],
+        )?;
+        if changed == 1 && r.state == "sent" {
+            tx.execute(PRUNE, params![r.sid, r.dest, r.seq])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    fn conversation_health(&self, sid: &str) -> Result<Value> {
+        let mut q = self.db.prepare(crate::conversation::HEALTH)?;
+        let mut counts = json!({"pending":0,"blocked":0,"sent":0});
+        for row in q.query_map([sid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (state, n) = row?;
+            counts[state] = json!(n);
+        }
+        Ok(counts)
+    }
     fn supports_memory_management(&self) -> bool {
         true
     }
@@ -2068,5 +2156,37 @@ impl Store {
         }
         tx.commit()?;
         Ok(blob)
+    }
+}
+
+#[cfg(test)]
+mod conversation_queue_tests {
+    use super::*;
+    use crate::conversation::INSERT;
+
+    #[test]
+    fn an_unreadable_stream_or_full_backlog_does_not_starve_other_destinations() -> Result<()> {
+        let mut store = Store::memory()?;
+        for seq in 1..=1028 {
+            store
+                .db
+                .execute(INSERT, params!["s", "unavailable", seq, "invalid", true])?;
+        }
+        store
+            .db
+            .execute(INSERT, params!["s", "other", 2000, "invalid", true])?;
+        // An explicit close with no sampled turns has nothing to deliver.
+        store
+            .db
+            .execute(INSERT, params!["s", "empty", 2001, "invalid", false])?;
+        let health = store.conversation_health("s")?;
+        assert_eq!(health["pending"], 1025);
+        assert_eq!(health["gap"], 1);
+        for _ in 0..2 {
+            assert!(store.claim_conversation(1)?.is_none());
+        }
+        // Both invalid heads were isolated, without advancing the first stream.
+        assert_eq!(store.conversation_health("s")?["gap"], 3);
+        Ok(())
     }
 }

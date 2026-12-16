@@ -40,6 +40,7 @@ pub(super) fn scoped_agent(
         }
     }
     agent.planning = false;
+    agent.data_options = Default::default();
     agent.memory = false;
     agent.memory_scope = None;
     agent.scheduling = false;

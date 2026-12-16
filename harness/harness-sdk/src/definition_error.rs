@@ -50,6 +50,7 @@ const FIELDS: &[&str] = &[
     "planning",
     "memory",
     "memory_scope",
+    "data_options",
     "scheduling",
     "approvals",
     "auto_skip_questions",

@@ -22,7 +22,7 @@ impl Store {
     ) -> Result<MemoryBank> {
         let session = self.metadata(sid)?;
         anyhow::ensure!(
-            session.package.memory,
+            session.package.memory && session.integrations.memory_provider.is_none(),
             "Memory is disabled for this session"
         );
         let scope = assistant_tools::scope(&session);

@@ -83,6 +83,7 @@ pub fn service_release(
         || !agent.planning
         || agent.memory
         || agent.memory_scope.is_some()
+        || !agent.data_options.is_empty()
         || agent.scheduling
         || matches!(agent.approvals, super::Approvals::Only(_))
         || agent.approvals.mode() != profile.approval_mode
