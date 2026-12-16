@@ -367,13 +367,15 @@ test("a busy Board Lead accepts terminal steering and preserves a draft across a
   const output=await terminal(s,[
     {expect:PROMPT,send:plan([shell("sleep 4")])+"\r"},
     {expect:"\\$ sleep 4.*Ctrl-C to stop",send:"Focus on the score display\r"},
-    {expect:"Guidance saved.*Worked for.*› $",send:"\x1b[Z"},
+    {expect:"Guidance saved.*Worked for.*› $",send:"\x1b[Z".repeat(4)},
     {expect:"Ask me · Shift\\+Tab to switch",send:plan([write("result.txt","new")])+"\r"},
     {expect:"Enter to steer Lead",send:"keep this draft",pause:0},
     {expect:"› 1. Allow once",send:"3\r"},
     {expect:"Worked for.*› keep this draft$",send:"\u0015/exit\r"},
   ],["--board","--approval-mode","bypass-approvals"]);
   assert.match(output,/\[pty\] ok, exit status 0/);
+  assert.match(output, /Switching to Ask me…/);
+  assert.doesNotMatch(output, /An approval mode change is in progress/);
   assert.match(output, /Denied · Write result.txt/);
   assert.equal(existsSync(join(s.work,"result.txt")),false);
   const {readdirSync,readFileSync}=await import("node:fs");

@@ -118,9 +118,10 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
 
   const modeLabel=()=>approvalLabels[conversation.approvalMode];
   const nextInputs:string[]=[];
+  let modeSwitch: { mode: ApprovalMode; done: Promise<void> } | undefined;
   function idleStatus(){
-    const parts=[modeLabel()];
-    if(conversation.canChangeLeadApprovalMode)parts.push("Shift+Tab to switch");
+    const parts=[modeSwitch ? "Switching to "+approvalLabels[modeSwitch.mode]+"…" : modeLabel()];
+    if(!modeSwitch && conversation.canChangeLeadApprovalMode)parts.push("Shift+Tab to switch");
     parts.push(conversation.workBoard?"Lead":"OpenWorker",conversation.statusModel.replace(/ \(.*?\)$/,""));
     if(engine.team){
       const tasks=conversation.mailroom.snapshot().tasks;
@@ -132,9 +133,16 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     return parts.join(" · ");
   }
   prompter.onCycleMode=()=>{
-    if(!readingMessage || !conversation.canChangeLeadApprovalMode)return;
-    void changeApprovalMode(conversation,conversation.approvalMode==="ask"?"auto-approve":"ask")
-      .then(()=>prompter.updateStatus(idleStatus()),error=>say(style.red(error.message)));
+    if(!readingMessage || modeSwitch || !conversation.canChangeLeadApprovalMode)return;
+    const mode = conversation.approvalMode==="ask" ? "auto-approve" : "ask";
+    const done = changeApprovalMode(conversation,mode)
+      .catch(error=>say(style.red(error.message)))
+      .finally(()=>{
+        modeSwitch=undefined;
+        if(readingMessage)prompter.updateStatus(idleStatus());
+      });
+    modeSwitch={mode,done};
+    prompter.updateStatus(idleStatus());
   };
   const modelManagers=new WeakMap<Conversation,BoardModelSettings>();
   function modelsFor(c:Conversation){let settings=modelManagers.get(c);if(!settings){settings=new BoardModelSettings(engine,c);modelManagers.set(c,settings);}return settings;}
@@ -912,6 +920,8 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         }) : undefined;
         try { typed = await prompter.ask(`${style.cyan("›")} `, { multiline: true, continuation: "  ", details:screen.details,status: rich ? idleStatus() : undefined }); }
         finally { readingMessage = false; clearTimeout(refresh); unsubscribe?.(); }
+        // A submitted draft or Board wake must not race the pending mode change.
+        if (modeSwitch) await modeSwitch.done;
         if (typed === null) break;
         if (typed === INTERRUPTED) {
           if (workerWake) {
