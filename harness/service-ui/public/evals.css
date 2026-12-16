@@ -501,8 +501,8 @@
 .ev-rubric-criterion{display:flex;align-items:baseline;gap:12px;padding:10px 0;border-top:1px solid #dfe6f1}.ev-rubric-criterion:first-of-type{margin-top:10px}.ev-rubric-criterion p{margin:3px 0;color:#45546b}.ev-rubric-criterion .ev-pill{flex:none}.ev-session-verdict .ev-session-reason{margin-bottom:12px}
 
 .ev-session-verdict { padding: 14px 16px; border-radius: 8px; }
-.ev-rubric-criterion { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: start; }
-.ev-rubric-criterion > .ev-pill { justify-self: start; }
+.ev-rubric-criterion { display: grid; grid-template-columns: 120px minmax(0, 1fr); align-items: start; }
+.ev-rubric-criterion > .ev-pill { justify-self: start; white-space: nowrap; }
 @media (max-width: 540px) { .ev-rubric-criterion { grid-template-columns: 1fr; gap: 6px; } }
 .ev-rubric-criterion > div { min-width: 0; }
 .ev-pill.ev-needs-evidence { background: #fff3df; color: #794906; }

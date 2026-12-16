@@ -282,7 +282,8 @@ To grade a conversation, open its trace and choose **Save session as test case**
 The saved case pins the text conversation and recorded tool evidence through the
 latest completed turn. Open the dataset, choose the saved session and a judge
 profile, and enter one rubric criterion per line. **View evidence** opens the
-cited item in that snapshot and links to its source turn.
+cited item in that snapshot and links to its source turn. **Grading inputs**
+shows the rubric and any required receipt used for the saved run.
 
 For a criterion that requires a recorded result, enable **Required tool receipt**.
 Enter the tool's exact name, optional matching arguments, a JSON pointer in the

@@ -282,6 +282,8 @@ function renderSessionRubric(root, dataset, job, { turn, result, criteria = [] }
   const summary = [
     [counts.pass, "passed"], [counts.fail, "failed"], [counts.insufficient_evidence, "needs evidence"],
   ].filter(([number]) => number).map(([number, label]) => number + " " + label).join(" · ");
+  const receipt = job.evaluator.required_receipt;
+  const rubric = job.evaluator.judge.instructions;
 
   root.innerHTML = `<nav class="ev-breadcrumb" aria-label="Evaluation breadcrumb">
     <a href="#evals">Evals</a> / <a href="${datasetHref(dataset.id)}">${esc(dataset.name)}</a> / Run
@@ -308,6 +310,20 @@ function renderSessionRubric(root, dataset, job, { turn, result, criteria = [] }
   <section class="ev-section"><div class="ev-section-head"><h2>Saved session</h2><a href="${traceLink(turn)}">Open trace ↗</a></div>
     <p>Dataset v${esc(job.dataset_version)} · ${count(turn.turn_count, "turn")} · ${esc(turn.tool_calls)} completed tool calls</p>
     <details class="ev-disclosure"><summary>Final assistant reply</summary><div data-session-answer></div></details>
+    <details class="ev-disclosure"><summary>Grading inputs</summary>
+      <div class="ev-citation">
+        <strong>Rubric used for this run</strong>
+        ${textBlock(rubric)}
+        ${receipt ? `<strong>Required tool receipt</strong>
+          <p>${esc(receipt.label)}</p>
+          ${textBlock(JSON.stringify({
+            tool: receipt.tool,
+            ...(receipt.arguments ? { arguments: receipt.arguments } : {}),
+            resultField: receipt.pointer,
+            expected: receipt.equals,
+          }, null, 2))}` : ""}
+      </div>
+    </details>
   </section>`;
 }
 
