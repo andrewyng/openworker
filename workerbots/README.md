@@ -25,7 +25,7 @@ owteams
 
 - **Continue with ChatGPT** to use an eligible plan for the local Lead and native workers with one sign-in.
 - **Enter an API key** to choose a provider and model. Options include OpenAI, Anthropic, Gemini, OpenRouter, Amazon Bedrock, Azure, NVIDIA and Hugging Face.
-- **Connect Ollama** or **Connect vLLM** to use a tool-capable model you already serve locally.
+- **Connect Ollama**, **Connect llama.cpp** or **Connect vLLM** to use a tool-capable model you already serve locally.
 
 You can start chatting in an empty folder. The Lead prepares Git when coding begins.
 

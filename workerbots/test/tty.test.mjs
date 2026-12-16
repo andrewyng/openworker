@@ -67,13 +67,18 @@ test("a clean team profile shows the cloud and local choices and enters API key 
   assert.match(screen, /\[pty\] ok, exit status 130/);
 });
 
-for(const [name,selection] of [["vllm","3"],["ollama","4"]]){
+for(const [name,selection] of [["vllm","3"],["ollama","4"],["llamacpp","5"]]){
   test("first-run setup starts a native team with "+name,opts,async t=>{
     const s=await sandbox(t);
     delete s.env.ANTHROPIC_API_KEY;
     s.env.OW_HOME=join(s.root,"local-profile");
     const {createServer}=await import("node:http");
     const server=createServer((req,res)=>{
+      if(name==="llamacpp" && req.url==="/v1/chat/completions") {
+        res.setHeader("Content-Type","application/json");
+        res.end(JSON.stringify({choices:[{message:{content:"OK"}}]}));
+        return;
+      }
       if(req.url!=="/v1/models"){res.writeHead(404).end();return;}
       res.setHeader("Content-Type","application/json");
       res.end(JSON.stringify({data:[{id:"fixture/alpha"},{id:"fixture/beta"}]}));
@@ -84,7 +89,8 @@ for(const [name,selection] of [["vllm","3"],["ollama","4"]]){
     const screen=await terminal(s,[
       {expect:"Connect Ollama.*Esc back",send:selection},
       {expect:"Server base URL",send:endpoint+"\r"},
-      {expect:"Choose your first model.*fixture/beta",send:"2"},
+      ...(name==="llamacpp" ? [{expect:"Optional llama.cpp key",send:"\r"},{expect:"Choose a llama.cpp model.*fixture/beta",send:"2"}] :
+        [{expect:"Choose your first model.*fixture/beta",send:"2"}]),
       {expect:PROMPT,send:"/status\r"},
       {expect:"Session.*Team lead.*"+name+"/fixture/beta.*› $",send:"/exit\r"},
     ],[]);

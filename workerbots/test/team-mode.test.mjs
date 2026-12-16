@@ -1727,3 +1727,41 @@ test("per-provider defaults preserve actual model IDs across restarts",async t=>
   assert.equal(reloaded.find(p=>p.id==="openai").defaultModel,"gpt-6.2-sol");
   assert.equal(settings.read().nativeDefault,"openai/gpt-6.2-sol");
 });
+
+test("llama.cpp verifies chat and the selected model before saving a local credential", async t=>{
+  const { BoardModelSettings } = await import("../dist/board-models.js");
+  const { loadProjectEndpoints } = await import("../dist/providers.js");
+  const f=await sandbox(t),key=randomUUID(),stored=[],specs=[];
+  const manager=new BoardModelSettings({options:{env:{CODEX_HOME:f.root},specs,paths:{dir:f.root}},
+    harness:{setModelProvider:p=>{stored.push(p);}}});
+  let good=false;
+  t.mock.method(globalThis,"fetch",async(address,options)=>{
+    const url=new URL(address);
+    assert.equal(url.origin,"http://127.0.0.1:8080");
+    assert.equal(options.headers.authorization,"Bearer "+key);
+    assert.equal(options.redirect,"error");
+    if(url.pathname==="/v1/models")return Response.json({data:[{id:"first"},{id:"chosen"}]});
+    assert.equal(url.pathname,"/v1/chat/completions");
+    assert.equal(JSON.parse(options.body).model,"chosen");
+    return Response.json({choices:good?[{message:{content:"OK"}}]:[]});
+  });
+  await assert.rejects(manager.discoverLlama("http://remote.example/v1",key),/loopback/);
+  await assert.rejects(manager.connectLlama("",key,"unknown"),/currently loaded/);
+  await assert.rejects(manager.connectLlama("",key,"chosen"),/chat reply/);
+  assert.equal(stored.length,0);
+  assert.equal(manager.read().providers.length,0);
+  good=true;
+  await manager.connectLlama("http://127.0.0.1:8080",key,"chosen");
+  assert.equal(stored[0].credentials.apiKey,key);
+  const row=manager.read().providers[0];
+  assert.equal(row.verified,true);
+  assert.equal(row.defaultModel,"chosen");
+  assert.equal(manager.read().nativeDefault,"llamacpp/chosen");
+  assert.ok(!JSON.stringify(row).includes(key));
+  const reloaded=[];
+  loadProjectEndpoints(f.root,reloaded);
+  assert.equal(reloaded[0].defaultModel,"chosen");
+  assert.equal(reloaded[0].baseUrl,"http://127.0.0.1:8080/v1");
+  for(const filename of ["provider-defaults.json","provider-endpoints.json","model-catalogs.json"])
+    assert.ok(!(await readFile(join(f.root,filename),"utf8")).includes(key));
+});

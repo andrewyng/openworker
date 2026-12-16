@@ -15,7 +15,7 @@ export interface BoardModels {
   vendorDefaults?: Record<string,string | undefined>;
   nativeDefault?: string;
   outputLimits?: ReturnType<Engine["outputLimits"]["read"]>;
-  providers:{id:string;defaultModel?:string;label:string;configured:boolean;endpoint:string;cloud?:CloudProvider;address?:string;publicCatalog?:boolean;fixedProtocol?:ProviderProtocol;protocol:ProviderProtocol;models:string[];canSave:boolean}[];
+  providers:{id:string;verified?:boolean;defaultModel?:string;label:string;configured:boolean;endpoint:string;cloud?:CloudProvider;address?:string;publicCatalog?:boolean;fixedProtocol?:ProviderProtocol;protocol:ProviderProtocol;models:string[];canSave:boolean}[];
   vendorLogins:Record<string,string>;vendors:Record<string,string[]>;
   lead:{runtime:string;model:string;limits?:import("./model-limits.js").ModelLimits;editable:boolean};
   customLimits:string[];
@@ -94,11 +94,11 @@ export class BoardModelSettings {
       fallback ? fallback.id+"/"+fallback.defaultModel : undefined;
     return {nativeDefault,outputLimits:this.engine.outputLimits?.read(),providers:specs.map(s=>{
       const cloud = s.cloud;
-      return {id:s.id,defaultModel:this.defaults[s.id] ?? s.defaultModel,label:s.label,configured:usable(s,env),fixedProtocol:cloud?s.api:builtInProtocol(s),protocol:s.protocol ?? s.api,
+      return {id:s.id,verified:this.verifiedLocal.has(s.id),defaultModel:this.defaults[s.id] ?? s.defaultModel,label:s.label,configured:usable(s,env),fixedProtocol:cloud?s.api:builtInProtocol(s),protocol:s.protocol ?? s.api,
         endpoint:cloud ? s.baseUrl ?? "" : new URL(s.baseUrl ?? (s.api==="anthropic"?"https://api.anthropic.com":s.api==="gemini"?geminiEndpoint:"https://api.openai.com")).origin,
         ...(cloud ? { cloud, address: cloudAddress(cloud, s.baseUrl) } : {}),
         ...(hasPublicChatCatalog(s) ? { publicCatalog: true } : {}),
-        canSave:!!s.keyEnv && !openshell,models:[...new Set([...(this.defaults[s.id]?[this.defaults[s.id]!]:[]),...(cloud==="bedrock"?ergoProfiles:this.catalogs[s.id] ?? (s.defaultModel?[s.defaultModel]:[]))])]};
+        ...(s.id==="llamacpp" ? {address:s.baseUrl} : {}),canSave:!!s.keyEnv && !openshell && s.id!=="llamacpp",models:[...new Set([...(this.defaults[s.id]?[this.defaults[s.id]!]:[]),...(cloud==="bedrock"?ergoProfiles:this.catalogs[s.id] ?? (s.defaultModel?[s.defaultModel]:[]))])]};
     }),
       vendorLogins:{...this.vendorLogins},vendors:{codex:[...new Set([...this.codex,...(runtime==="codex" && model?[model]:[])])],claude:[...claudeModels]},
       vendorDefaults:{claude:claudeModels[0],codex:env.OPENWORKER_CODEX_MODEL || this.codexDefault || this.codex[0]},
@@ -106,6 +106,66 @@ export class BoardModelSettings {
       lead:{runtime,model:model || (!leadRuntime ? nativeDefault ?? "" : ""),limits:this.conversation?.entry?.leadLimits,editable:!!leadRuntime && !openshell},storage:process.platform==="linux"?"This process":"System credential store",
       ...(this.engine.team?.connectors ? { roleConnectors: true } : {})};
   }
+  private readonly verifiedLocal = new Set<string>();
+  private llamaSpec(address: string, key: string) {
+    if (this.engine.options.openshell) throw new UsageError("Connect local models on the host.");
+    let endpoint: URL;
+    try { endpoint = new URL(address || "http://127.0.0.1:8080/v1"); }
+    catch { throw new UsageError("Enter a loopback llama.cpp URL."); }
+    if (!["127.0.0.1","localhost","[::1]"].includes(endpoint.hostname) || !["http:","https:"].includes(endpoint.protocol) ||
+        endpoint.username || endpoint.password || endpoint.search || endpoint.hash)
+      throw new UsageError("Use a loopback llama.cpp URL without credentials.");
+    if (endpoint.pathname === "/") endpoint.pathname="/v1";
+    const baseUrl=endpoint.href.replace(/\/+$/,"");
+    const existing=this.engine.options.specs.find(p=>p.id==="llamacpp");
+    if (existing?.savedKey && existing.baseUrl!==baseUrl)
+      throw new UsageError("Remove the saved llama.cpp credential before changing servers.");
+    if (key && (/[\s\x00-\x1f]/.test(key) || key.length>4096)) throw new UsageError("Enter a valid API key.");
+    const token=key || this.engine.options.env.LLAMA_API_KEY;
+    const spec: ProviderSpec={id:"llamacpp",label:"llama.cpp",api:"chat-completions",baseUrl,
+      keyEnv:token ? "LLAMA_API_KEY" : undefined};
+    return {spec,token,existing};
+  }
+
+  async discoverLlama(address: string, key="") {
+    const {spec,token}=this.llamaSpec(address,key);
+    let models:string[];
+    try {
+      models=await listModels(spec,{LLAMA_API_KEY:token});
+    } catch { throw new UsageError("Could not list llama.cpp models. Check the server address and API key."); }
+    const ids=[...new Set(models.filter(id=>modelId(id) && !id.startsWith("-")))].slice(0,5000);
+    if (!ids.length) throw new UsageError("Load a model in llama-server and try again.");
+    return ids;
+  }
+
+  async connectLlama(address: string, key: string, model: string) {
+    const {spec,token,existing}=this.llamaSpec(address,key);
+    const models=await this.discoverLlama(address,key);
+    if (!models.includes(model)) throw new UsageError("Choose a model currently loaded on the server.");
+    try {
+      const response=await fetch(spec.baseUrl+"/chat/completions",{
+        method:"POST",redirect:"error",signal:AbortSignal.timeout(45000),
+        headers:{"content-type":"application/json",...(token?{authorization:"Bearer "+token}:{})},
+        body:JSON.stringify({model,messages:[{role:"user",content:"Reply with OK."}],max_tokens:1024,stream:false}),
+      });
+      if(!response.ok) throw Error();
+      const body=await response.json() as {choices?:{message?:{content?:unknown}}[]};
+      const text=body.choices?.[0]?.message?.content;
+      if(typeof text!=="string" || !text.trim()) throw Error();
+    } catch { throw new UsageError("llama.cpp did not return a chat reply. Check the model and server."); }
+    if (key) {
+      await this.storeCredential(spec,key);
+      spec.savedKey=true;
+    } else {
+      if (existing?.savedKey) throw new UsageError("Re-enter your saved llama.cpp key to reconnect.");
+      await registerProvider(this.engine.harness,spec);
+    }
+    if(existing)Object.assign(existing,spec);else this.engine.options.specs.push(spec);
+    this.saveCatalog(spec,models,model);
+    storeEndpoint(this.engine.options.paths.dir,spec);
+    this.verifiedLocal.add(spec.id);
+  }
+
   async connectLocal(id: "ollama" | "vllm", address: string) {
     if (this.engine.options.openshell) throw new UsageError("Connect local models on the host.");
     const endpoint = new URL(address || (id === "ollama" ? "http://127.0.0.1:11434/v1" : "http://127.0.0.1:8000/v1"));
@@ -187,6 +247,9 @@ export class BoardModelSettings {
     if (args.action === "output-limit") {
       this.engine.outputLimits.set(args.model, args.tokens);
       return;
+    }
+    if (args.action==="local" && args.provider==="llamacpp" && typeof args.endpoint==="string" && typeof args.model==="string") {
+      return this.connectLlama(args.endpoint,typeof args.key==="string"?args.key:"",args.model);
     }
     if (args.action==="local" && (args.provider==="ollama" || args.provider==="vllm") && typeof args.endpoint==="string") {
       await this.connectLocal(args.provider,args.endpoint);

@@ -207,6 +207,7 @@ Run only the commands you need. Catalog calls and sign-in require the relevant s
 | `azure` | `AZURE_OPENAI_API_KEY` and `AZURE_OPENAI_ENDPOINT` | Foundry **Responses**. Pass the Azure deployment name. |
 | `azure-chat` | Same Azure variables | Foundry **Chat Completions**. Pass the Azure deployment name. |
 | `ollama` | Connect Ollama, default `http://127.0.0.1:11434/v1` | Start a tool-capable model first. |
+| `llamacpp` | Connect llama.cpp, default `http://127.0.0.1:8080/v1`, optional `LLAMA_API_KEY` | Start `llama-server` on loopback or use an SSH tunnel. Choose **Find models**, select a model, then **Test & connect** to send a short chat request. |
 | `vllm` | Connect vLLM, default `http://127.0.0.1:8000/v1`, optional `VLLM_API_KEY` | Choose a model served by that endpoint. |
 | `local` | `OPENWORKER_LOCAL_URL` | OpenAI-compatible Chat Completions endpoint |
 

@@ -112,6 +112,10 @@ export async function openMailroomView(
             return;
           }
           try {
+            if(args.action==="llama-models" && typeof args.endpoint==="string") {
+              const models=await approvalSettings.models.discoverLlama(args.endpoint,typeof args.key==="string"?args.key:"");
+              response.writeHead(200).end(JSON.stringify({models}));return;
+            }
             if(args.action==="lead" && args.limits && !approvalSettings.models.read().customLimits.includes(approvalSettings.models.read().lead.runtime))throw Error("This runtime manages its context.");
             await approvalSettings.models.change(args);response.writeHead(200).end(JSON.stringify(approvalSettings.models.read()));}
           catch(error){response.writeHead(400).end(JSON.stringify({error:error instanceof Error?error.message:"Model settings unavailable."}));}return;

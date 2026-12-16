@@ -3512,6 +3512,42 @@ function commitButton(label:string,work:()=>Promise<void>){
     finally{button.disabled=false;}
   },"work-primary");providerActions.append(button);return button;
 }
+function llamaSetup() {
+  dialogStep("llama.cpp","Local models");
+  const endpoint=element("input"),key=element("input"),model=element("select");
+  const previous=data.modelSettings?.providers.find(p=>p.id==="llamacpp");
+  endpoint.placeholder="http://127.0.0.1:8080/v1";
+  endpoint.value=previous?.address ?? "";
+  key.type="password";
+  key.autocomplete="off";
+  providerField("Server base URL",endpoint);
+  providerField("API key (optional)",key);
+  const address=()=>endpoint.value.trim() || endpoint.placeholder;
+  const hint=element("small","Connect to llama-server on the Board host. You can also use an SSH tunnel.");
+  providerBody.append(hint);
+  const discover=commitButton("Find models",async()=>{
+    const request={action:"llama-models",endpoint:address(),key:key.value.trim()};
+    const response=await fetch("api/model-settings",{method:"POST",headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},body:JSON.stringify(request)});
+    const body=await response.json();
+    if (!endpoint.isConnected) return;
+    if (!response.ok) throw Error(body.error || "Could not load models.");
+    if (request.endpoint!==address() || request.key!==key.value.trim()) throw Error("Server details changed. Try again.");
+    model.replaceChildren(...body.models.map((m:string)=>new Option(m,m)));
+    if(previous?.defaultModel && body.models.includes(previous.defaultModel))model.value=previous.defaultModel;
+    providerField("Model",model);
+    hint.textContent="Test sends a short chat request. The selected model becomes the llama.cpp default.";
+    providerMessage.textContent="";
+    discover.remove();
+    endpoint.readOnly=key.readOnly=true;
+    providerActions.append(modelButton("Back",llamaSetup));
+    commitButton("Test & connect",async()=>{
+      await updateModels({action:"local",provider:"llamacpp",endpoint:address(),key:key.value.trim(),model:model.value});
+      key.value="";
+      providerDialog.close();
+      renderModelSettings();
+    });
+  });
+}
 function localProviderSetup(id:"vllm"|"ollama"){
   dialogStep(id==="ollama"?"Ollama":"vLLM","Local models");
   const endpoint=element("input");
@@ -3841,7 +3877,7 @@ function renderModelSettings(){
     }
     const azureChoices=settings!.providers.filter(p=>p.cloud==="azure");
     const azure=azureChoices.find(p=>p.configured) ?? azureChoices[0];
-    const apiKeys=settings!.providers.filter(p=>!["openrouter-account","chatgpt","ollama","vllm"].includes(p.id)
+    const apiKeys=settings!.providers.filter(p=>!["openrouter-account","chatgpt","ollama","llamacpp","vllm"].includes(p.id)
       && (p.cloud!=="azure" || p===azure));
     group("API keys",apiKeys.map(p=>({
       id:p.id,
@@ -3851,7 +3887,12 @@ function renderModelSettings(){
       click:p.canSave?()=>providerSetup(p):undefined,
     })));
     group("Accounts & subscriptions",[...(settings!.providers.some(p=>p.id==="chatgpt") ? [{id:"chatgpt",name:"ChatGPT plan · native agents"}] : []),{id:"codex",name:"ChatGPT · Codex"},{id:"claude",name:"Claude Code"},{id:"openrouter-account",name:"OpenRouter account"}].map(a=>({...a,state:a.id==="chatgpt"?"Connected":a.id==="openrouter-account"?(settings!.providers.find(p=>p.id===a.id)?.configured?"Connected":"Sign in with credits"):settings!.vendorLogins[a.id]!,click:a.id==="chatgpt"?undefined:()=>accountSetup(a.id,a.name)})));
-    group("Local hardware",[{id:"ollama",name:"Ollama"},{id:"llamacpp",name:"llama.cpp"},{id:"vllm",name:"vLLM"}].map(p=>({...p,state:p.id==="llamacpp"?"Planned":settings!.providers.some(s=>s.id===p.id && s.configured)?"Connected":"Connect",click:p.id==="ollama" || p.id==="vllm"?()=>localProviderSetup(p.id as "ollama"|"vllm"):undefined})));
+    group("Local hardware",(["ollama","llamacpp","vllm"] as const).map(id=>{
+      const provider=settings!.providers.find(p=>p.id===id);
+      const state = !provider?.configured ? "Connect" : id==="llamacpp" && !provider.verified ? "Configured" : "Connected";
+      return {id,name:id==="llamacpp"?"llama.cpp":id==="vllm"?"vLLM":"Ollama",state,
+        click:id==="llamacpp"?llamaSetup:()=>localProviderSetup(id)};
+    }));
     if(!box.childElementCount)box.append(element("p","No matching providers."));
   };
   search.oninput=draw;draw();

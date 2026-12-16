@@ -2,7 +2,7 @@
 import { ModelOutputLimits } from "./output-limits.js";
 import { BoardModelSettings } from "./board-models.js";
 import { ChatGPTPlan } from "./chatgpt-plan.js";
-import { connectLocalProvider, pickProviderModel, providerPicker } from "./provider-picker.js";
+import { connectLlamaProvider, connectLocalProvider, pickProviderModel, providerPicker } from "./provider-picker.js";
 import { loadProjectEndpoints } from "./providers.js";
 import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -53,7 +53,7 @@ Usage (also available as owteams)
   owteams-cli session list                       List this folder's saved sessions
   owteams-cli models [provider]                  List the models a provider offers
   owteams-cli providers                          Show which model providers have a key
-  owteams-cli providers setup                    Connect OpenRouter, Ollama, vLLM or an API provider
+  owteams-cli providers setup                    Connect OpenRouter, Ollama, llama.cpp, vLLM or an API provider
   owteams-cli providers chatgpt                  Connect your ChatGPT plan for local native agents
   owteams-cli providers add NAME                 Save a key for this project using OS credential storage
   owteams-cli providers remove NAME              Remove a saved provider key
@@ -804,7 +804,7 @@ export async function main(argv: string[]): Promise<number> {
         const prompt=new Prompter({input:process.stdin,output:process.stderr,isTTY:true,color:false,interactiveChoices:true});
         try{
           process.stderr.write("Set up a token provider\n");
-          const method = await prompt.choose(["Enter an API key", "Continue with ChatGPT", "Connect vLLM", "Connect Ollama"], 0);
+          const method = await prompt.choose(["Enter an API key", "Continue with ChatGPT", "Connect vLLM", "Connect Ollama", "Connect llama.cpp"], 0);
           if (method === undefined || method < 0) return EXIT.interrupted;
           process.stderr.write("\n");
           const say=(line:string)=>process.stderr.write(line+"\n");
@@ -818,6 +818,10 @@ export async function main(argv: string[]): Promise<number> {
             flags.model = "chatgpt/" + model;
             process.stderr.write("Using your ChatGPT plan for the Lead and Implementers.\n");
             id = connection.id;
+          } else if(method===4){
+            const provider=await connectLlamaProvider(manager,prompt,say);
+            id=provider?.id;
+            verifiedModel=provider?.model;
           } else if(method===2 || method===3){
             id=await connectLocalProvider(method===2?"vllm":"ollama",manager,prompt,say);
           } else {

@@ -875,3 +875,45 @@ test("ticket Activity stays chronological and Delivery copies the full commit an
   await delivery.getByText("No accepted review for this commit.").waitFor();
   assert.deepEqual(errors,[]);
 });
+
+test("Board connects to a running llama.cpp server with discovery and a chat test", {skip:skipWithoutHost,timeout:60000},async t=>{
+  const { createServer }=await import("node:http");
+  const requests=[];
+  const server=createServer(async(req,res)=>{
+    const chunks=[];
+    for await(const chunk of req)chunks.push(chunk);
+    res.setHeader("Content-Type","application/json");
+    if(req.url==="/v1/models")return res.end(JSON.stringify({data:[{id:"sample-a"},{id:"sample-b"}]}));
+    if(req.url==="/v1/chat/completions"){
+      requests.push(JSON.parse(Buffer.concat(chunks)).model);
+      return res.end(JSON.stringify({choices:[{message:{content:"OK"}}]}));
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const f=await sandbox(t);
+  let output="";
+  const team=cli(["team"],{cwd:f.work,env:f.env,onStdout:text=>output=text});
+  t.after(()=>team.child.kill());
+  team.child.stdin.write("/board-links\n");
+  const board=await until(()=>privateBoard(output));
+  const browser=await chromium.launch({channel:"chrome"});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  page.setDefaultTimeout(10000);
+  await page.goto(board.url+"&view=settings%2Fmodels");
+  const card=page.locator(".provider-card").filter({hasText:"llama.cpp"});
+  await card.click();
+  const dialog=page.locator("#provider-dialog");
+  await dialog.getByLabel("Server base URL").fill("http://127.0.0.1:"+server.address().port);
+  await dialog.getByRole("button",{name:"Find models"}).click();
+  await dialog.locator("select").selectOption("sample-b");
+  assert.deepEqual(requests,[]);
+  await dialog.getByRole("button",{name:"Test & connect"}).click();
+  await card.getByText("Connected").waitFor();
+  assert.deepEqual(requests,["sample-b"]);
+  assert.equal(await card.locator(".account-check").count(),1);
+  team.child.stdin.end("/exit\n");
+  assert.equal((await team).code,0);
+});

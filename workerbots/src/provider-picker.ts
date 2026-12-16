@@ -4,6 +4,21 @@ import type { BoardModelSettings } from "./board-models.js";
 import { defaultBedrockRegion, geminiEndpoint, modelId, protocols, type ProviderProtocol } from "./providers.js";
 import type { Prompter } from "./prompter.js";
 
+export async function connectLlamaProvider(settings:BoardModelSettings,prompt:Prompter,say:(s:string)=>void) {
+  const endpoint=await prompt.ask("Server base URL (Enter for http://127.0.0.1:8080/v1) › ");
+  if(typeof endpoint!=="string")return;
+  const key=await prompt.ask("Optional llama.cpp key (hidden, Enter to skip) › ",{secret:true});
+  if(typeof key!=="string")return;
+  const models=await settings.discoverLlama(endpoint.trim(),key.trim());
+  say("Choose a llama.cpp model to test with a short chat request");
+  const index=await prompt.choose(models,0);
+  if(index===undefined || !models[index])return;
+  const model=models[index]!;
+  await settings.connectLlama(endpoint.trim(),key.trim(),model);
+  say("Connected · "+model);
+  return {id:"llamacpp",model};
+}
+
 export async function connectLocalProvider(id:"ollama"|"vllm", settings:BoardModelSettings, prompt:Prompter, say:(s:string)=>void) {
   const endpoint=await prompt.ask("Server base URL (Enter for local default) › ");
   if(typeof endpoint!=="string")return;
@@ -31,8 +46,9 @@ export async function providerPicker(settings:BoardModelSettings,prompt:Prompter
   const labels=providers.map(p=>p.cloud==="azure"
     ? "Azure / Microsoft Foundry"+(azureChoices.some(choice=>choice.configured)?" · configured":"")
     : p.label+(p.configured?" · configured":""));
-  const index=await choose("Model providers",[...labels,...(keysOnly?[]:["Add custom provider","Sign in with OpenRouter account","Connect Ollama","Connect vLLM"])]);
+  const index=await choose("Model providers",[...labels,...(keysOnly?[]:["Add custom provider","Sign in with OpenRouter account","Connect Ollama","Connect vLLM","Connect llama.cpp"])]);
   if(index<0)return;
+  if(index===providers.length+4)return connectLlamaProvider(settings,prompt,say);
   if(index>providers.length+1){
     const id=index===providers.length+2?"ollama":"vllm";
     const connected = await connectLocalProvider(id,settings,prompt,say);
