@@ -129,8 +129,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       const pending=engine.team.approvalsFor(conversation.mailroom).length;
       if(pending)parts.push(pending+" awaiting approval");
     }
-    if (engine.options.boardRoles) parts.push("@ tickets");
-    return parts.concat("/ commands").join(" · ");
+    return parts.join(" · ");
   }
   prompter.onCycleMode=()=>{
     if(!readingMessage || !conversation.canChangeLeadApprovalMode)return;

@@ -41,6 +41,9 @@ export class TerminalDock extends Writable {
   private terminalColumns=0;
   private lastRows:string[]=[];
   private cursor="";
+  private editRow=0;
+  private editColumn=1;
+  private midLine=false;
   approvalPage = 0;
   private wrappedPreview?: { source: readonly string[]; width: number; rows: {text:string; line:number; gutter:number}[] };
   constructor(private readonly terminal:NodeJS.WriteStream,private readonly style:Style){super();}
@@ -49,6 +52,8 @@ export class TerminalDock extends Writable {
 
   override _write(chunk:Buffer,_encoding:BufferEncoding,done:()=>void){
     const text=chunk.toString();
+    // A transient spinner can be repainted. Preserve a partial reply across resizes.
+    if(text)this.midLine=!text.endsWith("\n") && !text.startsWith("\r\x1b[2K");
     this.terminal.write(this.height ? "\x1b8"+text+"\x1b7"+this.cursor : text);
     done();
   }
@@ -162,10 +167,30 @@ export class TerminalDock extends Writable {
     const rule=this.style.dim("─".repeat(width));
     const rows=[...extra,rule,...visible.map((line,i)=>(i===0?prompt:" ".repeat(prefix.length))+line),rule,status];
     const top=Math.max(2,this.rows-rows.length+1);
-    const layoutChanged=this.height!==rows.length || this.rows!==this.terminalRows || this.columns!==this.terminalColumns;
+    const resized=this.rows!==this.terminalRows || this.columns!==this.terminalColumns;
+    const layoutChanged=this.height!==rows.length || resized;
     let out="";
     if(layoutChanged){
-      if(this.height){
+      if(this.height && resized){
+        // tmux can reset the scroll region and leave the saved cursor inside
+        // the dock. Locate the old dock from the live caret instead, allowing
+        // for long rules and menu rows that wrapped when the pane narrowed.
+        let up=this.editRow;
+        if(this.columns<this.terminalColumns){
+          const cols=Math.max(1,this.columns);
+          up+=Math.floor((this.editColumn-1)/cols);
+          for(const row of this.lastRows.slice(0,this.editRow)){
+            const plain=row.replace(/\x1b\[[0-9;]*m/g,"");
+            up+=inputLayout(plain,0,cols).lines.length-1;
+          }
+        }
+        out+="\x1b7\x1b[r\x1b8\r"+(up ? "\x1b["+up+"A" : "")+"\x1b[J";
+        // Make room below the transcript, scrolling only if necessary. Resume a
+        // partially streamed line on a fresh row rather than overwriting it.
+        if(!this.midLine)out+="\x1b[A";
+        const reserve=this.rows-top+1;
+        out+="\x1bD".repeat(reserve)+"\x1b["+reserve+"A\x1b7";
+      } else if(this.height){
         const oldTop=Math.max(1,Math.min(this.rows,this.terminalRows-this.height+1));
         if (top < oldTop) {
           // Scroll only as far as necessary to keep the saved transcript cursor
@@ -185,7 +210,9 @@ export class TerminalDock extends Writable {
     }
     if(layoutChanged || force || this.lastRows[inputRow]!==rows[inputRow])
       out+=at(top+inputRow)+rows[inputRow]+"\x1b[K";
-    const position=at(top+inputRow,Math.min(this.columns,answerRow === undefined ? prefix.length+caret.column+1 : answerColumn));
+    this.editRow=inputRow;
+    this.editColumn=Math.min(this.columns,answerRow === undefined ? prefix.length+caret.column+1 : answerColumn);
+    const position=at(top+inputRow,this.editColumn);
     if(out || position!==this.cursor)this.terminal.write(out+position);
     this.cursor=position;
     this.lastRows=rows;

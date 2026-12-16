@@ -1,9 +1,10 @@
 import { test } from "node:test";
+import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { CLI, call, here, plan, sandbox, shell, skipWithoutHost } from "./helpers.mjs";
+import { CLI, call, here, plan, sandbox, shell, skipWithoutHost, until } from "./helpers.mjs";
 
 // These drive the CLI through a real pseudo-terminal, which needs Python 3 on macOS or Linux.
 let python = process.platform === "win32" ? undefined : "python3";
@@ -293,6 +294,38 @@ test("consecutive slash commands are separated by one empty transcript line",opt
   assert.match(transcript,/Session tokens[^\n]*\n\n You +\/status/);
 });
 
+test("tmux keeps both Lead replies visible after resizing a detached session", {
+  skip:skipWithoutHost || (process.platform==="win32" && "Needs tmux"),timeout:90000,
+},async t=>{
+  try { execFileSync("tmux",["-V"]); }
+  catch { return t.skip("Needs tmux"); }
+  const s=await sandbox(t);
+  // Check the rendered pane. Raw PTY bytes still contain replies overwritten by the dock.
+  const socket="ow-resize-"+randomUUID();
+  const tmux=(...args)=>execFileSync("tmux",["-L",socket,"-f","/dev/null",...args],
+    {cwd:s.work,env:s.env,encoding:"utf8",stdio:["ignore","pipe","pipe"]});
+  tmux("new-session","-d","-x","120","-y","36","-s","chat",process.execPath,CLI,"team");
+  t.after(()=>{try{tmux("kill-server");}catch{/* Server already stopped. */}});
+  const pane=()=>tmux("capture-pane","-p","-t","chat");
+  await until(()=>pane().includes("Shift+Tab to switch"));
+  tmux("resize-window","-t","chat","-x","132","-y","34");
+  await until(()=>tmux("display-message","-p","-t","chat","#{scroll_region_lower}").trim()==="29");
+  const send=message=>{
+    tmux("send-keys","-t","chat","-l",message);
+    tmux("send-keys","-t","chat","Enter");
+  };
+  for (let i=1;i<=2;i++) {
+    send(plan([]));
+    await until(()=>(pane().match(/Worked for/g)??[]).length===i,30000);
+  }
+  const rendered=pane();
+  assert.equal(rendered.match(/Resource fixture finished/g)?.length,2);
+  assert.equal(rendered.match(/TEST_RESOURCE_GRANTS/g)?.length,2);
+  assert.doesNotMatch(rendered,/@ tickets|\/ commands/);
+  assert.match(rendered.trimEnd().split("\n").at(-1),/Ask me · Shift\+Tab to switch · Lead/);
+  send("/exit");
+});
+
 test("command picker selects usage and releases the draft on Escape", opts, async (t) => {
   const s = await sandbox(t);
   const screen = await terminal(s, [
@@ -300,7 +333,7 @@ test("command picker selects usage and releases the draft on Escape", opts, asyn
     { expect: "Tab fill", send: "\u001b[B\t\r" },
     { expect: "Session tokens · 0 in · 0 out.*› $", send: "/sta" },
     { expect: "Tab fill.*› /sta$", send: "\u001b" },
-    { expect: "/ commands.*› /sta$", send: "tus\r" },
+    { expect: "Ask me.*› /sta$", send: "tus\r" },
     { expect: "Session   not started yet.*› $", send: "/exit\r" },
   ]);
   assert.match(screen, /\[pty\] ok, exit status 0/);
