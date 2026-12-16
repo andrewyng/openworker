@@ -473,7 +473,7 @@ export class CliTeam {
       const roster=this.rosters.get(room!);
       if(!this.sharedLocal || !this.spawnWorker || !roster)throw new UsageError("Choose a managed local team.");
       const mode=args.mode;
-      if(!validWorkerApproval(mode))throw new UsageError("Choose Manual or LLM reviewer.");
+      if(!validWorkerApproval(mode))throw new UsageError("Choose “Ask me” or “Approve for me”.");
       if(args.previous!==(roster.defaultWorkerApproval??"auto-approve"))
         throw new UsageError("The worker default changed. Check its current setting.");
       const next={...roster,defaultWorkerApproval:mode};
@@ -483,7 +483,7 @@ export class CliTeam {
     }
     if(action==="approval-mode"){
       const mode=args.mode;
-      if(!validWorkerApproval(mode))throw new UsageError("Choose Manual or LLM reviewer.");
+      if(!validWorkerApproval(mode))throw new UsageError("Choose “Ask me” or “Approve for me”.");
       await this.updatePolicy(id+"/"+name,async()=>{
         const staffing=this.staffing(room!);
         if(args.applyDefault===true && mode!==staffing.defaultWorkerApproval)

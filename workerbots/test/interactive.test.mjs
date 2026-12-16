@@ -105,6 +105,9 @@ test("a session: /model and /approvals continue in a copy and keep the original"
   assert.equal((r.stdout.match(/Allow this\?/g) ?? []).length, 1);
   assert.match(r.stdout, /Model: anthropic\/claude-haiku-5-5/);
   assert.match(r.stdout, /Approval mode: Bypass approvals/);
+  assert.match(r.stdout, /\/approvals ask · Ask me/);
+  assert.match(r.stdout, /\/approvals auto-approve · Approve for me/);
+  assert.match(r.stdout, /AI reviews the agent’s tool calls/);
   assert.match(r.stdout, /Unknown provider "nope"/);
   assert.match(r.stdout, /Unknown mode "yolo"/);
   assert.ok(existsSync(join(s.work, "b.txt")));
@@ -605,7 +608,7 @@ test("a legacy runtime without local tool policy still supports timed ticket app
   assert.equal((await lead).code,0);
   const resumed=await session(s,["/status","/exit"],["-c"]);
   assert.equal(resumed.code,0,resumed.stderr);
-  assert.match(resumed.stdout,/Approvals\s+LLM reviewer/);
+  assert.match(resumed.stdout,/Approvals\s+Approve for me/);
 });
 
 test("a local Lead resumes its conversation and asks again for a changed Board tool",opts,async t=>{

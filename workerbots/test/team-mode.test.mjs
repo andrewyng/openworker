@@ -449,7 +449,7 @@ test("Board defaults affect only future native workers and persist independently
   const access=(action,args)=>team.workerAccess("s_test",action,args);
   const staff=()=>board.snapshot().staffing;
   assert.equal(staff().defaultWorkerApproval,"auto-approve");
-  await assert.rejects(access("approval-default",{mode:"bypass-approvals",previous:"auto-approve"}),/Manual/);
+  await assert.rejects(access("approval-default",{mode:"bypass-approvals",previous:"auto-approve"}),/Ask me.*Approve for me/);
   await access("approval-default",{mode:"ask",previous:"auto-approve"});
   await assert.rejects(access("approval-default",{mode:"ask",previous:"auto-approve"}),/changed/);
   await assert.rejects(access("approval-mode",{name:"implementer-1",mode:"auto-approve",previous:"ask",applyDefault:true}),/default changed/);
@@ -467,7 +467,7 @@ test("Board defaults affect only future native workers and persist independently
   assert.equal(snapshot().managed["implementer-1"].approvalMode,"auto-approve");
 });
 
-test("a native Manual default does not control external workers",async t=>{
+test("a native Ask me default does not control external workers",async t=>{
   const {team,board}=await fixture(t);
   const access=(action,args)=>team.workerAccess("s_test",action,args);
   await access("approval-default",{mode:"ask",previous:"auto-approve"});

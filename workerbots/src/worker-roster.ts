@@ -65,7 +65,7 @@ async function createFromRoster(ui:RosterUI, view:WorkSnapshot, staffing:TeamSta
   if(!invite){
     say("  Runtime    "+(runtime==="openworker"?"OpenWorker":runtime));
     say("  Model      "+(modelName(model) || (source && view.workerControls?.[source]?.model) || staffing.routes[role]?.model || "Use role default"));
-    say("  Approvals  "+(runtime==="openworker"?approvalLabels[staffing.defaultWorkerApproval??"auto-approve"]:supportsWorkerReviewer(runtime)?"LLM reviewer":"Managed by runtime"));
+    say("  Approvals  "+(runtime==="openworker"?approvalLabels[staffing.defaultWorkerApproval??"auto-approve"]:supportsWorkerReviewer(runtime)?approvalLabels["auto-approve"]:"Managed by runtime"));
   }
   say(invite?"Enter to create invitation · Esc back":"Enter to create worker · Esc back");
   const value=await prompt.ask("  Name › ",{initial:suggestedName(source ?? role,view.roles)});

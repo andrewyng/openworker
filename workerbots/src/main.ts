@@ -14,7 +14,7 @@ import { PassThrough, Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { Attachment, LocalOpenShell, resolveRuntimeExecutable } from "@openworkerai/harness-sdk";
 import {
-  APPROVAL_MODES,
+  APPROVAL_MODES, approvalLabels, approvalHelp,
   UsageError,
   cliHome,
   loadConfig,
@@ -69,7 +69,7 @@ Sessions
 Choices
   -m, --model <provider/model>   For example anthropic/claude-sonnet-5-5
       --approval-mode <mode>     ask (default), auto-approve or bypass-approvals
-      --reviewer-model <p/m>     Model that reviews actions in auto-approve mode
+      --reviewer-model <p/m>     Model that reviews proposed agent actions
       --dir <path>               Work in this folder instead of the current one
       --sandbox off              Run locally with your own permissions
       --sandbox openshell        Set up a project sandbox on the local Docker OpenShell gateway
@@ -110,11 +110,9 @@ Other
   -h, --help
 
 Approval modes
-  ask               Manual · Review edits and commands yourself.
-  auto-approve      LLM reviewer · A model reviews actions and asks you when unsure.
-  bypass-approvals  Bypass approvals · Fixed safety rules and owner merge approvals still apply.
+${APPROVAL_MODES.map(mode => '  ' + mode.padEnd(18) + approvalLabels[mode] + ' · ' + approvalHelp[mode]).join("\n")}
 
-For local native teams, the Lead starts in Manual and new workers use LLM reviewer
+For local native teams, the Lead uses “Ask me” and new workers use “Approve for me”
 by default. Use Settings → Approvals on the Board or press Tab on a worker in /worker.
 
 New sessions default to --sandbox off. Continuing restores the saved sandbox settings.

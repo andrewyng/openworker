@@ -100,7 +100,7 @@ A run is attended when stdin and stderr are terminals and the prompt is not pipe
 | `--fork` | With `-s` or `-c`, copy a non-team conversation and keep the original. Boards cannot be forked. |
 | `-m PROVIDER/MODEL`, `--model PROVIDER/MODEL` | Select a model for a new or forked conversation. |
 | `--approval-mode MODE` | Choose `ask`, `auto-approve` or `bypass-approvals`. |
-| `--reviewer-model PROVIDER/MODEL` | Choose the model to review eligible actions in LLM reviewer mode. |
+| `--reviewer-model PROVIDER/MODEL` | Choose the model to review eligible actions in **Approve for me** mode. |
 | `--env-file PATH` | Read an additional key file. Repeatable. |
 | `--sandbox off`, `--sandbox openshell` | Choose host execution or [OpenShell](#openshell). A saved team or procedure can specify its backend. |
 | `--board`, `--board-role NAME=ROLE` | Enable a Work board and optionally label each named worker. Repeat the role flag once per worker. |
@@ -162,7 +162,7 @@ These commands belong in the interactive prompt. Availability depends on the ses
 | `/board work-1`, `/board usage [CARD]` | Open a ticket or inspect measured usage for the Board or a single ticket. |
 | `/board channel NAME`, `/board mcp` | Read recent channel posts or print the read-only Board MCP URL. |
 | `/worker [NAME]` | Open the roster or inspect a worker’s activity. Use arrows to select, Tab for approvals, Enter for activity and D to duplicate or invite another worker. |
-| `/worker NAME approvals manual`, `/worker NAME approvals reviewer` | Set a local native worker’s mode. The older `auto` spelling also selects LLM reviewer. |
+| `/worker NAME approvals manual`, `/worker NAME approvals reviewer` | Set a local native worker’s mode. The older `auto` spelling also selects **Approve for me**. |
 | `/worker stop [NAME]` | Stop a queued or active assignment. Specify a name if several are active. |
 | `/worker resolve TASK completed`, `/worker resolve TASK stopped` | Record a checked outcome using the Mailroom task ID. |
 | `/board resolve CARD completed`, `/board resolve CARD stopped` | Resolve a card with no recorded Mailroom task. Inspect the checkout first. |
@@ -271,13 +271,13 @@ Provider IDs start with a lowercase letter and contain up to 32 lowercase letter
 
 | CLI value | Display name | Behavior |
 | --- | --- | --- |
-| `ask` | Manual | Ask for actions such as file edits and shell commands. Local reads and searches normally run directly. |
-| `auto-approve` | LLM reviewer | A model can allow, deny or escalate a proposed action. An uncertain decision asks the operator. |
+| `ask` | **Ask me** | Ask for actions such as file edits and shell commands. Local reads and searches normally run directly. |
+| `auto-approve` | **Approve for me** | AI can approve or deny the agent’s proposed tool calls. When unsure, it asks you. |
 | `bypass-approvals` | Bypass approvals | Skip routine approval prompts. Fixed runtime restrictions and explicit owner merge decisions still apply. |
 
-A new local Lead defaults to Manual. Managed native Implementers and Verifiers start with LLM reviewer unless you change the Board default. Changing the Lead’s mode leaves worker choices alone.
+A new local Lead defaults to **Ask me**. Managed native Implementers and Verifiers start with **Approve for me** unless you change the Board default. Changing the Lead’s mode leaves worker choices alone.
 
-- **Lead.** Use **Settings → Approvals**, `/approvals MODE` or Shift+Tab while an eligible Lead is idle. Shift+Tab toggles Manual and LLM reviewer. A standalone native conversation can continue in a copy after a mode change.
+- **Lead.** Use **Settings → Approvals**, `/approvals MODE` or Shift+Tab while an eligible Lead is idle. Shift+Tab toggles **Ask me** and **Approve for me**. A standalone native conversation can continue in a copy after a mode change.
 - **Worker.** The worker composer, Settings and `/worker` control the same per-worker policy. Press Tab on a worker or type `/worker implementer-1 approvals reviewer`. Use `manual` to switch back. Only local native workers with runtime support can change during a task. A waiting approval still requires its own answer.
 - **Board default.** Save the default for new and duplicated native workers under **Settings → Approvals**. **Apply default to all** asks for confirmation before updating eligible existing workers. If an update fails, check the named workers individually.
 - **Decision.** In the interactive picker choose a number or use arrows and Enter. Page through long files or diffs before approving. In a plain text prompt, `y` allows once, `a` grants the offered session permission and `n REASON` denies with an optional explanation. A session grant may cover different arguments to the same tool.
@@ -442,7 +442,7 @@ owteams mcp remove calendar
 owteams mcp remove localfixture
 ```
 
-Use a distinct server name, starting with a letter. `coding` is reserved. HTTP registration accepts `127.0.0.1` or `[::1]` without credentials, query or fragment. Stdio arguments follow `--`. Configured MCP tools require approval in Manual mode. Changing an endpoint can require a new server name. For standalone conversations, fork after changing the tool set.
+Use a distinct server name, starting with a letter. `coding` is reserved. HTTP registration accepts `127.0.0.1` or `[::1]` without credentials, query or fragment. Stdio arguments follow `--`. Configured MCP tools require approval in **Ask me** mode. Changing an endpoint can require a new server name. For standalone conversations, fork after changing the tool set.
 
 `/board mcp` serves a different purpose. It prints a read-only interface to the current Board. Use a scoped invitation for an agent that needs to claim work.
 
@@ -478,7 +478,7 @@ The Lead can inspect roles with `team.personas`, create a worker with `team.spaw
 
 Managed vendor workers run in assignment worktrees using the host user’s permissions. A temporary MCP endpoint exposes the active card, brief messages and appropriate submission tools. Report evidence or a blocker before exiting. Use `OPENWORKER_CODEX_MODEL` for a supported Codex fallback model and `OPENWORKER_CLAUDE_SETTINGS` for an operator-controlled Claude settings file.
 
-A local managed Codex Lead can send permission requests to the Board. LLM reviewer mode uses the Codex reviewer where supported. New local Codex and Claude Code worker processes request their respective automatic permission modes when configured. Active vendor processes retain their starting mode. Check each vendor’s login and policy separately.
+A local managed Codex Lead can send permission requests to the Board. **Approve for me** mode uses the Codex reviewer where supported. New local Codex and Claude Code worker processes request their respective automatic permission modes when configured. Active vendor processes retain their starting mode. Check each vendor’s login and policy separately.
 
 ### Join an existing team
 

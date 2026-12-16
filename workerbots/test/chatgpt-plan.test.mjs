@@ -237,7 +237,7 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
   assert.equal(git("show",item.integrated.commit+":hello.txt").toString(),"Hello\n");
   assert.equal(git("show",submitted+":hello.txt").toString(),"Hello\n");
   assert.equal(exchanges,1);
-  assert.ok(reviews>0,"the native worker used its LLM reviewer");
+  assert.ok(reviews>0,"the native worker requested AI review of its tool calls");
   assert.ok(reviewedCommit,"the reviewer received Git evidence for the actual commit");
   team.child.stdin.end("/exit\n");
   assert.equal((await team).code,0);

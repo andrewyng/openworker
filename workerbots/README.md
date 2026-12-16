@@ -71,7 +71,7 @@ The example below uses a custom roster. While `pixel` tunes Gravity Run, `nova` 
 
 ### Decide when to be asked
 
-The Lead starts in **Manual** mode. Local native workers start with **LLM reviewer**. The reviewer asks you when it’s unsure, so you may still see an approval prompt.
+The Lead starts in **Ask me** mode. Local native workers start in **Approve for me** mode. AI reviews the agent’s proposed tool calls and can approve them, deny them, or ask you when unsure.
 
 In the terminal, type `/worker`, select a worker and press **Tab** to switch its mode. Pending requests still need a decision.
 

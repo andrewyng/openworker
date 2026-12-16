@@ -1,3 +1,4 @@
+import { approvalLabels, approvalHelp } from "./approval-modes.js";
 import { avatarShade, avatarShades, avatarThemes } from "./avatar-themes.js";
 const viewIcon = '<svg class="mode-icon icon-view" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
 const operatorIcon = '<svg class="mode-icon icon-operator" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16-1 5 5-1L21 7l-4-4L4 16Zm10-10 4 4"/></svg>';
@@ -260,8 +261,8 @@ export const page = `<!doctype html>
             <form id="lead-approval-settings" class="setting-row" hidden>
               <div><label for="lead-approval-mode">Lead approval mode</label><small id="lead-approval-help"></small></div>
               <div class="setting-control"><select id="lead-approval-mode">
-                <option value="ask">Manual</option><option value="auto-approve">LLM reviewer</option>
-                <option value="bypass-approvals">Bypass approvals</option>
+                <option value="ask">${approvalLabels.ask}</option><option value="auto-approve">${approvalLabels["auto-approve"]}</option>
+                <option value="bypass-approvals">${approvalLabels["bypass-approvals"]}</option>
               </select><button type="submit">Save</button></div>
               <p id="lead-approval-status" role="status" class="setting-status"></p>
             </form>
@@ -270,7 +271,7 @@ export const page = `<!doctype html>
                 <div><label for="worker-default-mode">Default worker approval mode</label>
                   <small>Applies to new and duplicated native workers on this Board.</small></div>
                 <div class="setting-control">
-                  <select id="worker-default-mode"><option value="ask">Manual</option><option value="auto-approve">LLM reviewer</option></select>
+                  <select id="worker-default-mode"><option value="ask">${approvalLabels.ask}</option><option value="auto-approve">${approvalLabels["auto-approve"]}</option></select>
                   <button type="submit" class="settings-button">Save</button>
                 </div>
               </form>
@@ -278,7 +279,7 @@ export const page = `<!doctype html>
                 <h3 id="worker-approval-title">Worker approval modes</h3>
                 <button type="button" class="settings-button" id="apply-worker-default">Apply default to all</button>
               </div>
-              <p class="worker-approval-note">The LLM reviewer asks you when unsure. Mode changes apply to future calls, even during a task. Pending requests still need a decision.</p>
+              <p class="worker-approval-note">With “${approvalLabels["auto-approve"]}”, ${approvalHelp["auto-approve"]} Mode changes apply to future actions. Pending requests still need a decision.</p>
               <div id="confirm-worker-default" hidden>
                 <span></span>
                 <button type="button" class="settings-button" id="cancel-worker-default">Cancel</button>
@@ -319,7 +320,7 @@ export const page = `<!doctype html>
             <form id="agent-compose" class="chat-compose">
               <textarea id="agent-text" rows="1" maxlength="4000" aria-label="Message to agent"></textarea>
               <div id="compose-attachment" hidden></div>
-              <footer><input type="file" id="agent-file" hidden><button id="agent-attach" class="compose-add" type="button" aria-label="Attach a file or image"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg></button><span id="compose-auth" class="auth-wrap" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2 17 5v4c0 4-3 7-7 9-4-2-7-5-7-9V5z"/><path d="m7 9 2 2 4-4"/></svg><select id="compose-mode" aria-label="Lead approval mode in chat" aria-describedby="auth-tooltip"><option value="ask">Manual</option><option value="auto-approve">LLM reviewer</option><option value="bypass-approvals">Bypass approvals</option><option disabled hidden value="runtime">Managed by runtime</option></select><span id="auth-tooltip" role="tooltip"></span></span><span class="compose-space"></span><button id="compose-model" type="button"></button><button id="agent-send" type="submit" aria-label="Send message"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 15V5m-5 5 5-5 5 5"/></svg></button></footer>
+              <footer><input type="file" id="agent-file" hidden><button id="agent-attach" class="compose-add" type="button" aria-label="Attach a file or image"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg></button><span id="compose-auth" class="auth-wrap" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2 17 5v4c0 4-3 7-7 9-4-2-7-5-7-9V5z"/><path d="m7 9 2 2 4-4"/></svg><select id="compose-mode" aria-label="Lead approval mode in chat" aria-describedby="auth-tooltip"><option value="ask">${approvalLabels.ask}</option><option value="auto-approve">${approvalLabels["auto-approve"]}</option><option value="bypass-approvals">${approvalLabels["bypass-approvals"]}</option><option disabled hidden value="runtime">Managed by runtime</option></select><span id="auth-tooltip" role="tooltip"></span></span><span class="compose-space"></span><button id="compose-model" type="button"></button><button id="agent-send" type="submit" aria-label="Send message"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 15V5m-5 5 5-5 5 5"/></svg></button></footer>
               <small id="agent-delivery"></small><small id="agent-send-status" role="status"></small>
             </form>
           </div>
@@ -1464,7 +1465,7 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 .compose-space {flex:1}
 #agent-compose .auth-wrap {position:relative;display:inline-flex;align-items:center;color:var(--muted);gap:4px}
 #agent-compose .auth-wrap[hidden],#agent-compose[data-access="viewer"] footer {display:none}
-.auth-wrap select {font:inherit;font-size:13px;max-width:130px;color:inherit;background:transparent;border:0;cursor:pointer}
+.auth-wrap select {font:inherit;font-size:13px;max-width:150px;color:inherit;background:transparent;border:0;cursor:pointer}
 .auth-wrap select option {background:var(--surface);color:var(--ink)}
 #auth-tooltip {position:absolute;bottom:calc(100% + 8px);left:-8px;z-index:5;display:none;width:max-content;max-width:min(350px,70vw);padding:11px 14px;border-radius:10px;background:var(--surface-raised);color:var(--ink);border:1px solid var(--control-border);box-shadow:0 4px 18px var(--shadow);white-space:pre-line;font-size:12px;line-height:1.55;pointer-events:none}
 .auth-wrap:hover #auth-tooltip,.auth-wrap:focus-within #auth-tooltip {display:block}

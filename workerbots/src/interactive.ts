@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import type { HistoryItem, Interruption } from "@openworkerai/harness-sdk";
-import { APPROVAL_MODES, approvalLabels, UsageError, type ApprovalMode, type CliConfig } from "./config.js";
+import { APPROVAL_MODES, approvalHelp, approvalLabels, UsageError, type ApprovalMode, type CliConfig } from "./config.js";
 import type { Approval, Conversation, Engine, Question, SessionChoice, TurnHandlers, TurnResult } from "./engine.js";
 import { verificationChoices } from "./lead-preferences.js";
 import { shortTool } from "./events.js";
@@ -608,7 +608,10 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       case "/approvals": {
         if (!arg) {
           say(`Approval mode: ${modeLabel()}`);
-          for(const key of APPROVAL_MODES)say(style.dim(`  /approvals ${key} · ${approvalLabels[key]}`));
+          for (const key of APPROVAL_MODES) {
+            say(`  /approvals ${key} · ${approvalLabels[key]}`);
+            say(style.dim("    " + approvalHelp[key]));
+          }
           break;
         }
         if (!APPROVAL_MODES.includes(arg as ApprovalMode)) throw new UsageError(`Unknown mode "${arg}". Modes: ${APPROVAL_MODES.join(", ")}`);
@@ -756,10 +759,11 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
           const info=board?.snapshot().staffing?.managed[name];
           if(!info?.editableApprovals)throw new UsageError("This runtime manages its own approvals.");
           const next=mode ?? (info.approvalMode==="ask"?"reviewer":"manual");
-          if(next!=="manual" && next!=="auto" && next!=="reviewer")throw new UsageError("Choose manual or reviewer.");
-          await engine.team!.workerAccess(conversation.id!,"approval-mode",{name,mode:next==="manual"?"ask":"auto-approve",previous:info.approvalMode!});
+          if(next!=="manual" && next!=="auto" && next!=="reviewer")throw new UsageError("Use manual (Ask me) or reviewer (Approve for me).");
+          const policy = next==="manual" ? "ask" : "auto-approve";
+          await engine.team!.workerAccess(conversation.id!,"approval-mode",{name,mode:policy,previous:info.approvalMode!});
           const waiting=engine.team!.approvalsFor(room).some(a=>a.agent==="worker:"+name);
-          return name+" · "+(next==="manual"?"Manual":"LLM reviewer")+(waiting?" · Current request still needs a decision.":" · Applies to future calls.");
+          return name+" · "+approvalLabels[policy]+(waiting?" · Current request still needs a decision.":" · Applies to future calls.");
         };
         if(verb && target==="approvals" && outcome && !extra.length){say(await change(verb,outcome));break;}
         if (!verb) {
@@ -771,7 +775,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
           const tasks = room.snapshot().tasks.filter(task => task.worker === verb);
           say(style.bold(verb) + style.dim("  ·  " + tasks.length + (tasks.length === 1 ? " assignment" : " assignments")));
           for(const event of board?.workerControl(verb).approvalChanges ?? [])
-            say("  "+event.time+" · Approvals changed to "+(event.mode==="ask"?"Manual":"LLM reviewer"));
+            say("  "+event.time+" · Approvals changed to "+approvalLabels[event.mode]);
           for (const task of tasks.slice().reverse()) {
             const title = task.text.split("\n")[0]!.replace(/^Work board assignment /, "");
             say("  " + clip(title, 90) + "  " + style.dim(task.status.replaceAll("_", " ")));

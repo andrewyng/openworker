@@ -3,7 +3,7 @@ import { PassThrough, Writable, type Readable } from "node:stream";
 import type { ReadStream } from "node:tty";
 import type { ApprovalPanel, TerminalDock } from "./terminal-dock.js";
 import { makeStyle } from "./render.js";
-import { readJson, writeJsonAtomic } from "./config.js";
+import { approvalLabels, readJson, writeJsonAtomic } from "./config.js";
 
 export interface Io {
   input: Readable;
@@ -391,7 +391,7 @@ export class Prompter {
       const footer=fit(hint);
       const split=footer.indexOf(" · ");
       const mode=split<0?footer:footer.slice(0,split);
-      const tone=mode==="Bypass approvals"?style.red:mode==="LLM reviewer"?style.yellow:style.cyan;
+      const tone=mode===approvalLabels["bypass-approvals"]?style.red:mode===approvalLabels["auto-approve"]?style.yellow:style.cyan;
       const panel = this.approval && this.composer.choices ? {
         ...this.approval, selected: this.selected, choices: this.composer.choices, answer: this.rl.line, cursor: this.rl.cursor,
       } : undefined;

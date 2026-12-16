@@ -288,6 +288,7 @@ export async function openMailroomView(
       case "?operator":
       case "": response.setHeader("Content-Type", "text/html; charset=utf-8"); response.end(page); break;
       case "app.css": response.setHeader("Content-Type", "text/css; charset=utf-8"); response.end(css); break;
+      case "approval-modes.js": response.setHeader("Content-Type","text/javascript; charset=utf-8"); response.end(readFileSync(new URL("./approval-modes.js",import.meta.url))); break;
       case "model-catalog.js": response.setHeader("Content-Type","text/javascript; charset=utf-8");response.end(readFileSync(new URL("./model-catalog.js",import.meta.url)));break;
       case "avatar-themes.js": response.setHeader("Content-Type","text/javascript; charset=utf-8");response.end(readFileSync(new URL("./avatar-themes.js",import.meta.url)));break;
       case "procedures.js": response.setHeader("Content-Type","text/javascript; charset=utf-8"); response.end(readFileSync(new URL("./procedures.js",import.meta.url))); break;

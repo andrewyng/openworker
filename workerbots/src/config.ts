@@ -8,9 +8,7 @@ import type { WorkerPersona } from "./team-personas.js";
 
 export const APPROVAL_MODES = ["ask", "auto-approve", "bypass-approvals"] as const;
 export type ApprovalMode = (typeof APPROVAL_MODES)[number];
-export const approvalLabels:Record<ApprovalMode,string> = {
-  ask:"Manual", "auto-approve":"LLM reviewer", "bypass-approvals":"Bypass approvals",
-};
+export { approvalLabels, approvalHelp } from "./approval-modes.js";
 
 export class UsageError extends Error {}
 export class VendorSessionMissing extends UsageError {}

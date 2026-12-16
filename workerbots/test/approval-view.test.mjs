@@ -52,7 +52,10 @@ test("operator manages native approval defaults, individual modes and bulk chang
   await page.locator("#worker-default-mode:enabled").waitFor();
   assert.equal(await defaults.inputValue(),"auto-approve");
   assert.equal(await page.locator("#lead-approval-mode").inputValue(),"ask");
-  assert.deepEqual(await first.locator("option").allTextContents(),["Manual","LLM reviewer"]);
+  assert.deepEqual(await first.locator("option").allTextContents(),["Ask me","Approve for me"]);
+  assert.deepEqual(await page.locator("#lead-approval-mode option").allTextContents(),["Ask me","Approve for me","Bypass approvals"]);
+  assert.deepEqual(await defaults.locator("option").allTextContents(),["Ask me","Approve for me"]);
+  assert.match(await page.locator("#lead-approval-help").innerText(),/agent asks you/);
   await first.selectOption("ask");
   await page.getByText("implementer-1 updated for future calls.").waitFor();
   assert.equal(await first.inputValue(),"ask");
@@ -62,7 +65,7 @@ test("operator manages native approval defaults, individual modes and bulk chang
   await page.locator("#worker-default-form button").click();
   await page.getByText("Default saved.",{exact:false}).waitFor();
   await all.click();
-  await page.getByText("Switch 2 native workers to Manual?").waitFor();
+  await page.getByText("Switch 2 native workers to Ask me?").waitFor();
   await page.locator("#cancel-worker-default").click();
   assert.equal(await page.locator("#worker-mode-implementer-2").inputValue(),"auto-approve");
   await all.click();
@@ -71,8 +74,12 @@ test("operator manages native approval defaults, individual modes and bulk chang
   assert.deepEqual(await page.locator("#worker-approval-list select").evaluateAll(rows=>rows.map(row=>row.value)),["ask","ask","ask"]);
   await page.locator('[data-view="worker:implementer-1"]').first().click();
   await page.locator("#compose-model:enabled").filter({hasText:"Sonnet 5.5"}).waitFor();
+  assert.equal(await page.locator("#compose-mode option:checked").innerText(),"Ask me");
   await page.locator("#compose-mode").selectOption("auto-approve");
   await page.locator("#compose-mode:enabled").waitFor();
+  await page.locator("#compose-auth").hover();
+  await page.locator("#auth-tooltip").filter({hasText:"AI reviews the agent’s tool calls"}).waitFor();
+  assert.equal(await page.locator("#compose-mode option:checked").innerText(),"Approve for me");
   await page.goto(url.href);
   await page.waitForFunction(()=>document.querySelector("#worker-mode-implementer-1")?.value==="auto-approve");
   assert.equal(await defaults.inputValue(),"ask");
@@ -1029,7 +1036,7 @@ test("Inspect shows per-agent usage, milestones, tools, MCP access and scoped ap
   await panel.getByText("accessibility",{exact:true}).click();
   await panel.getByText("Test keyboard controls.").waitFor();
   await panel.locator("#agent-permissions > summary").click();
-  assert.match(await panel.locator("#inspect-permissions").innerText(),/LLM reviewer[\s\S]*coding.run_shell/);
+  assert.match(await panel.locator("#inspect-permissions").innerText(),/Approve for me[\s\S]*coding.run_shell/);
   assert.doesNotMatch(await panel.innerText(),/Read ticket/);
   await panel.locator("#agent-tools > summary").click();
   await panel.getByText("Project docs · Connected").click();

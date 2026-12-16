@@ -1,3 +1,5 @@
+import { approvalHelp, approvalLabels } from "./approval-modes.js";
+import type { ApprovalMode } from "./config.js";
 import { modelName } from "./model-catalog.js";
 import { workshopRoles, machineRoles, avatarShade, portraitRole } from "./avatar-themes.js";
 import { leadMemoryPanel } from "./lead-memory-client.js";
@@ -661,7 +663,7 @@ function renderWorkerBoardHistory(name: string) {
   let restoreFocus: HTMLElement | undefined;
   const body = element("div",undefined,"board-activity worker-board-history");
   for(const change of (data.workBoard?.workerControls?.[name]?.approvalChanges ?? []).slice().reverse()){
-    body.append(element("p",formatTime.format(new Date(change.time))+" · Changed approvals to "+(change.mode==="ask"?"Manual":"LLM reviewer"),"chat-note"));
+    body.append(element("p",formatTime.format(new Date(change.time))+" · Changed approvals to "+approvalLabels[change.mode],"chat-note"));
   }
   const timeline = workerAssignmentTimeline(name);
   const seen = new Set<string>();
@@ -2165,14 +2167,17 @@ function grantExpiry(grant:NonNullable<SessionViewSnapshot["approvalGrants"]>[nu
   return "Expires "+new Date(grant.expiresAt).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+" · "+duration+" left";
 }
 function renderScopeTooltip(){
+  const mode=find<HTMLSelectElement>("compose-mode").value as ApprovalMode | "runtime";
+  const help=mode==="runtime" ? "This runtime manages its own approval mode." : approvalHelp[mode];
+  const lines=[help];
   if(selected.startsWith("worker:")){
-    find("auth-tooltip").textContent=data.workBoard?.staffing?.managed[selected.slice(7)]?.editableApprovals
-      ? "Applies to future calls by this worker on this Board." : "This runtime manages its own approval mode.";
-    return;
+    if(data.workBoard?.staffing?.managed[selected.slice(7)]?.editableApprovals)
+      lines.push("Changes apply to future actions by this worker on this Board.");
+  } else {
+    const grants=(data.approvalGrants ?? []).filter(g=>g.expiresAt>Date.now());
+    for(const grant of grants)lines.push(grantScope(grant)+" · "+grant.action+"\n"+grantExpiry(grant));
   }
-  const grants=(data.approvalGrants ?? []).filter(g=>g.expiresAt>Date.now());
-  const lines=grants.map(g=>grantScope(g)+" · "+g.action+"\n"+grantExpiry(g));
-  find("auth-tooltip").textContent=lines.length ? lines.join("\n\n") : "No timed permissions active.";
+  find("auth-tooltip").textContent=lines.join("\n\n");
 }
 const scopeControl=find("compose-auth");
 scopeControl.onmouseenter=renderScopeTooltip;
@@ -3412,10 +3417,10 @@ function renderWorkerApprovals(){
     const select=element("select");
     select.id="worker-mode-"+name;
     label.htmlFor=select.id;
-    select.add(new Option("Manual","ask"));
-    select.add(new Option("LLM reviewer","auto-approve"));
+    select.add(new Option(approvalLabels["ask"],"ask"));
+    select.add(new Option(approvalLabels["auto-approve"],"auto-approve"));
     if(info.approvalMode==="bypass-approvals"){
-      const inherited=new Option("Bypass approvals","bypass-approvals");
+      const inherited=new Option(approvalLabels["bypass-approvals"],"bypass-approvals");
       inherited.disabled=true;
       select.add(inherited);
     }
@@ -3431,7 +3436,7 @@ function renderWorkerApprovals(){
   if(!workers.length)list.append(element("p","No local workers with editable approvals.","worker-approval-note"));
   applyDefault.onclick=()=>{
     const count=targets.length;
-    confirmDefault.querySelector("span")!.textContent="Switch "+count+" native worker"+(count===1?"":"s")+" to "+(mode==="ask"?"Manual":"LLM reviewer")+"?";
+    confirmDefault.querySelector("span")!.textContent="Switch "+count+" native worker"+(count===1?"":"s")+" to "+approvalLabels[mode]+"?";
     confirmDefault.hidden=false;
     find("cancel-worker-default").focus();
   };
@@ -3476,12 +3481,7 @@ function renderApprovalSettings(){
   const save=approvalForm.querySelector("button")!;
   save.disabled=approvalSelect.disabled || approvalSelect.value===setting.mode;
   save.textContent=savingApproval ? "Saving…" : "Save";
-  const help: Record<string,string> = {
-    ask:"Ask you when a tool needs approval.",
-    "auto-approve":"The reviewer checks Lead actions. If it is unsure, the Lead asks you.",
-    "bypass-approvals":"Run Lead tools without routine prompts. Owner merge approvals still apply.",
-  };
-  let description = help[approvalSelect.value] ?? "";
+  let description = approvalHelp[approvalSelect.value as ApprovalMode] ?? "";
   if (!writeKey) description = "Open the operator link to change Lead approvals.";
   else if (!setting.editable) description = "This runtime’s approval mode is fixed for this session.";
   else if (setting.busy) description += " You can change the mode when the Lead finishes this turn.";
