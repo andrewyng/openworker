@@ -113,9 +113,12 @@ impl Catalog {
                 if serde_json::from_str::<openworker_tools::ToolDescriptor>(&previous)?
                     != *descriptor
                 {
+                    // The host refuses a changed tool, saying what changed, before it gets
+                    // here; this holds should anything reach the catalog another way.
                     ensure!(
                         allow_edits,
-                        "Tool definition changed; use a new qualified name"
+                        "The tool `{}` is not the same as when it was registered in this state folder: register it under a new name, use a new state folder, or turn off toolFingerprinting while developing",
+                        descriptor.qualified_name
                     );
                     tx.execute(
                         "UPDATE application_tools SET descriptor=?2 WHERE name=?1",

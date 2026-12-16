@@ -477,6 +477,8 @@ pub fn file_check(files: Option<&Files>, check: &FileCheck) -> Result<Given, Inv
             .is_some_and(|o| !o.is_empty())
             .then_some(settings),
         needs: vec![],
+        kind: None,
+        version: None,
     })
 }
 

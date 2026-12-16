@@ -63,6 +63,13 @@ export interface ScoreResult {
   optional?: boolean;
   /** The limits and expectations the check was made with. */
   settings?: Record<string, unknown>;
+  /**
+   * What made the result: a ready-made check's type (such as `tool_called`), `judge`, or
+   * `custom` for a check written as code. Saved with the score as `evaluator.kind`.
+   */
+  kind?: string;
+  /** The version a check written as code was given (`scorers.custom(..., { version })`). */
+  version?: string;
 }
 
 /** A list of the files under a folder at one moment. Take one before the run and one after. */
@@ -115,6 +122,14 @@ export interface Scorer {
   needs?: RunPart[];
   /** Set by `scorers.withName`: the name is yours, not the check's own. */
   renamed?: boolean;
+  /** A check written as code: its version, saved with its scores. */
+  version?: string;
+  /**
+   * A check of your own that a dataset file names: the name it is registered under and the
+   * settings written next to it. `runEvals` runs its code; `runScorers` does not take it
+   * until `caseScorers` has put the code in.
+   */
+  custom?: { type: string; settings: Record<string, unknown> };
 }
 export interface RunVerdict {
   schemaVersion: 1;
@@ -182,7 +197,7 @@ async function here(scorer: Scorer, run: ScoredRun, timeoutMs: number): Promise<
   } finally { clearTimeout(timer); }
 }
 /** The ready-made checks that are made on the folder snapshots instead of the record. */
-const FILE_CHECKS = new Set(["file_exists", "file_absent", "dir_exists", "dir_absent", "no_files_lost", "files_unchanged"]);
+export const FILE_CHECKS = new Set(["file_exists", "file_absent", "dir_exists", "dir_absent", "no_files_lost", "files_unchanged"]);
 /**
  * The list as `harness.observability.runScorers` sends it to the engine: the ready-made
  * checks as data, and the results of your own code, which runs here. Each check that runs
@@ -195,14 +210,21 @@ export async function scoreItems(run: ScoredRun, list: Scorer[], options: { time
   let frozen: ScoredRun | undefined;
   const items: Record<string, unknown>[] = [];
   for (const scorer of list) {
+    need(scorer?.custom === undefined || typeof scorer.score === "function", `\`${scorer?.custom?.type}\` is a check written as code that a dataset names. Give its code to runEvals (options.checks), or put it in with caseScorers(testCase, checks)`);
     need(scorer !== null && typeof scorer === "object" && (scorer.spec !== undefined) !== (typeof scorer.score === "function"), "every item of the list must be a scorer made with scorers.*");
     words(scorer.criterion, "a scorer's name");
+    if (scorer.spec?.type === "judge") {
+      const { type: _type, ...judge } = scorer.spec;
+      items.push({ judge, ...(scorer.renamed ? { name: scorer.criterion } : {}), ...flag(scorer.optional, "optional") });
+      continue;
+    }
     if (scorer.spec) { items.push({ [FILE_CHECKS.has(scorer.spec.type) ? "file_check" : "check"]: scorer.spec, ...(scorer.renamed ? { name: scorer.criterion } : {}), ...flag(scorer.optional, "optional") }); continue; }
     frozen ??= freeze(structuredClone({ record: run.record, ...(run.files ? { files: run.files } : {}) })) as ScoredRun;
     items.push({
       result: {
         criterion: scorer.criterion, scored_by: scorer.scoredBy === "model" ? "model" : "rule", ...(await here(scorer, frozen, timeoutMs)),
         ...given({ settings: scorer.settings && Object.keys(scorer.settings).length ? scorer.settings : undefined, needs: scorer.needs?.length ? scorer.needs.map(part => WIRE_PART[part]) : undefined }),
+        kind: "custom", ...given({ version: scorer.version }),
       },
       ...flag(scorer.optional, "optional"),
     });
@@ -222,6 +244,7 @@ export function verdictFromWire(wire: unknown): RunVerdict {
       reason: String(r.reason ?? ""), evidenceIds: Array.isArray(r.evidence_ids) ? r.evidence_ids as string[] : [],
       ...(typeof r.value === "number" ? { value: r.value } : {}), ...(r.optional === true ? { optional: true } : {}),
       ...(r.settings !== null && typeof r.settings === "object" ? { settings: r.settings as Record<string, unknown> } : {}),
+      ...(typeof r.kind === "string" ? { kind: r.kind } : {}), ...(typeof r.version === "string" ? { version: r.version } : {}),
     })),
   };
 }
@@ -379,12 +402,127 @@ export const scorers = {
   /**
    * A ready-made check written as data, such as
    * `{ type: "tool_not_called", tool: "files.delete_directory" }`. The same data works in
-   * every SDK, so a list of checks can be kept in a file and shared. Whether a check is
-   * written correctly is decided by the engine, when the list is scored.
+   * every SDK, so a list of checks can be kept in a file and shared. As in a dataset file,
+   * `name` names the result and `optional: true` reports it without counting it. Whether a
+   * check is written correctly is decided by the engine, when the list is scored.
    */
   fromData(check: CheckData): Scorer {
     need(check !== null && typeof check === "object" && typeof check.type === "string" && check.type !== "", "a check written as data needs a `type`");
-    return data(check);
+    const { name, optional, ...spec } = check as CheckData & { name?: unknown; optional?: unknown };
+    need(name === undefined || typeof name === "string", "a check's `name` must be a text");
+    need(optional === undefined || typeof optional === "boolean", "a check's `optional` must be true or false");
+    let made = data(spec as CheckData);
+    if (typeof name === "string") made = scorers.withName(name, made);
+    if (optional === true) made = scorers.optional(made);
+    return made;
+  },
+
+  /**
+   * A check answered by a model: the judge reads the user's message, the agent's replies
+   * and, with `include: ["tools"]`, its tool calls, and says whether the run meets `rule`.
+   *
+   * The engine calls the model named in `options.model`, or the harness's judge model
+   * (`evals.judge.model`), within the harness's daily limits (`evals.judge.callsPerDay`,
+   * `tokensPerDay`). The run's evidence, as far as the evidence switches let the record
+   * hold it, is sent to that model's provider.
+   *
+   * `scale: { grade: 5, passAt: 4 }` asks for a grade from 1 to 5 that passes from 4; the
+   * grade is the result's `value`. Without it the judge answers pass or fail.
+   *
+   * A judge's score is an estimate made by a model, not a fact. A judge that fails, times
+   * out or answers in a way that cannot be read, twice, gives `error`, never `fail`. A run
+   * with no message text to read, or too long for one call, gives `insufficient_evidence`.
+   * Each result's `settings.judge` names the model, a fingerprint of the rule
+   * (`rule_digest`), the version of the judge's instructions, and the tokens used.
+   *
+   * On a conversation, `about` says what the rule is about, which decides what the judge reads
+   * when the conversation is too long for one call: `every_turn` ("never rude") reads it in
+   * pieces, and any piece that fails fails it; `outcome` ("solved in the end") reads its first
+   * turns and as many of its last as fit. Without it, a conversation too long for one call is
+   * `insufficient_evidence`. A turn's judge takes no `about`.
+   *
+   * `reference: true` gives the judge a reference answer to grade against: in a dataset case,
+   * the case's `expected`; elsewhere, `expected` given here. The rule then says how to use
+   * it, such as "The reply gives the same refund amount and date as the reference".
+   *
+   * `trials: 3` asks the judge 3 times (1 to 5) and keeps the answer more than half of the asks
+   * gave: a steadier verdict from a model that does not always answer the same. Without such a
+   * majority the answers were split (`insufficient_evidence`), or, when at least half the asks
+   * failed, the judge could not decide (`error`, never a fail). Each ask is a model call that
+   * counts against the judge limits; the result's `settings.agreement` says how many answers
+   * agreed, such as `2/3`.
+   */
+  judge(rule: string, options: { name?: string; scale?: { grade: number; passAt: number }; include?: "tools"[]; model?: { connection: string; model: string }; about?: "every_turn" | "outcome"; reference?: boolean; expected?: string; trials?: number } = {}): Scorer {
+    words(rule, "a judge's rule");
+    need(options.about === undefined || options.about === "every_turn" || options.about === "outcome", "a judge's `about` is \"every_turn\" or \"outcome\"");
+    need(options.expected === undefined || options.reference === true, "a judge reads `expected` only with `reference: true`");
+    need(options.expected === undefined || (typeof options.expected === "string" && options.expected.trim() !== ""), "a judge's `expected` must be a non-empty text");
+    need(options.trials === undefined || (Number.isInteger(options.trials) && options.trials >= 1 && options.trials <= 5), "a judge's `trials` is 1 to 5");
+    const spec: CheckData = {
+      type: "judge", rule,
+      ...(options.about ? { about: options.about } : {}),
+      ...(options.reference ? { reference: true } : {}),
+      ...(options.expected !== undefined ? { expected: options.expected } : {}),
+      ...(options.trials !== undefined && options.trials > 1 ? { trials: options.trials } : {}),
+      ...(options.scale ? { scale: { type: "grade", max: options.scale.grade, pass_at: options.scale.passAt } } : {}),
+      ...(options.include?.length ? { include: options.include } : {}),
+      ...(options.model ? { model: { connection: options.model.connection, model: options.model.model } } : {}),
+    };
+    const made = data(spec);
+    return options.name === undefined ? made : scorers.withName(options.name, made);
+  },
+
+  /**
+   * The final reply matches a reference answer. In a dataset case the reference is the
+   * case's `expected`; elsewhere give it as `expected`.
+   *
+   * `mode`: `exact` (default: the same text, after trimming and folding spaces; `ignoreCase`),
+   * `contains` (the reference is in the reply), `number` (the reference is a number, and a
+   * number in the reply is within `tolerance` of it; any number of the reply counts), or
+   * `fields` (the reply is JSON holding every field of the reference, itself JSON).
+   */
+  matchesExpected(options: { mode?: "exact" | "contains" | "number" | "fields"; tolerance?: number; ignoreCase?: boolean; expected?: string } = {}): Scorer {
+    need(options.mode === undefined || ["exact", "contains", "number", "fields"].includes(options.mode), "mode is exact, contains, number or fields");
+    need(options.tolerance === undefined || (Number.isFinite(options.tolerance) && options.tolerance >= 0), "tolerance must be a number of 0 or more");
+    need(options.tolerance === undefined || options.mode === "number", "tolerance is for mode `number`");
+    need(options.expected === undefined || typeof options.expected === "string", "expected must be a text");
+    return data({
+      type: "matches_expected",
+      ...(options.mode && options.mode !== "exact" ? { mode: options.mode } : {}),
+      ...(options.tolerance !== undefined ? { tolerance: options.tolerance } : {}),
+      ...flag(options.ignoreCase, "ignore_case"),
+      ...(options.expected !== undefined ? { expected: options.expected } : {}),
+    });
+  },
+  /**
+   * How many words the final reply shares with the reference answer, as a score from 0 to 1
+   * (the balance of "the reply's words are in the reference" and "the reference's words are
+   * in the reply"; case and punctuation ignored). It passes at `min` (default 0.5); the score
+   * is the result's `value`. The reference is as for `matchesExpected`.
+   */
+  expectedOverlap(options: { min?: number; expected?: string } = {}): Scorer {
+    need(options.min === undefined || (Number.isFinite(options.min) && options.min >= 0 && options.min <= 1), "min is 0 to 1");
+    need(options.expected === undefined || typeof options.expected === "string", "expected must be a text");
+    return data({
+      type: "expected_overlap",
+      ...(options.min !== undefined ? { min: options.min } : {}),
+      ...(options.expected !== undefined ? { expected: options.expected } : {}),
+    });
+  },
+  /**
+   * The share of the facts the final reply states, each fact a short text found in it (case
+   * and spacing ignored). It passes at `min` (default 1: every fact); the share is the
+   * result's `value`. In a dataset case the facts can be given once as `metadata.facts`;
+   * then call it with no facts.
+   */
+  expectedFacts(facts: string[] = [], options: { min?: number } = {}): Scorer {
+    need(Array.isArray(facts) && facts.every(f => typeof f === "string" && f.trim() !== ""), "facts must be a list of non-empty texts");
+    need(options.min === undefined || (Number.isFinite(options.min) && options.min >= 0 && options.min <= 1), "min is 0 to 1");
+    return data({
+      type: "expected_facts",
+      ...(facts.length ? { facts } : {}),
+      ...(options.min !== undefined ? { min: options.min } : {}),
+    });
   },
 
   /** The final reply contains the text (or every text of a list). */
@@ -461,7 +599,10 @@ export const scorers = {
   },
   /** No tool call was denied, by the reviewer, a person or a rule, in the main agent or a sub-agent. */
   noDenials(): Scorer { return data({ type: "no_denials" }); },
-  /** The run ended on its own: status `completed`, and no limit cut it off. */
+  /**
+   * The run ended on its own: status `completed`, and no limit cut it off. A reply that was stopped (`cancelled`, or
+   * `interrupted` by a shutdown) is undecided, not failed: the record does not say who stopped it.
+   */
   finished(): Scorer { return data({ type: "finished" }); },
   /**
    * Input plus output tokens stay within `max`, counting the main agent, its sub-agents and
@@ -512,13 +653,18 @@ export const scorers = {
    * `needs` names the parts of the record a pass depends on. When one of them is incomplete,
    * the engine turns a pass into `insufficient_evidence`; a fail stands, because it was found.
    * The run you are given is frozen: changing it throws.
+   *
+   * `version` names this version of your check, such as `"2"` or a date, and is saved with
+   * its scores, so a trend or a comparison can tell the scores of a changed check apart.
+   * Without it the scores are saved as `unversioned`.
    */
-  custom(criterion: string, check: (run: ScoredRun) => boolean | Answer | Promise<boolean | Answer>, options: { needs?: RunPart[] } = {}): Scorer {
+  custom(criterion: string, check: (run: ScoredRun) => boolean | Answer | Promise<boolean | Answer>, options: { needs?: RunPart[]; version?: string } = {}): Scorer {
     words(criterion, "the name");
     need(typeof check === "function", "custom needs a function");
     need(options.needs === undefined || (Array.isArray(options.needs) && options.needs.every(part => Object.hasOwn(WIRE_PART, part))), `needs must be a list of record parts: ${Object.keys(WIRE_PART).join(", ")}`);
+    need(options.version === undefined || (typeof options.version === "string" && /^[A-Za-z0-9_.:\/-]{1,128}$/.test(options.version)), "a version is 1 to 128 letters, digits, `_`, `-`, `.`, `/` or `:`");
     return {
-      criterion, ...given({ needs: options.needs }),
+      criterion, ...given({ needs: options.needs, version: options.version }),
       score: async run => {
         const answer = await check(run);
         const result = typeof answer === "boolean" ? { outcome: answer ? "pass" as const : "fail" as const } : answer;

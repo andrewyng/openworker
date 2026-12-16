@@ -173,8 +173,16 @@ pub struct RunStep {
     pub qualified_tool: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arguments: Option<Value>,
+    /// The engine's envelope around what the tool returned: `content` (the text the model
+    /// read), `isError`, and `structuredContent` when the tool gave a JSON value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
+    /// What the tool itself returned, out of the envelope: `structuredContent` when there is
+    /// one; otherwise the one text item, as JSON when it parses; otherwise the text, or the
+    /// content list as it is. Present exactly when `result` is. Derived from `result`, so the
+    /// record's `digest` leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<Value>,
     pub outcome: Outcome,
     /// Why the harness did not run the call, on a `NotRun` step, in the engine's own words:
     /// `tool_unbound`, `invalid_tool_arguments`, `turn_limit_exceeded`, or the code a
@@ -259,6 +267,18 @@ pub struct RunRecord {
     pub coverage: BTreeMap<Part, Coverage>,
     /// For each part that is not complete, why, in plain words.
     pub coverage_reasons: BTreeMap<Part, Vec<String>>,
+    /// The labels the app's code gave the turn (on the agent, the session, the send, or
+    /// afterwards). They describe the turn, not what it did, so the digest leaves them out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
+    /// For a conversation read as one run: its first turn. `turn_id` is its last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_turn_id: Option<String>,
+    /// Who the app said stopped the run, when it cancelled it with a reason (`user`,
+    /// `timeout`). Like labels, it is the app's word, not what the run did: the digest
+    /// leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<String>,
 }
 
 /// What happened to one tool call, from the body of its `tool_finished` entry. `None` is a
@@ -313,6 +333,39 @@ pub fn classify(finished: Option<&Value>) -> Outcome {
     }
 }
 
+/// What a tool returned, out of the engine's envelope. See [`RunStep::output`].
+pub fn output(result: &Value) -> Value {
+    if let Some(structured) = result.get("structuredContent").filter(|v| !v.is_null()) {
+        return structured.clone();
+    }
+    match result.get("content").and_then(Value::as_array) {
+        Some(items) if items.len() == 1 && items[0]["type"] == "text" => {
+            let text = items[0]["text"].as_str().unwrap_or_default();
+            serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()))
+        }
+        Some(items) => Value::Array(items.clone()),
+        // Not the envelope: what was recorded is the value.
+        None => result.clone(),
+    }
+}
+
+/// Removes what is derived from other fields (`output` of every step, in sub-runs too), so
+/// a digest is the same whether or not a version computed them.
+fn strip_derived(value: &mut Value) {
+    if let Some(steps) = value.get_mut("steps").and_then(Value::as_array_mut) {
+        for step in steps {
+            if let Some(step) = step.as_object_mut() {
+                step.remove("output");
+            }
+        }
+    }
+    if let Some(runs) = value.get_mut("sub_runs").and_then(Value::as_array_mut) {
+        for run in runs {
+            strip_derived(run);
+        }
+    }
+}
+
 /// A code the engine or a guardrail wrote for a call it did not run. Kept when it is a short
 /// label; dropped when it could be content.
 fn label(code: &Value) -> Option<String> {
@@ -332,7 +385,10 @@ pub fn digest(record: &RunRecord) -> String {
     let mut value = serde_json::to_value(record).unwrap_or(Value::Null);
     if let Some(object) = value.as_object_mut() {
         object.remove("digest");
+        object.remove("labels");
+        object.remove("stopped_by");
     }
+    strip_derived(&mut value);
     let mut text = String::new();
     canonical(&value, &mut text);
     Sha256::digest(text.as_bytes())
@@ -449,6 +505,63 @@ pub(crate) fn carried(run: &RunRecord, part: Part) -> Option<String> {
     Some(format!("Sub-agent {name}: {reason}"))
 }
 
+/// Token counts of one turn as the journal holds them.
+struct JournalUsage {
+    agent: Tokens,
+    /// Calls for other purposes, such as compacting the conversation.
+    other: Tokens,
+    /// The agent's model calls that were sent and reported no usage.
+    unreported: u64,
+}
+
+/// Counts the agent's model calls (`model_request`, one per call sent) and adds up the usage
+/// each call reported (`model_usage`). A `model_usage` entry with a purpose, such as
+/// compaction, belongs to another kind of call and has no `model_request` of its own. The
+/// rules for cached and reasoning tokens are the engine's (`provider::Usage::reported`).
+fn journal_usage(entries: &[Entry]) -> JournalUsage {
+    let mut agent = Tokens::default();
+    let mut other = Tokens::default();
+    let mut requests = 0u64;
+    let mut reported = 0u64;
+    let add = |bucket: &mut Tokens, data: &Value| {
+        let n = |key: &str| data[key].as_u64();
+        let (input, output) = (n("input_tokens"), n("output_tokens"));
+        let plus = |current: Option<u64>, more: Option<u64>| match more {
+            None => current,
+            Some(more) => Some(current.unwrap_or(0).saturating_add(more)),
+        };
+        bucket.input = plus(bucket.input, input);
+        bucket.output = plus(bucket.output, output);
+        let cache_read = n("cache_read_input_tokens").filter(|c| input.is_some_and(|i| *c <= i));
+        bucket.cache_read = plus(bucket.cache_read, cache_read);
+        let reasoning = n("reasoning_output_tokens").filter(|r| output.is_some_and(|o| *r <= o));
+        bucket.reasoning = plus(bucket.reasoning, reasoning);
+    };
+    for entry in entries {
+        match entry.kind.as_str() {
+            "model_request" => requests += 1,
+            "model_usage" => match entry.data["purpose"].as_str() {
+                None | Some("main") => {
+                    reported += 1;
+                    add(&mut agent, &entry.data);
+                }
+                Some(_) => {
+                    other.calls += 1;
+                    add(&mut other, &entry.data);
+                }
+            },
+            _ => {}
+        }
+    }
+    // A journal written before `model_request` was kept has usage entries only.
+    agent.calls = requests.max(reported);
+    JournalUsage {
+        agent,
+        other,
+        unreported: requests.saturating_sub(reported),
+    }
+}
+
 /// Build the record of one turn. Never fails: what is missing is labelled as missing, never
 /// reported as "nothing happened".
 pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
@@ -497,6 +610,7 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
                     qualified_tool: None,
                     arguments: None,
                     result: None,
+                    output: None,
                     outcome: span.map_or(Outcome::Unknown, |s| span_outcome(&s.outcome)),
                     code: None,
                     executed: span.map(|_| true),
@@ -528,7 +642,9 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
             if withheld {
                 blocked += 1;
             } else if policy.tool_results && !entry.data["result"].is_null() {
-                step.result = Some(redact(&entry.data["result"]));
+                let result = redact(&entry.data["result"]);
+                step.output = Some(output(&result));
+                step.result = Some(result);
             }
         }
     }
@@ -606,6 +722,7 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
                     qualified_tool: None,
                     arguments: None,
                     result: None,
+                    output: None,
                     outcome: if span.outcome == "waiting" && went_on(hash) {
                         Outcome::Ok
                     } else {
@@ -833,20 +950,96 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
     }
 
     // 5. Usage and time. Reviewer calls are kept apart: they share the agent's call limit.
+    // The agent's tokens come from the journal, which keeps every model call's reported usage
+    // in the same write as the turn's state. Recorded steps may be dropped under load and
+    // expire after the recording's retention, so they are used only for what the journal
+    // does not hold: time, and the reviewer's calls.
     let mut usage = UsageSplit::default();
     let mut wall_ms = None;
-    match &turn.summary {
-        None => labels.lower(
+    let journal = journal_usage(&turn.entries);
+    usage.agent = journal.agent.clone();
+    usage.other = journal.other.clone();
+    // A call whose reply a guardrail blocked and the engine asked again reports no usage to
+    // the journal. Recorded steps count every call. When they hold the agent's calls in full,
+    // and at least as many as the journal, they are the better count for this turn.
+    let recorded_agent = turn.summary.as_ref().and_then(|summary| {
+        let mut tokens = Tokens::default();
+        let mut found = false;
+        for group in summary
+            .models
+            .iter()
+            .filter(|g| g.purpose.as_deref() == Some("main"))
+        {
+            let u = group.usage.as_ref()?;
+            if u.input.unknown > 0 || u.output.unknown > 0 || u.input.overflow || u.output.overflow
+            {
+                return None;
+            }
+            found = true;
+            tokens.calls += group.calls;
+            let sum = |current: Option<u64>, m: &Measure| match m.total {
+                None => current,
+                Some(total) => Some(current.unwrap_or(0) + total),
+            };
+            tokens.input = sum(tokens.input, &u.input);
+            tokens.output = sum(tokens.output, &u.output);
+            tokens.cache_read = sum(tokens.cache_read, &u.cache_read);
+            tokens.reasoning = sum(tokens.reasoning, &u.reasoning);
+        }
+        let whole = !(summary.coverage.scan_truncated || summary.coverage.group_truncated);
+        (found && whole).then_some(tokens)
+    });
+    let journal_short = match &recorded_agent {
+        Some(recorded) if journal.unreported > 0 && recorded.calls >= journal.agent.calls => {
+            usage.agent = recorded.clone();
+            false
+        }
+        _ => journal.unreported > 0,
+    };
+    if journal_short {
+        labels.lower(
             Part::Usage,
-            Unavailable,
-            "Recording is off, so there is no usage summary for this turn.",
-        ),
+            Partial,
+            format!(
+                "{} of the agent's model calls reported no token usage (a call that failed may report none), so the totals are a lower bound.",
+                journal.unreported
+            ),
+        );
+    }
+    if turn.entries_truncated {
+        labels.lower(
+            Part::Usage,
+            Partial,
+            "The journal of this turn was too large to read to the end, so the token totals are a lower bound.",
+        );
+    }
+    match &turn.summary {
+        None => {
+            // Reviewer decisions name their origin; each one is one reviewer call.
+            let reviews = turn
+                .approvals
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .filter(|a| a.origin == "reviewer")
+                .count() as u64;
+            if reviews > 0 {
+                usage.reviewer.calls = reviews;
+                labels.lower(
+                    Part::Usage,
+                    Partial,
+                    "The reviewer's token counts are kept only by recording, and recording is off.",
+                );
+            }
+        }
         Some(summary) => {
             wall_ms = summary.wall_elapsed_us.map(|us| (us + 500) / 1000);
             let mut unknown = false;
             for group in &summary.models {
+                // The agent's calls and compaction are counted from the journal above. The
+                // reviewer and any other purpose are known from recorded steps only.
                 let bucket = match group.purpose.as_deref() {
-                    Some("main") => &mut usage.agent,
+                    Some("main") | Some("compaction") => continue,
                     Some("auto_approver") => &mut usage.reviewer,
                     _ => &mut usage.other,
                 };
@@ -870,14 +1063,14 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
                 labels.lower(
                     Part::Usage,
                     Partial,
-                    "Some model calls did not report token usage, so the totals are a lower bound.",
+                    "Some reviewer or other model calls did not report token usage, so the totals are a lower bound.",
                 );
             }
             if summary.coverage.scan_truncated || summary.coverage.group_truncated {
                 labels.lower(
                     Part::Usage,
                     Partial,
-                    "The usage summary for this turn was truncated.",
+                    "The recorded steps of this turn were truncated, so the reviewer's and other totals may be a lower bound.",
                 );
             }
         }
@@ -967,6 +1160,9 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
         config: turn.config,
         coverage: labels.coverage,
         coverage_reasons: labels.reasons,
+        labels: BTreeMap::new(),
+        from_turn_id: None,
+        stopped_by: None,
     };
     record.digest = digest(&record);
     record

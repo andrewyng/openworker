@@ -11,6 +11,7 @@ import {
   ResolvedHarnessOptions,
   record,
   providerDiagnostic,
+  stateInUse,
   agentDefinitionConflict,
   type ConnectionState,
 } from "./types.js";
@@ -358,6 +359,18 @@ export class Transport {
             // Do not reflect untrusted diagnostics, tool arguments or credentials in errors.
             if (typeof frame.error === "object" && "session_execution_mismatch" in frame.error && frame.error.session_execution_mismatch === true) {
               p.reject(new HarnessError("SessionExecutionMismatch", "Saved session execution identity differs from this runtime or agent configuration; reopen it with its original setup"));
+              continue;
+            }
+            if (typeof frame.error === "object" && "refused" in frame.error && typeof frame.error.refused === "string") {
+              // The engine's own words for a request written wrongly.
+              p.reject(new HarnessError("InvalidInput", frame.error.refused));
+              continue;
+            }
+            const inUse = stateInUse(
+              typeof frame.error === "object" && "state_in_use" in frame.error ? frame.error.state_in_use : undefined,
+            );
+            if (inUse) {
+              p.reject(inUse);
               continue;
             }
             const diagnostic = providerDiagnostic(

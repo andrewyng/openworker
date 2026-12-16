@@ -169,6 +169,8 @@ pub fn config(state_dir: PathBuf, package_dir: &Path) -> HostConfig {
         scripted: false,
         telemetry: None,
         recording: None,
+        evals: None,
+        session_retention_days: None,
     }
 }
 

@@ -95,6 +95,7 @@ need an explicit process boundary; see the [native host guide](../partner/README
 | Use local models or rotate credentials | [Models and credentials](../../docs/harness/guides/providers.md) |
 | Add teams, memory or scheduling | [Sessions and teams](../../docs/harness/guides/sessions.md) |
 | Add guardrails or inspect traces | [Guardrails](../../docs/harness/guides/guardrails.md) · [Observability](../../docs/harness/guides/observability.md) |
+| Test what the agent does: checks, test cases, comparing prompts or models, live quality | [Evaluations](../../docs/harness/guides/evals.md) · `harness.evals()` with Cargo feature `evaluations`, or `openworker-harness eval run` for CI |
 | Deploy a service | [Deployment options](../../docs/harness/guides/deployment.md) |
 
 ## Integration contract

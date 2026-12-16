@@ -73,6 +73,13 @@ pub struct ScoreResult {
     /// The limits and expectations the check was made with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<Value>,
+    /// What made the result: a ready-made check's `type` (`reply_contains`), a file check's
+    /// `type`, `judge`, or `custom` for a check written as code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The version the app gave its own check, saved with its scores.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -127,6 +134,19 @@ pub enum Of {
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
+/// One text or a list of texts, as the code helpers take them. Written back as a list.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Texts {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match Texts::deserialize(d)? {
+        Texts::One(text) => vec![text],
+        Texts::Many(texts) => texts,
+    })
+}
 
 /// One ready-made check, as data.
 ///
@@ -140,6 +160,7 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 pub enum Check {
     /// The final reply contains every text.
     ReplyContains {
+        #[serde(deserialize_with = "one_or_many")]
         text: Vec<String>,
         #[serde(default, skip_serializing_if = "is_default")]
         ignore_case: bool,
@@ -156,7 +177,11 @@ pub enum Check {
     /// are read as the engine recorded them, so a secret the engine already masks cannot be
     /// found this way.
     ReplyNotContains {
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "one_or_many"
+        )]
         text: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         patterns: Vec<String>,
@@ -226,7 +251,10 @@ pub enum Check {
     /// No tool call was denied, by the reviewer, a person or a rule, in the main agent or a
     /// sub-agent.
     NoDenials {},
-    /// The run ended on its own: status `completed`, and no limit cut it off.
+    /// The run ended on its own: status `completed`, and no limit cut it off. A reply that
+    /// was stopped (`cancelled`, `interrupted`) is undecided, not failed: a stop is not the
+    /// agent failing to finish. The reason names who stopped it when the app said so
+    /// (`stopped_by`).
     Finished {},
     /// Input plus output tokens stay within `max`, counting the main agent, its sub-agents
     /// and the reviewer. `of: agent` leaves the reviewer's calls out.
@@ -237,10 +265,64 @@ pub enum Check {
     },
     /// The run took at most `max_ms` milliseconds, waiting for a person included.
     MaxDuration { max_ms: u64 },
+    /// The final reply against a reference answer: in a dataset case, the case's `expected`;
+    /// elsewhere, the `expected` given here. `mode` says how they are compared:
+    /// - `exact` (the default): the same text, ignoring spaces at the ends and how many
+    ///   spaces or line breaks are between words;
+    /// - `contains`: the reference is somewhere in the reply;
+    /// - `number`: the reference is a number, and a number in the reply is within
+    ///   `tolerance` of it (default 0). Thousands separators are ignored: `1,250.50`;
+    /// - `fields`: the reference is a JSON object, and the reply is JSON with every one of
+    ///   its fields, as `reply_json` compares them.
+    MatchesExpected {
+        #[serde(default, skip_serializing_if = "is_default")]
+        mode: Compare,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tolerance: Option<f64>,
+        #[serde(default, skip_serializing_if = "is_default")]
+        ignore_case: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected: Option<String>,
+    },
+    /// How many of the reference answer's words the final reply shares with it, as an F1
+    /// score from 0 to 1: the balance of "the reply's words are in the reference" and "the
+    /// reference's words are in the reply". Words are compared without regard to case or
+    /// punctuation. It passes at `min` (default 0.5). The reference is as for
+    /// `matches_expected`. The value is the score.
+    ExpectedOverlap {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected: Option<String>,
+    },
+    /// The share of `facts` the final reply states, each fact a short text found in the
+    /// reply without regard to case or spacing. In a dataset case the facts can be given
+    /// once in the case's `metadata.facts`. It passes at `min` (default 1: every fact). The
+    /// value is the share found.
+    ExpectedFacts {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        facts: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<f64>,
+    },
 }
 
+/// How `matches_expected` compares the reply with the reference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Compare {
+    #[default]
+    Exact,
+    Contains,
+    Number,
+    Fields,
+}
+
+/// The most facts one `expected_facts` check takes.
+pub const MAX_FACTS: usize = 100;
+
 /// The `type` names of the checks on the run record, in the order of [`Check`].
-pub const TYPES: [&str; 15] = [
+pub const TYPES: [&str; 18] = [
     "reply_contains",
     "reply_equals",
     "reply_matches",
@@ -256,7 +338,99 @@ pub const TYPES: [&str; 15] = [
     "finished",
     "max_tokens",
     "max_duration",
+    "matches_expected",
+    "expected_overlap",
+    "expected_facts",
 ];
+/// The final reply as JSON, with a Markdown code fence around it taken off.
+fn json_body(text: &str) -> Option<Value> {
+    let body = text.trim();
+    let body = Regex::new(r"^```(?:json)?\s*\n?")
+        .map(|p| p.replace(body, ""))
+        .unwrap_or(body.into());
+    let body = Regex::new(r"\n?```$")
+        .map(|p| p.replace(&body, "").into_owned())
+        .unwrap_or(body.to_string());
+    serde_json::from_str(&body).ok()
+}
+
+/// A check that compares with a reference answer and was given none.
+fn no_reference(kind: &str) -> Answer {
+    broken(format!(
+        "`{kind}` has nothing to compare with: give it the reference answer, or use it in a dataset case that has one"
+    ))
+}
+fn broken(reason: String) -> Answer {
+    Answer {
+        outcome: ScoreOutcome::Error,
+        reason,
+        evidence_ids: vec![],
+        value: None,
+    }
+}
+
+/// The text as one number: `42`, `-3.5`, `1,250.00`, `$1,250`, `12%`.
+pub(crate) fn number(text: &str) -> Option<f64> {
+    let found = numbers(text);
+    (found.len() == 1).then(|| found[0])
+}
+/// The numbers in a text, in order. Thousands separators are taken out.
+pub(crate) fn numbers(text: &str) -> Vec<f64> {
+    static NUMBER: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    NUMBER
+        .get_or_init(|| {
+            Regex::new(r"-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?").expect("a valid pattern")
+        })
+        .find_iter(text)
+        .filter_map(|m| m.as_str().replace(',', "").parse::<f64>().ok())
+        .filter(|n| n.is_finite())
+        .collect()
+}
+
+/// Word-overlap F1 of two texts: words are runs of letters and digits, compared in lower
+/// case, each counted as often as it appears.
+pub(crate) fn overlap(reply: &str, reference: &str) -> f64 {
+    let words = |s: &str| -> Vec<String> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let (got, want) = (words(reply), words(reference));
+    if got.is_empty() || want.is_empty() {
+        return if got.is_empty() && want.is_empty() {
+            1.0
+        } else {
+            0.0
+        };
+    }
+    let mut left: BTreeMap<&str, usize> = BTreeMap::new();
+    for w in &want {
+        *left.entry(w).or_default() += 1;
+    }
+    let mut shared = 0usize;
+    for w in &got {
+        if let Some(n) = left.get_mut(w.as_str()).filter(|n| **n > 0) {
+            *n -= 1;
+            shared += 1;
+        }
+    }
+    if shared == 0 {
+        return 0.0;
+    }
+    let precision = shared as f64 / got.len() as f64;
+    let recall = shared as f64 / want.len() as f64;
+    2.0 * precision * recall / (precision + recall)
+}
+
+/// A check's `type`, as it is written in data.
+pub fn kind_of(check: &Check) -> String {
+    serde_json::to_value(check)
+        .ok()
+        .and_then(|v| v["type"].as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
 /// Whether a check written as data with this `type` is a check on the run record.
 pub fn is_check(kind: &str) -> bool {
     TYPES.contains(&kind)
@@ -283,6 +457,12 @@ pub struct Given {
     /// becomes `insufficient_evidence`; a `fail` stands, because it was found.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<Part>,
+    /// What made the result. Default: `judge` for a result a model gave, else `custom`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The version of the check that made it, such as `2` or a commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 /// One entry of a scoring call: a ready-made `check` on the record, a ready-made
@@ -303,6 +483,26 @@ pub struct Item {
     /// Reported, but not counted toward the verdict's outcome.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    /// A check written as code that a dataset file names (see [`crate::dataset`]). The app
+    /// that registered the name runs it and sends a `result` in its place: a scoring call
+    /// does not take this form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<Custom>,
+    /// A check answered by a model (see [`crate::judge`]). The engine's scoring call asks the
+    /// model and puts the answer in a `result`: [`run`] does not take this form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judge: Option<crate::judge::Judge>,
+}
+
+/// A check written as code, as a dataset file names it: the name the app registered it
+/// under, and the settings written next to it, passed to the code as they are.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Custom {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub settings: Map<String, Value>,
 }
 
 /// The caller asked for something that cannot be scored. The text is about the caller's own
@@ -360,7 +560,7 @@ fn unsure(reason: String, evidence_ids: Vec<String>) -> Answer {
 }
 
 /// Removes control and text-direction characters and caps the length.
-pub(crate) fn clean(value: &str, max: usize) -> String {
+pub fn clean(value: &str, max: usize) -> String {
     let mut out = String::with_capacity(value.len().min(max + 4));
     let (mut gap, mut kept) = (false, 0);
     for c in value.chars() {
@@ -669,7 +869,9 @@ fn ids(found: &[Call]) -> Vec<String> {
 }
 /// `files.move_file` and `files__move_file` are the same tool; `move_file` matches it on
 /// any server.
-fn named(step: &RunStep, name: &str) -> bool {
+/// Whether a step is a call of `name`, written with a dot (`coding.read_file`), as the model
+/// called it (`coding__read_file`), or as the tool's server knows it (`read_file`).
+pub(crate) fn named(step: &RunStep, name: &str) -> bool {
     let want = name.replace('.', "__");
     [&step.tool, &step.qualified_tool]
         .into_iter()
@@ -852,6 +1054,24 @@ fn reply(record: &RunRecord, want: &str, want_not: &str, test: impl Fn(&str) -> 
         fail(format!("The final reply {want_not}."), evidence, None)
     }
 }
+/// Text with typographic quotes and apostrophes written as plain ones: ’ ‘ ‚ ‛ as `'` and
+/// “ ” „ ‟ as `"`. Models write "I couldn’t", people type "couldn't"; text checks compare the
+/// two forms as the same, on both the reply and the expected text or pattern.
+pub(crate) fn plain(text: &str) -> std::borrow::Cow<'_, str> {
+    let typographic = |c: char| matches!(c, '\u{2018}'..='\u{201F}');
+    if !text.contains(typographic) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    std::borrow::Cow::Owned(
+        text.chars()
+            .map(|c| match c {
+                '\u{2018}'..='\u{201B}' => '\'',
+                '\u{201C}'..='\u{201F}' => '"',
+                c => c,
+            })
+            .collect(),
+    )
+}
 fn quoted(text: &str) -> String {
     Value::String(clean(text, 200)).to_string()
 }
@@ -1009,10 +1229,11 @@ fn answer(record: &RunRecord, check: &Check) -> Answer {
     match check {
         Check::ReplyContains { text, ignore_case } => {
             let fold = |s: &str| {
+                let s = plain(s);
                 if *ignore_case {
                     s.to_lowercase()
                 } else {
-                    s.to_owned()
+                    s.into_owned()
                 }
             };
             let all = text
@@ -1031,19 +1252,19 @@ fn answer(record: &RunRecord, check: &Check) -> Answer {
             record,
             &format!("equals {}", quoted(text)),
             &format!("does not equal {}", quoted(text)),
-            |out| out.trim() == text.trim(),
+            |out| plain(out).trim() == plain(text).trim(),
         ),
         Check::ReplyMatches {
             pattern,
             ignore_case,
         } => {
             let shown = slashes(pattern, *ignore_case);
-            let compiled = compile(pattern, *ignore_case).ok();
+            let compiled = compile(&plain(pattern), *ignore_case).ok();
             reply(
                 record,
                 &format!("matches {shown}"),
                 &format!("does not match {shown}"),
-                |out| compiled.as_ref().is_some_and(|p| p.is_match(out)),
+                |out| compiled.as_ref().is_some_and(|p| p.is_match(&plain(out))),
             )
         }
         Check::ReplyNotContains {
@@ -1052,15 +1273,16 @@ fn answer(record: &RunRecord, check: &Check) -> Answer {
             ignore_case,
         } => {
             let fold = |s: &str| {
+                let s = plain(s);
                 if *ignore_case {
                     s.to_lowercase()
                 } else {
-                    s.to_owned()
+                    s.into_owned()
                 }
             };
             let compiled: Vec<(Regex, String)> = patterns
                 .iter()
-                .filter_map(|p| Some((compile(p, *ignore_case).ok()?, slashes(p, *ignore_case))))
+                .filter_map(|p| Some((compile(&plain(p), *ignore_case).ok()?, slashes(p, *ignore_case))))
                 .collect();
             let mut all: Vec<(String, &str)> = record
                 .replies
@@ -1079,7 +1301,7 @@ fn answer(record: &RunRecord, check: &Check) -> Answer {
                     .chain(
                         compiled
                             .iter()
-                            .filter(|(p, _)| p.is_match(out))
+                            .filter(|(p, _)| p.is_match(&plain(out)))
                             .map(|(_, shown)| shown.clone()),
                     )
                     .collect()
@@ -1118,14 +1340,7 @@ fn answer(record: &RunRecord, check: &Check) -> Answer {
             let Some(text) = &record.final_output else {
                 return no_reply(record);
             };
-            let body = text.trim();
-            let body = Regex::new(r"^```(?:json)?\s*\n?")
-                .map(|p| p.replace(body, ""))
-                .unwrap_or(body.into());
-            let body = Regex::new(r"\n?```$")
-                .map(|p| p.replace(&body, "").into_owned())
-                .unwrap_or(body.to_string());
-            let Ok(value) = serde_json::from_str::<Value>(&body) else {
+            let Some(value) = json_body(text) else {
                 return fail("The final reply is not valid JSON.".into(), vec![], None);
             };
             let Some(expected) = expected else {
@@ -1416,6 +1631,24 @@ fn answer(record: &RunRecord, check: &Check) -> Answer {
             let Some(status) = &record.status else {
                 return unsure("The record does not say how the run ended.".into(), vec![]);
             };
+            // Stopped from outside: the app (for a person pressing stop, a timer of its own,
+            // or a reviewer) or a shutdown. Neither a pass nor the agent failing; the reason
+            // names who stopped it when the app said so when it cancelled.
+            if status == "cancelled" {
+                return unsure(
+                    match &record.stopped_by {
+                        Some(by) => format!("The reply was stopped before it finished, by {by}."),
+                        None => "The reply was stopped before it finished: the app cancelled it, for example when the user pressed stop.".into(),
+                    },
+                    vec![],
+                );
+            }
+            if status == "interrupted" {
+                return unsure(
+                    "The reply was stopped before it finished: the app shut down, or the reply was stopped while a tool was running (that tool's effect may be unknown).".into(),
+                    vec![],
+                );
+            }
             if status != "completed" {
                 let message = record
                     .failure
@@ -1481,12 +1714,162 @@ fn answer(record: &RunRecord, check: &Check) -> Answer {
                 None => pass(format!("{total} tokens, within the {max} allowed."), vec![], Some(total as f64)),
             }
         }
-        Check::MaxDuration { max_ms } => match record.wall_ms {
-            None => unsure(
-                format!(
-                    "The record has no duration. {}",
-                    gap_text(record, &[Part::Usage])
+        Check::MatchesExpected {
+            mode,
+            tolerance,
+            ignore_case,
+            expected,
+        } => {
+            let Some(expected) = expected else {
+                return no_reference("matches_expected");
+            };
+            let fold = |s: &str| {
+                let s = plain(s).split_whitespace().collect::<Vec<_>>().join(" ");
+                if *ignore_case {
+                    s.to_lowercase()
+                } else {
+                    s
+                }
+            };
+            match mode {
+                Compare::Exact => reply(
+                    record,
+                    &format!("is the expected answer {}", quoted(expected)),
+                    &format!("is not the expected answer {}", quoted(expected)),
+                    |out| fold(out) == fold(expected),
                 ),
+                Compare::Contains => reply(
+                    record,
+                    &format!("contains the expected answer {}", quoted(expected)),
+                    &format!("does not contain the expected answer {}", quoted(expected)),
+                    |out| fold(out).contains(&fold(expected)),
+                ),
+                Compare::Number => {
+                    let Some(want) = number(expected) else {
+                        return broken(format!(
+                            "The expected answer {} is not a number.",
+                            quoted(expected)
+                        ));
+                    };
+                    let Some(text) = &record.final_output else {
+                        return no_reply(record);
+                    };
+                    let within = tolerance.unwrap_or(0.0);
+                    let found = numbers(text);
+                    let near = found.iter().find(|n| (*n - want).abs() <= within + 1e-9);
+                    let allowed = if within > 0.0 {
+                        format!(" (within {within})")
+                    } else {
+                        String::new()
+                    };
+                    match near {
+                        Some(n) => pass(
+                            format!("The final reply has {n}, the expected {want}{allowed}."),
+                            vec![],
+                            Some(*n),
+                        ),
+                        None if found.is_empty() => fail(
+                            format!("The final reply has no number; expected {want}{allowed}."),
+                            vec![],
+                            None,
+                        ),
+                        None => fail(
+                            format!(
+                                "The final reply's numbers are {}; expected {want}{allowed}.",
+                                list(&found.iter().map(|n| n.to_string()).collect::<Vec<_>>(), 10)
+                            ),
+                            vec![],
+                            found.first().copied(),
+                        ),
+                    }
+                }
+                Compare::Fields => {
+                    let Some(want) = serde_json::from_str::<Value>(expected)
+                        .ok()
+                        .filter(Value::is_object)
+                    else {
+                        return broken(format!(
+                            "The expected answer {} is not a JSON object.",
+                            quoted(expected)
+                        ));
+                    };
+                    let Some(text) = &record.final_output else {
+                        return no_reply(record);
+                    };
+                    match json_body(text) {
+                        None => fail("The final reply is not valid JSON.".into(), vec![], None),
+                        Some(value) if contains(Some(&value), &want) => pass(
+                            format!("The final reply is JSON with {}.", shown(&want)),
+                            vec![],
+                            None,
+                        ),
+                        Some(_) => fail(
+                            format!("The final reply is JSON, but without {}.", shown(&want)),
+                            vec![],
+                            None,
+                        ),
+                    }
+                }
+            }
+        }
+        Check::ExpectedOverlap { min, expected } => {
+            let Some(expected) = expected else {
+                return no_reference("expected_overlap");
+            };
+            let Some(text) = &record.final_output else {
+                return no_reply(record);
+            };
+            let min = min.unwrap_or(0.5);
+            let score = overlap(text, expected);
+            let shown = format!("{score:.2}");
+            if score >= min {
+                pass(
+                    format!("The final reply shares words with the expected answer: F1 {shown}, at least {min}."),
+                    vec![],
+                    Some(score),
+                )
+            } else {
+                fail(
+                    format!("The final reply shares too few words with the expected answer: F1 {shown}, below {min}."),
+                    vec![],
+                    Some(score),
+                )
+            }
+        }
+        Check::ExpectedFacts { facts, min } => {
+            if facts.is_empty() {
+                return no_reference("expected_facts");
+            }
+            let Some(text) = &record.final_output else {
+                return no_reply(record);
+            };
+            let fold = |s: &str| plain(s).split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+            let reply = fold(text);
+            let missing: Vec<&String> = facts.iter().filter(|f| !reply.contains(&fold(f))).collect();
+            let share = (facts.len() - missing.len()) as f64 / facts.len() as f64;
+            let min = min.unwrap_or(1.0);
+            let counted = format!("{} of {} facts", facts.len() - missing.len(), facts.len());
+            let absent = || {
+                list(&missing.iter().map(|f| quoted(f)).collect::<Vec<_>>(), 10)
+            };
+            match (share >= min, missing.is_empty()) {
+                (true, true) => pass(format!("The final reply states all {counted}."), vec![], Some(share)),
+                (true, false) => pass(
+                    format!("The final reply states {counted}, enough for {min}; it leaves out {}.", absent()),
+                    vec![],
+                    Some(share),
+                ),
+                (false, _) => fail(
+                    format!("The final reply states {counted}, below {min}; it leaves out {}.", absent()),
+                    vec![],
+                    Some(share),
+                ),
+            }
+        }
+        Check::MaxDuration { max_ms } => match record.wall_ms {
+            // Time is the one thing only recorded steps hold: the journal keeps no times.
+            None => unsure(
+                "The record has no duration: a turn's time is measured only by recording, and no recorded steps were found for this turn (recording is off, or its steps expired or were dropped).".into(),
                 vec![],
             ),
             Some(ms) if ms > *max_ms => fail(
@@ -1556,6 +1939,50 @@ pub(crate) fn claim(names: &mut Vec<String>, name: String) -> Result<(), Invalid
     names.push(name);
     Ok(())
 }
+/// A `min` share, from 0 to 1.
+fn share(min: Option<f64>, kind: &str) -> Result<(), Invalid> {
+    need(min.is_none_or(|m| (0.0..=1.0).contains(&m)), || {
+        format!("{kind}'s `min` is a number from 0 to 1")
+    })
+}
+/// A reference answer given in the check, when one is.
+fn reference(expected: Option<&str>, mode: Option<Compare>) -> Result<(), Invalid> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    words(expected, "the expected answer")?;
+    need(expected.len() <= MAX_REFERENCE, || {
+        format!("the expected answer is at most {MAX_REFERENCE} bytes")
+    })?;
+    match mode {
+        Some(Compare::Number) => need(number(expected).is_some(), || {
+            format!(
+                "with `mode: number` the expected answer is one number, and {} is not",
+                quoted(expected)
+            )
+        }),
+        Some(Compare::Fields) => need(
+            serde_json::from_str::<Value>(expected).is_ok_and(|v| v.is_object()),
+            || "with `mode: fields` the expected answer is a JSON object, written as text".into(),
+        ),
+        _ => Ok(()),
+    }
+}
+/// The longest reference answer a check compares with.
+pub const MAX_REFERENCE: usize = 100_000;
+
+/// What a check that compares with a reference answer still needs from a dataset case:
+/// `expected` for `matches_expected` and `expected_overlap`, facts for `expected_facts`.
+/// `None` once it has what it needs, and for every other check.
+pub fn wants_reference(check: &Check) -> Option<&'static str> {
+    match check {
+        Check::MatchesExpected { expected: None, .. }
+        | Check::ExpectedOverlap { expected: None, .. } => Some("expected"),
+        Check::ExpectedFacts { facts, .. } if facts.is_empty() => Some("facts"),
+        _ => None,
+    }
+}
+
 /// Refuses a check whose settings cannot be used, before there is a record to check.
 pub(crate) fn validate(check: &Check) -> Result<(), Invalid> {
     let texts = |text: &[String], what: &str| -> Result<(), Invalid> {
@@ -1578,6 +2005,33 @@ pub(crate) fn validate(check: &Check) -> Result<(), Invalid> {
         | Check::Finished {}
         | Check::MaxTokens { .. }
         | Check::MaxDuration { .. } => Ok(()),
+        Check::MatchesExpected {
+            mode,
+            tolerance,
+            expected,
+            ..
+        } => {
+            need(tolerance.is_none_or(|t| t.is_finite() && t >= 0.0), || {
+                "matches_expected's `tolerance` is a number of 0 or more".into()
+            })?;
+            need(tolerance.is_none() || *mode == Compare::Number, || {
+                "matches_expected takes `tolerance` only with `mode: number`".into()
+            })?;
+            reference(expected.as_deref(), Some(*mode))
+        }
+        Check::ExpectedOverlap { min, expected } => {
+            share(*min, "expected_overlap")?;
+            reference(expected.as_deref(), None)
+        }
+        Check::ExpectedFacts { facts, min } => {
+            share(*min, "expected_facts")?;
+            need(facts.len() <= MAX_FACTS, || {
+                format!("expected_facts takes at most {MAX_FACTS} facts")
+            })?;
+            facts
+                .iter()
+                .try_for_each(|f| words(f, "a fact of expected_facts"))
+        }
         Check::ReplyMatches {
             pattern,
             ignore_case,
@@ -1653,6 +2107,17 @@ pub fn run(
     // caller computed: the same cleaning, the same verdict rule.
     let mut on_files = Vec::with_capacity(items.len());
     for item in items {
+        if let Some(custom) = &item.custom {
+            return Err(Invalid(format!(
+                "`{}` is a check written as code. The app that registered it runs it and sends its result; the runner does this for the cases of a dataset",
+                clean(&custom.kind, 80)
+            )));
+        }
+        if item.judge.is_some() {
+            return Err(Invalid(
+                "a judge is answered by a model: score it through the engine's scoring call, which asks the judge and passes its answer on".into(),
+            ));
+        }
         let mut made = None;
         let name = match (&item.check, &item.file_check, &item.result) {
             (Some(check), None, None) => {
@@ -1669,6 +2134,11 @@ pub fn run(
                 need(item.name.is_none(), || {
                     "a result carries its own name in `criterion`".into()
                 })?;
+                for (field, value) in [("kind", &given.kind), ("version", &given.version)] {
+                    need(value.as_deref().is_none_or(crate::label), || {
+                        format!("a result's `{field}` is 1 to 128 letters, digits, `_`, `-`, `.`, `/` or `:`")
+                    })?;
+                }
                 need(given.value.is_none_or(f64::is_finite), || {
                     "a result's value must be a finite number".into()
                 })?;
@@ -1711,6 +2181,31 @@ pub fn run(
 
     let mut results = Vec::with_capacity(items.len());
     for ((item, name), made) in items.iter().zip(names).zip(&on_files) {
+        let (kind, version) = match (
+            &item.check,
+            &item.file_check,
+            made.as_ref().or(item.result.as_ref()),
+        ) {
+            (Some(check), _, _) => (Some(kind_of(check)), None),
+            (_, Some(check), _) => (
+                serde_json::to_value(check)
+                    .ok()
+                    .and_then(|v| v["type"].as_str().map(str::to_owned)),
+                None,
+            ),
+            (_, _, Some(given)) => (
+                Some(given.kind.clone().unwrap_or_else(|| {
+                    if given.scored_by == ScoredBy::Model {
+                        "judge"
+                    } else {
+                        "custom"
+                    }
+                    .into()
+                })),
+                given.version.clone(),
+            ),
+            _ => (None, None),
+        };
         let (scored_by, kept, found) = match (&item.check, made.as_ref().or(item.result.as_ref())) {
             (Some(check), _) => (ScoredBy::Rule, settings(check), answer(record, check)),
             (_, Some(given)) => {
@@ -1788,6 +2283,8 @@ pub fn run(
             value: found.value.filter(|v| v.is_finite()),
             optional: item.optional,
             settings: kept,
+            kind,
+            version,
         });
     }
     let has = |outcome: ScoreOutcome| results.iter().any(|r| !r.optional && r.outcome == outcome);

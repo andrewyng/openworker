@@ -148,6 +148,7 @@ pub(crate) async fn score(config: &Config, store: &PostgresStore, claim: &Claim)
         id: format!("{}-{}", claim.job, claim.position),
         name: "model-judge".into(),
         evaluator: Evaluator {
+            kind: None,
             name: claim.name.clone(),
             version: claim.version.to_string(),
             source: Source::Model,

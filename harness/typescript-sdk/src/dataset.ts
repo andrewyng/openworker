@@ -36,16 +36,26 @@ export interface WorkspaceFile {
 export type CaseWorkspace = { dir: string } | { files: WorkspaceFile[] };
 export interface EvalCase {
   id: string;
-  /** The text sent to the agent. */
+  /** The text sent to the agent. For a case with `messages`, the first of them. */
   input: string;
+  /**
+   * A conversation: the user's messages in order, each sent once the agent has answered the one before,
+   * in the same session (`trial.converse(session)` does this). The trial is scored as one conversation.
+   */
+  messages?: string[];
   /** A reference answer, for your own check or for a judge. No ready-made check reads it. */
   expected?: string;
   workspace?: CaseWorkspace;
-  /** The case's ready-made checks, ready for `runScorers`. */
+  /**
+   * The case's checks. The ready-made ones are ready for `runScorers`. A check of your own
+   * (one with `custom`) is a name until `runEvals` or `caseScorers` puts its code in.
+   */
   checks: Scorer[];
   tags: string[];
   /** Your own data for the case, as written in the file. */
   metadata?: Record<string, unknown>;
+  /** The turn the case was saved from with `saveCase`, when it was. The runner does not read it. */
+  source?: { sessionId: string; turnId: string };
 }
 export interface Dataset {
   schemaVersion: 1;
@@ -95,11 +105,13 @@ export function datasetFromWire(wire: unknown, dir: string | null): Dataset {
     if (!isObject(c) || typeof c.id !== "string" || typeof c.input !== "string") throw malformed();
     return {
       id: c.id, input: c.input,
+      ...(Array.isArray(c.messages) && c.messages.length > 0 ? { messages: c.messages as string[] } : {}),
       ...(typeof c.expected === "string" ? { expected: c.expected } : {}),
       ...(isObject(c.workspace) ? { workspace: c.workspace as CaseWorkspace } : {}),
       checks: (Array.isArray(c.checks) ? c.checks : []).map(scorerFromWire),
       tags: Array.isArray(c.tags) ? c.tags as string[] : [],
       ...(isObject(c.metadata) ? { metadata: c.metadata } : {}),
+      ...(isObject(c.source) && typeof c.source.session_id === "string" && typeof c.source.turn_id === "string" ? { source: { sessionId: c.source.session_id, turnId: c.source.turn_id } } : {}),
     };
   });
   return { schemaVersion: 1, digest: dataset.digest, cases, dir };
@@ -107,7 +119,17 @@ export function datasetFromWire(wire: unknown, dir: string | null): Dataset {
 /** One check of a case, as the engine gives it, as a scorer for `runScorers`. */
 function scorerFromWire(item: unknown): Scorer {
   if (!isObject(item)) throw malformed();
-  const spec = item.check ?? item.file_check;
+  if (isObject(item.custom)) {
+    // A check of the app's own: the name it is registered under, and its settings.
+    if (typeof item.custom.type !== "string") throw malformed();
+    return {
+      criterion: typeof item.name === "string" ? item.name : item.custom.type,
+      custom: { type: item.custom.type, settings: isObject(item.custom.settings) ? item.custom.settings : {} },
+      ...(item.optional === true ? { optional: true } : {}),
+    };
+  }
+  // A judge is written in a dataset with `type: "judge"`, and is kept that way here.
+  const spec = isObject(item.judge) ? { type: "judge", ...item.judge } : item.check ?? item.file_check;
   if (!isObject(spec) || typeof spec.type !== "string") throw malformed();
   const named = typeof item.name === "string";
   return { criterion: named ? item.name as string : spec.type, spec: spec as CheckData, ...(named ? { renamed: true } : {}), ...(item.optional === true ? { optional: true } : {}) };

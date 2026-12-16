@@ -20,7 +20,7 @@
 use crate::{
     file_scorers::{self, FileCheck},
     run_record::canonical,
-    scorers::{self, claim, clean, need, Check, Invalid, Item},
+    scorers::{self, claim, clean, need, Check, Custom, Invalid, Item},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -66,10 +66,15 @@ pub struct Workspace {
 #[serde(deny_unknown_fields)]
 pub struct Case {
     pub id: String,
-    /// The text sent to the agent.
+    /// The text sent to the agent. For a case with `messages`, the first of them.
     pub input: String,
-    /// A reference answer, for a check written as code or for a judge. No ready-made check
-    /// reads it.
+    /// The user's messages of a conversation, in order: each is sent once the agent has
+    /// answered the one before, in the same session. The trial is scored as one
+    /// conversation. Empty for a case of one message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<String>,
+    /// A reference answer. `matches_expected` and `expected_overlap` compare the reply with
+    /// it; a judge given `reference: true` reads it; a check written as code gets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,6 +87,17 @@ pub struct Case {
     /// The app's own data for the case. It is passed through as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Map<String, Value>>,
+    /// The turn the case was saved from, when it was. The runner does not read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Source>,
+}
+
+/// The turn a case was saved from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    pub session_id: String,
+    pub turn_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -131,20 +147,26 @@ pub fn report(problems: &[Problem]) -> String {
 struct Written {
     id: String,
     input: String,
+    messages: Vec<String>,
     expected: Option<String>,
     workspace: Option<Workspace>,
     checks: Vec<Value>,
     tags: Vec<String>,
     metadata: Option<Map<String, Value>>,
+    source: Option<Source>,
 }
-const FIELDS: [&str; 7] = [
+/// At most this many messages in a case.
+pub const MAX_MESSAGES: usize = 50;
+const FIELDS: [&str; 9] = [
     "id",
     "input",
+    "messages",
     "expected",
     "workspace",
     "checks",
     "tags",
     "metadata",
+    "source",
 ];
 /// Reads the fields of one case. Every message names the field it is about.
 fn written(mut fields: Map<String, Value>) -> Result<Written, Invalid> {
@@ -164,8 +186,33 @@ fn written(mut fields: Map<String, Value>) -> Result<Written, Invalid> {
     }
     let id = text(&mut fields, "id")?
         .ok_or_else(|| Invalid("a case needs an `id`: its own name in this file".into()))?;
-    let input = text(&mut fields, "input")?
-        .ok_or_else(|| Invalid("a case needs an `input`: the text sent to the agent".into()))?;
+    let input = text(&mut fields, "input")?;
+    let messages = match fields.remove("messages") {
+        None => vec![],
+        Some(Value::Array(list)) => list
+            .into_iter()
+            .map(|m| match m {
+                Value::String(m) => Ok(m),
+                _ => Err(Invalid("`messages` must be a list of texts".into())),
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err(Invalid("`messages` must be a list of texts".into())),
+    };
+    let input = match (input, messages.first()) {
+        (Some(_), Some(_)) => {
+            return Err(Invalid(
+                "a case has `input` (one message) or `messages` (a conversation), and not both"
+                    .into(),
+            ))
+        }
+        (Some(input), None) => input,
+        (None, Some(first)) => first.clone(),
+        (None, None) => {
+            return Err(Invalid(
+                "a case needs an `input`: the text sent to the agent (or `messages`, for a conversation)".into(),
+            ))
+        }
+    };
     let expected = text(&mut fields, "expected")?;
     let workspace = match fields.remove("workspace") {
         None => None,
@@ -200,14 +247,32 @@ fn written(mut fields: Map<String, Value>) -> Result<Written, Invalid> {
         Some(Value::Object(metadata)) => Some(metadata),
         Some(_) => return Err(Invalid("`metadata` must be an object".into())),
     };
+    let source = match fields.remove("source") {
+        None => None,
+        Some(value) => {
+            let source: Source = serde_json::from_value(value).map_err(|_| {
+                Invalid("`source` must be an object with `session_id` and `turn_id`".into())
+            })?;
+            let fits =
+                |id: &str| (1..=128).contains(&id.len()) && !id.chars().any(char::is_control);
+            if !fits(&source.session_id) || !fits(&source.turn_id) {
+                return Err(Invalid(
+                    "`source` IDs must be 1 to 128 characters without control characters".into(),
+                ));
+            }
+            Some(source)
+        }
+    };
     Ok(Written {
         id,
         input,
+        messages,
         expected,
         workspace,
         checks,
         tags,
         metadata,
+        source,
     })
 }
 
@@ -216,6 +281,13 @@ fn written(mut fields: Map<String, Value>) -> Result<Written, Invalid> {
 /// optional fields: `name` (your own name for the result) and `optional` (reported, but not
 /// counted). Returns it in the form a scoring call takes, checked.
 pub fn check_item(written: Value) -> Result<Item, Invalid> {
+    check_item_with(written, &[])
+}
+
+/// Like [`check_item`], for an app that has checks of its own: `custom` holds the names it
+/// registered them under (see [`custom_names`]). A check with such a `type` is kept as a
+/// name and its settings, for the app's code to run.
+pub fn check_item_with(written: Value, custom: &[String]) -> Result<Item, Invalid> {
     let Value::Object(mut fields) = written else {
         return Err(Invalid(
             "a check is an object with a `type`, such as {\"type\": \"finished\"}".into(),
@@ -240,11 +312,37 @@ pub fn check_item(written: Value) -> Result<Item, Invalid> {
         }
     };
     let wrong = |error: serde_json::Error| Invalid(format!("{}: {error}", clean(&kind, 80)));
+    let mut item = Item {
+        name,
+        optional,
+        ..Item::default()
+    };
+    if custom.contains(&kind) {
+        fields.remove("type");
+        item.custom = Some(Custom {
+            kind,
+            settings: fields,
+        });
+        return Ok(item);
+    }
+    if kind == "judge" {
+        fields.remove("type");
+        let judge: crate::judge::Judge =
+            serde_json::from_value(Value::Object(fields)).map_err(wrong)?;
+        crate::judge::validate(&judge)?;
+        item.judge = Some(judge);
+        return Ok(item);
+    }
     need(
         file_scorers::is_file_check(&kind) || scorers::is_check(&kind),
         || {
+            let own = if custom.is_empty() {
+                String::new()
+            } else {
+                format!(". This app's own checks are: {}", custom.join(", "))
+            };
             format!(
-                "`{}` is not a check. The checks are: {}, {}",
+                "`{}` is not a check. The checks are: {}, {}, judge{own}",
                 clean(&kind, 80),
                 scorers::TYPES.join(", "),
                 file_scorers::TYPES.join(", ")
@@ -252,11 +350,6 @@ pub fn check_item(written: Value) -> Result<Item, Invalid> {
         },
     )?;
     let data = Value::Object(fields);
-    let mut item = Item {
-        name,
-        optional,
-        ..Item::default()
-    };
     if file_scorers::is_file_check(&kind) {
         let check: FileCheck = serde_json::from_value(data).map_err(wrong)?;
         // A wrong setting is refused even when there are no listings to check it on.
@@ -274,6 +367,12 @@ pub fn check_item(written: Value) -> Result<Item, Invalid> {
 fn result_name(item: &Item) -> String {
     if let Some(name) = &item.name {
         return name.clone();
+    }
+    if let Some(custom) = &item.custom {
+        return custom.kind.clone();
+    }
+    if item.judge.is_some() {
+        return "judge".into();
     }
     match (&item.check, &item.file_check) {
         (Some(check), _) => scorers::criterion(check),
@@ -406,10 +505,80 @@ fn workspace(written: Workspace) -> Result<Workspace, Invalid> {
     }
 }
 
-fn case(written: Written) -> Result<Case, Invalid> {
-    need(!written.input.trim().is_empty(), || {
-        "`input` must not be empty: it is the text sent to the agent".into()
-    })?;
+/// Gives a check that compares with a reference answer the case's own: `expected`, or the
+/// facts in `metadata.facts`. A reference written in the check itself is kept. A judge with
+/// `reference: true` needs the case's `expected`.
+fn fill_reference(
+    item: &mut Item,
+    expected: Option<&str>,
+    metadata: Option<&Map<String, Value>>,
+) -> Result<(), Invalid> {
+    if let Some(judge) = item.judge.as_mut() {
+        if judge.reference && judge.expected.is_none() {
+            let Some(expected) = expected else {
+                return Err(Invalid(
+                    "a judge with `reference: true` reads the case's `expected`, and this case has none"
+                        .into(),
+                ));
+            };
+            // The case's answer is the judge's reference, checked as one given in the check.
+            judge.expected = Some(expected.to_owned());
+            crate::judge::validate(judge).map_err(|e| Invalid(e.to_string()))?;
+        }
+        return Ok(());
+    }
+    let Some(check) = item.check.as_mut() else {
+        return Ok(());
+    };
+    let Some(wanted) = scorers::wants_reference(check) else {
+        return Ok(());
+    };
+    let kind = scorers::kind_of(check);
+    match check {
+        Check::MatchesExpected { expected: slot, .. }
+        | Check::ExpectedOverlap { expected: slot, .. } => {
+            let Some(expected) = expected else {
+                return Err(Invalid(format!(
+                    "`{kind}` compares the reply with the case's `{wanted}`, and this case has none"
+                )));
+            };
+            *slot = Some(expected.to_owned());
+        }
+        Check::ExpectedFacts { facts, .. } => {
+            let given = metadata.and_then(|m| m.get("facts"));
+            let Some(list) = given.and_then(Value::as_array) else {
+                return Err(Invalid(format!(
+                    "`{kind}` needs its `facts`, or the case's `metadata.facts`: a list of short texts"
+                )));
+            };
+            *facts = list
+                .iter()
+                .map(|f| f.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| Invalid("`metadata.facts` is a list of texts".into()))?;
+        }
+        _ => {}
+    }
+    scorers::validate(check)
+}
+
+fn case(written: Written, custom: &[String]) -> Result<Case, Invalid> {
+    if written.messages.is_empty() {
+        need(!written.input.trim().is_empty(), || {
+            "`input` must not be empty: it is the text sent to the agent".into()
+        })?;
+    } else {
+        need((2..=MAX_MESSAGES).contains(&written.messages.len()), || {
+            format!(
+                "`messages` holds 2 to {MAX_MESSAGES} messages; a case of one message uses `input`"
+            )
+        })?;
+        for (n, message) in written.messages.iter().enumerate() {
+            need(!message.trim().is_empty(), || {
+                format!("message {} must not be empty", n + 1)
+            })?;
+        }
+    }
     let workspace = written.workspace.map(workspace).transpose()?;
     need(written.checks.len() <= scorers::MAX_ITEMS, || {
         format!(
@@ -422,7 +591,13 @@ fn case(written: Written) -> Result<Case, Invalid> {
     let mut names = Vec::with_capacity(written.checks.len());
     for (n, check) in written.checks.into_iter().enumerate() {
         let at = |Invalid(message): Invalid| Invalid(format!("check {}: {message}", n + 1));
-        let item = check_item(check).map_err(at)?;
+        let mut item = check_item_with(check, custom).map_err(at)?;
+        fill_reference(
+            &mut item,
+            written.expected.as_deref(),
+            written.metadata.as_ref(),
+        )
+        .map_err(at)?;
         claim(&mut names, result_name(&item)).map_err(at)?;
         checks.push(item);
     }
@@ -442,11 +617,13 @@ fn case(written: Written) -> Result<Case, Invalid> {
     Ok(Case {
         id: written.id,
         input: written.input,
+        messages: written.messages,
         expected: written.expected,
         workspace,
         checks,
         tags: written.tags,
         metadata: written.metadata,
+        source: written.source,
     })
 }
 
@@ -476,6 +653,51 @@ pub fn digest(cases: &[Case]) -> String {
 /// Reads the text of a dataset file. Returns every case, or every problem found (up to
 /// [`MAX_PROBLEMS`]), never a part of each.
 pub fn parse(text: &str) -> Result<Dataset, Vec<Problem>> {
+    parse_with(text, &[])
+}
+
+/// The most names an app can register for its own checks.
+pub const MAX_CUSTOM: usize = 200;
+
+/// Checks the names an app registers its own checks under. A name is written like a case
+/// ID (1 to 80 letters, digits, `.`, `_` or `-`, starting with a letter or a digit), is
+/// not the name of a ready-made check, and is given once.
+pub fn custom_names(names: &[String]) -> Result<(), Invalid> {
+    need(names.len() <= MAX_CUSTOM, || {
+        format!("an app can register at most {MAX_CUSTOM} checks of its own")
+    })?;
+    let mut seen = BTreeSet::new();
+    for name in names {
+        let shown = || clean(name, MAX_ID);
+        need(id_ok(name), || {
+            format!(
+                "`{}` cannot be the name of a check: a name is 1 to {MAX_ID} letters, digits, `.`, `_` or `-`, and starts with a letter or a digit",
+                shown()
+            )
+        })?;
+        need(
+            !scorers::is_check(name) && !file_scorers::is_file_check(name) && name != "judge",
+            || {
+                format!(
+                    "`{}` is a ready-made check. Register your own check under another name",
+                    shown()
+                )
+            },
+        )?;
+        need(seen.insert(name), || {
+            format!("the check `{}` is registered twice", shown())
+        })?;
+    }
+    Ok(())
+}
+
+/// Like [`parse`], for an app that has checks of its own. `custom` holds the names it
+/// registered them under. A case may then list such a name as a check's `type`, with any
+/// settings next to it; the case keeps the name and the settings, and the app's code runs
+/// the check. A `type` that is neither ready-made nor in `custom` is a problem, as before.
+///
+/// The fingerprint covers the name and settings of such a check, not its code.
+pub fn parse_with(text: &str, custom: &[String]) -> Result<Dataset, Vec<Problem>> {
     let whole = |message: String| {
         vec![Problem {
             line: 0,
@@ -483,6 +705,9 @@ pub fn parse(text: &str) -> Result<Dataset, Vec<Problem>> {
             message,
         }]
     };
+    if let Err(Invalid(message)) = custom_names(custom) {
+        return Err(whole(message));
+    }
     if text.len() > MAX_BYTES {
         return Err(whole(format!(
             "the dataset is {} bytes, and at most {MAX_BYTES} are read. Split it into several files, or move inline workspace files into folders (workspace.dir)",
@@ -568,7 +793,7 @@ pub fn parse(text: &str) -> Result<Dataset, Vec<Problem>> {
             continue;
         }
         ids.insert(id.clone(), line_number);
-        match case(written) {
+        match case(written, custom) {
             Ok(case) => cases.push(case),
             Err(Invalid(message)) => problem(Some(&id), message),
         }
@@ -682,7 +907,7 @@ mod tests {
         assert!(message(9)
             .message
             .starts_with("check 2: `tool_caled` is not a check. The checks are: reply_contains, "));
-        assert!(message(9).message.ends_with(", files_unchanged"));
+        assert!(message(9).message.ends_with(", files_unchanged, judge"));
         assert!(message(10).message.starts_with("check 1: "));
         assert!(message(11)
             .message
@@ -869,7 +1094,11 @@ mod tests {
         for case in cases {
             let (name, expect) = (&case["name"], &case["expect"]);
             let text = case["text"].as_str().unwrap();
-            match parse(text) {
+            // The names the app registered for its own checks, when the case has any.
+            let custom: Vec<String> = serde_json::from_value(case["custom"].clone())
+                .ok()
+                .unwrap_or_default();
+            match parse_with(text, &custom) {
                 Ok(dataset) => {
                     assert!(
                         expect["problems"].is_null(),
@@ -891,6 +1120,135 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn an_app_can_name_its_own_checks() {
+        let own = vec!["invoices_in_finance".to_owned(), "tone.polite".to_owned()];
+        let text = r#"{"id":"a","input":"Sort.","checks":[{"type":"finished"},{"type":"invoices_in_finance","folder":"finance","optional":true},{"type":"tone.polite","name":"polite"}]}"#;
+        let dataset = parse_with(text, &own).unwrap();
+        let checks = &dataset.cases[0].checks;
+        assert_eq!(
+            serde_json::to_value(checks).unwrap(),
+            json!([
+                {"check":{"type":"finished"}},
+                {"custom":{"type":"invoices_in_finance","settings":{"folder":"finance"}},"optional":true},
+                {"custom":{"type":"tone.polite"},"name":"polite"},
+            ])
+        );
+        // The fingerprint follows the name and the settings of such a check.
+        let other = parse_with(&text.replace(r#":"finance""#, r#":"money""#), &own).unwrap();
+        assert_ne!(dataset.digest, other.digest);
+        // Without the registration the same file is refused, and the message names the line.
+        let found = problems(text);
+        assert_eq!(found.len(), 1);
+        assert!(found[0]
+            .message
+            .starts_with("check 2: `invoices_in_finance` is not a check"));
+        // A wrong name says which checks the app has.
+        let found = parse_with(&text.replace("tone.polite", "tone.rude"), &own).unwrap_err();
+        assert!(
+            found[0]
+                .message
+                .ends_with("This app's own checks are: invoices_in_finance, tone.polite"),
+            "{}",
+            found[0].message
+        );
+        // Two results of one case cannot share a name.
+        let twice = r#"{"id":"a","input":"Sort.","checks":[{"type":"tone.polite"},{"type":"tone.polite"}]}"#;
+        assert!(parse_with(twice, &own).unwrap_err()[0]
+            .message
+            .contains("both named tone.polite"));
+    }
+
+    #[test]
+    fn the_names_of_an_apps_checks_are_checked() {
+        let refused = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+            let found = parse_with(r#"{"id":"a","input":"Sort."}"#, &names).unwrap_err();
+            assert_eq!((found.len(), found[0].line), (1, 0));
+            found[0].message.clone()
+        };
+        assert!(refused(&["finished"]).contains("`finished` is a ready-made check"));
+        assert!(refused(&["no_files_lost"]).contains("is a ready-made check"));
+        assert!(refused(&["my check"]).contains("cannot be the name of a check"));
+        assert!(refused(&[""]).contains("cannot be the name of a check"));
+        assert!(refused(&["mine", "mine"]).contains("registered twice"));
+        let many: Vec<String> = (0..=MAX_CUSTOM).map(|n| format!("c{n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert!(refused(&many).contains("at most 200 checks"));
+    }
+
+    #[test]
+    fn a_case_gives_its_reference_answer_to_the_checks_that_compare_with_one() {
+        let text = concat!(
+            r#"{"id":"refund","input":"Refund A1.","expected":"Refund of $40 issued for A1.","metadata":{"facts":["A1","$40"]},"checks":[{"type":"matches_expected","mode":"contains"},{"type":"expected_overlap","min":0.3},{"type":"expected_facts"},{"type":"judge","rule":"Right refund.","reference":true}]}"#,
+            "\n",
+            r#"{"id":"own","input":"x","expected":"case text","checks":[{"type":"matches_expected","expected":"check text"},{"type":"expected_facts","facts":["kept"]}]}"#,
+            "\n"
+        );
+        let dataset = parse(text).unwrap();
+        let checks = &dataset.cases[0].checks;
+        let expected = Some("Refund of $40 issued for A1.".to_owned());
+        assert!(
+            matches!(&checks[0].check, Some(Check::MatchesExpected { expected: e, .. }) if *e == expected)
+        );
+        assert!(
+            matches!(&checks[1].check, Some(Check::ExpectedOverlap { expected: e, .. }) if *e == expected)
+        );
+        assert!(
+            matches!(&checks[2].check, Some(Check::ExpectedFacts { facts, .. }) if *facts == ["A1", "$40"])
+        );
+        assert_eq!(checks[3].judge.as_ref().map(|j| j.reference), Some(true));
+        // The judge is given the case's answer as its reference, ready to ask.
+        assert_eq!(
+            checks[3].judge.as_ref().and_then(|j| j.expected.as_deref()),
+            Some("Refund of $40 issued for A1.")
+        );
+        let asked = crate::judge::rule_text(checks[3].judge.as_ref().unwrap()).unwrap();
+        assert!(asked.contains("Refund of $40 issued for A1."), "{asked}");
+        // A reference written in the check is the check's own.
+        let own = &dataset.cases[1].checks;
+        assert!(
+            matches!(&own[0].check, Some(Check::MatchesExpected { expected: Some(e), .. }) if e == "check text")
+        );
+        assert!(
+            matches!(&own[1].check, Some(Check::ExpectedFacts { facts, .. }) if *facts == ["kept"])
+        );
+        // A case without what the check compares with is refused before anything runs.
+        for (line, words) in [
+            (
+                r#"{"id":"a","input":"x","checks":[{"type":"matches_expected"}]}"#,
+                "case's `expected`",
+            ),
+            (
+                r#"{"id":"a","input":"x","checks":[{"type":"expected_overlap"}]}"#,
+                "case's `expected`",
+            ),
+            (
+                r#"{"id":"a","input":"x","checks":[{"type":"expected_facts"}]}"#,
+                "metadata.facts",
+            ),
+            (
+                r#"{"id":"a","input":"x","metadata":{"facts":[1]},"checks":[{"type":"expected_facts"}]}"#,
+                "list of texts",
+            ),
+            (
+                r#"{"id":"a","input":"x","metadata":{"facts":[""]},"checks":[{"type":"expected_facts"}]}"#,
+                "non-empty",
+            ),
+            (
+                r#"{"id":"a","input":"x","checks":[{"type":"judge","rule":"r","reference":true}]}"#,
+                "reads the case's `expected`",
+            ),
+            (
+                r#"{"id":"a","input":"x","expected":"1 or 2","checks":[{"type":"matches_expected","mode":"number"}]}"#,
+                "one number",
+            ),
+        ] {
+            let found = problems(line);
+            assert!(found[0].message.contains(words), "{line}: {:?}", found);
         }
     }
 }

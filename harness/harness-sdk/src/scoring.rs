@@ -64,10 +64,12 @@ type Code =
 enum Kind {
     Check(Check),
     File(FileCheck),
+    Judge(openworker_observability::judge::Judge),
     Custom {
         criterion: String,
         needs: Vec<Part>,
         code: Arc<Code>,
+        version: Option<String>,
     },
 }
 /// One check in a list.
@@ -89,15 +91,68 @@ impl Scorer {
     }
     /// A ready-made check written as data, such as
     /// `json!({"type": "tool_not_called", "tool": "files.delete_directory"})`. The same data
-    /// works in every SDK, so a list of checks can be kept in a file and shared.
+    /// works in every SDK, so a list of checks can be kept in a file and shared. As in a
+    /// dataset file, `name` names the result and `optional: true` reports it without
+    /// counting it.
     pub fn parse(value: Value) -> Result<Self> {
         let invalid = |e: serde_json::Error| Error::InvalidInput(e.to_string());
-        Ok(match value["type"].as_str() {
-            Some(kind) if openworker_observability::file_scorers::is_file_check(kind) => {
-                Self::file(serde_json::from_value(value).map_err(invalid)?)
+        let mut value = value;
+        let (name, optional) = match value.as_object_mut() {
+            Some(fields) => {
+                let name = match fields.remove("name") {
+                    None => None,
+                    Some(Value::String(name)) => Some(name),
+                    Some(_) => {
+                        return Err(Error::InvalidInput(
+                            "a check's `name` must be a text".into(),
+                        ))
+                    }
+                };
+                let optional = match fields.remove("optional") {
+                    None => false,
+                    Some(Value::Bool(optional)) => optional,
+                    Some(_) => {
+                        return Err(Error::InvalidInput(
+                            "a check's `optional` must be true or false".into(),
+                        ))
+                    }
+                };
+                (name, optional)
             }
-            _ => Self::check(serde_json::from_value(value).map_err(invalid)?),
-        })
+            None => (None, false),
+        };
+        let mut scorer = if value["type"] == "judge" {
+            if let Some(object) = value.as_object_mut() {
+                object.remove("type");
+            }
+            Self::judge(serde_json::from_value(value).map_err(invalid)?)?
+        } else {
+            match value["type"].as_str() {
+                Some(kind) if openworker_observability::file_scorers::is_file_check(kind) => {
+                    Self::file(serde_json::from_value(value).map_err(invalid)?)
+                }
+                _ => Self::check(serde_json::from_value(value).map_err(invalid)?),
+            }
+        };
+        if let Some(name) = name {
+            scorer = scorer.named(name);
+        }
+        if optional {
+            scorer = scorer.optional();
+        }
+        Ok(scorer)
+    }
+    /// A check answered by a model: the judge reads the user's message, the replies and,
+    /// when asked, the tool calls, and says whether the run meets `judge.rule`. The engine
+    /// calls the model named in the check, or the harness's judge model
+    /// ([`crate::JudgeConfig`]), within its daily limits.
+    ///
+    /// A judge's score is an estimate. A judge that fails, times out or answers in a way
+    /// that cannot be read twice is `error`, never `fail`. The run's evidence is sent to the
+    /// judge model's provider.
+    pub fn judge(judge: openworker_observability::judge::Judge) -> Result<Self> {
+        openworker_observability::judge::validate(&judge).map_err(|e| Error::InvalidInput(e.0))?;
+        Ok(Self::of(Kind::Judge(judge)))
     }
     /// A check written as code. It is given the record and, when there are any, the folder
     /// listings.
@@ -114,6 +169,7 @@ impl Scorer {
             criterion: criterion.into(),
             needs: needs.to_vec(),
             code: Arc::new(move |record, files| code(record, files).map_err(Into::into)),
+            version: None,
         })
     }
     /// The ready-made checks of one dataset case (see [`crate::dataset`]), to put in the
@@ -122,9 +178,10 @@ impl Scorer {
         case.checks
             .iter()
             .filter_map(|item| {
-                let kind = match (&item.check, &item.file_check) {
-                    (Some(check), _) => Kind::Check(check.clone()),
-                    (_, Some(check)) => Kind::File(check.clone()),
+                let kind = match (&item.check, &item.file_check, &item.judge) {
+                    (Some(check), _, _) => Kind::Check(check.clone()),
+                    (_, Some(check), _) => Kind::File(check.clone()),
+                    (_, _, Some(judge)) => Kind::Judge(judge.clone()),
                     _ => return None,
                 };
                 Some(Self {
@@ -134,6 +191,78 @@ impl Scorer {
                 })
             })
             .collect()
+    }
+    /// As a check of a live rule: the data the engine runs, or `None` for a check written as
+    /// code, which the app runs. A file check cannot be one: live turns have no listings.
+    pub(crate) fn live_item(&self) -> Result<Option<Value>> {
+        let item = match &self.kind {
+            Kind::Check(check) => Item {
+                check: Some(check.clone()),
+                ..Item::default()
+            },
+            Kind::Judge(judge) => Item {
+                judge: Some(judge.clone()),
+                ..Item::default()
+            },
+            Kind::File(_) => {
+                return Err(Error::InvalidInput(
+                    "a file check needs folder listings from before the turn, which a live turn does not have".into(),
+                ))
+            }
+            Kind::Custom { .. } => return Ok(None),
+        };
+        let item = Item {
+            name: self.name.clone(),
+            optional: self.optional,
+            ..item
+        };
+        serde_json::to_value(item)
+            .map(Some)
+            .map_err(|e| Error::InvalidInput(e.to_string()))
+    }
+    /// The name of a check written as code.
+    /// The check as a dataset file writes it. A check written as code has no such form.
+    pub(crate) fn is_file_check(&self) -> bool {
+        matches!(self.kind, Kind::File(_))
+    }
+    /// The name a message gives the check: the one it was given, or its type.
+    pub(crate) fn label(&self) -> String {
+        self.name.clone().unwrap_or_else(|| match &self.kind {
+            Kind::Check(check) => kind_name(serde_json::to_value(check)),
+            Kind::File(check) => kind_name(serde_json::to_value(check)),
+            Kind::Judge(_) => "judge".into(),
+            Kind::Custom { .. } => "custom".into(),
+        })
+    }
+    pub(crate) fn dataset_value(&self) -> Result<Value> {
+        let mut value = match &self.kind {
+            Kind::Check(check) => serde_json::to_value(check),
+            Kind::File(check) => serde_json::to_value(check),
+            Kind::Judge(judge) => serde_json::to_value(judge).map(|mut v| {
+                v["type"] = "judge".into();
+                v
+            }),
+            Kind::Custom { .. } => {
+                return Err(Error::InvalidInput(
+                    "a check written as code has no form in a dataset file; name it there with a registered `type` instead".into(),
+                ))
+            }
+        }
+        .map_err(|e| Error::InvalidInput(e.to_string()))?;
+        if let Some(name) = &self.name {
+            value["name"] = name.clone().into();
+        }
+        if self.optional {
+            value["optional"] = true.into();
+        }
+        Ok(value)
+    }
+    pub(crate) fn code_name(&self) -> String {
+        match (&self.name, &self.kind) {
+            (Some(name), _) => name.clone(),
+            (None, Kind::Custom { criterion, .. }) => criterion.clone(),
+            _ => String::new(),
+        }
     }
     fn of(kind: Kind) -> Self {
         Self {
@@ -151,6 +280,33 @@ impl Scorer {
     pub fn optional(mut self) -> Self {
         self.optional = true;
         self
+    }
+    /// The version of a check written as code, such as `"2"` or a commit. It is saved with
+    /// each of its scores, so a change of the code shows in them; without it they say
+    /// `unversioned`. 1 to 128 letters, digits, `_`, `-`, `.`, `/` or `:`. A ready-made
+    /// check's version is the engine's, so this is refused for one.
+    pub fn version(mut self, version: impl Into<String>) -> Result<Self> {
+        let given = version.into();
+        let fits = !given.is_empty()
+            && given.len() <= 128
+            && given.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/' | b':')
+            });
+        match &mut self.kind {
+            Kind::Custom { version, .. } if fits => *version = Some(given),
+            Kind::Custom { .. } => {
+                return Err(Error::InvalidInput(
+                    "a check's version is 1 to 128 letters, digits, `_`, `-`, `.`, `/` or `:`"
+                        .into(),
+                ))
+            }
+            _ => {
+                return Err(Error::InvalidInput(
+                    "only a check written as code has a version of its own".into(),
+                ))
+            }
+        }
+        Ok(self)
     }
 }
 
@@ -200,10 +356,16 @@ impl crate::recording::Observability {
                     name: scorer.name.clone(),
                     ..Item::default()
                 },
+                Kind::Judge(judge) => Item {
+                    judge: Some(judge.clone()),
+                    name: scorer.name.clone(),
+                    ..Item::default()
+                },
                 Kind::Custom {
                     criterion,
                     needs,
                     code,
+                    version,
                 } => {
                     let (record, files) = shared.clone().expect("copied above");
                     let code = code.clone();
@@ -231,6 +393,8 @@ impl crate::recording::Observability {
                             value: answer.value.filter(|v| v.is_finite()),
                             settings: None,
                             needs: needs.clone(),
+                            kind: Some("custom".into()),
+                            version: version.clone(),
                         }),
                         ..Item::default()
                     }
@@ -245,6 +409,10 @@ impl crate::recording::Observability {
             "session_id": record.session_id, "turn_id": record.turn_id, "items": items,
             "record_digest": record.digest,
         });
+        // A conversation read as one run is scored as one again.
+        if let Some(from) = &record.from_turn_id {
+            call["from_turn_id"] = json!(from);
+        }
         if let Some(files) = files {
             let text = serde_json::to_string(files)
                 .map_err(|e| Error::InvalidInput(format!("files: {e}")))?;
@@ -277,12 +445,24 @@ impl crate::recording::Observability {
     /// Sends listings that are too large for one message, piece by piece, and returns the
     /// name the scoring call refers to them by.
     async fn send_files(&self, text: &str) -> Result<String> {
+        self.send_pieces("observability/score-files", "files", text)
+            .await
+    }
+
+    /// Sends a text that may be larger than one message, piece by piece, under a new name,
+    /// and returns the name.
+    pub(crate) async fn send_pieces(
+        &self,
+        method: &str,
+        prefix: &str,
+        text: &str,
+    ) -> Result<String> {
         static SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let upload = format!(
-            "files-{}-{now:x}-{}",
+            "{prefix}-{}-{now:x}-{}",
             std::process::id(),
             SENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
@@ -297,7 +477,7 @@ impl crate::recording::Observability {
             let answer = self
                 .client
                 .request(
-                    "observability/score-files",
+                    method,
                     json!({
                         "upload": upload, "index": index, "chunk": &text[start..end],
                         "last": end == text.len(),
@@ -316,4 +496,11 @@ impl crate::recording::Observability {
 }
 fn failed(why: &str) -> Answer {
     Answer::new(ScoreOutcome::Error, format!("The scorer failed: {why}"))
+}
+
+fn kind_name(value: serde_json::Result<Value>) -> String {
+    value
+        .ok()
+        .and_then(|v| v["type"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "check".into())
 }

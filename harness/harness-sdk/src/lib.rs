@@ -10,7 +10,12 @@ mod instrumentation;
 #[cfg(windows)]
 mod mxc_git;
 pub mod recording;
-pub use recording::{RecordingConfig, RecordingDatabase, TraceQuery};
+pub use recording::{
+    EvalsConfig, EvidencePolicy, JudgeConfig, JudgeModel, RecordingConfig, RecordingDatabase,
+    RunFilter, TraceQuery,
+};
+#[cfg(feature = "evaluations")]
+pub use recording::{PastRun, RunPage, RunSummary};
 mod application_tools;
 mod callbacks;
 mod provider_callbacks;
@@ -20,7 +25,13 @@ pub use application_tools::{Tool, ToolContext, ToolFailure};
 pub use conversation::{ConversationSinkConfig, MemoryConfig};
 pub use openworker_runtime::inference_options::{InferenceOptions, ModelTimeouts};
 pub use openworker_runtime::safety as guardrails;
-pub use openworker_runtime::{conversation, integrations, memory};
+pub use openworker_runtime::{integrations, memory};
+/// Conversation capture and evaluation APIs.
+pub mod conversation {
+    #[cfg(feature = "evaluations")]
+    pub use openworker_observability::conversation::*;
+    pub use openworker_runtime::conversation::*;
+}
 pub mod cli;
 mod desktop;
 mod mcp;
@@ -110,6 +121,9 @@ pub enum Error {
     Remote(String),
     Provider(openworker_runtime::provider::Diagnostic),
     AgentDefinitionConflict(AgentDefinitionConflict),
+    /// Another program uses the state folder: one harness at a time can. Close that
+    /// program (`pid`, when it said), or start with another state folder.
+    StateInUse(openworker_runtime::store::StateInUse),
     SessionExecutionMismatch,
     Setup(String),
     Unavailable,
@@ -123,6 +137,7 @@ impl std::fmt::Display for Error {
             Self::InvalidInput(s) | Self::Remote(s) | Self::Setup(s) => f.write_str(s),
             Self::Provider(diagnostic) => std::fmt::Display::fmt(diagnostic, f),
             Self::AgentDefinitionConflict(diagnostic) => std::fmt::Display::fmt(diagnostic, f),
+            Self::StateInUse(in_use) => std::fmt::Display::fmt(in_use, f),
             Self::SessionExecutionMismatch => std::fmt::Display::fmt(&openworker_runtime::runtime::SessionExecutionMismatch, f),
             Self::Unavailable => f.write_str("Harness unavailable or recovering; request not sent"),
             Self::OutcomeUnknown => f.write_str("Harness response lost; execution outcome unknown. Reconcile saved session before retrying."),
@@ -550,11 +565,23 @@ pub use openworker_observability::evaluations;
 #[cfg(feature = "evaluations")]
 pub use openworker_observability::run_record;
 #[cfg(feature = "evaluations")]
-pub use openworker_observability::{file_scorers, scorers};
+pub use openworker_observability::{file_scorers, judge, scorers};
 #[cfg(feature = "evaluations")]
 pub mod dataset;
 #[cfg(feature = "evaluations")]
+pub mod easy_evals;
+#[cfg(feature = "evaluations")]
+pub mod eval_cli;
+#[cfg(feature = "evaluations")]
+pub mod evals;
+#[cfg(feature = "evaluations")]
+pub mod evaluate;
+#[cfg(feature = "evaluations")]
+pub mod look_back;
+#[cfg(feature = "evaluations")]
 pub mod scoring;
+#[cfg(feature = "evaluations")]
+pub mod trends;
 
 mod attachments;
 pub use attachments::{Attachment, InputContent, UserInput};

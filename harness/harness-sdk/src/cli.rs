@@ -23,6 +23,23 @@ impl openworker_runtime::protocol::Endpoint for StartupConflict {
         Ok(())
     }
 }
+// A state folder another program holds: every request, `initialize` first, is answered
+// with the refusal, so the app learns why instead of seeing the pipe close.
+struct StartupInUse {
+    refusal: openworker_runtime::store::StateInUse,
+    events: tokio::sync::broadcast::Sender<openworker_runtime::store::Event>,
+}
+impl openworker_runtime::protocol::Endpoint for StartupInUse {
+    fn subscribe(&self) -> tokio::sync::broadcast::Receiver<openworker_runtime::store::Event> {
+        self.events.subscribe()
+    }
+    async fn dispatch(&self, _: &str, _: serde_json::Value) -> Result<serde_json::Value> {
+        Err(self.refusal.clone().into())
+    }
+    async fn shutdown(&self) -> Result<()> {
+        Ok(())
+    }
+}
 impl openworker_runtime::protocol::Endpoint for Endpoint {
     fn request_error(&self, error: &anyhow::Error) -> serde_json::Value {
         error
@@ -56,6 +73,11 @@ pub fn main_with_registry(registry: ToolRegistry) {
 /// Entry point for a managed harness executable with additional trusted crates.
 pub fn main_with_integrations(registry: ToolRegistry, integrations: crate::integrations::Registry) {
     let args = std::env::args().collect::<Vec<_>>();
+    // `eval run`: runs a dataset against an agent from a config file, for CI.
+    #[cfg(feature = "evaluations")]
+    if args.get(1).map(String::as_str) == Some("eval") {
+        std::process::exit(crate::eval_cli::main(&args[2..]));
+    }
     #[cfg(windows)]
     if args.get(1).map(String::as_str) == Some("mxc-checkout") {
         if let Err(error) = crate::mxc_git::prepare(&args[2..]) {
@@ -170,7 +192,17 @@ pub fn main_with_integrations(registry: ToolRegistry, integrations: crate::integ
                             })
                             .await
                         }
-                        None => Err(error),
+                        None => match error.downcast_ref::<openworker_runtime::store::StateInUse>()
+                        {
+                            Some(refusal) => {
+                                openworker_runtime::protocol::serve_endpoint(StartupInUse {
+                                    refusal: refusal.clone(),
+                                    events: tokio::sync::broadcast::channel(1).0,
+                                })
+                                .await
+                            }
+                            None => Err(error),
+                        },
                     },
                 }
             })

@@ -651,6 +651,9 @@ impl Session {
         if let Some(output) = options.output {
             parameters["output"] = json!(output);
         }
+        if let Some(labels) = options.labels {
+            parameters["labels"] = json!(labels);
+        }
         let started = self.client.request("session/send", parameters).await?;
         Ok(Run::new(
             self.clone(),
@@ -909,7 +912,7 @@ impl Session {
         let id = options
             .submission_id
             .unwrap_or_else(|| openworker_runtime::id("sub"));
-        let value=self.client.request("session/send",json!({"session_id":self.id(),"submission_id":id,"input":{"content":parts},"limits":options.limits,"safety":options.safety,"instruction_addendum":options.instruction_addendum,"auto_approver_context":options.auto_approver_context,"compaction":options.compaction,"output":options.output})).await?;
+        let value=self.client.request("session/send",json!({"session_id":self.id(),"submission_id":id,"input":{"content":parts},"limits":options.limits,"safety":options.safety,"instruction_addendum":options.instruction_addendum,"auto_approver_context":options.auto_approver_context,"compaction":options.compaction,"output":options.output,"labels":options.labels})).await?;
         Ok(Run::new(
             self.clone(),
             id,
@@ -1116,6 +1119,19 @@ impl Session {
             .await
             .and_then(check_member_errors)
     }
+    /// [`Self::cancel`], saying who stopped the reply (`"user"`, `"timeout"`): the journal
+    /// keeps it with each turn stopped, and the `finished` check's reason names it. Up to
+    /// 100 characters, with no personal data (it is refused if it looks like an email
+    /// address or a secret).
+    pub async fn cancel_by(&self, by: impl Into<String>) -> Result<()> {
+        self.client
+            .request(
+                "run/cancel",
+                json!({"session_id": self.id(), "by": by.into()}),
+            )
+            .await
+            .and_then(check_member_errors)
+    }
     /// Compact saved context between turns. Returns None when nothing can be compacted.
     pub async fn compact(
         &self,
@@ -1181,6 +1197,47 @@ impl Session {
             _ => "Could not change session approval mode",
         };
         Err(Error::Remote(message.into()))
+    }
+
+    /// Ends the session's conversation after its latest turn, for conversation checks on
+    /// the agent ([`crate::evaluate::ConversationChecks`]): the next turn starts a new one.
+    /// A turn still running ends the conversation when it ends.
+    #[cfg(feature = "evaluations")]
+    pub async fn end_conversation(&self) -> Result<()> {
+        let answer = self
+            .client
+            .request(
+                "observability/conversation-end",
+                json!({"session_id": self.id()}),
+            )
+            .await?;
+        match answer["invalid"].as_str() {
+            Some(message) => Err(Error::InvalidInput(message.to_owned())),
+            None => Ok(()),
+        }
+    }
+
+    /// Replaces the labels every later turn of this session carries. Names must be declared
+    /// on the agent ([`super::Harness::declare_labels`]).
+    pub async fn set_labels(
+        &self,
+        labels: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    ) -> Result<()> {
+        let labels: std::collections::BTreeMap<String, String> = labels
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        let answer = self
+            .client
+            .request(
+                "observability/labels-session",
+                json!({"session_id": self.id(), "labels": labels}),
+            )
+            .await?;
+        match answer["invalid"].as_str() {
+            Some(message) => Err(Error::InvalidInput(message.to_owned())),
+            None => Ok(()),
+        }
     }
 
     /// Close the session and its workers. Cancel active turns first.

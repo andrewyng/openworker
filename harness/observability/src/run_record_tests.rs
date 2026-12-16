@@ -122,6 +122,20 @@ fn turn(entries: Vec<Entry>) -> TurnData {
         },
     }
 }
+fn request(id: i64) -> Entry {
+    entry(
+        id,
+        "model_request",
+        json!({"attempt":1,"budget_summary":{}}),
+    )
+}
+fn used(id: i64, input: u64, output: u64) -> Entry {
+    entry(
+        id,
+        "model_usage",
+        json!({"input_tokens":input,"output_tokens":output,"cached_input_tokens":0}),
+    )
+}
 fn done() -> Entry {
     entry(90, "turn_completed", json!({"status":"completed"}))
 }
@@ -239,6 +253,12 @@ fn a_finished_run_gives_a_complete_record() {
         ),
         ok(6, "call-1", "files__move_file", json!({"moved":true})),
         reply(7, "Done."),
+        request(80),
+        used(81, 100, 20),
+        request(82),
+        used(83, 50, 25),
+        request(84),
+        used(85, 30, 15),
         done(),
     ]);
     data.steps = Some(vec![
@@ -289,6 +309,9 @@ fn a_finished_run_gives_a_complete_record() {
         Some(json!({"from":"cat.txt","to":"text/cat.txt"}))
     );
     assert_eq!(step.span_id.as_deref(), Some("00000000000000c8"));
+    // What the tool returned, out of the envelope, next to the envelope itself.
+    assert_eq!(step.output, Some(json!({"moved":true})));
+    assert_eq!(step.result.as_ref().unwrap()["isError"], json!(false));
     assert_eq!(
         record.usage.agent,
         Tokens {
@@ -834,18 +857,30 @@ fn sub_agent_gaps_are_reported() {
 }
 
 #[test]
-fn recording_off_leaves_usage_unavailable_and_tool_calls_intact() {
+fn recording_off_keeps_journal_tokens_and_tool_calls() {
     let mut data = turn(vec![
-        started(2, "c", "files__list_files", json!({})),
-        ok(3, "c", "files__list_files", json!([])),
+        request(1),
+        used(2, 120, 30),
+        started(3, "c", "files__list_files", json!({})),
+        ok(4, "c", "files__list_files", json!([])),
+        request(5),
+        used(6, 200, 10),
         done(),
     ]);
     data.steps = None;
     data.summary = None;
     let record = build(data, Policy::ALL);
-    assert_eq!(record.coverage[&Part::Usage], Coverage::Unavailable);
-    assert_eq!((record.wall_ms, record.usage.agent.calls), (None, 0));
-    assert_eq!(record.coverage[&Part::ToolCalls], Coverage::Complete);
+    // Tokens come from the journal, so they are complete without recording. Time is not.
+    assert!(complete(&record), "{:?}", record.coverage_reasons);
+    assert_eq!(
+        (
+            record.usage.agent.calls,
+            record.usage.agent.input,
+            record.usage.agent.output
+        ),
+        (2, Some(320), Some(40))
+    );
+    assert_eq!(record.wall_ms, None);
     assert_eq!(
         (
             record.steps[0].outcome,
@@ -857,17 +892,154 @@ fn recording_off_leaves_usage_unavailable_and_tool_calls_intact() {
 }
 
 #[test]
-fn reviewer_tokens_are_kept_apart_and_missing_usage_is_a_lower_bound() {
-    let mut data = turn(vec![done()]);
-    data.summary = Some(summary(vec![
-        ("main", 5, Some(usage(300, 100))),
-        ("auto_approver", 4, Some(usage(800, 40))),
-        ("summary", 1, None),
-    ]));
+fn journal_tokens_win_over_recorded_steps_that_were_dropped() {
+    // The recording lost two of three calls (a full queue, or expired steps): it says 1 call
+    // and 10 tokens. The journal holds all three.
+    let mut data = turn(vec![
+        request(1),
+        used(2, 100, 20),
+        request(3),
+        used(4, 100, 20),
+        request(5),
+        used(6, 100, 20),
+        done(),
+    ]);
+    data.summary = Some(summary(vec![("main", 1, Some(usage(5, 5)))]));
+    let record = build(data, Policy::ALL);
+    assert_eq!(
+        (
+            record.usage.agent.calls,
+            record.usage.agent.input,
+            record.usage.agent.output
+        ),
+        (3, Some(300), Some(60))
+    );
+    assert_eq!(record.coverage[&Part::Usage], Coverage::Complete);
+}
+
+#[test]
+fn a_call_without_reported_usage_makes_the_total_a_lower_bound() {
+    let mut data = turn(vec![request(1), used(2, 100, 20), request(3), done()]);
+    data.summary = None;
     let record = build(data, Policy::ALL);
     assert_eq!(
         (record.usage.agent.calls, record.usage.agent.input),
-        (5, Some(300))
+        (2, Some(100))
+    );
+    assert_eq!(record.coverage[&Part::Usage], Coverage::Partial);
+    assert!(record.coverage_reasons[&Part::Usage][0].contains("1 of the agent's model calls"));
+}
+
+#[test]
+fn recorded_steps_fill_in_calls_the_journal_has_no_usage_for() {
+    // A guardrail blocked the first reply and the engine asked again: two requests, one usage
+    // entry. The recording holds both calls in full.
+    let mut data = turn(vec![request(1), request(2), used(3, 100, 20), done()]);
+    data.summary = Some(summary(vec![("main", 2, Some(usage(190, 45)))]));
+    let record = build(data, Policy::ALL);
+    assert_eq!(
+        (
+            record.usage.agent.calls,
+            record.usage.agent.input,
+            record.usage.agent.output
+        ),
+        (2, Some(190), Some(45))
+    );
+    assert_eq!(record.coverage[&Part::Usage], Coverage::Complete);
+    // Recorded steps that lost a call do not replace the journal: it stays a lower bound.
+    let mut data = turn(vec![request(1), request(2), used(3, 100, 20), done()]);
+    data.summary = Some(summary(vec![("main", 1, Some(usage(100, 20)))]));
+    let record = build(data, Policy::ALL);
+    assert_eq!(record.usage.agent.input, Some(100));
+    assert_eq!(record.coverage[&Part::Usage], Coverage::Partial);
+}
+
+#[test]
+fn cached_and_reasoning_tokens_follow_the_engine_rules() {
+    let data = turn(vec![
+        request(1),
+        entry(
+            2,
+            "model_usage",
+            json!({"input_tokens":100,"output_tokens":50,"cached_input_tokens":80,"cache_read_input_tokens":60,"reasoning_output_tokens":20}),
+        ),
+        request(3),
+        // A provider that reports more cached tokens than input: dropped, as the engine does.
+        entry(
+            4,
+            "model_usage",
+            json!({"input_tokens":10,"output_tokens":5,"cached_input_tokens":0,"cache_read_input_tokens":11,"reasoning_output_tokens":9}),
+        ),
+        // Compaction is another purpose and has no request entry.
+        entry(
+            5,
+            "model_usage",
+            json!({"input_tokens":7,"output_tokens":3,"cached_input_tokens":0,"purpose":"compaction","attempt_id":"compact-1"}),
+        ),
+        done(),
+    ]);
+    let record = build(data, Policy::ALL);
+    assert_eq!(
+        record.usage.agent,
+        Tokens {
+            calls: 2,
+            input: Some(110),
+            output: Some(55),
+            cache_read: Some(60),
+            reasoning: Some(20)
+        }
+    );
+    assert_eq!(
+        (
+            record.usage.other.calls,
+            record.usage.other.input,
+            record.usage.other.output
+        ),
+        (1, Some(7), Some(3))
+    );
+}
+
+#[test]
+fn reviewer_calls_without_recording_are_counted_and_labelled() {
+    let mut data = turn(vec![request(1), used(2, 10, 1), done()]);
+    data.summary = None;
+    data.steps = None;
+    data.approvals = Some(vec![Approval {
+        interaction_id: "i".into(),
+        call_id: "c".into(),
+        tool: "files__move_file".into(),
+        origin: "reviewer".into(),
+        verdict: "allow".into(),
+        reason: None,
+    }]);
+    let record = build(data, Policy::ALL);
+    assert_eq!(
+        (record.usage.reviewer.calls, record.usage.reviewer.input),
+        (1, None)
+    );
+    assert_eq!(record.coverage[&Part::Usage], Coverage::Partial);
+    assert!(record.coverage_reasons[&Part::Usage][0].contains("recording is off"));
+}
+
+#[test]
+fn reviewer_tokens_are_kept_apart_and_missing_usage_is_a_lower_bound() {
+    let mut data = turn(vec![
+        request(1),
+        used(2, 150, 50),
+        request(3),
+        used(4, 150, 50),
+        done(),
+    ]);
+    data.summary = Some(summary(vec![
+        ("main", 5, Some(usage(9, 9))),
+        ("auto_approver", 4, Some(usage(800, 40))),
+        ("title", 1, None),
+    ]));
+    let record = build(data, Policy::ALL);
+    // The agent's calls come from the journal, whatever the recording says.
+    assert_eq!(
+        (record.usage.agent.calls, record.usage.agent.input),
+        (2, Some(300))
     );
     assert_eq!(
         (
@@ -1020,4 +1192,68 @@ fn a_journal_that_was_not_read_to_the_end_is_partial() {
     ] {
         assert_eq!(record.coverage[&part], Coverage::Partial, "{part:?}");
     }
+}
+
+#[test]
+fn a_tool_output_is_taken_out_of_its_envelope_and_left_out_of_the_digest() {
+    // structuredContent wins over the text.
+    let both = json!({"content":[{"type":"text","text":"{\"a\":1}"}],"structuredContent":{"a":2},"isError":false});
+    assert_eq!(output(&both), json!({"a":2}));
+    // One text that is JSON: parsed. One text that is not: the text.
+    let json_text = json!({"content":[{"type":"text","text":"{\"refund_id\":\"R-9\",\"amount\":12.5}"}],"isError":false});
+    assert_eq!(output(&json_text), json!({"refund_id":"R-9","amount":12.5}));
+    let plain = json!({"content":[{"type":"text","text":"Refund R-9 issued"}],"isError":false});
+    assert_eq!(output(&plain), json!("Refund R-9 issued"));
+    // A number or `true` written as text is JSON too: the tool returned that value.
+    let number = json!({"content":[{"type":"text","text":"42"}]});
+    assert_eq!(output(&number), json!(42));
+    // Several items, an image among them: the list as it is.
+    let many = json!({"content":[{"type":"text","text":"a"},{"type":"image","data":"…","mimeType":"image/png"}]});
+    assert_eq!(output(&many), many["content"]);
+    // A null structuredContent is no structured content.
+    let null = json!({"content":[{"type":"text","text":"ok"}],"structuredContent":null});
+    assert_eq!(output(&null), json!("ok"));
+    // Something that is not the envelope is the value.
+    assert_eq!(output(&json!("bare")), json!("bare"));
+    // An error result has its output too: the tool's own error text.
+    let error = json!({"content":[{"type":"text","text":"order not found"}],"isError":true});
+    assert_eq!(output(&error), json!("order not found"));
+
+    // The digest does not change with `output`: records made before it existed keep theirs.
+    let data = turn(vec![
+        entry(1, "turn_accepted", json!({"context_digest":"d"})),
+        started(2, "call-0", "shop__refund", json!({"order":"A1"})),
+        ok(3, "call-0", "shop__refund", json!({"refund_id":"R-9"})),
+        reply(4, "Refunded."),
+        done(),
+    ]);
+    let record = build(data, Policy::ALL);
+    assert_eq!(record.steps[0].output, Some(json!({"refund_id":"R-9"})));
+    let mut older = record.clone();
+    for step in &mut older.steps {
+        step.output = None;
+    }
+    assert_eq!(digest(&older), digest(&record));
+    assert_eq!(record.digest, digest(&record));
+    // Without tool results in the record, there is no output either.
+    let data = turn(vec![
+        entry(1, "turn_accepted", json!({"context_digest":"d"})),
+        started(2, "call-0", "shop__refund", json!({"order":"A1"})),
+        ok(3, "call-0", "shop__refund", json!({"refund_id":"R-9"})),
+        done(),
+    ]);
+    let hidden = build(
+        data,
+        Policy {
+            tool_results: false,
+            ..Policy::ALL
+        },
+    );
+    assert_eq!(
+        (
+            hidden.steps[0].result.clone(),
+            hidden.steps[0].output.clone()
+        ),
+        (None, None)
+    );
 }

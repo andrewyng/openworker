@@ -20,6 +20,9 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 #[path = "host_catalog.rs"]
 mod catalog;
+#[cfg(feature = "evaluations")]
+#[path = "host_conversations.rs"]
+mod conversations;
 #[path = "host_development_tools.rs"]
 mod development_tools;
 #[cfg(feature = "evaluations")]
@@ -31,14 +34,30 @@ mod evaluations;
 #[cfg(feature = "recording")]
 #[path = "host_evidence.rs"]
 mod evidence;
+#[path = "host_journal.rs"]
+mod journal;
+#[cfg(feature = "evaluations")]
+#[path = "host_judge.rs"]
+mod judge;
+#[path = "host_labels.rs"]
+mod labels;
 #[path = "host_named_lifecycle.rs"]
 mod named_lifecycle;
 #[path = "host_named_types.rs"]
 mod named_types;
 #[path = "host_observability.rs"]
 mod observability;
+#[cfg(feature = "evaluations")]
+#[path = "host_past_runs.rs"]
+mod past_runs;
 #[path = "host_runs.rs"]
 mod runs;
+#[cfg(feature = "evaluations")]
+#[path = "host_trends.rs"]
+mod trends;
+#[cfg(feature = "evaluations")]
+#[path = "host_watch.rs"]
+mod watch;
 
 #[derive(Default)]
 struct Registry {
@@ -121,6 +140,12 @@ pub struct CoworkerConfig {
 pub struct HostConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording: Option<crate::RecordingConfig>,
+    /// Eval settings that work with recording off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evals: Option<crate::EvalsConfig>,
+    /// Delete sessions whose last journal entry is older than this many days, once an hour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_retention_days: Option<u32>,
     #[serde(default)]
     pub desktop: crate::DesktopOptions,
     pub state_dir: PathBuf,
@@ -160,6 +185,18 @@ pub(crate) struct Host {
     /// Folder listings that are too large for one message, while their pieces arrive.
     #[cfg(feature = "evaluations")]
     score_files: std::sync::Mutex<evals::Uploads>,
+    /// What judge checks spent, and how they went.
+    #[cfg(feature = "evaluations")]
+    judging: std::sync::Mutex<judge::Judging>,
+    /// Rules on agents' live turns, and what they did.
+    #[cfg(feature = "evaluations")]
+    watching: std::sync::Mutex<watch::Watching>,
+    /// Conversations found, claimed and waiting.
+    #[cfg(feature = "evaluations")]
+    conversations: std::sync::Mutex<conversations::Conversations>,
+    journal: std::sync::Mutex<journal::Counts>,
+    /// Label names declared on each agent, and its agent-level labels.
+    labels: std::sync::Mutex<std::collections::BTreeMap<String, labels::AgentLabels>>,
     pub events: broadcast::Sender<openworker_runtime::store::Event>,
     pub gaps: broadcast::Sender<()>,
     pub failed: CancellationToken,
@@ -204,6 +241,19 @@ impl HostConfig {
             self.telemetry.is_none() || cfg!(feature = "otlp"),
             "Telemetry exporter not included; enable the otlp feature"
         );
+        if let Some(evals) = &self.evals {
+            evals.validate(self.recording.as_ref())?;
+        }
+        if let Some(days) = self.session_retention_days {
+            ensure!(
+                (1..=3650).contains(&days),
+                "sessionRetentionDays is 1 to 3650"
+            );
+            ensure!(
+                matches!(self.storage, Storage::Sqlite),
+                "sessionRetentionDays works with the local journal; this harness keeps its sessions in PostgreSQL"
+            );
+        }
         if let Some(recording) = &self.recording {
             ensure!(
                 cfg!(feature = "recording"),
@@ -338,7 +388,6 @@ impl Host {
             || session_dir != &config.state_dir
             || matches!(config.storage, Storage::Postgres { .. })
         {
-            use fs2::FileExt;
             let path = config.state_dir.join("runtime.lock");
             if let Ok(meta) = std::fs::symlink_metadata(&path) {
                 ensure!(
@@ -352,8 +401,7 @@ impl Host {
                 .create(true)
                 .truncate(false)
                 .open(path)?;
-            file.try_lock_exclusive()
-                .context("Another host owns this state directory")?;
+            openworker_runtime::store::lock_state(&config.state_dir, &file)?;
             Some(file)
         } else {
             None
@@ -597,6 +645,14 @@ impl Host {
             recording_readers: Arc::new(tokio::sync::Semaphore::new(2)),
             #[cfg(feature = "evaluations")]
             score_files: Default::default(),
+            #[cfg(feature = "evaluations")]
+            judging: Default::default(),
+            #[cfg(feature = "evaluations")]
+            watching: Default::default(),
+            #[cfg(feature = "evaluations")]
+            conversations: Default::default(),
+            journal: Default::default(),
+            labels: Default::default(),
             events,
             gaps,
             failed: CancellationToken::new(),
@@ -654,6 +710,11 @@ impl Host {
         });
         *host.task.lock().unwrap() = Some(task);
         runs::spawn_auto_approver(&host);
+        #[cfg(feature = "evaluations")]
+        watch::start(&host);
+        #[cfg(feature = "evaluations")]
+        conversations::start(&host);
+        journal::start(&host);
         for rt in host.runtimes() {
             host.forward_events(&rt);
         }
@@ -1249,6 +1310,7 @@ impl Host {
                 c.insert("run_record".into(), json!(cfg!(feature = "evaluations")));
                 c.insert("scorers".into(), json!(cfg!(feature = "evaluations")));
                 c.insert("datasets".into(), json!(cfg!(feature = "evaluations")));
+                c.insert("eval_runner".into(), json!(cfg!(feature = "evaluations")));
                 c.insert(
                     "evaluation_export".into(),
                     json!(cfg!(feature = "evaluation-export")),

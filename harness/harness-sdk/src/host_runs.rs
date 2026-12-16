@@ -95,6 +95,19 @@ impl Host {
         let submission = text(p, "submission_id")?;
         let mut context = openworker_runtime::turn_options::Context::from_request(p)?;
         let coworker = self.store.lock().unwrap().metadata(sid)?.coworker;
+        // Kept before the turn starts, so a rule at the turn's end always sees them. Sessions
+        // kept in PostgreSQL have no labels: a send that gives some is refused in words.
+        let given = p.get("labels").is_some_and(|l| !l.is_null());
+        if matches!(self.config.storage, super::Storage::Postgres { .. }) {
+            if given {
+                return Err(openworker_runtime::protocol::Refused(
+                    "Labels are kept in the local journal; this harness keeps its sessions in PostgreSQL".into(),
+                )
+                .into());
+            }
+        } else {
+            self.keep_send_labels(sid, submission, &coworker, p.get("labels"))?;
+        }
         let safety = p
             .get("safety")
             .filter(|v| !v.is_null())
@@ -225,6 +238,9 @@ impl Host {
             "agent/close" => {
                 let sid = text(&p, "session_id")?;
                 let (members, _) = self.members(sid)?;
+                // Closing a session ends its conversation, for conversation checks.
+                #[cfg(feature = "evaluations")]
+                self.conversation_closed(sid);
                 // Attempt every member; report failures instead of stopping halfway.
                 let mut closed = 0;
                 let mut errors = Map::new();
@@ -249,6 +265,21 @@ impl Host {
             "run/respond" => self.run_respond(&p).await,
             "run/cancel" => {
                 let sid = text(&p, "session_id")?;
+                // Who stopped it (`user`, `timeout`), kept with each turn it stops, so a check
+                // of the turn can say so. Short, and no personal data, as a label's value.
+                let by = match p.get("by").filter(|v| !v.is_null()) {
+                    None => None,
+                    Some(v) => Some(
+                        v.as_str()
+                            .filter(|by| super::labels::stop_reason_ok(by))
+                            .map(str::to_owned)
+                            .ok_or_else(|| {
+                                openworker_runtime::protocol::Refused(
+                                    "`by` says who stopped the reply in 1 to 100 characters (`user`, `timeout`), without control characters or personal data".into(),
+                                )
+                            })?,
+                    ),
+                };
                 let (members, team) = self.members(sid)?;
                 // `team: true` also ends the team (cancelling queued deliveries);
                 // otherwise queued team work may start again.
@@ -267,6 +298,10 @@ impl Host {
                 for (s, _) in &members {
                     let turn = self.store.lock().unwrap().metadata(s)?.turn;
                     if let Some(t) = turn.filter(|t| !terminal(&t.status)) {
+                        // The stop wins: a note that cannot be kept never blocks it.
+                        if let Some(by) = &by {
+                            let _ = self.store.lock().unwrap().set_turn_stop(s, &t.id, by);
+                        }
                         match self
                             .dispatch_locked(
                                 "turn/cancel",
@@ -302,7 +337,8 @@ impl Host {
                 "auto_approver_context",
                 "compaction",
                 "output",
-                "safety"
+                "safety",
+                "labels"
             ]
             .contains(&k.as_str()))),
             "Unknown send options"
@@ -346,8 +382,14 @@ impl Host {
             kind == "message" || p.get("safety").is_none_or(Value::is_null),
             "Safety overrides apply only to new turns"
         );
+        if kind != "message" && p.get("labels").is_some_and(|l| !l.is_null()) {
+            return Err(openworker_runtime::protocol::Refused(
+                "Labels apply only to new message turns".into(),
+            )
+            .into());
+        }
         if kind == "message" {
-            return Box::pin(self.run_start(&json!({"session_id":sid,"text":input["text"],"submission_id":text(p,"submission_id")?,"limits":p["limits"],"safety":p["safety"],"retained_context":p["retained_context"],"instruction_addendum":p["instruction_addendum"],"auto_approver_context":p["auto_approver_context"],"compaction":p["compaction"],"output":p["output"],"content":input["content"]}))).await;
+            return Box::pin(self.run_start(&json!({"session_id":sid,"text":input["text"],"submission_id":text(p,"submission_id")?,"limits":p["limits"],"safety":p["safety"],"retained_context":p["retained_context"],"instruction_addendum":p["instruction_addendum"],"auto_approver_context":p["auto_approver_context"],"compaction":p["compaction"],"output":p["output"],"content":input["content"],"labels":p["labels"]}))).await;
         }
         ensure!(
             p.get("auto_approver_context").is_none_or(Value::is_null)
@@ -568,10 +610,15 @@ impl Host {
             compaction.validate()?;
         }
         let agent = text(p, "agent")?;
-        ensure!(
-            self.registry.read().unwrap().agents.contains_key(agent),
-            "Unknown agent {agent}"
-        );
+        // A mistake in what the app asked for is said in words, so the developer can fix it.
+        let refuse = |message: String| -> anyhow::Error {
+            openworker_runtime::protocol::Refused(message).into()
+        };
+        if !self.registry.read().unwrap().agents.contains_key(agent) {
+            return Err(refuse(format!(
+                "There is no agent named {agent}: create it before starting a session"
+            )));
+        }
         let profile = self.profile(agent);
         if !self.config.scripted {
             let registry = self.registry.read().unwrap();
@@ -584,32 +631,35 @@ impl Host {
                     }
                 });
                 if let Some(definition) = definition {
-                    ensure!(
-                        definition.model.is_some() || (id == agent && p.get("model").is_some()),
-                        "Agent {id} needs a default model or an explicit session model"
-                    );
+                    if !(definition.model.is_some() || (id == agent && p.get("model").is_some())) {
+                        return Err(refuse(format!(
+                            "Agent {id} needs a default model or an explicit session model"
+                        )));
+                    }
                 }
             }
         }
-        ensure!(
-            !profile.worker_only,
-            "{agent} is a subagent; start a session of its lead agent"
-        );
-        ensure!(
-            p.get("scratch").is_none_or(Value::is_boolean),
-            "scratch must be a boolean"
-        );
-        ensure!(
-            !(p.get("workspace").is_some() && p["scratch"] == true),
-            "Choose workspace or scratch, not both"
-        );
+        if profile.worker_only {
+            return Err(refuse(format!(
+                "{agent} is a subagent; start a session of its lead agent"
+            )));
+        }
+        if !p.get("scratch").is_none_or(Value::is_boolean) {
+            return Err(refuse("scratch must be true or false".into()));
+        }
+        if p.get("workspace").is_some() && p["scratch"] == true {
+            return Err(refuse(
+                "Choose a workspace or scratch: true, not both".into(),
+            ));
+        }
         let workspace = match p.get("workspace") {
             Some(v) => v.clone(),
             None => {
-                ensure!(
-                    p["scratch"] != false,
-                    "Provide a workspace when scratch is disabled"
-                );
+                if p["scratch"] == false {
+                    return Err(refuse(
+                        "A session with scratch: false needs a workspace: the folder the agent works in. Give one, or leave scratch on for a fresh empty folder".into(),
+                    ));
+                }
                 let root = self
                     .config
                     .desktop

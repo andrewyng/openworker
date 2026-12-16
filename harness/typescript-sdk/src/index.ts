@@ -3,12 +3,17 @@ import {Attachment,attachmentArgument,stageInput,userInput,type UserInput} from 
 export { Attachment } from "./attachments.js";
 export type { UserInput, InputContent, AttachmentSource } from "./attachments.js";
 import { Observability } from "./observability.js";
+import { Evals } from "./easy-evals.js";
+export { Evals, type Scored, type SnapshotOptions } from "./easy-evals.js";
+import { LiveChecks, type EvalRule } from "./evaluate.js";
+export * from "./evaluate.js";
 import { SessionMemory } from "./memory.js";
 export * from "./memory.js";
 export * from "./observability.js";
 export * from "./run-record.js";
 export * from "./scorers.js";
 export * from "./dataset.js";
+export * from "./evals.js";
 import { normalizeSafety, type SafetyOptions, type SafetyHandler, type SafetyContext, type SafetyDecision } from "./safety.js";
 export * from "./safety.js";
 import { Service, type ServiceOptions } from "./service.js";
@@ -136,6 +141,27 @@ function interruptionOf(value: unknown): Interruption {
 /** Node.js host owner. Agent logic, storage and permission enforcement remain in Rust. */
 export class Harness {
   get observability(): Observability { return new Observability((method,args)=>this.request(method,args as Json)); }
+  /**
+   * Where to start testing an agent: send a message and score it, score a turn that ran, read a
+   * dataset, run it, benchmark setups, compare reports, and score turns as they end.
+   */
+  get evals(): Evals { return new Evals(this.observability,(agent,rules)=>this.evaluate(agent,rules)); }
+  private readonly live = new LiveChecks((method,args)=>this.request(method,args as Json),(key,wire,method)=>this.transport.rememberSafetyRegistration(key,wire,method));
+  /**
+   * Checks on every future turn of `agent`, written once. When a turn of the agent ends
+   * (completed, failed or cancelled), the engine scores it in the background with each rule
+   * that covers it: ready-made checks and judges in the engine, `scorers.custom` code here.
+   * It never slows or changes the turn.
+   *
+   * Turns of `runEvals` trials and of sub-agents are not scored: the runner scores its own,
+   * and a sub-agent's run is part of its parent's turn. What each rule did is counted in
+   * `observability.health()` under `evals`.
+   *
+   * The rules replace the agent's earlier rules; `[]` stops them. Throws `InvalidInput` for
+   * a rule that cannot work: a file check, `save` without evaluation storage, a judge
+   * without a model or without message text to read.
+   */
+  async evaluate(agent:string,rules:EvalRule[]):Promise<void> { await this.agentHandles.get(agent)?.ready(); await this.live.register(agent,rules); }
   static connect(options: ServiceOptions): Promise<Service> {
     return Service.connect(options);
   }
@@ -150,6 +176,7 @@ export class Harness {
     public readonly agents: readonly string[],
   ) {
     transport.onApplicationEvent((event) => {
+      if(event.kind==="evals_turn"&&event.owner==="evals"){void this.live.turn(event).catch(()=>{});return;}
       if(event.kind==="review_context" || event.kind==="review_cancel"){
         void this.reviewEvent(event).catch(()=>{});
         return;
@@ -601,7 +628,14 @@ export class Harness {
     if ((typeof definition.memory === "object" || definition.conversationSinks !== undefined) && this.capabilities.memory_providers !== true)
       throw new HarnessError("Setup", "Update the host to configure memory providers and conversation sinks");
     const {reviewContextProvider,...rest}=definition;
-    return new AgentHandle(this, structuredClone(rest), reviewContextProvider);
+    const handle = new AgentHandle(this, structuredClone(rest), reviewContextProvider);
+    this.agentHandles.set(definition.name, handle);
+    return handle;
+  }
+  private readonly agentHandles = new Map<string, AgentHandle>();
+  /** @internal Kept for a managed engine's restart. */
+  rememberRegistration(key: string, wire: unknown, method: string): void {
+    this.transport.rememberSafetyRegistration(key, wire, method);
   }
   async listAgents(): Promise<string[]> {
     const result = record(await this.request("agent/list", {}));
@@ -701,7 +735,13 @@ export class Harness {
           : {}),
       }),
     );
-    return this.resume(v.session as SessionRef);
+    const session = await this.resume(v.session as SessionRef);
+    if (options.labels !== undefined) {
+      // A session whose labels are refused is closed, so no turn runs without them.
+      try { await session.setLabels(options.labels); }
+      catch (e) { await this.request("agent/close", { session_id: session.id }).catch(() => {}); throw e; }
+    }
+    return session;
   }
   async resume(reference: SessionRef): Promise<Session> {
     const session = new Session(this, structuredClone(reference));
@@ -773,7 +813,7 @@ export class AgentHandle {
       throw new HarnessError("Setup", "Update the host to configure per-call output limits");
     if (this.harness.capabilities.dynamic_agents !== true)
       throw new HarnessError("Setup", "Host does not support dynamic agents");
-    const { name, defaultModel, ...rest } = definition;
+    const { name, defaultModel, labelKeys, labels, ...rest } = definition;
     await this.harness.request("agent/register", {
       agent: agentWire({
         ...rest,
@@ -790,6 +830,13 @@ export class AgentHandle {
           : {}),
       }),
     });
+    if (labelKeys !== undefined || labels !== undefined) {
+      const wire = { agent: name, keys: labelKeys ?? [], labels: labels ?? {} };
+      const answer = await this.harness.request("observability/labels-agent", wire) as { invalid?: unknown } | null;
+      if (typeof answer?.invalid === "string") throw new HarnessError("InvalidInput", answer.invalid);
+      // Sent again when a managed engine is restarted.
+      this.harness.rememberRegistration(`labels:${name}`, wire, "observability/labels-agent");
+    }
   }
   ready(): Promise<void> {
     return this.registration;
@@ -886,6 +933,20 @@ export class Session {
   }
   snapshot(): Promise<unknown> {
     return this.harness.read("session/attach", { session_id: this.id });
+  }
+  /** Replaces the labels every later turn of this session carries. Names must be declared on the agent (`labelKeys`). */
+  async setLabels(labels: Record<string, string>): Promise<void> {
+    const answer = await this.harness.request("observability/labels-session", { session_id: this.id, labels }) as { invalid?: unknown } | null;
+    if (typeof answer?.invalid === "string") throw new HarnessError("InvalidInput", answer.invalid);
+  }
+  /**
+   * Ends the session's conversation after its latest turn, for `evaluate`'s conversation checks: the next
+   * turn starts a new one. Call it where the app knows a conversation is over, such as when a ticket is resolved.
+   * A turn still running ends the conversation when it ends.
+   */
+  async endConversation(): Promise<void> {
+    const answer = await this.harness.request("observability/conversation-end", { session_id: this.id }) as { invalid?: unknown } | null;
+    if (typeof answer?.invalid === "string") throw new HarnessError("InvalidInput", answer.invalid);
   }
   /** Change a session’s approval policy between turns, or opt in to subsequent calls on a running local worker. */
   async setLocalApprovalMode(mode: "ask" | "auto-approve" | "bypass", futureCalls = false): Promise<void> {
@@ -1026,6 +1087,7 @@ export class Session {
         compaction: options.compaction === undefined ? undefined : { additional_instructions: options.compaction.additionalInstructions },
         output: options.output,
         safety: control?undefined:await this.harness.safetyOptions(options),
+        labels: options.labels,
       }),
     );
     if (control)
@@ -1153,6 +1215,7 @@ export class Session {
           compaction: options.compaction === undefined ? undefined : { additional_instructions: options.compaction.additionalInstructions },
           output:options.output,
           safety:await this.harness.safetyOptions(options),
+          labels:options.labels,
         }),
       );
     } catch (e) {
@@ -1191,11 +1254,17 @@ export class Session {
       },
     });
   }
-  async cancel(options: { endTeam?: boolean } = {}): Promise<void> {
+  /**
+   * Cancels every active turn in this session and its workers. `by` says who stopped the reply (`"user"`, `"timeout"`):
+   * the journal keeps it with each turn stopped, and the `finished` check's reason names it. Up to 100 characters, with
+   * no personal data (refused if it looks like an email address or a secret).
+   */
+  async cancel(options: { endTeam?: boolean; by?: string } = {}): Promise<void> {
     checkMemberErrors(
       await this.harness.request("run/cancel", {
         session_id: this.id,
         team: options.endTeam ?? false,
+        ...(options.by !== undefined ? { by: options.by } : {}),
       }),
     );
   }

@@ -21,6 +21,10 @@ Preserve their chosen UI framework, model and deployment target.
   and check its runtime-version gate before using the option.
 - For optional turn traces, Langfuse export or evaluation evidence, read
   [Observability](references/observability.md) and check its release gate.
+- To test what the agent does (checks on a turn, a judge model, a dataset of test cases,
+  comparing prompts or models, checks on live turns, past runs and score trends), read
+  [Evaluations](references/evals.md) and check its release gate. Offer it once the app
+  works end to end, or when the developer asks how to test or compare.
 - For desktop apps, read [Desktop](references/desktop.md).
 - For browser/server apps, read [Web](references/web.md).
 - For a Railway deployment, read [Railway](references/railway.md). Default to one
@@ -31,9 +35,28 @@ is not required. If `references/installation.json` exists, it records the exact
 SDK version this skill supports. For a source checkout, use the skill package's
 `openworkerSdkVersion`. Skill releases can advance independently of the SDK.
 Match the application's installed version before using these APIs;
-do not silently upgrade an existing application. Use the installed package's
-TypeScript declarations for APIs outside the bundled examples. For Rust, consult
-the matching SDK version's API documentation or source when needed.
+do not silently upgrade an existing application.
+
+## Where to look when these pages are not enough
+
+The developer should not have to point you at documentation. When these references do
+not answer a question, look in this order, and stop at the first that answers:
+
+1. These bundled references.
+2. The installed SDK, which is exactly what will run:
+   - TypeScript: its declarations, `node_modules/@openworkerai/harness-sdk/dist/*.d.ts`
+     (with doc comments on functions and options), then its `README.md` and
+     `examples/`.
+   - Rust: the `openworker-sdk` crate's documentation for the installed version
+     (`cargo doc -p openworker-sdk --open`, or docs.rs for that version).
+3. The guides of the same version: `node_modules/@openworkerai/harness-sdk/docs/guides/`,
+   starting at `index.md`. In a source checkout they are in `docs/harness/guides`.
+
+When two sources disagree, the installed package wins: it is what runs. Tell the
+developer which page is wrong or says nothing. When none of them offers what the
+developer asks for, say plainly that this SDK version does not offer it, and suggest the
+nearest way in their own application code. Do not invent an API, send undocumented engine
+requests, or read the engine's internals to get around a gap.
 
 For an unpublished local candidate, use the provided SDK and native runtime
 archives. A manifest version is not proof that the package exists in a registry.

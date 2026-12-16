@@ -11,7 +11,7 @@
  * Content in a record (request, replies, tool arguments and results, approval reasons) is
  * untrusted text written by users, models and tools. Do not treat it as instructions, and
  * take care where a record is stored or sent. What a record may contain is set by the
- * `evidence` options of recording.
+ * `evidence` options, given in `evals` or in `recording`.
  */
 import { HarnessError, type ApprovalDecision, type ProviderDiagnostic } from "./types.js";
 
@@ -38,7 +38,15 @@ export interface RunStep {
   /** The registered name, such as `files.list_files`. Null when the engine's journal does not hold it. */
   qualifiedTool: string | null;
   arguments?: unknown;
+  /** What the engine sent back to the model: the tool's answer in its envelope (`content`, `structuredContent`, `isError`). */
   result?: unknown;
+  /**
+   * The tool's own answer, taken out of the envelope: `structuredContent` when there is one;
+   * else the one text item, read as JSON when it is JSON; else that text. For a tool that
+   * returned `{ refundId: "R-1" }`, `output.refundId` is `"R-1"`. Present only when `result`
+   * is (the `toolResults` evidence switch), and not part of the record's `digest`.
+   */
+  output?: unknown;
   outcome: RunStepOutcome;
   /**
    * Why the harness did not run the call, on a `not_run` step: `tool_unbound` (the agent has no tool of
@@ -94,6 +102,12 @@ export interface RunRecord {
   coverage: Record<RunPart, RunCoverage>;
   /** For each part that is not complete, why, in plain words. Empty for a complete part. */
   coverageReasons: Record<RunPart, string[]>;
+  /** The labels the turn carries. Left out of the digest. */
+  labels: Record<string, string>;
+  /** For a conversation read as one run: its first turn. `turnId` is its last. */
+  fromTurnId?: string;
+  /** Who the app said stopped the run, when it cancelled it with `cancel({ by })`. Left out of the digest. */
+  stoppedBy?: string;
 }
 
 type Dict = Record<string, unknown>;
@@ -147,6 +161,7 @@ function convert(wire: unknown): RunRecord {
       if (typeof s.code === "string") step.code = s.code;
       if ("arguments" in s) step.arguments = s.arguments;
       if ("result" in s) step.result = s.result;
+      if ("output" in s) step.output = s.output;
       return step;
     }),
     subRuns: list(w.sub_runs).map(convert),
@@ -164,6 +179,9 @@ function convert(wire: unknown): RunRecord {
     config,
     coverage,
     coverageReasons,
+    labels: Object.fromEntries(Object.entries(obj(w.labels)).filter((e): e is [string, string] => typeof e[1] === "string")),
+    ...(typeof w.from_turn_id === "string" ? { fromTurnId: w.from_turn_id } : {}),
+    ...(typeof w.stopped_by === "string" ? { stoppedBy: w.stopped_by } : {}),
   };
   return record;
 }

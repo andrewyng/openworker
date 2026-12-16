@@ -622,6 +622,17 @@ impl Runtime {
         }
         model
     }
+    /// A model of a connection the app set up, for a call outside any session, such as an
+    /// eval judge. Fails when the connection is unknown or has no credentials.
+    pub fn connection_model(&self, choice: &crate::connections::Choice) -> Result<Model> {
+        let selection = self.connections.resolve(choice)?;
+        let mut model = self.model.clone();
+        model.name = selection.model.clone();
+        model.connection = Some((self.connections.clone(), selection));
+        // A connection the app named is called even when the agents run on scripted answers.
+        model.scripted = false;
+        Ok(model)
+    }
     fn reviewer_model(&self, s: &Session) -> Option<Model> {
         if let Some(selection) = &s.reviewer_selection {
             let mut model = self.model.clone();
@@ -752,6 +763,11 @@ impl Runtime {
             Err(e) if e.is::<safety::Unavailable>() || e.is::<safety::Blocked>() => return Err(e),
             Err(_) => (Vec::new(), None),
         };
+        // The summary is one more call of the agent's model, so its usage is journalled like
+        // every other call's: token counts in the journal cover the whole turn.
+        if let Some(usage) = &usage {
+            self.progress(sid, "model_usage", serde_json::to_value(usage)?)?;
+        }
         self.update(
             sid,
             "assistant_message",
