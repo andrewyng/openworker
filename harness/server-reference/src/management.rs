@@ -31,6 +31,9 @@ pub fn installation(config: &Config) -> Result<String> {
     config.validate_git_grants()?;
     config.validate_repository_grants()?;
     let mut identity = json!({"bundle":base.digest,"runner":digest(&std::fs::read(&config.runner)?),"gateway":config.openshell.endpoint,"gatewayIdentity":config.openshell.identity,"workspace":config.openshell.workspace,"image":config.openshell.image});
+    if !config.conversation_sinks.is_empty() {
+        identity["conversationSinks"] = json!(config.conversation_sinks);
+    }
     if let Some(route) = &config.openshell.loop_inference {
         identity["sandboxLoopV1"] = json!(route);
     }
@@ -332,6 +335,20 @@ pub(crate) async fn admit_with_fixture(
     kind: &str,
     replay_fixture: Option<openworker_runtime::replay_fixture::Fixture>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if !app.config.conversation_sinks.is_empty()
+        || input.memory.is_some()
+        || input.memory_scope.is_some()
+        || input.conversation_sinks.is_some()
+    {
+        let principal = app
+            .store
+            .authorize(openworker_store_postgres::auth::Action::Submit, None, None)?
+            .principal;
+        crate::conversation::options(&app.config, &input, &principal)
+            .map_err(|_| ApiError(SubmissionError::InvalidRequest.into()))?;
+        crate::conversation::resolve(&app.config, &app.runtime.integrations, &input, &principal)
+            .map_err(|_| ApiError(SubmissionError::InvalidRequest.into()))?;
+    }
     if input.runtime_profile.is_some() && input.environment_id.is_some() {
         return Err(ApiError(SubmissionError::InvalidRequest.into()));
     }
@@ -617,7 +634,11 @@ async fn finish_ready_admission(
     let release: Release = serde_json::from_value(release.definition.clone())?;
     let profile: Profile = serde_json::from_value(profile.definition.clone())?;
     let configured = store.service_operation_configuration(&op.id)?;
+    let data = crate::conversation::options(&config, &input, &op.principal)?;
+    let sinks =
+        crate::conversation::resolve(&config, &runtime.integrations, &input, &op.principal)?;
     let mut parameters = json!({
+        "data_options":data,
         "coworker":runtime.coworker(), "workspace":"/sandbox", "environment_id":op.environment_id,
         "name":input.name.as_ref().unwrap_or(&op.release_id),
         "permissions":{
@@ -638,6 +659,7 @@ async fn finish_ready_admission(
         parameters["reviewer_model"] = json!(model);
     }
     let mut session = runtime.prepare_session(parameters)?;
+    session.integrations.conversation_sinks = sinks;
     if let Some(pin) = pin {
         ensure!(
             session
@@ -906,6 +928,21 @@ pub async fn worker_with_options(
     store.bind_service(&service.id, &service.namespace)?;
     let base = config.runtime("service-worker-base", store.clone())?;
     let base_selector = selector(&config, &base)?;
+    if !config.conversation_sinks.is_empty() {
+        let grants = config.conversation_sinks.clone();
+        openworker_runtime::conversation::start_checked(
+            base.store.clone(),
+            base.integrations.clone(),
+            stop.child_token(),
+            Arc::new(move |job| {
+                crate::conversation::permitted(
+                    &grants,
+                    &job.binding,
+                    job.principal.as_deref().context("Missing session owner")?,
+                )
+            }),
+        );
+    }
     base.shutdown().await?;
     let cache = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::<
         String,

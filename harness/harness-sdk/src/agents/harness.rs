@@ -25,6 +25,24 @@ pub struct HarnessBuilder {
 }
 
 impl HarnessBuilder {
+    pub fn conversation_sinks(mut self, sinks: Vec<crate::ConversationSinkConfig>) -> Self {
+        self.desktop.data_options.conversation_sinks = Some(sinks);
+        self
+    }
+    pub fn memory_provider(mut self, provider: crate::MemoryConfig) -> Self {
+        self.desktop.data_options.memory = Some(crate::conversation::Choice::Provider(provider));
+        self
+    }
+
+    pub fn memory(mut self, enabled: bool) -> Self {
+        self.desktop.data_options.memory = Some(crate::conversation::Choice::Enabled(enabled));
+        self
+    }
+    pub fn memory_scope(mut self, scope: impl Into<String>) -> Self {
+        self.desktop.data_options.memory_scope = Some(scope.into());
+        self
+    }
+
     pub fn inherit_env(mut self, name: impl Into<String>) -> Self {
         self.desktop.inherit_env.push(name.into());
         self

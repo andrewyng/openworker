@@ -29,7 +29,10 @@ impl Database {
         let epoch = self.epoch(sid)?;
         let mut tx = self.client.transaction()?;
         let s = db::locked(&mut tx, sid, Some((&self.owner, epoch)))?;
-        ensure!(s.package.memory, "Memory is disabled for this session");
+        ensure!(
+            s.package.memory && s.integrations.memory_provider.is_none(),
+            "Memory is disabled for this session"
+        );
         let scope = assistant_tools::scope(&s);
         let mut bank = if matches!(command, assistant_tools::MemoryCommand::List) {
             load_bank(&mut tx, &scope)?

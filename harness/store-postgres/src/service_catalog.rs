@@ -216,6 +216,12 @@ pub struct Entry {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Admission {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<openworker_runtime::conversation::Choice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_sinks: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub integrations: openworker_runtime::integrations::Preferences,
