@@ -1680,3 +1680,4 @@ export type {
   MailroomTraceEvent, MailroomWorker, MailroomWorkerControl,
 } from "./mailroom.js";
 export { SDK_VERSION } from "./version.js";
+export * from "./observe.js";
