@@ -1792,11 +1792,12 @@ compose.onsubmit=async e=>{
 type InspectorTab = "Approvals" | "Usage" | "Tasks";
 let inspected: string | undefined;
 let chosenTab: InspectorTab | undefined;
-type TeamLayout = "tiles" | "list" | "canvas" | "readiness";
+type TeamLayout = "tiles" | "list" | "canvas";
 let teamLayout: TeamLayout = "canvas";
 try {
   const saved=localStorage.getItem("openworker.team.layout");
-  if (saved==="tiles" || saved==="list" || saved==="readiness") teamLayout=saved;
+  if (saved==="tiles" || saved==="list") teamLayout=saved;
+  if (saved==="readiness") teamLayout="list";
 } catch { /* Local storage may be disabled. */ }
 const collapsedLanes=new Set<string>();
 const expandedLanes=new Set<string>();
@@ -1889,6 +1890,14 @@ function chatRoute(agent: string): string {
   return agent === "lead" ? "lead" : "worker/" + encodeURIComponent(agent.slice(7));
 }
 
+function modelName(id: string) {
+  const claude = /^(?:anthropic\/)?claude-(opus|sonnet|haiku|fable)-(\d+)-(\d+)$/.exec(id);
+  if (claude) return fieldLabel(claude[1]!) + " " + claude[2] + "." + claude[3];
+  if (/^(chatgpt\/|openai\/)?gpt-\d/i.test(id))
+    return id.replace(/^(chatgpt|openai)\//, "").replace(/^gpt-/, "GPT-").replace(/-(astra|sol|terra|luna)$/, (_,name:string) => " " + fieldLabel(name));
+  return id;
+}
+
 function agentInfo(agent: string) {
   const lead = agent === "lead";
   const name = lead ? "Lead" : agent.slice(7);
@@ -1910,10 +1919,16 @@ function agentInfo(agent: string) {
   const status = controls?.availability==="paused" ? "Paused" : controls?.availability==="draining" ? "Draining" : approvals.length ? "Awaiting approval" : member && !member.online ? member.membership ?? "Offline" : running ? "Working" : "Idle";
   const measured = lead ? Boolean(journal?.totals.coordinationObservations) : attempts.some(a=>a.observations>0);
   const tokens = lead ? journal?.totals.coordination ?? 0 : attempts.reduce((sum,a)=>sum+a.input+a.output,0);
-  const runtime = lead ? data.sessionTrace.runtime ?? "OpenWorker" : (member && member.runtime) || managed?.runtime || latest?.runtime || tasks.at(-1)?.execution?.runtime;
-  const model = lead ? data.sessionTrace.turns.at(-1)?.model
+  const runtime = lead ? data.modelSettings?.lead.runtime ?? data.sessionTrace.runtime ?? "OpenWorker" : (member && member.runtime) || managed?.runtime || latest?.runtime || tasks.at(-1)?.execution?.runtime;
+  const model = lead ? data.modelSettings?.lead.model || data.sessionTrace.turns.at(-1)?.model
     : controls?.model ?? member?.model ?? managed?.model ?? latest?.model ?? tasks.at(-1)?.execution?.model;
-  return {agent,name,lead,controls,managed,approvals,tasks,current,waiting,context,status,measured,tokens,model,
+  const lastTurn = lead ? data.sessionTrace.turns.at(-1) : undefined;
+  const recent = attempts.filter(a=>(!model || a.model===model) && (!managed || a.runtime===managed.runtime)).at(-1);
+  const connection = member ? member.online ? "Online" : member.membership === "Invited" ? "Waiting to join" : member.membership || "Offline" : undefined;
+  const lastRun = lastTurn ? fieldLabel(lastTurn.status) : !recent ? "Awaiting first run" :
+    recent.outcome==="review" ? "Report received" : recent.ended ? fieldLabel(recent.outcome ?? "Ended") :
+    recent.observations ? "Activity observed" : "Starting";
+  return {agent,name,lead,controls,managed,approvals,tasks,current,waiting,context,status,measured,tokens,model,connection,lastRun,
     partial: attempts.some(a=>!a.observations || a.gaps || a.outcome==="needs_check"),
     hasUsage: measured || context?.used != null, muted: attempts.some(a=>!a.ended && a.muted.length),
     role: lead ? "Team lead" : board?.roles[name] ?? "Worker",
@@ -1946,7 +1961,7 @@ function showTeamPeek(card:HTMLElement, info:ReturnType<typeof agentInfo>) {
   peek.dataset.agent=info.agent;
   card.setAttribute("aria-describedby","team-peek");
   const role=data.workBoard?.staffing?.types[info.role];
-  peek.replaceChildren(element("strong",info.name),element("span",[role?.label ?? info.role,info.runtime,info.model].filter(Boolean).join(" · ")));
+  peek.replaceChildren(element("strong",info.name),element("span",[role?.label ?? info.role,info.runtime,info.model && modelName(info.model)].filter(Boolean).join(" · ")));
   if(role) peek.append(element("span",role.summary));
   for(const item of info.current) peek.append(element("span","Current · "+item.id+" · "+item.title));
   peek.append(element("span",String(info.waiting.length)+" queued"));
@@ -1981,7 +1996,12 @@ function teamCard(agent: string, workerIndex = -1): HTMLAnchorElement {
   const foot = element("span",undefined,"team-card-foot");
   foot.append(element("span",info.runtime),element("span",info.waiting.length+" queued","team-queue"));
   const current=element("span",info.current.map(c=>c.id+" · "+c.title).join(", ") || "—","team-list-current");
-  card.append(teamIdentity(info,workerIndex),status,current,foot);
+  const config=element("span",undefined,"team-config");
+  config.append(element("span",info.runtime));
+  if (info.model) config.append(element("small",modelName(info.model)));
+  if (info.lastRun==="Failed" || info.lastRun==="Needs check")
+    status.append(element("small",info.lastRun==="Failed" ? "Last run failed" : "Needs check","team-warning"));
+  card.append(teamIdentity(info,workerIndex),config,status,current,foot);
   card.onpointerenter=e=>{if(e.pointerType!=="touch")showTeamPeek(card,info);};
   card.onfocus=()=>showTeamPeek(card,info);
   card.onpointerleave=card.onblur=hideTeamPeek;
@@ -2194,9 +2214,9 @@ function renderTeamInspector() {
   actions.append(teamState(info.status),chat);
   identity.append(actions);
   const facts = element("dl",undefined,"team-facts");
-  for (const [label,value] of [["Status",info.status],["Runtime",info.runtime],[info.managed?"Assignment model":"Model",info.model],["Running model",info.current.find(c=>c.execution?.model && c.execution.model!==info.model)?.execution?.model],["Membership",info.membership],["Reports to",info.lead?"Workspace owner":"Lead"]]) {
+  for (const [label,value] of [["Status",info.status],["Runtime",info.runtime],[info.managed?"Assignment model":"Model",info.model],["Running model",info.current.find(c=>c.execution?.model && c.execution.model!==info.model)?.execution?.model],["Membership",info.membership],["Connection",info.connection],["Last run",info.lastRun],["Assignments",info.lead ? undefined : fieldLabel(info.controls?.availability ?? "active")],["Reports to",info.lead?"Workspace owner":"Lead"]]) {
     if (!value) continue;
-    facts.append(element("dt",label),element("dd",value));
+    facts.append(element("dt",label),element("dd",label?.toLowerCase().includes("model") ? modelName(value) : value));
   }
   const tabs = element("div",undefined,"inspector-tabs");
   tabs.setAttribute("role","tablist");tabs.setAttribute("aria-label","Agent details");
@@ -2712,36 +2732,6 @@ function teamLane(label:string,names:string[],workers:string[]) {
   }
   return branch;
 }
-function teamReadiness(workers:string[]) {
-  const table=element("table",undefined,"team-readiness-table");
-  table.createCaption().textContent="Team readiness";
-  const header=table.createTHead().insertRow();
-  for(const label of ["Agent","Runtime","Configured model","Connection evidence","Assignments"])
-    header.append(element("th",label));
-  const body=table.createTBody();
-  for(const agent of ["lead",...workers.map(name=>"worker:"+name)]){
-    const info=agentInfo(agent), board=data.workBoard;
-    const member=board?.members?.[info.name];
-    const leadSettings=data.modelSettings?.lead;
-    const model=info.lead?leadSettings?.model:member?.model ?? info.managed?.model;
-    const runtime=info.lead?leadSettings?.runtime ?? info.runtime:info.runtime;
-    let evidence="Awaiting first run";
-    if(member)evidence=member.online?"Online":member.membership==="Invited"?"Waiting to join":member.membership ?? "Offline";
-    else if(info.lead){
-      const last=data.sessionTrace.turns.at(-1);
-      if(last)evidence=last.status==="completed"?"Turn completed":last.status==="failed"?"Last turn failed":fieldLabel(last.status);
-    }else{
-      const latest=board?.telemetry?.attempts.filter(a=>a.agent===info.name && (!model || model===a.model) && (!info.managed || a.runtime===info.managed.runtime)).at(-1);
-      if(latest)evidence=latest.outcome==="review"?"Report received":latest.ended?fieldLabel(latest.outcome ?? "ended"):latest.observations?"Activity observed":"Starting";
-    }
-    const row=body.insertRow(),link=element("a",info.name);
-    link.href="#team/"+agent;
-    row.insertCell().append(link);
-    for(const label of [runtime,model || (member?"Unreported":"Runtime default"),evidence,fieldLabel(info.controls?.availability ?? "active")])
-      row.insertCell().textContent=label;
-  }
-  return table;
-}
 function renderTeam() {
   find("add-agent-open").hidden=!writeKey || !data.workBoard?.staffing?.canAdd;
   find("invite-open").hidden=!writeKey || !find("add-agent-open").hidden;
@@ -2753,19 +2743,13 @@ function renderTeam() {
   const roster=find("team-roster");
   roster.dataset.mode=teamLayout;
   roster.classList.toggle("directory",teamLayout!=="canvas");
-  for(const [id,layout] of [["team-directory","tiles"],["team-list","list"],["team-hierarchy","canvas"],["team-readiness","readiness"]])
+  for(const [id,layout] of [["team-directory","tiles"],["team-list","list"],["team-hierarchy","canvas"]])
     find(id!).setAttribute("aria-pressed",String(teamLayout===layout));
-  if(teamLayout==="readiness"){
-    const focused=roster.contains(document.activeElement)?document.activeElement?.getAttribute("href"):undefined;
-    hideTeamPeek();roster.replaceChildren(teamReadiness(workers));
-    if(focused)[...roster.querySelectorAll("a")].find(a=>a.getAttribute("href")===focused)?.focus({preventScroll:true});
-    renderTeamInspector();return;
-  }
   const focused=roster.contains(document.activeElement) ? document.activeElement?.getAttribute("href") : undefined;
   const children:HTMLElement[]=[];
   if(teamLayout==="list"){
     const header=element("div",undefined,"team-list-head");
-    for(const title of ["Agent / role","Status","Current ticket","Queue"])header.append(element("span",title));
+    for(const title of ["Agent / role","Runtime / model","Status","Current ticket","Queue"])header.append(element("span",title));
     children.push(header);
   }
   children.push(teamCard("lead"));
@@ -2800,7 +2784,6 @@ function changeTeamLayout(layout:TeamLayout) {
 find("team-hierarchy").onclick=()=>changeTeamLayout("canvas");
 find("team-directory").onclick=()=>changeTeamLayout("tiles");
 find("team-list").onclick=()=>changeTeamLayout("list");
-find("team-readiness").onclick=()=>changeTeamLayout("readiness");
 
 let roomNavKey="";
 function renderRoomNav() {

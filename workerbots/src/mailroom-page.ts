@@ -104,7 +104,6 @@ export const page = `<!doctype html>
             <button type="button" id="team-directory" aria-pressed="false">Tiles</button>
             <button type="button" id="team-list" aria-pressed="false">List</button>
             <button type="button" id="team-hierarchy" aria-pressed="true">Canvas</button>
-            <button type="button" id="team-readiness" aria-pressed="false">Readiness</button>
           </div><span id="team-count"></span>
             <button type="button" id="add-agent-open" class="work-primary" hidden>＋ Add agent</button>
             <button type="button" id="invite-open" hidden>Invite agent</button>
@@ -1230,13 +1229,7 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
 .team-modes button,.inspector-tabs button { font:inherit; font-size:12px; color:var(--muted); background:none; border:none; padding:5px 10px; border-radius:5px }
 .team-modes [aria-pressed=true] { background:var(--surface-hover); color:var(--ink); box-shadow:0 1px 3px var(--shadow) }
 #team-count,.team-empty { color:var(--muted); font-size:13px }
-#team-roster[data-mode=readiness] {display:block;width:100%;padding:16px;background:var(--surface)}
-.team-readiness-table {width:100%;border-collapse:collapse;font-size:13px;text-align:left}
-.team-readiness-table caption {text-align:left;font-size:18px;font-weight:650;padding:4px 8px 16px}
-.team-readiness-table :is(th,td) {padding:10px 8px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
-.team-readiness-table thead {color:var(--muted)}
-.team-readiness-table a {color:var(--accent-ink)}
-@media(max-width:650px){.team-controls {flex-wrap:wrap}.team-readiness-table :is(th,td){padding:8px 3px;font-size:12px}}
+@media(max-width:650px){.team-controls {flex-wrap:wrap}}
 .team-split { display:flex; min-height:0; flex:1; position:relative; overflow:hidden }
 .team-canvas { min-width:0; overflow:auto; flex:1; background-color:var(--surface-subtle); background-image:radial-gradient(var(--canvas-dot) 1px,transparent 1px); background-size:17px 17px }
 #team-roster { display:flex; align-items:center; flex-direction:column; width:max-content; min-width:100%; padding:clamp(44px,9vh,85px) 22px }
@@ -1305,13 +1298,28 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 .team-queue { font-variant-numeric:tabular-nums;color:var(--accent-ink) }
 #team-roster .team-list-current { display:none }
 #team-roster[data-mode=list] { display:flex; align-items:stretch; gap:0; padding:12px; }
-#team-roster[data-mode=list] .team-card,.team-list-head { display:grid; grid-template-columns:minmax(125px,1.2fr) minmax(80px,.65fr) minmax(100px,1.4fr) minmax(65px,.55fr); align-items:center; gap:12px; }
+#team-roster[data-mode=list] .team-card,.team-list-head { display:grid; grid-template-columns:minmax(120px,1.2fr) minmax(95px,1fr) minmax(76px,.7fr) minmax(90px,1fr) minmax(61px,.45fr); align-items:center; gap:12px; }
 #team-roster[data-mode=list] .team-card { border-radius:0; border-width:0 0 1px; box-shadow:none; padding:8px 12px }
 .team-list-head { padding:8px 12px; font-size:12px; color:var(--muted) }
 #team-roster[data-mode=list] .team-identity .agent-portrait { width:36px; height:36px }
 #team-roster[data-mode=list] .team-card-foot { border:0; padding:0 }
 #team-roster[data-mode=list] .team-card-foot>span:first-child { display:none }
 #team-roster[data-mode=list] .team-list-current { display:block; font-size:12px; overflow-wrap:anywhere }
+#team-roster .team-config { display:none; font-size:12px; min-width:0; overflow-wrap:anywhere }
+#team-roster[data-mode=list] .team-config,#team-roster[data-mode=tiles] .team-config { display:grid; gap:3px }
+#team-roster[data-mode=tiles] .team-config { margin:9px 0 5px }
+#team-roster[data-mode=tiles] .team-card-foot>span:first-child { display:none }
+.team-config small { color:var(--muted); font-size:12px }
+.team-presence .team-warning { color:light-dark(#925213,#fac384) }
+.team-presence { flex-wrap:wrap }
+#team-roster[data-mode=list] {container-type:inline-size}
+@container(max-width:600px){
+  #team-roster[data-mode=list] .team-list-head { display:none }
+  #team-roster[data-mode=list] .team-card { grid-template-columns:minmax(0,1fr) auto; gap:7px 10px; }
+  #team-roster[data-mode=list] .team-config { grid-area:2/1; }
+  #team-roster[data-mode=list] .team-list-current { grid-area:3/1/4/3; }
+  #team-roster[data-mode=list] .team-presence { max-width:98px; }
+}
 .team-lane { width:clamp(176px,17vw,230px) }
 .team-lane-toggle { border:0; background:var(--accent-soft); color:var(--ink); padding:8px 12px; border-radius:8px; width:100%; text-align:left }
 #team-roster .team-lane .team-card { width:100%; margin-top:8px; padding:10px; text-align:left }

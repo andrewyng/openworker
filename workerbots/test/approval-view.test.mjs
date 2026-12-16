@@ -100,6 +100,8 @@ test("procedure settings keep the saved template, workspace default and active p
   await page.waitForURL(/#settings\/procedure$/);
   const editor = page.locator("#procedure-editor");
   const active = editor.locator(".procedure-current");
+  await active.waitFor();
+  assert.equal(await active.evaluate(el=>getComputedStyle(el).borderLeftWidth),"1px");
   await active.getByText("Local worktrees", { exact: true }).waitFor();
   assert.deepEqual(await editor.locator("form .procedure-step .step-label strong").allTextContents(), ["Assign", "Implement", "Review", "Merge and close"]);
   const templates = editor.getByRole("group", { name: "Procedure templates" });
@@ -537,7 +539,13 @@ test("Add agent detects local runtimes without flags and refreshes the setup row
   t.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(10_000);
+  await page.addInitScript(()=>localStorage.setItem("openworker.team.layout","readiness"));
   await page.goto(board.url + "&view=team");
+  await page.locator('#team-roster[data-mode="list"] .team-card').first().waitFor();
+  assert.deepEqual(await page.locator(".team-modes button").allTextContents(),["Tiles","List","Canvas"]);
+  await page.locator(".team-card").filter({hasText:"implementer-1"}).click();
+  await page.locator(".team-facts").getByText("Awaiting first run").waitFor();
+  await page.getByRole("link",{name:"Close agent details"}).click();
   assert.equal(await page.locator(".nav-group h2").getByText("Workspace").count(),0);
   assert.equal(await page.locator("#work-link svg").count(),1);
   const appearance = await browser.newPage();
