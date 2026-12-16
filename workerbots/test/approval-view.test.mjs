@@ -927,3 +927,63 @@ test("Board connects to a running llama.cpp server with discovery and a chat tes
   team.child.stdin.end("/exit\n");
   assert.equal((await team).code,0);
 });
+
+async function inspectorFixture(t) {
+  const dir=await mkdtemp(join(tmpdir(),"ow-inspect-"));
+  const room=new Mailroom();
+  const board=new WorkBoard(join(dir,"board.json"),room,{},()=>false,()=>{});
+  const view=await openMailroomView(room,new SessionTrace(),()=>board,undefined,()=>"s_test");
+  t.after(async()=>{await view.close(); board.close(); await rm(dir,{recursive:true,force:true});});
+  const browser=await chromium.launch({channel:"chrome"});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:1260,height:820},locale:"en-US"});
+  page.setDefaultTimeout(6000);
+  const errors=[];
+  page.on("pageerror",e=>errors.push(e.message));
+  const snapshot=await (await page.request.get(view.url+"snapshot.json")).json();
+  const time="2026-12-15T20:00:00Z",ref="work-1/2";
+  const task={id:"task-1",worker:"finch",text:"Check keyboard navigation.",result:"All checks passed.",
+    assignmentRef:ref,status:"completed",createdAt:time};
+  snapshot.tasks=[task];
+  snapshot.messages=[
+    {id:1,kind:"assignment",worker:"finch",from:"lead",to:"worker",taskId:task.id,text:task.text,time},
+    {id:2,kind:"result",worker:"finch",from:"worker",to:"lead",taskId:task.id,text:task.result,time},
+    {id:3,kind:"message",worker:"jay",from:"worker",to:"lead",text:"Jay only",time}
+  ];
+  Object.assign(snapshot.workBoard,{roles:{finch:"implementer",jay:"verifier"},
+    rooms:[{id:"dm:"+"a".repeat(24),kind:"dm",members:["finch","jay"],title:"finch & jay"}],
+    items:[{id:"work-1",title:"Keyboard navigation",status:"review",revision:4,dependencies:[],
+      assignee:"finch",assignmentRef:ref,taskId:task.id,criteria:"Check focus order",description:"Check the menu"}],
+    assignments:[{card:"work-1",title:"Keyboard navigation",ref,worker:"finch",time,
+      updates:[{time:"2026-12-15T20:01:00Z",kind:"submission",text:"decaf123"+"0".repeat(32)}]}]});
+  await page.route("**/snapshot.json",route=>route.fulfill({json:snapshot}));
+  return {page,snapshot,view,errors};
+}
+
+test("Inspect scopes handoffs and conversations, keeps ticket submissions and redirects Diagnostics bookmarks",async t=>{
+  const {page,view,errors}=await inspectorFixture(t);
+  await page.goto(view.url+"#mailroom");
+  const panel=page.locator("#agent-tasks");
+  await panel.getByText("Jay only").waitFor();
+  assert.equal(await page.getByText("Diagnostics",{exact:true}).count(),0);
+  assert.equal(await panel.locator("#agent-rooms a").count(),0);
+  await page.locator('[data-view="worker:finch"]').click();
+  await panel.waitFor({state:"hidden"});
+  await page.locator("#agent-inspect").click();
+  await panel.locator("#agent-messages > summary").click();
+  const mail=panel.locator("#agent-mail");
+  await mail.getByText("All checks passed.").waitFor();
+  assert.doesNotMatch(await mail.innerText(),/Jay only/);
+  assert.match(await mail.innerText(),/finch → Lead[\s\S]*Lead → finch/);
+  assert.match(await panel.locator("#agent-rooms").innerText(),/finch & jay/);
+  await mail.getByText("All checks passed.").click();
+  await mail.getByRole("link",{name:"work-1"}).click();
+  await page.getByRole("tab",{name:"Activity"}).click();
+  const activity=page.getByRole("tabpanel",{name:"Activity"});
+  await activity.getByText("Assigned to finch").click();
+  assert.match(await activity.innerText(),/Check keyboard navigation.[\s\S]*All checks passed.[\s\S]*finch submitted a commit[\s\S]*decaf123/);
+  await page.goto(view.url+"#trace");
+  await page.locator("#agent-history").waitFor();
+  assert.equal(new URL(page.url()).hash,"#lead/activity");
+  assert.deepEqual(errors,[]);
+});

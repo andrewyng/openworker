@@ -5,7 +5,7 @@ import type { TicketArtifact } from "./ticket-artifacts.js";
 import { compactPolicies, strategies, type Strategy, modes,choices,stageOwners,stages,stepDescriptions,type Procedure } from "./procedures.js";
 import { leadPreferenceChoices, leadPreferenceFields, leadPreferenceMaxLength, leadPreferenceSections, type LeadPreferences, type SavedLeadPreferences } from "./lead-preferences.js";
 import type { Attempt, ChannelPost, ConversationRoom, VideoAttachment } from "./attempt-journal.js";
-import type { Json, MailroomMessage, MailroomTask, MailroomTraceEvent } from "@openworkerai/harness-sdk";
+import type { Json, MailroomTask, MailroomTraceEvent } from "@openworkerai/harness-sdk";
 import type { ActivityDetails, ActivityEdit, SessionViewSnapshot, TraceEvent, TraceStatus, TraceTurn } from "./trace.js";
 import type { LeadBoardChange, WorkerAssignment, WorkItem, WorkStatus } from "./work-board.js";
 
@@ -58,25 +58,18 @@ bindAppearance("appearance", "openworker.appearance", "theme");
 
 
 const connection = find<HTMLSpanElement>("connection");
-const feed = find<HTMLOListElement>("messages");
-const thread = feed.parentElement!;
 const title = find<HTMLSpanElement>("thread-title");
 const titleIcon = find<HTMLSpanElement>("thread-icon");
 const workerViews = find<HTMLDivElement>("worker-views");
 const nav = workerViews.closest("nav")!;
 const storageNotice = find<HTMLParagraphElement>("storage-notice");
-const traceView = find<HTMLElement>("session-trace");
-const traceNotice = find<HTMLParagraphElement>("trace-notice");
-const turnPicker = find<HTMLLabelElement>("turn-picker");
-const turnSelect = find<HTMLSelectElement>("trace-turn");
-const turnDetail = find<HTMLDivElement>("turn-detail");
 const workLink = find<HTMLButtonElement>("work-link");
 const workView = find<HTMLElement>("work-board");
 const workColumns = find<HTMLDivElement>("work-columns");
 const workDetail = find<HTMLElement>("work-detail");
 const workNotice = find<HTMLParagraphElement>("work-notice");
 
-let selected = "all";
+let selected = "lead";
 let requestedSettingsPane: string | undefined;
 let activeSettingsPane: string | undefined;
 let fullTask=false;
@@ -87,9 +80,6 @@ let chatTaskId: string | undefined;
 let data: SessionViewSnapshot = { tasks: [], messages: [], sessionTrace: { turns: [] } };
 let revision = "";
 let rosterRevision = "";
-let threadRevision = "";
-let turnOptionsRevision = "";
-let timelineRevision = "";
 let selectedWork: string | undefined;
 let workRevision = "";
 let chooseInitialView = true;
@@ -101,10 +91,6 @@ function workerNames(): string[] {
 
 function agentCountLabel(count: number): string {
   return count === 1 ? "1 agent" : count + " agents";
-}
-
-function workerLabel(name: string): string {
-  return workerNames().length > 1 ? name : "Worker";
 }
 
 function setAgentPortrait(avatar:HTMLElement,name:string,role:string,index:number,category?:string){
@@ -227,7 +213,6 @@ function showTask(event: MouseEvent): void {
   const entry=data.tasks.find(t=>t.id===task);
   if (entry) go(attemptRoute(entry));
 }
-turnDetail.addEventListener("click", showTask);
 workDetail.addEventListener("click", showTask);
 type TimelineEvent = Omit<MailroomTraceEvent, "kind"> & {
   kind: MailroomTraceEvent["kind"] | "handoff" | "result";
@@ -281,91 +266,6 @@ function timelineRow(event: TimelineEvent): HTMLLIElement {
   return node;
 }
 
-function renderSessionTrace(): void {
-  const { turns, error } = data.sessionTrace;
-  traceNotice.textContent = [error, data.error].filter(Boolean).join(" ");
-  traceNotice.hidden = !traceNotice.textContent;
-  turnPicker.hidden = turns.length === 0;
-  const optionsKey = JSON.stringify(turns.map(({ id, time, request }) => [id, time, request]));
-  if (turnOptionsRevision !== optionsKey) {
-    const chosen = turnSelect.value;
-    const options = [new Option("Latest turn", ""), ...turns.slice().reverse().map((turn) => {
-      const request = turn.request?.replace(/\s+/g, " ").slice(0, 72) || "Lead turn";
-      return new Option(formatTurnDate.format(new Date(turn.time)) + " · " + request, turn.id);
-    })];
-    turnSelect.replaceChildren(...options);
-    if (turns.some(({ id }) => id === chosen)) turnSelect.value = chosen;
-    turnOptionsRevision = optionsKey;
-  }
-  const turn = turns.find(({ id }) => id === turnSelect.value) ?? turns.at(-1);
-  const related = turn ? data.tasks.filter((task) => task.leadTurnId === turn.id) : [];
-  const events = turn ? timeline(turn, related) : [];
-  const key = JSON.stringify([turn, events, data.tasks.length > 0]);
-  if (timelineRevision === key) return;
-  timelineRevision = key;
-  if (!turn) {
-    turnDetail.replaceChildren(element("p", data.tasks.length
-      ? "New lead turns will appear here. Earlier worker traces are available in Tasks."
-      : "Send a message in the terminal to start the trace.", "empty"));
-    return;
-  }
-  const summary = element("section", undefined, "turn-summary");
-  summary.setAttribute("aria-label", "Lead request");
-  const meta = element("div", undefined, "message-meta");
-  meta.append(element("strong", "Lead request"), element("span", turnLabels[turn.status], "status " + turn.status));
-  summary.append(meta, element("div", modelName(turn.model) + " · " + formatTurnDate.format(new Date(turn.time)), "trace-meta"));
-  if (turn.request) summary.append(element("p", turn.request));
-  const list = element("ol", undefined, "trace session-timeline");
-  list.append(...events.map(timelineRow));
-  turnDetail.replaceChildren(summary, list);
-}
-
-turnSelect.addEventListener("change", renderSessionTrace);
-
-function messageEntry(message: MailroomMessage, time: Date): HTMLLIElement {
-  const node = element("li", undefined, "message");
-  node.dataset.kind = message.kind;
-  const avatar = element("span", message.from === "lead" ? "L" : "W", "avatar " + message.from);
-  avatar.setAttribute("aria-hidden", "true");
-  const meta = element("div", undefined, "message-meta");
-  const clock = element("time", formatTime.format(time));
-  clock.dateTime = message.time;
-  const worker = workerLabel(message.worker);
-  meta.append(element("strong", message.from === "lead" ? "Lead" : worker),
-    element("span", "→ " + (message.to === "lead" ? "Lead" : worker), "recipient"), clock);
-  if (message.kind !== "message") meta.append(element("span", topicLabels[message.kind], "tag " + message.kind));
-  const body = element("div");
-  body.append(meta, element("p", message.text));
-  node.append(avatar, body);
-  return node;
-}
-
-function renderThread(): void {
-  const visible = data.messages;
-  const current = [selected, visible[0]?.id, visible.at(-1)?.id].join(":");
-  if (threadRevision === current) return;
-  const shouldFollow = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 56;
-  const rows = document.createDocumentFragment();
-  let day = "";
-  for (const message of visible) {
-    const time = new Date(message.time);
-    const messageDay = time.toDateString();
-    if (messageDay !== day) {
-      const divider = element("li", undefined, "day");
-      const date = element("time", formatDate.format(time));
-      date.dateTime = message.time;
-      divider.append(date);
-      rows.append(divider);
-      day = messageDay;
-    }
-    rows.append(messageEntry(message, time));
-  }
-  if (!visible.length) rows.append(element("li", "No messages yet.", "empty"));
-  feed.replaceChildren(rows);
-  if (shouldFollow) thread.scrollTop = thread.scrollHeight;
-  threadRevision = current;
-}
-
 function routeLink(label: string, route: string, cls = "page-link"): HTMLAnchorElement {
   const link = element("a", label, cls);
   link.href = "#" + route;
@@ -390,6 +290,10 @@ function clearWorkReceipt():void {
 }
 
 function applyRoute(): void {
+  // Keep old Mailroom and session trace bookmarks useful after retiring Diagnostics.
+  if (["#all","#mailroom","#trace"].includes(location.hash)) {
+    history.replaceState(null,"",location.hash==="#trace" ? "#lead/activity" : "#lead/messages");
+  }
   let [page, id, kind, attempt] = location.hash.slice(1).split("/");
   if (page === "lead" && id === "history" && kind) {
     id = "chat";
@@ -413,14 +317,18 @@ function applyRoute(): void {
   const view = page === "worker" && id && workerNames().includes(id) ? "worker:" + id
     : page==="room" && data.workBoard?.rooms?.some(r=>r.id===id) ? "room/"+id
     : data.workBoard && (page==="team" || page==="approvals") ? page
-    : ["all","mailroom","trace","lead","settings"].includes(page ?? "") ? (page === "mailroom" ? "all" : page!)
-    : data.workBoard ? "work" : "all";
+    : page==="lead" || page==="settings" ? page
+    : data.workBoard ? "work" : "lead";
   hideTeamPeek();
   if (!editor.hidden) closeEditor();
   clearBacklogDrag();
   backlogOpen = page === "team" && id === "backlog";
   workRevision = "";
   selectView(view);
+  if (view==="lead" && id==="messages") {
+    setInspect(true);
+    find<HTMLDetailsElement>("agent-messages").open=true;
+  }
   if (view === "lead" && id === "chat" && kind) {
     const turn = data.sessionTrace.turns.find(t => encodeURIComponent(t.id) === kind);
     const row = turn && find("agent-feed").querySelector<HTMLElement>(`[data-chat-row="work-${CSS.escape(turn.id)}"]`);
@@ -549,10 +457,54 @@ function replaceChatChildren(root: HTMLElement, ...children: (Node | string)[]) 
 
 const agentTasks=find("agent-tasks");
 const inspectButton=find<HTMLButtonElement>("agent-inspect");
-inspectButton.onclick=()=>{
-  agentTasks.hidden=!agentTasks.hidden;
-  inspectButton.setAttribute("aria-expanded",String(!agentTasks.hidden));
-};
+function setInspect(open:boolean) {
+  agentTasks.hidden=!open;
+  inspectButton.setAttribute("aria-expanded",String(open));
+}
+inspectButton.onclick=()=>setInspect(agentTasks.hidden);
+
+const messagePanel=find<HTMLDetailsElement>("agent-messages");
+messagePanel.ontoggle=renderAgentMessages;
+function renderAgentMessages() {
+  const lead=selected==="lead", name=selected.slice(7);
+  const messages=data.messages.filter(m=>lead || m.worker===name);
+  const peer=lead ? "lead" : name==="lead" ? "worker:lead" : name;
+  const rooms=data.workBoard?.rooms?.filter(r=>r.kind!=="channel" && r.members.includes(peer)) ?? [];
+  find("agent-message-count").textContent=messages.length ? String(messages.length) : "";
+  if (!messagePanel.open) {
+    find("agent-mail").replaceChildren();
+    find("agent-rooms").replaceChildren();
+    return;
+  }
+  const conversations=find("agent-rooms");
+  conversations.replaceChildren(...rooms.map(room=>routeLink(
+    (room.kind==="dm" ? "DM · " : "Group · ")+room.title,"room/"+room.id)));
+  const list=find("agent-mail");
+  const open=new Set([...list.querySelectorAll<HTMLDetailsElement>("details[open]")].map(d=>d.dataset.mail));
+  const tasks=new Map(data.tasks.map(t=>[t.id,t]));
+  const workers=new Set(workerNames());
+  const rows=messages.reverse().map(message=>{
+    const entry=element("details");
+    entry.dataset.mail=String(message.id);
+    entry.open=open.has(entry.dataset.mail);
+    const summary=element("summary");
+    const sender=message.from==="lead" ? "Lead" : message.worker;
+    const recipient=message.to==="lead" ? "Lead" : message.worker;
+    const label=message.kind==="message" ? "Message" : topicLabels[message.kind];
+    summary.append(element("small",label+" · "+formatTurnDate.format(new Date(message.time))),
+      document.createTextNode(sender+" → "+recipient),element("span",message.text));
+    entry.append(summary);
+    const task=message.taskId && tasks.get(message.taskId);
+    if(task) {
+      const card=cardForAttempt(task);
+      if(card)entry.append(routeLink(card.id,"task/"+card.id));
+      if(workers.has(task.worker))entry.append(routeLink("Open assignment",attemptRoute(task)));
+    }
+    return entry;
+  });
+  list.replaceChildren(...rows);
+  if(!messages.length && !rooms.length)list.append(element("p","No messages yet.","rail-empty"));
+}
 const recentWindow = find<HTMLSelectElement>("recent-window");
 function renderAgentTasks(cards: WorkItem[]): void {
   const cutoff = Date.now() - Number(recentWindow.value) * 86400000;
@@ -1505,7 +1457,7 @@ function renderAgent(): void {
   const chatTab=find<HTMLAnchorElement>("agent-chat-link");
   const historyTab=find<HTMLAnchorElement>("agent-history-link");
   chatTab.href="#"+base;
-  historyTab.textContent=lead ? "Board activity" : board ? "Board history" : "Run history";
+  historyTab.textContent=!board ? "Run history" : lead ? "Board activity" : "Board history";
   historyTab.href="#"+base+(lead ? "/activity" : board ? "/board-history" : "/history");
   find("agent-history").setAttribute("aria-label",historyTab.textContent);
   chatTab.setAttribute("aria-current",historyMode?"false":"page");
@@ -1545,7 +1497,7 @@ function renderAgent(): void {
   feed.dataset.thread=selected;
   const changes=board?.leadActivity ?? [];
   if(historyMode){
-    if(lead && !runId)renderLeadActivity(changes);
+    if(board && lead && !runId)renderLeadActivity(changes);
     else if(board && !lead && !runId)renderWorkerBoardHistory(name);
     else renderRunHistory(name,lead,base);
   }
@@ -1657,6 +1609,7 @@ function renderAgent(): void {
   if (model) subtitle.append(element("span",modelName(model)));
   if (size) subtitle.append(element("span",size));
   renderSessionFacts(context);
+  renderAgentMessages();
   const list=find("agent-approvals");
   list.hidden=!approvals.length;
   const approvalKey=JSON.stringify([selected,approvals,!!writeKey]);
@@ -2915,15 +2868,15 @@ find("room-older").onclick=()=>{
 };
 function selectView(view: string): void {
   if (selected!==view) {
-    agentTasks.hidden=true;inspectButton.setAttribute("aria-expanded","false");
-    for(const id of ["agent-completions","agent-context","agent-skills"])find<HTMLDetailsElement>(id).open=false;
+    setInspect(false);
+    agentTasks.scrollTop=0;
+    for(const section of agentTasks.querySelectorAll("details"))section.open=false;
   }
   selected = view;
   for (const button of nav.querySelectorAll<HTMLButtonElement>("[data-view]"))
     button.setAttribute("aria-pressed", String(button.dataset.view === view));
   const room=data.workBoard?.rooms?.find(r=>view==="room/"+r.id);
   find("room-page").hidden=!room;
-  const tracing = view === "trace";
   const working = view === "work";
   const settings = view === "settings";
   const agent = view === "lead" || view.startsWith("worker:");
@@ -2939,19 +2892,15 @@ function selectView(view: string): void {
   find("new-work").hidden = !working || fullTask;
   find<HTMLButtonElement>("new-work").disabled=!writeKey;
   find("new-work").title=writeKey?"":"Viewer access";
-  title.textContent = room ? room.title : view==="team"?"Team":view==="approvals"?"Approvals":settings?"Settings":working ? (fullTask?selectedWork!:"Work board") : tracing ? "Session trace" : view === "all" ? "Mailroom" : (view === "lead" ? "Lead" : view.slice(7));
+  title.textContent = room ? room.title : view==="team"?"Team":view==="approvals"?"Approvals":settings?"Settings":working ? (fullTask?selectedWork!:"Work board") : (view === "lead" ? "Lead" : view.slice(7));
   titleIcon.hidden = !agent;
   titleIcon.textContent = "";
   titleIcon.className = agent ? "agent-dot" : "header-hash";
-  thread.hidden = view !== "all";
-  traceView.hidden = !tracing;
   workView.hidden = !working;
   if (room) void showRoom(room);
   else if (view==="team") renderTeam();
   else if(view==="approvals") renderApprovalInbox();
   else if (working) renderWork();
-  else if (tracing) renderSessionTrace();
-  else if (selected === "all") renderThread();
   else if (agent) renderAgent();
 }
 
@@ -5128,8 +5077,15 @@ function ticketActivity(card: WorkItem, board: NonNullable<SessionViewSnapshot["
     rows.push({label: change.action, time: change.time, worker, ref, attempt});
   }
   for (const assignment of assignments) {
-    if (rows.some(row => row.ref === assignment.ref)) continue;
-    if (rows.some(row => row.worker === assignment.worker && row.time === assignment.time)) continue;
+    for (const update of assignment.updates ?? []) {
+      if (update.kind!=="submission") continue;
+      const commit=element("code",update.text.slice(0,8));
+      commit.title=update.text;
+      rows.push({label:assignment.worker+" submitted a commit", time:update.time,
+        worker:assignment.worker, ref:assignment.ref, content:commit});
+    }
+    if (rows.some(row => !row.content && row.ref === assignment.ref)) continue;
+    if (rows.some(row => !row.content && row.worker === assignment.worker && row.time === assignment.time)) continue;
     const attempt = attempts.get(assignment.ref);
     attempts.delete(assignment.ref);
     rows.push({label: "Assigned to " + assignment.worker, time: assignment.time, worker: assignment.worker,
@@ -5182,6 +5138,7 @@ function ticketActivity(card: WorkItem, board: NonNullable<SessionViewSnapshot["
     const time = element("time", formatTurnDate.format(new Date(row.time)));
     time.dateTime = row.time;
     const assignment = row.ref && !row.content ? board.assignments?.find(entry => entry.ref === row.ref) : undefined;
+    const task = assignment && data.tasks.find(t=>t.assignmentRef===assignment.ref && t.worker===assignment.worker);
     const report = assignment?.updates?.filter(update => update.kind === "report").at(-1);
     const okReport = report && (report.report ?? {outcome:"review" as const,evidence:report.text});
     if (row.decision) {
@@ -5192,7 +5149,7 @@ function ticketActivity(card: WorkItem, board: NonNullable<SessionViewSnapshot["
       summary.append(element("span", row.label));
       details.append(summary, ticketArtifactText(row.decision.note, card.id, board));
       line.append(details);
-    } else if (row.attempt || okReport) {
+    } else if (row.attempt || okReport || task) {
       const details = element("details", undefined, "ticket-attempt");
       details.dataset.attempt = row.ref;
       details.open = expanded.has(row.ref);
@@ -5200,6 +5157,8 @@ function ticketActivity(card: WorkItem, board: NonNullable<SessionViewSnapshot["
       summary.append(element("span", row.label));
       if (okReport?.summary) summary.append(element("small", okReport.summary, "ticket-attempt-summary"));
       details.append(summary);
+      if (task?.text) details.append(element("strong","Lead handoff"),element("p",task.text));
+      if (task?.result && !okReport) details.append(element("strong","Worker result"),element("p",task.result));
       if (okReport) details.append(ticketReport(okReport, row.related ?? card.id, board, false));
       const a = row.attempt;
       if (a) {
@@ -5303,7 +5262,8 @@ function renderWork(): void {
   workView.classList.toggle("full-task",fullTask);
   const enteringBoard = !workColumns.querySelector("section.work-column");
   const list = workView.dataset.layout === "list";
-  const key = JSON.stringify([board, selectedWork, taskId,fullTask,list,!!writeKey]);
+  const handoffs=card && data.tasks.filter(t=>t.assignmentRef?.startsWith(card.id+"/")).map(t=>[t.id,t.result]);
+  const key = JSON.stringify([board, selectedWork, taskId,handoffs,fullTask,list,!!writeKey]);
   if (workRevision === key || (fullTask && workDetail.dataset.card===card?.id && [...workDetail.querySelectorAll("video")].some(v=>!v.paused))) return;
   const draft=workDetail.dataset.card===card?.id && writeKey
     ? workDetail.querySelector<HTMLTextAreaElement>(".operator-panel textarea") : null;
@@ -5540,19 +5500,17 @@ function renderSnapshot(): void {
   if (rosterRevision !== roster) {
     workerViews.replaceChildren(...names.map(workerEntry));
     filterSidebarAgents();
-    if (selected.startsWith("worker:") && !names.includes(selected.slice(7))) selected = "all";
+    if (selected.startsWith("worker:") && !names.includes(selected.slice(7))) selected = "lead";
     selectView(selected);
     rosterRevision = roster;
   }
-  storageNotice.hidden = !data.error;
-  storageNotice.textContent = data.error ?? "";
+  storageNotice.textContent = [data.error, data.sessionTrace.error].filter(Boolean).join(" ");
+  storageNotice.hidden = !storageNotice.textContent;
   renderProcedureQuestion();
   if (selected === "team") renderTeam();
   else if(selected.startsWith("room/")) { /* Room history refreshes independently. */ }
   else if(selected==="approvals") renderApprovalInbox();
   else if (selected === "work") renderWork();
-  else if (selected === "trace") renderSessionTrace();
-  else if (selected === "all") renderThread();
   else if (selected === "settings") renderBoardUpdateSettings();
   else if (selected==="lead" || selected.startsWith("worker:")) renderAgent();
 }

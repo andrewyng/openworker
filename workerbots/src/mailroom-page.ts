@@ -51,15 +51,6 @@ export const page = `<!doctype html>
           </div>
         </div>
         <div id="room-navigation" hidden></div>
-        <details class="nav-group diagnostic-links"><summary>Diagnostics</summary>
-          <button type="button" class="nav-item" data-view="all" aria-pressed="true">
-            <span class="hash" aria-hidden="true">#</span>Mailroom
-          </button>
-          <button type="button" class="nav-item" data-view="trace" aria-pressed="false">
-            <span class="hash" aria-hidden="true">↳</span>Session trace
-          </button>
-
-        </details>
       </nav>
       <a href="#settings" id="settings-link" class="nav-item">
         <svg class="rail-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h7m4 0h3M3 10h3m4 0h7M3 15h9m4 0h1"/><circle cx="12" cy="5" r="2"/><circle cx="8" cy="10" r="2"/><circle cx="14" cy="15" r="2"/></svg>
@@ -70,7 +61,7 @@ export const page = `<!doctype html>
       <header class="toolbar">
         <div class="header-content">
           <a id="back-board" href="#work" hidden aria-label="Back to board">← Work board</a>
-          <h1><span id="thread-icon" aria-hidden="true"></span><span id="thread-title">Mailroom</span></h1>
+          <h1><span id="thread-icon" aria-hidden="true"></span><span id="thread-title">Work board</span></h1>
           <span id="agent-subtitle" hidden></span>
         </div>
         <div class="toolbar-actions board-actions">
@@ -90,10 +81,6 @@ export const page = `<!doctype html>
         </div>
       </header>
       <div class="workspace-grid">
-        <section class="thread" id="message-thread" aria-label="Agent messages">
-          <p id="storage-notice" class="storage-notice" role="alert" hidden></p>
-          <ol id="messages" aria-live="polite" aria-relevant="additions text"></ol>
-        </section>
         <section id="room-page" hidden aria-label="Conversation transcript">
           <header class="room-heading"><span id="room-kind"></span><span id="room-members"></span></header>
           <div id="room-scroll"><button type="button" id="room-older" hidden>Earlier messages</button><div id="room-messages"></div></div>
@@ -322,6 +309,7 @@ export const page = `<!doctype html>
             </button>
           </div>
           <div class="agent-main">
+            <p id="storage-notice" class="storage-notice" role="alert" hidden></p>
             <section id="agent-history" aria-label="Run history" hidden></section>
             <section id="agent-feed" class="chat-log" aria-label="Conversation"></section>
             <section id="procedure-question" hidden></section>
@@ -344,14 +332,12 @@ export const page = `<!doctype html>
                 <option value="1">24 hours</option><option value="2" selected>48 hours</option>
                 <option value="7">7 days</option><option value="30">30 days</option></select></label>
               <div id="agent-recent"></div></details>
+            <details id="agent-messages"><summary>Agent messages <small id="agent-message-count"></small></summary>
+              <div id="agent-mail"></div><div id="agent-rooms"></div>
+            </details>
             <details id="agent-context"><summary>Context</summary><div id="agent-context-body"></div></details>
             <details id="agent-skills"><summary>Skills</summary><div id="agent-skill-list"></div></details>
           </aside>
-        </section>
-        <section class="thread" id="session-trace" aria-label="Session trace" hidden>
-          <p id="trace-notice" class="storage-notice" role="alert" hidden></p>
-          <label class="turn-picker" id="turn-picker" hidden>Turn <select id="trace-turn"></select></label>
-          <div id="turn-detail"></div>
         </section>
         <section class="thread work-board" id="work-board" aria-label="Work board" hidden>
           <p id="work-notice" class="storage-notice" role="alert" hidden></p>
@@ -537,29 +523,12 @@ input, select, textarea { accent-color: var(--accent); }
 .panel-icon::after { content: ""; position: absolute; top: 0; bottom: 0; right: 3px; border-left: 1px solid currentColor; }
 .workspace-grid { display: grid; grid-template-columns: minmax(0, 1fr) auto; min-height: 0; overflow: hidden; }
 .thread { min-width: 0; overflow: auto; padding: 16px clamp(18px, 2.5vw, 36px) 26px; }
-#messages { max-width: 920px; list-style: none; padding: 0; margin: 0; }
-.day {
-  display: flex; align-items: center; gap: 12px; min-height: 24px; margin: 12px 0 12px;
-  color: var(--muted); font-size: 12px; font-weight: 570;
-}
-.day::before, .day::after { content: ""; height: 1px; background: var(--line); flex: 1; }
-.day time { white-space: nowrap; }
-.message {
-  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start;
-  gap: 11px; padding: 10px 9px; margin: 0 -9px 3px; border-radius: 8px;
-}
-.message:hover { background: var(--surface-subtle); }
-.message[data-kind=result] { background: var(--success-tint); }
-.message-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; min-height: 20px; }
-.message-meta strong { font-weight: 690; }
-.recipient, .message-meta time { color: var(--muted); font-size: 12px; }
-.recipient { padding-right: 3px; }
 .tag, .status, .count {
   border-radius: 5px; background: var(--accent-soft); color: var(--accent-ink); font-size: 11px;
   font-weight: 620; padding: 1px 6px; white-space: nowrap;
 }
 .tag.result { background: var(--success-soft); color: var(--success); }
-.message p, .task p { margin: 3px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.task p { margin: 3px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .board-header { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; }
 .board-header h2 { font-size: 14px; margin: 0; font-weight: 690; }
 .count { color: var(--muted); background: var(--neutral-soft); min-width: 19px; text-align: center; }
@@ -589,19 +558,7 @@ input, select, textarea { accent-color: var(--accent); }
 .trace-event[data-kind=tool]::before { background: var(--success-mark); }
 .trace-event strong { display: block; }
 .trace-meta { color: var(--muted); }
-.turn-picker {
-  display: flex; align-items: center; gap: 9px; width: min(100%, 720px); margin: 0 0 16px;
-  color: var(--muted); font-size: 12px; font-weight: 650;
-}
-.turn-picker select {
-  flex: 1; min-width: 0; font: inherit; font-weight: 500; border: 1px solid var(--line);
-  color: var(--text); background: var(--surface); border-radius: 7px; padding: 7px 8px;
-}
-.turn-picker select:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-#turn-detail { max-width: 800px; }
-.turn-summary { border: 1px solid var(--line); border-radius: 9px; padding: 12px 14px; }
-.turn-summary .message-meta { justify-content: space-between; }
-.turn-summary p, .session-event p { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.session-event p { margin:5px 0 0; white-space:pre-wrap; overflow-wrap:anywhere }
 .session-timeline { margin: 21px 0 0 5px; padding-left: 18px; }
 .session-event { margin-bottom: 15px; }
 .session-event::before { left: -22px; top: 8px; }
@@ -1645,7 +1602,15 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 .room-nav-empty { margin:0 12px; color:var(--muted); font-size:12px }
 .room-reactions { display:inline-block; margin-block-start:7px; font-size:12px; color:var(--muted); padding:1px 7px; border:1px solid var(--line); border-radius:7px }
 .evidence-figure { margin:12px 0 20px }.video-indicator {color:var(--muted);font-weight:400}.evidence-figure video {display:block;max-width:100%;width:auto;height:min(480px,58vh);aspect-ratio:390/750;border-radius:8px;background:#17171b}.evidence-figure img { display:block;max-height:320px;max-width:100%;border-radius:8px;border:1px solid var(--line) }.evidence-figure figcaption { font-size:12px;color:var(--muted);margin-top:5px }
-.diagnostic-links summary {cursor:pointer;color:var(--muted);font-size:12px;padding:5px 8px}
+#agent-mail details { padding:9px 0; overflow-wrap:anywhere }
+#agent-mail summary { list-style:none }
+#agent-mail summary::-webkit-details-marker { display:none }
+#agent-mail summary small,#agent-mail summary span { display:block }
+#agent-mail summary span { margin-top:4px; font-size:12px; font-weight:400; white-space:pre-wrap }
+#agent-mail details:not([open]) summary span { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
+#agent-mail details[open] summary span { max-height:16rem; overflow:auto }
+#agent-mail a,#agent-rooms a { display:inline-block; font-size:12px; margin:4px 10px 0 0; overflow-wrap:anywhere }
+#agent-rooms { display:grid; gap:4px; margin-top:8px }
 
 .lead-work { margin:14px 0 7px 41px; max-width:74ch; color:var(--muted) }
 .lead-work>summary { display:inline-flex; align-items:center; gap:7px; padding:2px 0; cursor:pointer; font-size:13px; list-style:none; font-variant-numeric:tabular-nums }
