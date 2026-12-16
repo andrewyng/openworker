@@ -1661,3 +1661,20 @@ test("managed builder resumes the same assignment for changes and human sign-off
   assert.equal(room.snapshot().tasks.length,1);
   assert.equal(get().taskId,taskId);
 });
+
+test("output limits are scoped to the full model ID and inherit profile settings on reset", async t => {
+  const { ModelOutputLimits } = await import("../dist/output-limits.js");
+  const f = await sandbox(t);
+  const model = "vllm/nvidia/nemotron";
+  const limits = new ModelOutputLimits(f.root, { [model]: 24000 });
+  assert.equal(limits.forModel(model).maxOutputTokensPerCall, 24000);
+  assert.equal(limits.forModel("ollama/nvidia/nemotron").maxOutputTokensPerCall, 16384);
+  assert.equal(limits.forModel("chatgpt/example"), undefined);
+  limits.set(model, 32768);
+  for (const value of [0, 1.5, -1, 255489, "8192", undefined]) assert.throws(() => limits.set(model, value));
+  assert.throws(() => limits.set("model", 1234));
+  assert.throws(() => limits.set("chatgpt/example", 1234));
+  assert.equal(new ModelOutputLimits(f.root).forModel(model).maxOutputTokensPerCall, 32768);
+  limits.set(model, null);
+  assert.equal(limits.forModel(model).maxOutputTokensPerCall, 24000);
+});

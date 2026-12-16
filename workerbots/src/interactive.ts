@@ -38,6 +38,7 @@ const COMMANDS: [string, string][] = [
   ["/settings", "Edit the workspace procedures or publish one for new tickets"],
   ["/team-operating-model [set TEXT]", "Show or replace this project’s Lead Operating Guide"],
   ["/sessions", "List this project's sessions. `/sessions 2` switches to one"],
+  ["/output-limit", "Show or set output tokens per call · [provider/model] [tokens|default]"],
   ["/model", "Show the model. `/model provider/name` continues in a copy with that model"],
   ["/approvals", "Show or change approval mode. Change the Board Lead’s mode between turns."],
   ["/providers", "Set up a model provider and its credentials"],
@@ -579,6 +580,21 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         screen.clearDetails();
         await recap();
         await pickUp();
+        break;
+      }
+      case "/output-limit": {
+        const args = arg ? arg.split(/\s+/) : [];
+        const named = args[0]?.includes("/");
+        if (!named && engine.options.leadRuntime)
+          throw new UsageError("Specify a native provider/model. External agents manage their own output.");
+        const id = named ? args.shift()! : formatModel(conversation.choice.model);
+        if (args.length > 1 || (args.length && args[0] !== "default" && !/^\d+$/.test(args[0]!)))
+          throw new UsageError("Use /output-limit [provider/model] [tokens|default].");
+        if (named) resolveModel(id, options.config, options.specs, options.env);
+        if (args.length) engine.outputLimits.set(id, args[0] === "default" ? null : Number(args[0]));
+        const budget = engine.outputLimits.forModel(id);
+        say(budget ? id + " · " + budget.maxOutputTokensPerCall.toLocaleString("en-US") + " output tokens per call"
+          : "ChatGPT plans manage their own output.");
         break;
       }
       case "/model":

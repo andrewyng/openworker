@@ -33,6 +33,7 @@ export type WorkerRoute = { runtime: "openworker" | WorkerRuntime; model: string
 export type WorkerRoles = Record<string, WorkerRoute>;
 
 export interface CliConfig {
+  modelOutputLimits?: Record<string, number>;
   leadRuntime?: "openworker"|"claude"|"codex";
   workerRoles?: WorkerRoles;
   model?: string;

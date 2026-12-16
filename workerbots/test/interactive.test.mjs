@@ -688,12 +688,13 @@ test("native Lead retains role and personal skills across CLI resume and refresh
     assert.equal(r.code, 0, r.stderr + r.stdout);
     return r;
   };
-  await run(["mode=team", "-m", "openai/fixture"], ["Hello", "/skill load review", "Second", "Third", "/exit"]);
+  await run(["mode=team", "-m", "openai/fixture"], ["Hello", "/output-limit 32768", "/skill load review", "Second", "/output-limit openai/other 4096", "Third", "/exit"]);
   const sessions = JSON.parse((await run(["session","list","--format","json"], [])).stdout);
   assert.equal(sessions.length, 1);
   await install(s.work,"game","GAME-SECOND");
-  await run(["mode=team","-s",sessions[0].id], ["Fourth","/team-operating-model set Use the edited guide.", "Fifth", "/compact", "Sixth", "/exit"]);
+  await run(["mode=team","-s",sessions[0].id], ["Fourth","/output-limit default","/team-operating-model set Use the edited guide.", "Fifth", "/compact", "Sixth", "/exit"]);
   assert.equal(requests.length, 6);
+  assert.deepEqual(requests.map(r => r.max_output_tokens), [16384, 32768, 32768, 32768, 16384, 16384]);
   for (const [i, request] of requests.entries()) {
     const texts = request.input.map(x => JSON.stringify(x.content));
     for (const [marker, n] of [["GAME-FIRST",Number(i<5)],["PERSONAL-REVIEW",Number(i>0)],["GAME-SECOND",Number(i>=3)],["UNASSIGNED-FILE",0]]) {

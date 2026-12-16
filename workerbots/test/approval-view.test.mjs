@@ -34,6 +34,20 @@ test("operator manages native approval defaults, individual modes and bulk chang
   const denied=await fetch(new URL("api/worker-access",url),{method:"POST",headers:{origin:url.origin,
     "Content-Type":"application/json","X-OpenWorker-Write":"viewer"},body:JSON.stringify({action:"approval-default",previous:"auto-approve",mode:"ask"})});
   assert.equal(denied.status,403);
+  await page.goto(board.url+"&view=settings%2Fmodels");
+  await page.locator("#defaults-tab").click();
+  const model = page.locator("#output-model"), tokens = page.locator("#output-tokens");
+  await model.fill("vllm/nvidia/nemotron");
+  assert.equal(await tokens.inputValue(), "16384");
+  await tokens.fill("32768");
+  await page.locator("#output-save").click();
+  await page.locator("#output-reset:enabled").waitFor();
+  await page.reload();
+  await page.locator("#defaults-tab").click();
+  await model.fill("vllm/nvidia/nemotron");
+  assert.equal(await tokens.inputValue(), "32768");
+  await page.locator("#output-reset").click();
+  await page.waitForFunction(() => document.getElementById("output-tokens").value === "16384");
   await page.goto(board.url+"&view=settings%2Fapprovals");
   await page.locator("#worker-default-mode:enabled").waitFor();
   assert.equal(await defaults.inputValue(),"auto-approve");

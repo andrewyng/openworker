@@ -12,7 +12,7 @@ import { localWorkerExecutable } from "./worker-runtime.js";
 
 export const acpExecutable = (runtime:"claude"|"codex") => runtime === "claude" ? "claude-agent-acp" : "codex-acp";
 
-export type NativeLeadOptions = {model:ModelRef;provider:ProviderSpec;keyless:boolean;approvalMode?:ApprovalMode;reviewer?:ModelRef};
+export type NativeLeadOptions = {limits?:import("./output-limits.js").OutputBudget;model:ModelRef;provider:ProviderSpec;keyless:boolean;approvalMode?:ApprovalMode;reviewer?:ModelRef};
 
 type AcpTurn = {
   native?: NativeLeadOptions;

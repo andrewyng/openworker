@@ -3666,12 +3666,62 @@ function editConnection(connection?: ConnectorView) {
   connectorSetup(providerBody, async () => { providerDialog.close(); await refreshConnectorSettings(); }, connection, () => providerDialog.close());
 }
 let providerRevision="";
+function renderOutputLimits(settings: PublicModels, board: NonNullable<typeof data.workBoard>) {
+  const form = find<HTMLFormElement>("output-limits");
+  const limits = settings.outputLimits;
+  form.hidden = !limits;
+  if (!limits) return;
+  const id = find<HTMLInputElement>("output-model"), tokens = find<HTMLInputElement>("output-tokens");
+  const save = find<HTMLButtonElement>("output-save"), reset = find<HTMLButtonElement>("output-reset");
+  const status = find("output-status");
+  const native = (row: {runtime:string}) => row.runtime === "openworker";
+  const models = new Set([
+    ...(native(settings.lead) ? [settings.lead.model] : []),
+    ...Object.values(board.staffing?.managed ?? {}).filter(native).map(row => row.model ?? row.defaultModel),
+    ...Object.values(board.staffing?.routes ?? {}).filter(native).map(row => row.model),
+    ...Object.entries(board.roleModels ?? {}).filter(([key]) => key.startsWith("openworker/")).map(([,model]) => model),
+    ...Object.keys(limits.overrides), ...Object.keys(limits.profile),
+    ...settings.providers.filter(p => p.configured).flatMap(p => p.models.map(m => p.id + "/" + m)),
+  ].filter((m): m is string => !!m && m.includes("/") && !m.startsWith("chatgpt/")));
+  find("output-models").replaceChildren(...Array.from(models, m => new Option(m,m)));
+  if (!id.value) id.value = models.values().next().value ?? "";
+  id.disabled = !writeKey;
+  tokens.max = String(limits.maximum);
+  const display = () => {
+    const model = id.value.trim(), inherited = limits.profile[model] ?? limits.defaultTokens;
+    const valid = model.includes("/") && !model.startsWith("chatgpt/");
+    tokens.value = String(limits.overrides[model] ?? inherited);
+    tokens.disabled = save.disabled = !writeKey || !valid;
+    reset.disabled = !writeKey || limits.overrides[model] === undefined;
+    status.textContent = model.startsWith("chatgpt/") ? "ChatGPT plans manage their own output." :
+      "Default for this model · " + inherited.toLocaleString() + " tokens";
+  };
+  id.oninput = display;
+  display();
+  const change = async (value: number | null) => {
+    save.disabled = reset.disabled = true;
+    try {
+      await updateModels({ action:"output-limit", model:id.value.trim(), tokens:value });
+      renderModelSettings();
+      status.textContent = value === null ? "Restored default." : "Saved for the next turn.";
+    } catch (error) {
+      status.textContent = (error as Error).message;
+    } finally {
+      save.disabled = !writeKey;
+      reset.disabled = !writeKey || data.modelSettings?.outputLimits?.overrides[id.value.trim()] === undefined;
+    }
+  };
+  form.onsubmit = event => { event.preventDefault(); void change(tokens.valueAsNumber); };
+  reset.onclick = () => { void change(null); };
+}
+
 function renderModelSettings(){
   const settings=data.modelSettings;
   if (!settings || !data.workBoard) return;
   const board=data.workBoard;
-  const staff=board.staffing,signature=JSON.stringify([settings,board.roleModels,board.roleLimits,staff?.routes,staff?.types,!!writeKey]);
+  const staff=board.staffing,signature=JSON.stringify([settings,board.roleModels,board.roleLimits,staff?.managed,staff?.routes,staff?.types,!!writeKey]);
   if(signature===providerRevision)return;providerRevision=signature;
+  renderOutputLimits(settings, board);
   function tab(defaults:boolean){find("connections-pane").hidden=defaults;find("defaults-pane").hidden=!defaults;find("connections-tab").setAttribute("aria-pressed",String(!defaults));find("defaults-tab").setAttribute("aria-pressed",String(defaults));}
   find("connections-tab").onclick=()=>tab(false);find("defaults-tab").onclick=()=>tab(true);
   const search=find<HTMLInputElement>("provider-search"),box=find("provider-connections"),add=find<HTMLButtonElement>("provider-add");

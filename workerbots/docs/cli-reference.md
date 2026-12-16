@@ -170,6 +170,7 @@ These commands belong in the interactive prompt. Availability depends on the ses
 | `/team-operating-model [set TEXT]` | Show or replace the Lead’s project operating guide. |
 | `/skill`, `/skill load NAME` | Browse, assign or load installed skills. |
 | `/providers`, `/model [PROVIDER/MODEL]` | Manage connections or inspect the model. A supported model change can continue a standalone session in a copy. |
+| `/output-limit [PROVIDER/MODEL] [TOKENS\|default]` | Show or change a model’s output limit in this project. Omit the model for the current native agent. Use `default` to clear the override. |
 | `/approvals [MODE]` | Inspect or change approvals. Use the command values in [Approvals](#approvals). |
 | `/sessions [NUMBER]`, `/new` | List or switch sessions, or start a new solo conversation. |
 | `/compact [GUIDANCE]` | Summarize prior context between turns. The original transcript remains available. |
@@ -250,9 +251,12 @@ Save this example as `config.json` in the CLI profile. It assumes a local server
   "workerRoles": {
     "implementer": { "runtime": "openworker", "model": "lab/coding-model" }
   },
+  "modelOutputLimits": { "lab/coding-model": 32768 },
   "workerConcurrency": { "implementer": 2, "verifier": 1 }
 }
 ```
+
+Native agents request up to **16,384 output tokens per model call** by default. Set profile defaults by full model ID in `modelOutputLimits`. Override them per project under **Settings → Models & keys → Agent defaults** or with `/output-limit lab/coding-model 32768`. The Lead and workers using that model pick up the change on their next turn. The range is 1–255,488 tokens, subject to the provider’s limits and the remaining turn budget. This leaves context size and compaction unchanged. ChatGPT plans and external CLIs manage their own output.
 
 Provider IDs start with a lowercase letter and contain up to 32 lowercase letters, digits, hyphens or underscores. `chatgpt` is reserved. A custom ID matching another built-in ID overrides that provider. The supported `api` values are `responses`, `chat-completions`, `anthropic` and `gemini`. Use a versioned HTTPS base URL or loopback HTTP without embedded credentials.
 

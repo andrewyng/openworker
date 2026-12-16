@@ -202,6 +202,7 @@ export class CliTeam {
     private readonly skillProject = git?.repository.root,
     private readonly sandboxSpecs:ProviderSpec[] = [],
     readonly connectors?: TeamConnectors,
+    private readonly outputLimits?: import("./output-limits.js").ModelOutputLimits,
   ) {
     this.staticWorkers = workers.map((worker) => ({ ...worker, rooms: new Map(), assignments: new Map() }));
     this.workers = [...this.staticWorkers];
@@ -937,7 +938,7 @@ export class CliTeam {
           if(runtime==="openworker" && (!provider || !model || target?.transport!=="mxc"))throw new UsageError("Choose a configured MXC worker model.");
           const choice = this.roomChoices.get(room);
           const native = runtime === "openworker" && provider && model ? {
-            provider, model, keyless: !!target?.keyless,
+            provider, model, limits: this.outputLimits?.forModel(formatModel(model)), keyless: !!target?.keyless,
             approvalMode: this.workerApproval(room,name) ?? choice?.mode,
             reviewer: choice?.reviewer ?? model,
           } : undefined;

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { ModelOutputLimits } from "./output-limits.js";
 import { BoardModelSettings } from "./board-models.js";
 import { ChatGPTPlan } from "./chatgpt-plan.js";
 import { connectLocalProvider, pickProviderModel, providerPicker } from "./provider-picker.js";
@@ -754,6 +755,7 @@ export async function main(argv: string[]): Promise<number> {
     const engine = await Engine.open({
       paths,
       procedureDirectory:basePaths.dir,
+      outputLimits: new ModelOutputLimits(basePaths.dir, config.modelOutputLimits),
       resumeLocalAppTools:!!entry?.boardRoles && !flags.fork && !entry.subagents && !entry.leadRuntime
         && !entry.harnessProtocol && !openshell && !openshellSettings && !workers.length,
       ...(leadRuntime !== "openworker" ? { leadRuntime } : {}),

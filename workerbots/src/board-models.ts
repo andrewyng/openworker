@@ -10,6 +10,7 @@ import type { Engine, Conversation } from "./engine.js";
 import { builtInProtocol, cloudAddress, cloudEndpoint, ergoProfiles, hasPublicChatCatalog, listModels, modelId, probeCloudModel, registerProvider, saveProviderKey, usable, protocols, geminiEndpoint, storeEndpoint, type CloudProvider, type ProviderSpec, type ProviderProtocol } from "./providers.js";
 
 export interface BoardModels {
+  outputLimits?: ReturnType<Engine["outputLimits"]["read"]>;
   providers:{id:string;label:string;configured:boolean;endpoint:string;cloud?:CloudProvider;address?:string;publicCatalog?:boolean;fixedProtocol?:ProviderProtocol;protocol:ProviderProtocol;models:string[];canSave:boolean}[];
   vendorLogins:Record<string,string>;vendors:Record<string,string[]>;
   lead:{runtime:string;model:string;limits?:import("./model-limits.js").ModelLimits;editable:boolean};
@@ -36,7 +37,7 @@ export class BoardModelSettings {
     const {specs,env,openshell,leadRuntime}=this.engine.options;
     const runtime=leadRuntime ?? "openworker";
     const model=this.conversation?.entry?.leadModel ?? (leadRuntime==="codex"?env.OPENWORKER_CODEX_MODEL:undefined) ?? this.conversation?.entry?.vendorModel ?? (leadRuntime?"":this.conversation?.entry?.model ?? "");
-    return {providers:specs.map(s=>{
+    return {outputLimits:this.engine.outputLimits?.read(),providers:specs.map(s=>{
       const cloud = s.cloud;
       return {id:s.id,label:s.label,configured:usable(s,env),fixedProtocol:cloud?s.api:builtInProtocol(s),protocol:s.protocol ?? s.api,
         endpoint:cloud ? s.baseUrl ?? "" : new URL(s.baseUrl ?? (s.api==="anthropic"?"https://api.anthropic.com":s.api==="gemini"?geminiEndpoint:"https://api.openai.com")).origin,
@@ -127,6 +128,10 @@ export class BoardModelSettings {
     await this.change({action:"save",provider:spec.id,key:info.key});
   }
   async change(args:Record<string,Json>){
+    if (args.action === "output-limit") {
+      this.engine.outputLimits.set(args.model, args.tokens);
+      return;
+    }
     if (args.action==="local" && (args.provider==="ollama" || args.provider==="vllm") && typeof args.endpoint==="string") {
       await this.connectLocal(args.provider,args.endpoint);
       return;

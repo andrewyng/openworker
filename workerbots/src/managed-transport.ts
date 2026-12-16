@@ -35,7 +35,7 @@ export async function openManagedTransport(binary:string, workspace:string, env:
       state_dir: win32.join(target.workspace,".ow-state-" + identity),
       provider: {name:native.provider.id,api:native.provider.api,base_url:native.provider.baseUrl,
         key_env:native.keyless ? undefined : native.provider.keyEnv},
-      agent: {id:"board-" + role,instructions:"You are the OpenWorker " + role + ". Follow the assigned Board procedure.",
+      agent: {id:"board-" + role,limits:native.limits,instructions:"You are the OpenWorker " + role + ". Follow the assigned Board procedure.",
         model:{connection:native.model.provider,model:native.model.name},tools,approvals,
         builtin_tools:{askUser:false,readHistory:true}, never_allow_read_write_outside_workspace:true},
     };

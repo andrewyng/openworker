@@ -254,7 +254,18 @@ export const page = `<!doctype html>
               <nav class="model-tabs" aria-label="Model settings"><button id="connections-tab" aria-pressed="true">Connections</button><button id="defaults-tab" aria-pressed="false">Agent defaults</button></nav>
               <div id="connections-pane"><div class="provider-toolbar"><input type="search" id="provider-search" placeholder="Search providers…" aria-label="Search providers"><button id="provider-add">＋ Add provider</button></div><div id="provider-connections"></div></div>
               <div id="defaults-pane" hidden><h3>Model for new assignments</h3><div class="provider-toolbar"><label>Role <select id="default-role"></select></label><label>Runtime <select id="default-runtime"></select></label></div>
-              <div class="provider-toolbar"><strong id="role-model-current"></strong><button id="choose-role-model">Change model</button><button id="choose-role-skills">Manage skills</button><button id="choose-role-tools" hidden>Manage tools</button></div><small id="default-feedback" role="status"></small></div>
+              <div class="provider-toolbar"><strong id="role-model-current"></strong><button id="choose-role-model">Change model</button><button id="choose-role-skills">Manage skills</button><button id="choose-role-tools" hidden>Manage tools</button></div><small id="default-feedback" role="status"></small>
+              <form id="output-limits" hidden>
+                <h3>Output tokens per call</h3>
+                <p>Applies to native agents using this model in this project, starting next turn. Context size stays the same.</p>
+                <div class="provider-toolbar">
+                  <label>Model <input id="output-model" list="output-models" placeholder="provider/model" required autocomplete="off"></label>
+                  <datalist id="output-models"></datalist>
+                  <label>Max tokens <input type="number" min="1" required id="output-tokens"></label>
+                  <button id="output-save">Save</button><button type="button" id="output-reset">Reset</button>
+                </div>
+                <small id="output-status" role="status"></small>
+              </form></div>
               </section>
             <section id="connector-settings" data-settings-pane="connections" hidden aria-labelledby="connector-settings-title">
               <h2 id="connector-settings-title">MCP connections</h2>
@@ -1054,6 +1065,12 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
 .procedure-step .step-label { display:grid; gap:2px }
 .procedure-step .step-number { display:grid; place-items:center; min-width:21px; min-height:21px; border-radius:50%; color:var(--muted); background:var(--surface-muted); font-size:11px; font-weight:600 }
 .procedure-step .step-owner { font-size:12px; font-weight:600; color:var(--text); padding-left:8px }
+#output-limits { margin-top:24px; border-top:1px solid var(--control-border); }
+#output-limits p { color:var(--muted); font-size:14px; }
+#output-limits .provider-toolbar { flex-wrap:wrap; align-items:end; }
+#output-limits label { display:grid; gap:6px; min-width:0; }
+#output-limits label:first-child { flex:1 1 240px; }
+#output-tokens { width:115px; }
 .procedure-form :is(select,textarea),.settings-panel .provider-toolbar :is(input,select) { min-width:0; max-width:100%; color:var(--ink); background:var(--surface); border:1px solid var(--control-border); border-radius:6px; font:inherit; font-size:13px; padding:6px 8px }
 .procedure-form select,.procedure-form textarea { width:100%; box-sizing:border-box }
 .procedure-form textarea { min-height:66px; resize:vertical }
