@@ -148,10 +148,16 @@ pub struct Admission {
     pub applied: BTreeMap<String, Decision>,
     #[serde(default)]
     pub bindings: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conversation_sinks: Vec<crate::conversation::Binding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_start: Option<usize>,
 }
 impl Admission {
     pub fn is_empty(&self) -> bool {
-        self.choices.is_empty() && self.bindings.is_empty()
+        self.choices.is_empty() && self.bindings.is_empty() && self.conversation_sinks.is_empty()
     }
 }
 
@@ -181,13 +187,24 @@ pub enum Instance {
     },
     /// Blocking hooks through the existing safety engine and its handler registry.
     Checks(safety::Config),
+    MemoryProvider(MemoryBackend),
 }
+
+/// A trusted runtime extension that stores the agent's explicit memory tool calls.
+#[derive(Clone)]
+pub struct MemoryBackend {
+    /// Stable namespace for this installation in the backing service.
+    pub namespace: String,
+    pub provider: Arc<dyn crate::memory::MemoryProvider>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
     Lifecycle,
     ProviderLifecycle,
     BlockingChecks,
+    MemoryProvider,
 }
 pub type Factory = fn(&Value, &safety::Registry) -> Result<Instance>;
 #[derive(Clone, Copy, Serialize)]
@@ -198,7 +215,10 @@ pub struct Registration {
     pub configure: Factory,
 }
 #[derive(Clone, Default)]
-pub struct Registry(BTreeMap<String, Registration>);
+pub struct Registry(
+    BTreeMap<String, Registration>,
+    BTreeMap<String, crate::conversation::Registration>,
+);
 pub fn validate_id(id: &str) -> Result<()> {
     ensure!(
         !id.is_empty()
@@ -211,6 +231,56 @@ pub fn validate_id(id: &str) -> Result<()> {
     Ok(())
 }
 impl Registry {
+    pub fn register_memory_provider(
+        &mut self,
+        id: &str,
+        version: &'static str,
+        configure: Factory,
+    ) -> Result<()> {
+        self.register(
+            id,
+            Registration {
+                version,
+                capability: Capability::MemoryProvider,
+                configure,
+            },
+        )
+    }
+    pub fn register_conversation_sink(
+        &mut self,
+        id: &str,
+        version: &'static str,
+        configure: impl Fn(
+                &crate::conversation::ConversationSinkConfig,
+            ) -> Result<Arc<dyn crate::conversation::ConversationSink>>
+            + Send
+            + Sync
+            + 'static,
+    ) -> Result<()> {
+        validate_id(id)?;
+        ensure!(
+            !version.is_empty() && !self.1.contains_key(id),
+            "Invalid or duplicate conversation sink"
+        );
+        self.1.insert(
+            id.into(),
+            crate::conversation::Registration {
+                version,
+                configure: Arc::new(configure),
+            },
+        );
+        Ok(())
+    }
+    pub fn conversation_sinks(&self) -> impl Iterator<Item = &str> {
+        self.1.keys().map(String::as_str)
+    }
+    pub(crate) fn sink(&self, id: &str) -> Result<crate::conversation::Registration> {
+        self.1
+            .get(id)
+            .cloned()
+            .context("Conversation sink is not registered")
+    }
+
     pub fn register(&mut self, id: &str, registration: Registration) -> Result<()> {
         validate_id(id)?;
         ensure!(
@@ -291,6 +361,13 @@ impl Registry {
                         "Multiple integrations for provider {connection}"
                     );
                 }
+                Instance::MemoryProvider(backend) => {
+                    ensure!(
+                        registration.capability == Capability::MemoryProvider,
+                        "Unexpected memory provider capability"
+                    );
+                    crate::memory::validate_namespace(&backend.namespace)?;
+                }
                 Instance::Checks(checks) => {
                     ensure!(
                         registration.capability == Capability::BlockingChecks
@@ -311,13 +388,17 @@ impl Registry {
                     }
                 }
             }
-            bindings.insert(
-                id.clone(),
-                crate::bundle::digest(&serde_json::to_vec(&(id, registration.version, config))?),
-            );
+            let binding = match &instance {
+                Instance::MemoryProvider(backend) => {
+                    serde_json::to_vec(&(id, registration.version, config, &backend.namespace))?
+                }
+                _ => serde_json::to_vec(&(id, registration.version, config))?,
+            };
+            bindings.insert(id.clone(), crate::bundle::digest(&binding));
             instances.insert(id.clone(), instance);
         }
         Ok(Configured {
+            sink_cache: Default::default(),
             defaults,
             provider_defaults: Default::default(),
             settings: settings.clone(),
@@ -334,6 +415,7 @@ impl Registry {
     }
 }
 pub struct Configured {
+    sink_cache: std::sync::Mutex<BTreeMap<String, Arc<dyn crate::conversation::ConversationSink>>>,
     defaults: Preferences,
     provider_defaults: std::collections::BTreeSet<String>,
     settings: Settings,
@@ -351,6 +433,7 @@ pub struct Configured {
 impl Default for Configured {
     fn default() -> Self {
         Self {
+            sink_cache: Default::default(),
             cluster_policy: false,
             providers: Default::default(),
             handlers: Default::default(),
@@ -371,11 +454,15 @@ impl Configured {
         let mut merged = self.settings.clone();
         for (id, value) in overrides {
             ensure!(self.catalog.0.contains_key(id), "Unknown integration {id}");
+            let replace = self.catalog.0[id].capability == Capability::MemoryProvider;
             let mut options = merged
                 .get(id)
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
+            if replace {
+                options.clear();
+            }
             options.extend(
                 value
                     .as_object()
@@ -499,6 +586,134 @@ impl Configured {
             _ => None,
         }
     }
+    pub fn bind_data(
+        &self,
+        settings: &crate::conversation::Options,
+        agent: &Preferences,
+        session: &mut Preferences,
+    ) -> Result<Vec<crate::conversation::Binding>> {
+        use crate::conversation::Choice;
+        settings.validate()?;
+        if let Some(choice) = &settings.memory {
+            for (id, reg) in &self.catalog.0 {
+                if reg.capability != Capability::MemoryProvider {
+                    continue;
+                }
+                ensure!(
+                    !agent.contains_key(id) && !session.contains_key(id),
+                    "Ambiguous memory provider activation"
+                );
+                if self.instances.contains_key(id) {
+                    session.insert(id.clone(), false.into());
+                }
+            }
+            if let Choice::Provider(config) = choice {
+                let id = &config.provider;
+                ensure!(
+                    self.catalog
+                        .0
+                        .get(id)
+                        .is_some_and(|r| r.capability == Capability::MemoryProvider),
+                    "Unknown memory provider"
+                );
+                let options = config.provider_options.as_object().unwrap().clone();
+                ensure!(
+                    !self.cluster_policy || options.is_empty(),
+                    "Cluster memory settings are operator-owned"
+                );
+                session.insert(
+                    id.clone(),
+                    Preference {
+                        enabled: true,
+                        options,
+                    },
+                );
+            }
+        }
+        let mut bound = Vec::new();
+        for config in settings.conversation_sinks.iter().flatten() {
+            ensure!(
+                !self.cluster_policy,
+                "Conversation sinks require an operator binding on the service"
+            );
+            bound.push(self.bind_sink(config.clone())?);
+        }
+        Ok(bound)
+    }
+    pub fn bind_sink(
+        &self,
+        config: crate::conversation::ConversationSinkConfig,
+    ) -> Result<crate::conversation::Binding> {
+        let registration = self.catalog.sink(&config.provider)?;
+        let binding = crate::conversation::Binding::new(config, registration.version)?;
+        self.delivery_sink(&binding)?;
+        Ok(binding)
+    }
+    pub fn delivery_sink(
+        &self,
+        binding: &crate::conversation::Binding,
+    ) -> Result<Arc<dyn crate::conversation::ConversationSink>> {
+        let config = &binding.config;
+        let registration = self.catalog.sink(&config.provider)?;
+        ensure!(
+            crate::conversation::Binding::new(config.clone(), registration.version)?.fingerprint
+                == binding.fingerprint,
+            "Conversation sink binding changed"
+        );
+        let mut cache = self.sink_cache.lock().unwrap();
+        if let Some(sink) = cache.get(&binding.fingerprint) {
+            return Ok(sink.clone());
+        }
+        ensure!(cache.len() < 256, "Conversation sink capacity reached");
+        let sink = (registration.configure)(config)?;
+        cache.insert(binding.fingerprint.clone(), sink.clone());
+        Ok(sink)
+    }
+    pub fn memory_provider(
+        &self,
+        admission: &Admission,
+    ) -> Result<Option<(String, MemoryBackend)>> {
+        let scoped = admission.model_connection.as_ref().and_then(|connection| {
+            self.provider_configs
+                .read()
+                .unwrap()
+                .get(connection)
+                .cloned()
+        });
+        let scope = scoped.as_deref().unwrap_or(self);
+        let options_scope = if admission.overrides.is_empty() {
+            None
+        } else {
+            Some(scope.scope(&admission.overrides, admission.model_connection.as_deref())?)
+        };
+        let scope = options_scope.as_deref().unwrap_or(scope);
+        let mut inner = admission.clone();
+        inner.overrides.clear();
+        let decisions = scope.resolve(&inner)?;
+        let selected = scope.select_memory(&decisions)?;
+        ensure!(
+            selected.map(|(id, _)| id) == admission.memory_provider.as_deref(),
+            "The configured memory provider has changed or is disabled for this session"
+        );
+        Ok(selected.map(|(id, backend)| (id.to_owned(), backend.clone())))
+    }
+
+    fn select_memory<'a>(
+        &'a self,
+        decisions: &BTreeMap<String, Decision>,
+    ) -> Result<Option<(&'a str, &'a MemoryBackend)>> {
+        let mut selected = None;
+        for (id, decision) in decisions {
+            if let (true, Some((id, Instance::MemoryProvider(backend)))) =
+                (decision.enabled, self.instances.get_key_value(id))
+            {
+                ensure!(selected.is_none(), "Multiple memory providers are enabled");
+                selected = Some((id.as_str(), backend));
+            }
+        }
+        Ok(selected)
+    }
+
     pub fn remove_provider(&self, connection: &str) {
         self.provider_configs.write().unwrap().remove(connection);
     }
@@ -610,7 +825,15 @@ impl Configured {
         let mut overrides = Settings::new();
         for preferences in [agent, session] {
             for (id, pref) in preferences {
-                if pref.options.is_empty() {
+                if pref.options.is_empty()
+                    && (self.instances.contains_key(id)
+                        || !pref.enabled
+                        || self
+                            .catalog
+                            .0
+                            .get(id)
+                            .is_none_or(|r| r.capability != Capability::MemoryProvider))
+                {
                     continue;
                 }
                 ensure!(
@@ -657,6 +880,7 @@ impl Configured {
                 Instance::Observer(_) => {
                     admitted.observers.insert(id.clone());
                 }
+                Instance::MemoryProvider(_) => {}
                 Instance::Checks(checks) => {
                     admitted.may_check_results |= checks
                         .hooks
@@ -702,6 +926,9 @@ impl Configured {
             );
         }
         admitted.applied = self.resolve_with(&admitted, &policy)?;
+        admitted.memory_provider = self
+            .select_memory(&admitted.applied)?
+            .map(|(id, _)| id.to_owned());
         Ok(admitted)
     }
     pub fn resolve(&self, admission: &Admission) -> Result<BTreeMap<String, Decision>> {
@@ -955,6 +1182,92 @@ mod tests {
         configured.defaults.clear();
         (configured, state)
     }
+    #[test]
+    fn memory_backend_is_pinned_to_admission_and_conflicts_fail_closed() {
+        struct Sink;
+        impl crate::memory::MemoryProvider for Sink {
+            fn call(&self, _: crate::memory::Request) -> crate::memory::Call<'_> {
+                unreachable!("only selection is under test")
+            }
+        }
+        let mut registry = Registry::default();
+        for id in ["first-memory", "second-memory"] {
+            registry
+                .register(
+                    id,
+                    Registration {
+                        version: "1",
+                        capability: Capability::MemoryProvider,
+                        configure: |options, _| {
+                            Ok(Instance::MemoryProvider(MemoryBackend {
+                                namespace: options["namespace"].as_str().unwrap().to_owned(),
+                                provider: Arc::new(Sink),
+                            }))
+                        },
+                    },
+                )
+                .unwrap();
+        }
+        let settings = Settings::from([
+            (
+                "first-memory".into(),
+                serde_json::json!({"enabled": false, "namespace": "service-a"}),
+            ),
+            (
+                "second-memory".into(),
+                serde_json::json!({"enabled": false, "namespace": "service-b"}),
+            ),
+        ]);
+        let policies = Arc::new(RwLock::new(Policies::new()));
+        let policy: ReadPolicy = {
+            let policies = Arc::clone(&policies);
+            Arc::new(move || {
+                Ok(PolicyRevision {
+                    policies: policies.read().unwrap().clone(),
+                    ..Default::default()
+                })
+            })
+        };
+        let host = registry.configure(&settings, policy.clone()).unwrap();
+        let no_preferences = Preferences::new();
+        let builtin = host.admit(&no_preferences, &no_preferences).unwrap();
+        assert!(host.memory_provider(&builtin).unwrap().is_none());
+        let first = Preferences::from([("first-memory".into(), true.into())]);
+        let second = Preferences::from([("second-memory".into(), true.into())]);
+        assert!(host.admit(&first, &second).is_err());
+
+        let external = host.admit(&first, &no_preferences).unwrap();
+        let resumed = serde_json::from_value(serde_json::to_value(external).unwrap()).unwrap();
+        assert_eq!(
+            host.memory_provider(&resumed).unwrap().unwrap().0,
+            "first-memory"
+        );
+        policies
+            .write()
+            .unwrap()
+            .insert("first-memory".into(), Mode::Forbidden);
+        assert!(host.memory_provider(&resumed).is_err());
+        assert!(host
+            .admit(&first, &no_preferences)
+            .unwrap()
+            .memory_provider
+            .is_none());
+
+        policies
+            .write()
+            .unwrap()
+            .insert("first-memory".into(), Mode::Required);
+        assert!(host.memory_provider(&builtin).is_err());
+        assert_eq!(
+            host.memory_provider(&resumed).unwrap().unwrap().0,
+            "first-memory"
+        );
+        let mut changed = settings;
+        changed.get_mut("first-memory").unwrap()["namespace"] = "replacement".into();
+        let changed = registry.configure(&changed, policy).unwrap();
+        assert!(changed.memory_provider(&resumed).is_err());
+    }
+
     #[test]
     fn all_twelve_choices_and_agent_inheritance() {
         let (host, state) = fixture();

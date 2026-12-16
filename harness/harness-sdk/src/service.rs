@@ -117,6 +117,7 @@ pub struct SessionRef {
 pub struct Agent {
     service: Service,
     pub id: String,
+    selector: Option<String>,
 }
 #[derive(Clone)]
 pub struct Session {
@@ -150,6 +151,12 @@ pub use openworker_store_postgres::service_catalog::{
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<openworker_runtime::conversation::Choice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_sinks: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub integrations: openworker_runtime::integrations::Preferences,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -477,6 +484,7 @@ impl Service {
         Ok(Agent {
             service: self.clone(),
             id: a["id"].as_str().unwrap().into(),
+            selector: (a["selector"].as_str() == Some(name)).then(|| name.to_owned()),
         })
     }
     pub async fn resume(&self, reference: SessionRef) -> Result<Session> {
@@ -532,6 +540,23 @@ impl Service {
     }
 }
 impl Agent {
+    fn matches_release(&self, release: &str) -> bool {
+        if self.selector.is_none() {
+            return self.id == release;
+        }
+        let Some((family, version)) = release.split_once('@') else {
+            return false;
+        };
+        self.id
+            .split_once('@')
+            .is_some_and(|(original, _)| original == family)
+            && version
+                .as_bytes()
+                .first()
+                .is_some_and(|byte| matches!(byte, b'1'..=b'9'))
+            && version.bytes().all(|byte| byte.is_ascii_digit())
+    }
+
     pub async fn new_session(&self, environment_id: &str, key: Option<&str>) -> Result<Session> {
         self.new_session_with(
             SessionOptions {
@@ -551,7 +576,7 @@ impl Agent {
         }
         let mut input =
             serde_json::to_value(options).map_err(|_| error("invalid_session_options"))?;
-        input["agent"] = json!(self.id);
+        input["agent"] = json!(self.selector.as_deref().unwrap_or(&self.id));
         self.service
             .json("POST", "/v1/sessions", Some(input), Some(key))
             .await
@@ -579,7 +604,7 @@ impl Agent {
             serde_json::from_value(value).map_err(|_| error("invalid_reference"))?;
         if reference.service_id != self.service.capabilities()["serviceId"]
             || reference.namespace != self.service.capabilities()["namespace"]
-            || reference.agent != self.id
+            || !self.matches_release(&reference.agent)
         {
             return Err(error("invalid_reference"));
         }

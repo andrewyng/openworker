@@ -622,6 +622,17 @@ impl Runtime {
         }
         model
     }
+    /// A model of a connection the app set up, for a call outside any session, such as an
+    /// eval judge. Fails when the connection is unknown or has no credentials.
+    pub fn connection_model(&self, choice: &crate::connections::Choice) -> Result<Model> {
+        let selection = self.connections.resolve(choice)?;
+        let mut model = self.model.clone();
+        model.name = selection.model.clone();
+        model.connection = Some((self.connections.clone(), selection));
+        // A connection the app named is called even when the agents run on scripted answers.
+        model.scripted = false;
+        Ok(model)
+    }
     fn reviewer_model(&self, s: &Session) -> Option<Model> {
         if let Some(selection) = &s.reviewer_selection {
             let mut model = self.model.clone();
@@ -752,6 +763,11 @@ impl Runtime {
             Err(e) if e.is::<safety::Unavailable>() || e.is::<safety::Blocked>() => return Err(e),
             Err(_) => (Vec::new(), None),
         };
+        // The summary is one more call of the agent's model, so its usage is journalled like
+        // every other call's: token counts in the journal cover the whole turn.
+        if let Some(usage) = &usage {
+            self.progress(sid, "model_usage", serde_json::to_value(usage)?)?;
+        }
         self.update(
             sid,
             "assistant_message",
@@ -1877,6 +1893,7 @@ impl Runtime {
                 "workspace_id",
                 "safety",
                 "compliance",
+                "data_options",
                 "initial_history",
                 "integrations",
             ]
@@ -2000,11 +2017,27 @@ impl Runtime {
             .model_preference(&mut agent_preferences, default_model)?;
         self.integrations
             .model_preference(&mut session_preferences, override_model.as_ref())?;
-        let integrations = self.integrations.admit_for_model(
+        let data: crate::conversation::Options = p
+            .get("data_options")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default();
+        let destinations =
+            self.integrations
+                .bind_data(&data, &agent_preferences, &mut session_preferences)?;
+        let mut integrations = self.integrations.admit_for_model(
             &agent_preferences,
             &session_preferences,
             model_selection.as_ref(),
         )?;
+        integrations.conversation_sinks = destinations;
+        if let Some(crate::conversation::Choice::Provider(requested)) = &data.memory {
+            ensure!(
+                integrations.memory_provider.as_ref() == Some(&requested.provider),
+                "Requested memory provider unavailable"
+            );
+        }
         let workspace_id: Option<String> = serde_json::from_value(p["workspace_id"].clone())?;
         if let Some(reference) = &workspace_id {
             self.workspaces.validate_reference(reference)?;
@@ -2091,6 +2124,19 @@ impl Runtime {
             schedules: vec![],
             resource_policy,
         };
+        if let Some(scope) = data.memory_scope {
+            s.package.memory_scope = Some(scope);
+            s.package.memory = true;
+        }
+        if let Some(choice) = data.memory {
+            s.package.memory = !matches!(choice, crate::conversation::Choice::Enabled(false));
+        }
+        if s.integrations.memory_provider.is_some() {
+            s.package.memory = true;
+        }
+        if !s.package.memory {
+            s.package.memory_scope = None;
+        }
         s.compaction_config.validate()?;
         crate::turn_options::validate_guidance(
             "autoApproverContext",
@@ -2835,6 +2881,44 @@ impl Runtime {
     }
 
     /// Upgrade an existing local session once without replacing its registered agent.
+    pub async fn manage_session_memory(
+        &self,
+        sid: &str,
+        command: crate::memory::MemoryCommand,
+    ) -> Result<crate::memory::MemoryBank> {
+        let session = self.store.lock().unwrap().metadata(sid)?;
+        ensure!(
+            session.package.memory,
+            "Memory is disabled for this session"
+        );
+        if let Some((_, backend)) = self.integrations.memory_provider(&session.integrations)? {
+            ensure!(
+                !command.requests_inclusion(),
+                "External memory providers do not support automatic inclusion"
+            );
+            let app = self.store.lock().unwrap().session_app(sid)?;
+            let scope = crate::memory::scope(&backend.namespace, app.as_deref(), &session)?;
+            let bank = tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                backend.provider.manage(scope, command),
+            )
+            .await
+            .context("Memory management timed out; check current state before retrying")?
+            .map_err(|err| anyhow::anyhow!("Memory provider management failed: {err:?}"))?;
+            ensure!(
+                bank.entries.len() <= 128
+                    && serde_json::to_vec(&bank)?.len() <= 400000
+                    && bank
+                        .entries
+                        .iter()
+                        .all(|(id, m)| id == &m.id && !m.always_include),
+                "Invalid memory provider snapshot"
+            );
+            Ok(bank)
+        } else {
+            self.store.lock().unwrap().manage_memory(sid, command)
+        }
+    }
     pub fn enable_local_memory(&self, sid: &str, scope: &str) -> Result<()> {
         ensure!(
             self.backend == Backend::Off && crate::package::valid_memory_scope(scope),
@@ -3607,9 +3691,10 @@ impl Runtime {
             if s.package.planning {
                 tools.push(crate::planning::schema());
             }
-            tools.extend(crate::assistant_tools::schemas(
+            tools.extend(crate::assistant_tools::schemas_for_provider(
                 s.package.memory,
                 s.package.scheduling,
+                s.integrations.memory_provider.is_some(),
             ));
             if !s.skills.is_empty() {
                 tools.extend(crate::skills::schemas());
@@ -4217,10 +4302,25 @@ impl Runtime {
             if let Some(call) = t.queue.first() {
                 let alias = call["name"].as_str().context("Missing tool name")?;
                 let Some(schema) = tools.iter().find(|v| v["name"] == alias) else {
-                    ensure!(
-                        self.bundle.tools.bindings.contains_key(alias),
-                        "Model requested an unbound tool"
-                    );
+                    if !self.bundle.tools.bindings.contains_key(alias) {
+                        // An agent that was offered no tools shows no tool activity at all:
+                        // a tool call from it still ends the turn.
+                        if tools.is_empty() {
+                            bail!("Model requested an unbound tool");
+                        }
+                        // A tool this agent does not have is refused like arguments that do
+                        // not fit: nothing runs, the model reads the error with the names it
+                        // can call, and the turn goes on. The same allowance of five refusals
+                        // in a row ends a turn that keeps asking.
+                        self.reject_unexecuted(
+                            sid,
+                            call,
+                            "tool_unbound",
+                            &unbound_tool_message(alias, tools),
+                            true,
+                        )?;
+                        continue;
+                    }
                     self.reject_unexecuted(
                         sid,
                         call,
@@ -4596,7 +4696,15 @@ impl Runtime {
                     };
                     if !self.start_tool(sid,interaction,json!({"interaction_id":interaction.id,"call_id":call["call_id"],"execution_kind":if workspace_tool{"workspace"}else if interaction.server.as_ref().is_some_and(|id|self.bundle.tools.servers.get(id).is_some_and(|s|s.program=="$NATIVE")){"native"}else if interaction.server.is_some(){"mcp"}else{"internal"},"name":alias,"server":interaction.server,"remote_tool":interaction.remote_tool,"policy_digest":interaction.policy_digest,"resource_policy_digest":s.resource_policy.digest,"arguments":args,"approval_origin":interaction.origin,"grant_id":interaction.grant_id,"enforcement":if alias=="read_history"{"session-read-only"}else if crate::skills::internal(alias){"bundle-read-only"}else{enforcement},"sandbox":if alias=="read_history"||crate::skills::internal(alias){"not-applicable"}else{tool_backend}}))? { return Ok(AfterTools::Wait); }
                     // A crash after this checkpoint is uncertain: never automatically replay.
-                    if crate::assistant_tools::internal(alias) {
+                    let is_memory = crate::assistant_tools::is_memory(alias);
+                    let memory_provider = if is_memory && crate::assistant_tools::enabled(&s, alias)
+                    {
+                        self.integrations.memory_provider(&s.integrations)
+                    } else {
+                        Ok(None)
+                    };
+                    let use_builtin = matches!(&memory_provider, Ok(None));
+                    if crate::assistant_tools::internal(alias) && use_builtin {
                         let mut span =
                             self.telemetry
                                 .span(Op::Tool, Some(sid), call["call_id"].as_str());
@@ -4651,9 +4759,29 @@ impl Runtime {
                         },
                     );
                     observation.metadata("openworker.policy.digest", &interaction.policy_digest);
+                    if let Ok(Some((id, _))) = &memory_provider {
+                        observation.metadata("openworker.memory.provider", id);
+                    }
                     observation.content("gen_ai.tool.call.arguments", || args.to_string());
                     let result = crate::telemetry::scope(observation.context(), async {
-                        let value = if crate::skills::internal(alias) {
+                        let value = if is_memory {
+                            match memory_provider {
+                                Ok(Some((_, backend))) => {
+                                    let app = self.store.lock().unwrap().session_app(sid)?;
+                                    crate::memory::execute(
+                                        backend.provider.as_ref(),
+                                        &backend.namespace,
+                                        app.as_deref(),
+                                        &s,
+                                        call,
+                                        &args,
+                                    )
+                                    .await?
+                                }
+                                Err(error) => crate::memory::tool_error(&error.to_string()),
+                                Ok(None) => unreachable!("Built-in memory handled above"),
+                            }
+                        } else if crate::skills::internal(alias) {
                             self.bundle
                                 .skill_call(&s.skills, alias, &args, s.execution_backend)?
                         } else if alias == "read_history" {
@@ -4716,6 +4844,10 @@ impl Runtime {
                     })
                     .await;
                     let result = match result {
+                        Ok(value) if is_memory && value["type"] == "tool_outcome_unknown" => {
+                            // This fixed runtime message contains no provider content.
+                            Ok(value)
+                        }
                         Ok(value) => self.check_tool_result(sid, alias, value).await,
                         Err(e) => {
                             let name = self.safety_tool_name(alias);
@@ -4739,6 +4871,9 @@ impl Runtime {
                         Err(e) => format!("error: {e}"),
                     });
                     observation.finish(match &result {
+                        Ok(v) if is_memory && v["type"] == "tool_outcome_unknown" => {
+                            Outcome::Unknown
+                        }
                         Ok(v) if v["isError"] == true => Outcome::Error,
                         Ok(_) => Outcome::Ok,
                         Err(_) => Outcome::Unknown,
@@ -4756,6 +4891,8 @@ impl Runtime {
                     // relabel every configuration/storage failure or replay it.
                     result?
                 };
+                let memory_outcome_unknown = crate::assistant_tools::is_memory(alias)
+                    && output["type"] == "tool_outcome_unknown";
                 let output = if alias == "ask_user" || response == "deny" {
                     self.check_tool_result(sid, alias, output).await?
                 } else {
@@ -4821,7 +4958,25 @@ impl Runtime {
                         }
                     }
                 }
-                self.update(sid,"tool_finished",json!({"name":alias,"call_id":call["call_id"],"result":output,"interaction_id":interaction.id,"executed":response!="deny","outputBlocked":output["outputBlocked"].as_bool().unwrap_or(false)}),|s|{if alias=="load_skill"&&output.get("skill_digest").is_some(){s.loaded_skills.insert(args["name"].as_str().context("Missing skill name")?.into());}s.history.push(json!({"type":"function_call_output","call_id":call["call_id"],"output":output.to_string()}));let t=s.turn.as_mut().unwrap();t.queue.remove(0);t.status="running".into();Ok(())})?;
+                let mut finished = json!({"name":alias,"call_id":call["call_id"],"result":output,"interaction_id":interaction.id,"executed":response!="deny","outputBlocked":output["outputBlocked"].as_bool().unwrap_or(false)});
+                // An answer that was lost, or a call that was never sent, is an error for the model
+                // and a state of its own in the journal.
+                if let Some(state) = crate::environment_client::lost_outcome(&output) {
+                    finished["outcome"] = json!(state);
+                }
+                self.update(sid,"tool_finished",finished,|s|{if alias=="load_skill"&&output.get("skill_digest").is_some(){s.loaded_skills.insert(args["name"].as_str().context("Missing skill name")?.into());}s.history.push(json!({"type":"function_call_output","call_id":call["call_id"],"output":output.to_string()}));let t=s.turn.as_mut().unwrap();t.queue.remove(0);t.status="running".into();Ok(())})?;
+                if memory_outcome_unknown {
+                    self.update(
+                        sid,
+                        "turn_completed",
+                        json!({"status": "interrupted", "outcome_unknown_count": 1}),
+                        |s| {
+                            s.turn.as_mut().context("Missing turn")?.status = "interrupted".into();
+                            Ok(())
+                        },
+                    )?;
+                    return Ok(AfterTools::Wait);
+                }
                 if output["safetyUnavailable"] == true {
                     return Err(safety::Unavailable.into());
                 }
@@ -5693,6 +5848,22 @@ impl Runtime {
         }
         Ok(())
     }
+}
+
+/// What the model reads after it asked for a tool the agent does not have: the name it used
+/// and the names it can use, so its next call can be a right one.
+fn unbound_tool_message(asked: &str, tools: &[Value]) -> String {
+    const SHOWN: usize = 40;
+    let asked: String = asked.chars().take(120).collect();
+    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    let more = match names.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    format!(
+        "This agent has no tool named {asked}. No action executed. Tools it has: {}{more}. Call one of them with its exact name, or answer without a tool.",
+        names.iter().take(SHOWN).copied().collect::<Vec<_>>().join(", ")
+    )
 }
 
 fn sandbox_coding_server(server: &crate::bundle::Server) -> bool {

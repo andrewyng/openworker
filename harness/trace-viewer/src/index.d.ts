@@ -86,6 +86,11 @@ export interface SessionTracingAdapter {
     },
     signal?: AbortSignal,
   ): Promise<{ input?: unknown; output?: unknown }>;
+  /** Backend-authorized tool payloads correlated to the recorded call hash. */
+  callContent?(
+    query: { sessionId: string; turnId: string; hash: string },
+    signal?: AbortSignal,
+  ): Promise<{ input?: unknown; output?: unknown }>;
 }
 export interface TraceRun {
   session_id: string;
@@ -100,8 +105,9 @@ export function mountSessionTracing(
   root: HTMLElement,
   options: {
     adapter: SessionTracingAdapter;
-    initialRun?: TraceRun;
+    initialRun?: Omit<TraceRun, "turn_id"> & { turn_id?: string };
     onOverview?: () => void;
+    onNavigate?: (sessionId?: string, turnId?: string) => void;
   },
 ): { refresh(): Promise<void>; dispose(): void };
 export function serviceTracingAdapter(

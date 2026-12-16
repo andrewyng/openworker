@@ -38,6 +38,7 @@ function scoreCounts(counts) {
   return `<span class="ev-counts">
     <span title="Passed">${counts.passed} passed</span>
     ${counts.failed ? `<span class="ev-count-failed">${counts.failed} failed</span>` : ""}
+    ${counts.needs_evidence ? `<span class="ev-count-error">${counts.needs_evidence} needs evidence</span>` : ""}
     ${counts.errors ? `<span class="ev-count-error">${counts.errors} ${counts.errors === 1 ? "error" : "errors"}</span>` : ""}
   </span>`;
 }
@@ -141,7 +142,7 @@ export function mountEvalList(root, { api, view, datasetId, query, signal, error
         const heading = filtered ? `No matching ${noun}` : `No ${noun} yet`;
         const hint = filtered ? "Try a different search or filter."
           : runs ? "Run an eval from a dataset or a set of tagged turns."
-          : "Open a completed turn in Tracing and choose Add to dataset.";
+          : "Open a session in Tracing and choose Save session as test case.";
         content.innerHTML = `<div class="ev-empty"><h3>${heading}</h3><p>${hint}</p></div>`;
       }
       info.textContent = `Page ${cursors.length} · ${items.length} shown`;

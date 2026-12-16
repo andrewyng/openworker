@@ -147,7 +147,9 @@ async function startRuntime(options: EngineOptions, stateDir: string, reviseAppT
       });
     } catch (e) {
       last = e;
-      if ((e as { code?: string }).code !== "OutcomeUnknown") throw e;
+      // A runtime that still holds the folder says so as StateInUse; older ones exit at once.
+      const code = (e as { code?: string }).code;
+      if (code !== "OutcomeUnknown" && code !== "StateInUse") throw e;
       await new Promise((r) => setTimeout(r, 400));
     }
   }
@@ -177,11 +179,15 @@ function cliAgentDefinition(engine:Engine,choice:SessionChoice,hasGitTeam:boolea
 }
 
 /** The harness persists application tool descriptors and checks them on every rebind. */
+/** A changed tool refused by the runtime: InvalidInput, with the reason, or Remote from older runtimes. */
+const toolRefused = (error: unknown): boolean =>
+  error instanceof HarnessError && (error.code === "InvalidInput" || error.code === "Remote");
+
 async function registerTeamTools(harness: Harness, registration: ApplicationTools): Promise<void> {
   try {
     await harness.registerTools(registration);
   } catch (error) {
-    if (!(error instanceof HarnessError) || error.code !== "Remote") throw error;
+    if (!toolRefused(error)) throw error;
     const tools = { ...registration.tools };
     if (registration.namespace === "work" && tools.verify) {
       const { replaces: _replaces, ...original } = workTools.verify.properties;
@@ -191,7 +197,7 @@ async function registerTeamTools(harness: Harness, registration: ApplicationTool
           inputSchema:{type:"object",properties:original,required:workTools.verify.required,additionalProperties:false}}}});
         return;
       } catch (previous) {
-        if (!(previous instanceof HarnessError) || previous.code !== "Remote") throw previous;
+        if (!toolRefused(previous)) throw previous;
       }
       const { checkout: _checkout, ...properties } = original;
       tools.verify = { ...tools.verify,
@@ -207,7 +213,7 @@ async function registerTeamTools(harness: Harness, registration: ApplicationTool
           description:"Fast-forward the local team branch to the exact submitted commit after the Lead reviews the available evidence."}}});
         return;
       } catch (previous) {
-        if (!(previous instanceof HarnessError) || previous.code !== "Remote") throw previous;
+        if (!toolRefused(previous)) throw previous;
       }
       tools.integrate = { ...tools.integrate,
         description: "Fast-forward the local team branch to the exact independently verified submission." };
@@ -891,7 +897,8 @@ export class Conversation {
         this.managedAbort = undefined;
         this.running = false;
       }
-      const result = { status, finalOutput, failure, interruptions: [], cursor: 0, board: null, submissionId: options.submissionId ?? null };
+      // A managed Lead runs outside the engine, so the run has no engine turn.
+      const result = { status, finalOutput, failure, interruptions: [], cursor: 0, board: null, submissionId: options.submissionId ?? null, turnId: null };
       this.trace.settle(turn, result);
       return this.finish(result, usage, started);
     }

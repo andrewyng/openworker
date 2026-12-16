@@ -38,6 +38,15 @@ impl Handler for DenyTool {
 
 pub fn registry() -> Result<Registry> {
     let mut registry = Registry::default();
+    registry.register_memory_provider("test-notes", "v1", |options, _| {
+        ensure!(options["project"] == "a", "Invalid project");
+        Ok(Instance::MemoryProvider(
+            openworker_sdk::integrations::MemoryBackend {
+                namespace: "test-notes".to_owned(),
+                provider: Arc::new(TestMemory::default()),
+            },
+        ))
+    })?;
     registry.register(
         "mock-observer",
         Registration {
@@ -83,4 +92,53 @@ pub fn registry() -> Result<Registry> {
         },
     )?;
     Ok(registry)
+}
+
+use openworker_sdk::memory;
+
+#[derive(Default)]
+struct TestMemory(std::sync::Mutex<std::collections::BTreeMap<String, memory::MemoryBank>>);
+impl memory::MemoryProvider for TestMemory {
+    fn manage(&self, scope: String, command: memory::MemoryCommand) -> memory::Management<'_> {
+        Box::pin(async move {
+            let mut banks = self.0.lock().unwrap();
+            let bank = banks.entry(scope).or_default();
+            bank.manage(command)
+                .map_err(|_| memory::Error::StaleRevision)?;
+            Ok(bank.clone())
+        })
+    }
+    fn call(&self, request: memory::Request) -> memory::Call<'_> {
+        Box::pin(async move {
+            let mut banks = self.0.lock().unwrap();
+            let bank = banks.entry(request.scope).or_default();
+            match request.operation {
+                memory::Operation::Read { id } => bank
+                    .entries
+                    .get(&id)
+                    .cloned()
+                    .map(memory::Response::Entry)
+                    .ok_or(memory::Error::NotFound),
+                memory::Operation::Remember {
+                    id,
+                    summary,
+                    content,
+                } => {
+                    bank.revision += 1;
+                    let entry = memory::Memory {
+                        id: id.clone(),
+                        key: None,
+                        always_include: false,
+                        revision: bank.revision,
+                        summary,
+                        content,
+                        updated_at: 1,
+                    };
+                    bank.entries.insert(id, entry.clone());
+                    Ok(memory::Response::Entry(entry))
+                }
+                _ => Err(memory::Error::Unavailable),
+            }
+        })
+    }
 }

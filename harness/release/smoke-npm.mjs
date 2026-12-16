@@ -29,6 +29,8 @@ try {
  assert.equal(cli.dependencies['better-sqlite3'],lock.packages[''].dependencies['better-sqlite3']);
  execFileSync(process.execPath,['-e',"new (require('better-sqlite3'))(':memory:').close()"],{cwd:dir});
  assert.deepEqual(cli.bin,{'owteams-cli':'dist/main.js',owteams:'dist/main.js'});
+ // The SDK carries the guides of its own version, for the developer's coding agent.
+ for(const guide of ['index.md','evals.md'])assert.match(await readFile(join(dir,'node_modules/@openworkerai/harness-sdk/docs/guides',guide),'utf8'),/^# /m);
  await checkBuilder(dir,builder);
  execFileSync(process.execPath,[join(root,'release/check-examples.mjs'),dir],{stdio:'inherit'});
  execFileSync(process.execPath,[join(root,'typescript-sdk/node_modules/typescript/bin/tsc'),join(dir,'desktop.ts'),'--module','nodenext','--target','es2022','--strict','--skipLibCheck','--typeRoots',join(root,'typescript-sdk/node_modules/@types')],{cwd:dir,stdio:'inherit'});

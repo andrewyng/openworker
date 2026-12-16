@@ -85,7 +85,26 @@ fn restricted_tools(
         .cloned()
         .collect())
 }
+pub(crate) fn require_grants(
+    tx: &mut Transaction<'_>,
+    app: &str,
+    installation: &str,
+    r: &Release,
+) -> Result<()> {
+    let restricted = restricted_tools(tx, installation, &r.tools)?;
+    ensure!(
+        grants(tx, app)?.permits(r, &restricted),
+        auth::Error::Forbidden
+    );
+    Ok(())
+}
 pub(crate) fn allow_release(tx: &mut Transaction<'_>, p: &Identity, r: &Release) -> Result<()> {
+    if let Some(row)=tx.query_opt("SELECT m.app_principal,c.data->>'installation' FROM (
+        SELECT agent FROM managed_agent_trials WHERE release=$1 UNION ALL SELECT agent FROM managed_agent_versions WHERE release=$1
+      ) source JOIN managed_agents m ON m.id=source.agent JOIN service_catalog c ON c.kind='release' AND c.id=$1
+      WHERE m.app_principal IS NOT NULL",&[&r.id])?{
+        require_grants(tx,&row.get::<_,String>(0),&row.get::<_,String>(1),r)?;
+    }
     let row = tx.query_opt(
         "SELECT owner,shared_with FROM service_app_agents WHERE release=$1 FOR SHARE",
         &[&r.id],
@@ -193,7 +212,7 @@ impl PostgresStore {
             r.validate()?;
             ensure!(
                 tx.query_one(
-                    "SELECT count(*) FROM service_catalog WHERE kind='release'",
+                    "SELECT count(*) FROM service_catalog c WHERE kind='release' AND NOT EXISTS(SELECT 1 FROM managed_agent_versions v WHERE v.release=c.id)",
                     &[]
                 )?
                 .get::<_, i64>(0)
@@ -201,17 +220,7 @@ impl PostgresStore {
                 SubmissionError::QueueFull
             );
             let definition = json!(r);
-            let e = Entry {
-                id: r.id.clone(),
-                kind: "release".into(),
-                digest: openworker_runtime::bundle::digest(&serde_json::to_vec(&json!([
-                    &definition,
-                    &installation
-                ]))?),
-                definition,
-                installation,
-                activated: true,
-            };
+            let e = crate::service_catalog::catalog_entry("release", &r.id, definition, &installation, vec![], true)?;
             tx.execute(
                 "INSERT INTO service_catalog(kind,id,data,activated) VALUES('release',$1,$2,true)",
                 &[&e.id, &json!(e)],

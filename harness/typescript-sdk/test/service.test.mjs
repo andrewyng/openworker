@@ -367,3 +367,41 @@ test("cluster model profiles and app-owned agent revisions use scoped service ro
     ["POST","/v1/app-agents/builder","revision",definition],
   ]);
 });
+
+test("a managed channel follows promotion while exact handles stay pinned", async (t) => {
+  let production = "support@1";
+  const submissions = [];
+  const url = await server(t,(request,response)=>{
+    if (handshake(request,response)) return;
+    const path = decodeURIComponent(request.url);
+    if (path === "/v1/agents/support") {
+      response.end(JSON.stringify({id:production,selector:"support"}));
+      return;
+    }
+    if (path === "/v1/agents/support@1") {
+      response.end(JSON.stringify({id:"support@1"}));
+      return;
+    }
+    assert.equal(path,"/v1/sessions");
+    let body = "";
+    request.on("data",part=>body+=part);
+    request.on("end",()=>{
+      const {agent} = JSON.parse(body);
+      submissions.push(agent);
+      response.end(JSON.stringify({
+        serviceId:"service-one",namespace:"test",sessionId:"session-"+submissions.length,
+        environmentId:"environment",agent:agent==="support"?production:agent,
+      }));
+    });
+  });
+  const service = await Harness.connect(options(url));
+  t.after(()=>service.disconnect());
+  const channel = await service.agent("support");
+  const exact = await service.agent("support@1");
+  const original = await channel.newSession();
+  production = "support@2";
+  assert.equal((await channel.newSession()).reference().agent,"support@2");
+  assert.equal((await exact.newSession()).reference().agent,"support@1");
+  assert.equal(original.reference().agent,"support@1");
+  assert.deepEqual(submissions,["support","support","support@1"]);
+});

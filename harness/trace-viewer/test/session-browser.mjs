@@ -12,11 +12,12 @@ try {
     errors = [];
   p.on("pageerror", (e) => errors.push(e.message));
   await p.goto(url);
-  await p.locator(".tr-step").first().waitFor();
   await mkdir(output, { recursive: true });
   await p.locator(".tr-session").first().click();
+  await p.locator(".tr-turn-heading").first().click();
   await p.locator(".tr-step").first().waitFor();
-  const first = await p.locator(".tr-session.selected code").innerText();
+  const sessionId = p.locator(".tr-session-title small");
+  const first = await sessionId.innerText();
   await p.locator(".tr-step").first().click();
   await p.getByRole("button", { name: "JSON", exact: true }).click();
   assert(
@@ -36,16 +37,13 @@ try {
   await p.keyboard.press("Enter");
   await p.locator('.tr-breadcrumb [data-tr="back"]').first().waitFor();
   await p.locator(".tr-step").first().waitFor();
-  assert.notEqual(
-    await p.locator(".tr-session.selected code").innerText(),
-    first,
-  );
+  assert.notEqual(await sessionId.innerText(), first);
   await p.locator(".tr-step").first().click();
   await p.screenshot({
     path: resolve(output, "session-tracing-real-child.png"),
   });
   await p.locator('.tr-breadcrumb [data-tr="back"]').first().click();
-  assert.equal(await p.locator(".tr-session.selected code").innerText(), first);
+  assert.equal(await sessionId.innerText(), first);
   assert.equal(
     await p
       .getByRole("button", { name: "Waterfall", exact: true })
@@ -120,6 +118,8 @@ try {
     window.testView = mountSessionTracing(root, { adapter });
   });
   const root = p.locator("#isolated");
+  await root.locator(".tr-session").click();
+  await root.locator(".tr-turn-heading").click();
   await root.locator(".tr-step").waitFor();
   await root.getByRole("button", { name: "Load more steps" }).click();
   await p.waitForFunction(() => window.moreReads === 1);

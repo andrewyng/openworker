@@ -25,6 +25,35 @@ pub(super) fn namespaces(descriptors: &[ToolDescriptor]) -> Result<BTreeSet<Stri
         .collect()
 }
 
+/// The refusal of a tool that is not the tool this state folder registered under its name.
+/// Sessions in the folder were made with the tool as it was, so it cannot change under them.
+pub(super) fn tool_changed(
+    previous: &ToolDescriptor,
+    tool: &ToolDescriptor,
+) -> openworker_runtime::protocol::Refused {
+    let mut changed = vec![];
+    if previous.description != tool.description {
+        changed.push("description");
+    }
+    if previous.input_schema != tool.input_schema {
+        changed.push("input schema");
+    }
+    if previous.version != tool.version {
+        changed.push("version");
+    }
+    // A registered name is checked already; this keeps the words safe to show anyway.
+    let name: String = tool
+        .qualified_name
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
+    openworker_runtime::protocol::Refused(format!(
+        "The tool `{name}` is not the one this state folder registered under that name: its {} changed. Sessions here were made with the tool as it was, so a changed tool is refused, and a new `version` is a change too. To go on: give the changed tool a new name (such as `{name}_v2`), or start with a new state folder, or, on your own machine while you develop, start with toolFingerprinting: false.",
+        changed.join(" and ")
+    ))
+}
+
 impl Host {
     pub(super) async fn register_application_tools(
         &self,
@@ -51,7 +80,9 @@ impl Host {
             );
             match saved.get(name) {
                 Some(previous) if previous != tool => {
-                    ensure!(allow_edits, "Application tool definition changed");
+                    if !allow_edits {
+                        return Err(tool_changed(previous, tool).into());
+                    }
                     tools.replace(self.callbacks.proxy(tool.clone()))?;
                     edited.insert(name.clone());
                 }

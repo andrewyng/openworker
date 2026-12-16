@@ -106,6 +106,10 @@ export interface ServiceOperation {
   error: string | null;
 }
 export interface ServiceSessionOptions {
+  /** Service sessions can only select operator-installed providers and sink IDs. */
+  memory?: boolean | {provider:string};
+  memoryScope?: string;
+  conversationSinks?: string[];
   workspaceId?: string;
   integrations?: Record<string, import("./types.js").IntegrationOptions>;
   limits?: TurnLimits;
@@ -568,7 +572,7 @@ export class Service {
     const a = await this.json("GET", `/v1/agents/${segment(id)}`);
     if (typeof a.id !== "string" || !a.id)
       throw new ServiceError("invalid_agent", 0);
-    return new ServiceAgent(this, a.id);
+    return new ServiceAgent(this, a.id, a.selector === id ? id : undefined);
   }
   async resume(ref: ServiceSessionRef): Promise<ServiceSession> {
     if (
@@ -764,7 +768,17 @@ export class ServiceAgent {
   constructor(
     private service: Service,
     public readonly id: string,
+    private readonly selector?: string,
   ) {}
+
+  private matchesRelease(release: unknown): boolean {
+    if (!this.selector) return release === this.id;
+    if (typeof release !== "string") return false;
+    const [family, version] = release.split("@");
+    return family === this.id.split("@")[0] && /^[1-9][0-9]*$/.test(version ?? "") &&
+      release === `${family}@${version}`;
+  }
+
   async newSession(
     options: Omit<ServiceSessionOptions, "limits"> = {},
   ): Promise<ServiceSession> {
@@ -773,6 +787,7 @@ export class ServiceAgent {
       Object.keys(options).some(
         (k) =>
           ![
+            "memory", "memoryScope", "conversationSinks",
             "workspaceId",
             "environmentId",
             "runtimeProfile",
@@ -798,7 +813,7 @@ export class ServiceAgent {
     let r = await this.service.json(
       "POST",
       "/v1/sessions",
-      { agent: this.id, ...parameters },
+      { agent: this.selector ?? this.id, ...parameters },
       idempotencyKey,
     );
     if (r.operation) {
@@ -813,7 +828,7 @@ export class ServiceAgent {
     if (
       r?.serviceId !== this.service.capabilities.serviceId ||
       r?.namespace !== this.service.capabilities.namespace ||
-      r?.agent !== this.id ||
+      !this.matchesRelease(r?.agent) ||
       typeof r?.environmentId !== "string" ||
       (options.workspaceId && r.workspaceId !== options.workspaceId) ||
       (options.environmentId && r.environmentId !== options.environmentId) ||

@@ -9,6 +9,7 @@ pub mod coding_handoff;
 pub mod compaction;
 pub mod connections;
 pub mod control;
+pub mod conversation;
 pub mod direct;
 pub mod environment;
 mod environment_client;
@@ -26,6 +27,7 @@ pub mod io;
 #[path = "io_windows.rs"]
 pub mod io;
 pub mod loop_channel;
+pub mod memory;
 pub mod model;
 pub mod model_api;
 pub mod package;

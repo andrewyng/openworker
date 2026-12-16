@@ -73,7 +73,12 @@ pub(crate) fn authority(method: &str, path: &str) -> Option<Action> {
         ("GET" | "POST", ["", "v1", "model-providers"])
         | ("POST", ["", "v1", "model-providers", _, "rotate" | "disable"])
         | ("PUT", ["", "v1", "model-profiles", _]) => Some(Action::Admin),
-        ("GET", ["", "v1", "app-agents"]) => Some(Action::Read),
+        ("GET", ["", "v1", "studio", "options"])
+        | ("POST", ["", "v1", "studio", "test-secrets"]) => Some(Action::Publish),
+        ("GET", ["", "v1", "managed-agents"])
+        | ("GET", ["", "v1", "managed-agents", _, "assets", _, _])
+        | ("GET" | "POST", ["", "v1", "managed-agents", _])
+        | ("GET", ["", "v1", "app-agents"]) => Some(Action::Read),
         ("POST", ["", "v1", "app-agents", _]) => Some(Action::Submit),
         ("PUT", ["", "v1", "app-agents", _, "sharing"]) => Some(Action::Admin),
         ("POST", ["", "v1", "workspace-providers"])
@@ -210,6 +215,20 @@ pub(crate) fn router() -> Router<App> {
         .route(
             "/v1/model-profiles/:name",
             axum::routing::put(crate::model_registry::profile),
+        )
+        .route("/v1/studio/options", get(crate::managed_agents::options))
+        .route(
+            "/v1/studio/test-secrets",
+            post(crate::managed_agents::test_secrets),
+        )
+        .route("/v1/managed-agents", get(crate::managed_agents::list))
+        .route(
+            "/v1/managed-agents/:id",
+            get(crate::managed_agents::get).post(crate::managed_agents::change),
+        )
+        .route(
+            "/v1/managed-agents/:id/assets/:asset/:revision",
+            get(crate::managed_agents::asset),
         )
         .route("/v1/app-agents", get(crate::app_agents::list))
         .route("/v1/app-agents/:id", post(crate::app_agents::publish))
@@ -370,7 +389,7 @@ fn cfg(app: &App) -> &ServiceConfig {
 }
 async fn capabilities(Extension(app): Extension<App>) -> Json<Value> {
     Json(
-        json!({"configuredIntegrations":app.runtime.integrations.configured_ids().collect::<Vec<_>>(),"integrations":app.runtime.integrations.catalog.catalog(),"apiVersion":"1","serviceId":cfg(&app).id,"namespace":cfg(&app).namespace,"agent":cfg(&app).agent,"features":{"appAgents":true,"modelRegistry":true,"sandboxedLoop":app.config.openshell.loop_inference.is_some(),"workspaceProviders":app.runtime.workspaces.available(),"attachments":cfg!(feature="attachments"),"compliance":cfg!(feature="compliance"),"turnLimits":true,"toolArgumentRecovery":true,"environmentProcesses":cfg!(target_os="linux"),"sessions":true,"events":"sse","controls":true,"artifacts":app.artifacts.is_some(),"combinedSubmission":true,"runtimeProfiles":true,"agentDeployment":true,"credentialExpiry":true,"configuration":true,"workerPools":true,"humanLogin":"token-file","approvedReleasesOnly":!cfg(&app).legacy_compatibility,"teams":true,"standaloneSubagents":true,"singleNamespace":true},"limits":{"jsonBytes":160000,"textBytes":32000,"idempotencyKeyBytes":100,"catalogEntries":64,"pendingOperations":128,"environments":64,"environmentsPerPrincipal":16}}),
+        json!({"configuredIntegrations":app.runtime.integrations.configured_ids().collect::<Vec<_>>(),"integrations":app.runtime.integrations.catalog.catalog(),"apiVersion":"1","serviceId":cfg(&app).id,"namespace":cfg(&app).namespace,"agent":cfg(&app).agent,"features":{"managedAgents":true,"appAgents":true,"modelRegistry":true,"sandboxedLoop":app.config.openshell.loop_inference.is_some(),"workspaceProviders":app.runtime.workspaces.available(),"attachments":cfg!(feature="attachments"),"compliance":cfg!(feature="compliance"),"turnLimits":true,"toolArgumentRecovery":true,"environmentProcesses":cfg!(target_os="linux"),"sessions":true,"events":"sse","controls":true,"artifacts":app.artifacts.is_some(),"combinedSubmission":true,"runtimeProfiles":true,"agentDeployment":true,"credentialExpiry":true,"configuration":true,"workerPools":true,"humanLogin":"token-file","approvedReleasesOnly":!cfg(&app).legacy_compatibility,"teams":true,"standaloneSubagents":true,"singleNamespace":true},"limits":{"jsonBytes":160000,"textBytes":32000,"idempotencyKeyBytes":100,"catalogEntries":64,"pendingOperations":128,"environments":64,"environmentsPerPrincipal":16}}),
     )
 }
 async fn agent(
@@ -383,7 +402,11 @@ async fn agent(
     if id != cfg(&app).agent {
         let release = app.store.catalog_get("release", &id)?;
         check(release.activated, SubmissionError::NotFound)?;
-        return Ok(Json(json!({"id":release.id,"environmentRequired":false})));
+        let mut description = json!({"id":release.id,"environmentRequired":false});
+        if let Some(selector) = app.store.managed_selector(&id, &release.id)? {
+            description["selector"] = json!(selector);
+        }
+        return Ok(Json(description));
     }
     Ok(Json(
         json!({"id":id,"executionDigest":app.runtime.execution_digest(),"environmentRequired":true}),

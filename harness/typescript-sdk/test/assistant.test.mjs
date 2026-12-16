@@ -119,3 +119,45 @@ test("memory scopes, approval denial and scheduled work survive managed restart"
   assert.equal(history.items.filter(v => v.item.runtime_notice === "scheduled_task").length, 1);
   assert.equal(history.items.filter(v => v.item.name === "coding__write_file").length, 1);
 });
+
+test("a provider and conversation sinks are independent, with session overrides", async t => {
+  const root = await mkdtemp(join(tmpdir(), "ow-provider-"));
+  const stateDir = join(root, "state");
+  const harness = await Harness.start({
+    executable: process.env.OW_TS_TEST_HOST, stateDir, sandbox: "off", scripted: true,
+    memory: {provider:"test-notes",providerOptions:{project:"a"}},
+    conversationSinks: [
+      {provider:"evals",providerOptions:{dataset:"pricing"},include:["userText","assistantText"]},
+      {provider:"audit-archive",providerOptions:{bucket:"review"},include:["toolNames"]},
+    ],
+  });
+  t.after(async () => { await harness.shutdown(); await rm(root, {recursive:true,force:true}); });
+  const agent = harness.createAgent({name:"helper",instructions:"Help.",tools:[],approvals:{mode:"never"}});
+  const scope = {memoryScope:"project/lead"};
+  const session = await agent.newSession(scope);
+  const {entries:[entry]} = await session.memory.create({summary:"Link",content:"Use /plans"});
+  const read = await invoke(harness,session,"memory_read",{id:entry.id});
+  assert.equal(read.memory.content, "Use /plans");
+  const saved = await invoke(harness,session,"memory_remember",{summary:"Style",content:"Short"});
+  assert.equal((await session.memory.read(saved.memory.id)).content,"Short");
+  await assert.rejects(session.memory.create({summary:"Pinned",content:"Private",alwaysInclude:true}));
+  const local = harness.createAgent({ name: "local", instructions: "Help.", tools: [], ...scope, memory: true });
+  const scoped = await local.newSession();
+  assert.deepEqual((await scoped.memory.list()).entries, []);
+  const builtIn = await agent.newSession({...scope,memory:true,conversationSinks:[]});
+  assert.deepEqual((await builtIn.memory.list()).entries,[]);
+  await builtIn.run("TEST_RESOURCE_GRANTS []");
+  assert.deepEqual(await builtIn.conversationHealth(),{pending:0,sent:0,blocked:0});
+  const off=await agent.newSession({memory:false});
+  await assert.rejects(off.memory.list());
+  await assert.rejects(agent.newSession({memory:{provider:"unavailable"}}));
+  await assert.rejects(agent.newSession({conversationSinks:[{provider:"evals",samplingRate:1.1}]}));
+  for(let attempt=0;attempt<100 && (await session.conversationHealth()).pending;attempt++)
+    await new Promise(resolve=>setTimeout(resolve,50));
+  assert.deepEqual(await session.conversationHealth(),{pending:0,sent:2,blocked:0});
+  for (const file of ["audit","eval-candidates"]) {
+    const db = await readFile(join(stateDir,"conversation-capture",file+".sqlite"));
+    assert.ok(db.length > 0);
+    if(file==="audit") assert.equal(db.includes("TEST_RESOURCE_GRANTS"),false);
+  }
+});

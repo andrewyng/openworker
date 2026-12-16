@@ -867,6 +867,27 @@ impl Model {
             .map_or(Duration::from_secs(90), |timeouts| timeouts.request())
     }
 
+    /// One call for an eval judge: instructions, one user message, a short text answer and
+    /// the usage the provider reported. No tools, no session, no journal. Bounded by the
+    /// model's request timeout (90 seconds by default).
+    pub async fn judge_text(
+        &self,
+        instructions: &str,
+        input: &str,
+        max_tokens: usize,
+        format: Option<Value>,
+    ) -> Result<(String, Option<crate::provider::Usage>)> {
+        match tokio::time::timeout(
+            self.review_timeout(),
+            self.text_response_with_usage(instructions, input, max_tokens, format),
+        )
+        .await
+        {
+            Ok(answer) => answer,
+            Err(_) => bail!("The judge model did not answer in time"),
+        }
+    }
+
     pub async fn review_with_usage(
         &self,
         input: &str,
