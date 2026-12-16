@@ -925,6 +925,23 @@ test("interactive activity folds successful calls and retains failures and revie
   assert.match(screen.details.join("\n"), /project file[\s\S]+Read rules.txt/);
 });
 
+test("Working leaves one temporary gap after replies and plans without padding the transcript", () => {
+  const out = memory();
+  const screen = new Screen(out.stream, {style: plain, spinner: true, conversation: true, reasoning: false});
+  screen.line();
+  screen.startWork();
+  assert.match(out.text, /^\n\r\x1b\[2K\S Working/);
+  screen.event({type:"text",text:"Checking the layout."});
+  screen.event({type:"text_end"});
+  assert.match(out.text, /Checking the layout\.\n\r\x1b\[2K\n\r\x1b\[2K\S Working/);
+  screen.event({type:"plan",plan:["Review the changes"]});
+  assert.match(out.text, /Review the changes\n\r\x1b\[2K\n\r\x1b\[2K\S Working/);
+  screen.pauseWork();
+  screen.resumeWork();
+  screen.stopWork();
+  assert.equal(out.text.match(/\x1b\[A/g)?.length, 3);
+});
+
 test("activity, mid-turn commentary, and the final reply each get their own paragraph", () => {
   const out = memory();
   const screen = new Screen(out.stream, { style: plain, spinner: false, conversation: true, reasoning: false });
