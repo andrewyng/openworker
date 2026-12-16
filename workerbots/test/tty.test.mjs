@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { CLI, call, here, plan, sandbox, shell, skipWithoutHost } from "./helpers.mjs";
 
 // These drive the CLI through a real pseudo-terminal, which needs Python 3 on macOS or Linux.
@@ -356,11 +356,15 @@ test("worker roster cycles only the selected worker and Enter shows its activity
 
 test("worker roster adds and duplicates with the reviewer default and keeps selection",opts,async t=>{
   const s=await sandbox(t);
+  // Always exercise the runtime picker, even on CI hosts without a vendor CLI.
+  writeFileSync(join(s.root, "agy"), "#!/bin/sh\nexit 1\n", {mode:0o700});
+  s.env.PATH = s.root + delimiter + s.env.PATH;
   const output=await terminal(s,[
     {expect:PROMPT,send:"/worker\r"},
     {expect:"D duplicate",send:"\x1b[A"},
     {expect:"Enter add worker",send:"\r"},
     {expect:"Choose a role.*Implementer",send:"1"},
+    {expect:"Choose a runtime.*OpenWorker.*agy",send:"1"},
     {expect:"Use role default",send:"1"},
     {expect:"Name › implementer-4",send:"\r"},
     {expect:"› implementer-4 +— +Idle +LLM reviewer",send:"\t"},
