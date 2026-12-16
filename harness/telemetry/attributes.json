@@ -237,6 +237,13 @@
       "metric_dimension": false
     },
     {
+      "constant": "MEMORY_PROVIDER",
+      "key": "openworker.memory.provider",
+      "type": "string",
+      "capture": "metadata",
+      "metric_dimension": false
+    },
+    {
       "constant": "SANDBOX_PROVIDER",
       "key": "openworker.sandbox.provider",
       "type": "string",

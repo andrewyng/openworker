@@ -60,9 +60,10 @@
           "parallel_tool_calls": true,
           "context": 272000,
           "pinned": [
+            "context",
             "pdf"
           ],
-          "note": "PDF unverified over the subscription backend (local fallback via pdf_support.py); the OpenAI model's own PDF support does not say what this backend accepts."
+          "note": "Window pinned: the subscription backend's own list gives context_window 272,000 (read 2026-11-09); the API's larger figure does not apply here. PDF unverified over the subscription backend (local fallback via pdf_support.py)."
         },
         "gpt-5.6-terra": {
           "label": "GPT-5.6 Terra · ChatGPT plan",
@@ -72,9 +73,10 @@
           "parallel_tool_calls": true,
           "context": 272000,
           "pinned": [
+            "context",
             "pdf"
           ],
-          "note": "PDF unverified over the subscription backend (local fallback via pdf_support.py); the OpenAI model's own PDF support does not say what this backend accepts."
+          "note": "Window pinned: the subscription backend's own list gives context_window 272,000 (read 2026-11-09); the API's larger figure does not apply here. PDF unverified over the subscription backend (local fallback via pdf_support.py)."
         },
         "gpt-5.6-luna": {
           "label": "GPT-5.6 Luna · ChatGPT plan",
@@ -84,9 +86,10 @@
           "parallel_tool_calls": true,
           "context": 272000,
           "pinned": [
+            "context",
             "pdf"
           ],
-          "note": "PDF unverified over the subscription backend (local fallback via pdf_support.py); the OpenAI model's own PDF support does not say what this backend accepts."
+          "note": "Window pinned: the subscription backend's own list gives context_window 272,000 (read 2026-11-09); the API's larger figure does not apply here. PDF unverified over the subscription backend (local fallback via pdf_support.py)."
         }
       }
     },
@@ -503,7 +506,11 @@
           "vision": true,
           "pdf": false,
           "parallel_tool_calls": true,
-          "context": 436000
+          "context": 436000,
+          "pinned": [
+            "context"
+          ],
+          "note": "Window pinned: Cohere's own /v1/models (endpoint=chat) gives context_length 436,000 (read 2026-11-10); outside listings still carry the older 128,000."
         }
       }
     },

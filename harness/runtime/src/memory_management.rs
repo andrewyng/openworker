@@ -41,6 +41,16 @@ pub enum MemoryCommand {
     },
 }
 
+impl MemoryCommand {
+    pub fn requests_inclusion(&self) -> bool {
+        match self {
+            Self::Initialize { entries } => entries.iter().any(|m| m.always_include),
+            Self::Create { entry } => entry.always_include,
+            Self::Update { always_include, .. } => *always_include == Some(true),
+            _ => false,
+        }
+    }
+}
 impl MemoryBank {
     pub fn manage(&mut self, command: MemoryCommand) -> Result<bool> {
         if matches!(command, MemoryCommand::List)

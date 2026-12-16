@@ -117,6 +117,54 @@ entries. Clearing disables inclusion. The application controls keys and
 `alwaysInclude`. Agents can edit content and create ordinary memories. Included
 entries appear from the next accepted turn as context and confer no permissions.
 
+## Conversation sinks
+
+Choose an optional memory provider independently of transcript export.
+The local SDK ships two capture destinations. The example samples completed
+turns for later review and archives tool names separately.
+
+```ts
+const harness = await Harness.start({
+  conversationSinks: [
+    { provider: "evals", providerOptions: { dataset: "support" },
+      include: ["userText", "assistantText"], samplingRate: 0.1 },
+    { provider: "audit-archive", providerOptions: { bucket: "operations" },
+      include: ["toolNames", "approvalDecisions"] },
+  ],
+});
+```
+
+Set `memory: true` for built-in memory, `false` to disable it or
+`memory: { provider: "project-notes", providerOptions: { project: "docs" } }`
+for a [registered Rust provider](../harness-sdk/README.md#memory-providers-and-conversation-sinks).
+Use references to credentials. Settings are persisted. A provider must
+support application management to use `session.memory`. External providers
+currently reject `alwaysInclude: true` and never read the built-in bank.
+
+A session setting overrides its agent default, then its harness default.
+Use `agent.newSession({ conversationSinks: [] })` to disable optional capture.
+The list replaces inherited destinations. Without an explicit field selection
+only metadata is eligible. Attachments, tool arguments, tool outputs and
+retained instructions are excluded. Selected text goes through the telemetry
+secret redactor. Only opt in to fields that the destination is allowed to see.
+
+Local destinations write the `captures` table under the harness state directory
+in `conversation-capture/eval-candidates.sqlite` or
+`conversation-capture/audit.sqlite`. Dataset and bucket are local labels.
+Candidates are for review. No evaluation, billing or tool replay happens on
+capture. Keep this directory private and manage its retention alongside your
+session data. Use `await session.conversationHealth()` for pending and blocked
+counts and the number of destinations with acknowledged deliveries.
+If history is unavailable or a single session and destination accumulate
+1,024 outstanding deliveries, a `gap` count indicates interrupted capture.
+The affected stream stops accepting new turns until reconciled. Other
+destinations keep running.
+
+On a service, select operator-installed names, e.g.
+`agent.newSession({ conversationSinks: ["support-review"] })`.
+The operator controls destinations, allowed principals, sampling and fields.
+An empty list cannot disable required destinations.
+
 ## Run the agent loop in local OpenShell
 
 On macOS and Linux, `Harness.start` accepts `openshellSsh: { configPath, host }`.

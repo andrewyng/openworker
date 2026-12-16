@@ -132,6 +132,7 @@ pub(crate) fn migrate(config: &Config) -> Result<()> {
     crate::pools::migrate(&mut tx)?;
     crate::teams::migrate(&mut tx)?;
     crate::assistant::migrate(&mut tx)?;
+    tx.batch_execute(openworker_runtime::conversation::SCHEMA)?;
     crate::agent_team::migrate(&mut tx)?;
     crate::service::migrate(&mut tx)?;
     crate::service_catalog::migrate(&mut tx)?;
@@ -539,6 +540,18 @@ impl Database {
         write_metadata(&mut tx, s)?;
         openworker_runtime::subagents::terminal_saved(&mut crate::agent_team::Tx(&mut tx), s)?;
         let e = event(&mut tx, s, &self.owner, epoch, kind, data)?;
+        for reference in openworker_runtime::conversation::pending(s, &e)? {
+            tx.execute(
+                openworker_runtime::conversation::INSERT,
+                &[
+                    &s.id,
+                    &reference.dest,
+                    &e.event_id,
+                    &serde_json::to_string(&reference)?,
+                    &reference.turn.is_some(),
+                ],
+            )?;
+        }
         tx.commit()?;
         self.leases.insert(s.id.clone(), epoch);
         Ok(e)
@@ -977,10 +990,13 @@ impl Database {
             .as_ref()
             .map(|entries| openworker_runtime::turn_options::reconcile(&mut s, entries))
             .unwrap_or_default();
-        if s.package.memory {
+        if s.package.memory && s.integrations.memory_provider.is_none() {
             let scope = openworker_runtime::assistant_tools::scope(&s);
             let bank = crate::assistant::load_bank(&mut tx, &scope)?;
             openworker_runtime::turn_options::reconcile_memory(&mut s, &bank);
+        }
+        if !s.integrations.conversation_sinks.is_empty() {
+            s.integrations.capture_start = Some(s.history.len());
         }
         s.history.push(input);
         s.compaction_action = None;
