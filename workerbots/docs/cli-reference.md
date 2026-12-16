@@ -264,6 +264,14 @@ In **New task**, choose Unassigned, Let Lead assign, a role or a named worker. R
 
 Use **Team → Add agent** to add a managed worker or invite another client. Custom roles save instructions, a capability summary, tags and skill references. **Tiles**, **List** and **Canvas** show the roster. **Readiness** helps diagnose runtime and model configuration. Pause idle workers, drain busy ones or resume them from Team. Draining lets the active task finish and releases unstarted assignments to Backlog.
 
+### Keep one worker on a long task
+
+In **Settings → Operating procedure**, choose **Let the Lead decide**, **Single agent** or **Parallel agents**. Save the template and select **Use for new tickets**. Override the strategy in **New task**, or tell the Lead to keep a new request with one named worker. Single-agent tickets can still receive independent verification.
+
+The Lead plans sequential steps and the builder records progress and evidence in **Milestones**. Each parallel subtask can have its own plan. Plan review asks the Lead to wait in chat before dispatch. A direct assignment from the Board goes straight to its chosen worker.
+
+Native workers can compact automatically, at selected boundaries, or after every intermediate milestone. For a stopped local assignment, inspect its checkout and session first. Choose **Resume checkpoint** on the ticket or use `/board resume work-1`. If a crash left the previous attempt uncertain, confirm that it stopped before resuming. The terminal accepts `/worker resolve task-1 stopped` for a tracked attempt. Recovery keeps the original worker, conversation, Git base and checkout and records a new attempt. Restore missing sessions or checkouts before retrying. For a retained submission, review the existing commit.
+
 ### Assign and verify a ticket
 
 The following names are agent tools. Use slash commands in the terminal and tool calls in a connected agent.

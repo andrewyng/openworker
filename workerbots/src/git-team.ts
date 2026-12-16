@@ -413,6 +413,17 @@ export class GitTeam {
     }
   }
 
+  async resumeAssignment(ref:GitTeamRef, original:string, base:string, target?:OpenShellSandboxRef) {
+    if (!objectId.test(base)) throw new UsageError("Invalid checkpoint base.");
+    const workspace = await this.prepare(ref,original,target,undefined,true);
+    const run = (args:string[]) => target ? this.remoteGit(target,workspace.path,args) : git(workspace.path,args);
+    await run(["merge-base","--is-ancestor",base,"HEAD"]).catch(()=>{
+      throw new UsageError("The saved checkout has diverged from the assignment base. Check the original worktree.");
+    });
+    if (await run(["ls-files","--unmerged"])) throw new UsageError("Resolve outstanding Git conflicts before resuming.");
+    return {...workspace,base};
+  }
+
   async submit(ref: GitTeamRef, workspace: GitAssignment, id: string): Promise<CodeSubmission> {
     const { path, base, target } = workspace;
     const run = (args: string[]) => target ? this.remoteGit(target, path, args) : git(path, args);

@@ -649,6 +649,12 @@ export class CliTeam {
       if(source && (!source.pushed || source.pushed.commit!==card.verification?.commit))throw new UsageError("Refresh the review assignment for the latest pushed SHA.");
       return this.git!.githubCheckout(target,ref,card.assignmentRef!,source?.pushed?.commit??ref.base,source?.pushed?.branch);
     }
+    if (card.continuation?.resuming) {
+      const {workspaceRef,base,owner,runtime}=card.continuation;
+      if (!card.workerSession || owner!==card.assignee || runtime!==card.execution?.runtime)
+        throw new UsageError("The saved worker binding is unavailable.");
+      return this.git!.resumeAssignment(ref,workspaceRef,base,target);
+    }
     if (card.resolution) {
       if(!card.workerSession)throw new UsageError("The original worker conversation is unavailable. The submitted revision is preserved.");
       return this.git!.prepareResolution(ref,card.resolution.workspaceRef,card.resolution.feature,card.resolution.target,target);
@@ -1268,7 +1274,7 @@ export class CliTeam {
               const model = card?.execution?.model ?? member.persona?.model;
               const override=this.workerApproval(room,member.name);
               const choiceForTask = { ...choice, ...(override ? {mode:override,reviewer:override==="auto-approve" ? choice.reviewer ?? (model ? parseModel(model) : choice.model) : undefined} : {}), ...(model ? {model:parseModel(model)} : {}),limits:card?.execution?.limits };
-              const created = card?.resolution ? await engine.resumeWorker(card.workerSession!,choiceForTask,workspace!.path) : engine.start(choiceForTask, workspace?.path, !!card?.verification);
+              const created = card?.resolution || card?.continuation?.resuming ? await engine.resumeWorker(card.workerSession!,choiceForTask,workspace!.path) : engine.start(choiceForTask, workspace?.path, !!card?.verification);
               const session = await created.ensureWorkerSession("Worker for " + member.name);
               if(board && this.sharedLocal && !target && engine.harness){
                 const replies=this.handoffs.get(board)??new Map<string,PeerReply>();
@@ -1285,14 +1291,14 @@ export class CliTeam {
                   this.workerSessions.set(room,sessions);
                 });
               }
-              if(card && !card.verifies)board!.recordWorkerSession(task.id,session.id);
+              if(card && !card.verifies)board!.recordWorkerSession(task.id,session.id,workspace?.base);
               await board?.journal.bindContext(member.name,session,engine.harness);
               member.rooms.set(session.id, room);
               conversation = created;
             }
           } catch (error) {
             if (control.signal.aborted) return { status: "cancelled", text: "Worker stopped." } as const;
-            const text = error instanceof UsageError ? error.message : `Could not start worker "${member.name}".`;
+            const text = error instanceof UsageError ? error.message : card?.continuation?.resuming ? "The saved worker session is unavailable. Restore it before retrying." : `Could not start worker "${member.name}".`;
             return { status: "failed", text } as const;
           }
           if (control.signal.aborted) return { status: "cancelled", text: "Worker stopped." } as const;
@@ -1344,14 +1350,17 @@ export class CliTeam {
               onApproval: (approval, _worker, _room, options) => this.approval(member.name, approval, control, room, task.id, false, options?.localWorkspace),
               onQuestion: (question) => this.question(member.name, question, control),
             };
-            let prompt = task.text;
+            const restoring = card?.continuation?.resuming;
+            let pending = restoring ? await active.unfinished() : undefined;
+            let prompt = restoring ? checkpoint(card)+" Inspect Git status and recent commits before continuing. Preserve prior changes." : task.text;
             let completed = card?.milestones?.filter(m=>m.completedAt).length ?? 0;
             let result;
             // Continue only after durable forward progress. A turn without a
             // checkpoint or final report still follows the ordinary failure path.
             for (;;) {
               control.signal.throwIfAborted();
-              result = await active.runTurn(prompt, handlers);
+              result = pending ? await active.continueTurn(handlers,pending) : await active.runTurn(prompt, handlers);
+              pending = undefined;
               const current = board?.assignment(task.id);
               if (!board || !current?.milestones || current.report || result.status!=="completed") break;
               const finished = current.milestones.filter(m=>m.completedAt);

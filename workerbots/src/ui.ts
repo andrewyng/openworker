@@ -83,7 +83,7 @@ export async function openMailroomView(
     }
     const agentEndpoint = /^api\/agents\/(lead|worker:[a-z][a-z0-9-]{0,39})\/messages$/.exec(path);
     const denialEndpoint=/^api\/cards\/(work-[1-9]\d*)\/denial-watch$/.exec(path);
-    const cardEndpoint = /^api\/cards\/(work-[1-9]\d*)\/(assign|completion)$/.exec(path);
+    const cardEndpoint = /^api\/cards\/(work-[1-9]\d*)\/(assign|completion|resume)$/.exec(path);
     if (request.method === "POST" && writeKey && (agentEndpoint || denialEndpoint || path==="api/worker-access" || path==="api/model-settings" || path==="api/question-answer" || path==="api/approval-grants/revoke" || path==="api/approval-decisions" || path === "api/board-settings" || path === "api/lead-memory" || path === "api/lead-preferences" || path === "api/procedures" || path === "api/procedures/publish" || path === "api/procedures/dismiss" || path === "api/cards" || cardEndpoint)) {
       response.setHeader("Content-Type", "application/json; charset=utf-8");
       if (request.headers.origin !== "http://" + expectedHost || request.headers["x-openworker-write"] !== writeKey) {
@@ -196,6 +196,15 @@ export async function openMailroomView(
           }
           const result = board.setUpdateBatchSeconds(args.updateBatchSeconds);
           response.writeHead(result.status).end(JSON.stringify(result.body)); return;
+        }
+        if (cardEndpoint?.[2]==="resume") {
+          try {
+            const saved=board.resumeCheckpoint(cardEndpoint[1]!,Number(args.revision),session);
+            response.writeHead(200).end(JSON.stringify(saved));
+          } catch(error) {
+            response.writeHead(409).end(JSON.stringify({error:error instanceof Error ? error.message : "Could not resume."}));
+          }
+          return;
         }
         const result = board.browserCommand(cardEndpoint?.[1], args, session, cardEndpoint?.[2]==="completion");
         response.writeHead(result.status).end(JSON.stringify(result.body));

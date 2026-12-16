@@ -5048,6 +5048,25 @@ function renderWork(): void {
   if (!activity.length) activity.push(element("p", "No activity recorded yet.", "ticket-empty"));
   content.push(ticketDetailTabs(card.id, {Milestones: milestonePanel(card), Acceptance: acceptance, Activity: activity, Resources: resources},
     images.length + clips.length + artifacts.length));
+  if (writeKey && card.canResume) {
+    const resume=element("button","Resume checkpoint","task-action");
+    const status=element("p");
+    status.setAttribute("role","status");
+    resume.onclick=async()=>{
+      if (card.status==="needs_check" && !confirm("Have you confirmed the previous worker stopped? Resume only after checking its actions.")) return;
+      resume.disabled=true;
+      try {
+        const response=await fetch("api/cards/"+card.id+"/resume",{method:"POST",headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},
+          body:JSON.stringify({revision:card.revision})});
+        if (!response.ok) throw Error((await response.json()).error);
+        await refresh(false);
+      } catch(error) {
+        status.textContent=error instanceof Error ? error.message : "Could not resume.";
+        resume.disabled=false;
+      }
+    };
+    content.push(resume,status);
+  }
   if (writeKey && card.status === "backlog") {
     const change = element("button", "Change routing", "task-action");
     change.onclick = () => openEditor(card);

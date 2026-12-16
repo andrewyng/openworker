@@ -82,6 +82,8 @@ export type WorkItem = {
   verification?: { source: string; sourceTaskId?: string; commit?: string; builder?: string; observed?: { head: string; dirty: boolean } };
   integrated?: { branch: string; commit: string; submission?: string };
   workerSession?: string;
+  continuation?: {workspaceRef:string; base:string; owner:string; runtime:string; resuming?:boolean};
+  canResume?: boolean;
   resolution?: { workspaceRef:string; feature:CodeSubmission; target:string; files:string[]; checks:string[] };
   integrationUncertain?: string;
   status: WorkStatus;
@@ -284,10 +286,16 @@ function shortText(value: Json | undefined, max: number): string | undefined {
   return typeof value === "string" && value.trim() && Buffer.byteLength(value.trim()) <= max ? value.trim() : undefined;
 }
 
+function canResume(item: WorkItem) {
+  return !!item.continuation && (item.strategy==="single" || !!item.milestones?.length) &&
+    !item.verifies && !item.resolution && !item.submission && !item.pushed && !item.integrated &&
+    (item.status==="blocked" || item.status==="needs_check");
+}
+
 function publicItem(item: WorkItem): WorkItem {
-  const { assignedBy: _assignedBy, assignmentRef: _reference, workerSession: _workerSession,
+  const { continuation: _continuation, assignedBy: _assignedBy, assignmentRef: _reference, workerSession: _workerSession,
     edits: _edits, createdInTurn: _turn, requestRef:_request, operatorNotes:_notes, ...view } = item;
-  return {...view,authors:item.authors ?? {title:"unknown",description:"unknown",criteria:"unknown"}};
+  return {...view,...(canResume(item) ? {canResume:true} : {}),authors:item.authors ?? {title:"unknown",description:"unknown",criteria:"unknown"}};
 }
 
 // The authenticated entry point supplies the writer. Text and tool arguments
@@ -696,7 +704,29 @@ export class WorkBoard {
       throw new UsageError(saveError);
   }
 
-  recordWorkerSession(taskId:string, session:string):void {
+  resumeCheckpoint(id:string, revision:number, sessionId:string) {
+    const card=this.state.items.find(item=>item.id===id);
+    if (!card || card.revision!==revision || !canResume(card) || this.closed || this.failed)
+      throw new UsageError("Refresh the ticket and check its current attempt.");
+    const binding=card.continuation!;
+    if (!card.workerSession || card.execution?.runtime!==binding.runtime || card.assignee!==binding.owner)
+      throw new UsageError("The original session or worker is unavailable.");
+    if (!this.acceptingWorker(binding.owner)) throw new UsageError("Resume the original worker first.");
+    if (card.status==="needs_check") {
+      const previous=this.room.snapshot().tasks.find(task=>task.assignmentRef===card.assignmentRef);
+      if (previous && !this.room.resolveTask(previous.id,"cancelled"))
+        throw new UsageError("Check the previous worker before continuing.");
+    }
+    const next:WorkItem={...card,status:"assigned",revision:revision+1,taskId:undefined,assignmentRef:undefined,
+      assignedBy:{sessionId,turnId:"resume-"+id,callId:String(revision)},continuation:{...binding,resuming:true},
+      result:undefined,report:undefined};
+    if (!this.saveItem(next,undefined,undefined,undefined,undefined,{action:"Resumed checkpoint with "+binding.owner,tool:"operator.resume"}))
+      throw new UsageError(saveError);
+    this.schedule();
+    return {revision:next.revision};
+  }
+
+  recordWorkerSession(taskId:string, session:string, base?:string):void {
     const item=this.assignment(taskId);
     if(!item || !/^[a-zA-Z0-9_-]{1,160}$/.test(session))throw new UsageError("Invalid worker conversation.");
     if(item.workerSession===session){
@@ -708,7 +738,10 @@ export class WorkBoard {
       return;
     }
     if(item.workerSession)throw new UsageError("This assignment is bound to another worker conversation.");
-    if(!this.commit({...this.state,items:this.state.items.map(i=>i===item?{...i,workerSession:session}:i)}))throw new UsageError(saveError);
+    const continuation = base && item.assignmentRef && item.assignee && item.execution &&
+      !item.verifies && !item.resolution && item.procedure?.mode!==2 && item.execution.source!=="joined"
+      ? {workspaceRef:item.assignmentRef,base,owner:item.assignee,runtime:item.execution.runtime} : undefined;
+    if(!this.commit({...this.state,items:this.state.items.map(i=>i===item?{...i,workerSession:session,continuation}:i)}))throw new UsageError(saveError);
   }
 
   returnMergeConflict(id:string,revision:number,feature:CodeSubmission,target:string,files:string[],turn?:string) {
@@ -789,6 +822,7 @@ export class WorkBoard {
 
     const released=new Set<string>();
     const items=this.state.items.map((item):WorkItem=>{
+      if (item.continuation?.resuming) return item;
       if ((action!=="pause" && action!=="drain") || item.status!=="assigned" || item.resolution || item.assignee!==name) return item;
       released.add(item.id);
       return {...item,revision:item.revision+1,status:"backlog",assignee:undefined,execution:undefined,assignedBy:undefined,
@@ -1264,6 +1298,7 @@ export class WorkBoard {
   }
 
   private assign(item: WorkItem, named: Json | undefined, ctx: Provenance): WorkItem {
+    if (canResume(item)) throw new UsageError("Use Resume on the ticket to keep the original worker and checkout.");
     if (item.strategy === "single" && item.implementationOwner) {
       if (named && named !== item.implementationOwner) throw new UsageError("This ticket is reserved for "+item.implementationOwner+".");
       named = item.implementationOwner;
@@ -1319,7 +1354,7 @@ export class WorkBoard {
     const limits=control.model ? control.limits : this.state.roleLimits?.[key];
     const execution=model && assignment?.execution && assignment.execution.source!=="joined"
       ? {...assignment.execution,model,...(limits?{limits}:{})} : assignment?.execution;
-    return { ...item, workerSession:item.resolution?item.workerSession:undefined, triage: undefined, status: "assigned", assignee: worker, execution:item.resolution?item.execution:execution, assignedBy: ctx, result: undefined, report: undefined, taskId: undefined,
+    return { ...item, continuation:undefined, workerSession:item.resolution?item.workerSession:undefined, triage: undefined, status: "assigned", assignee: worker, execution:item.resolution?item.execution:execution, assignedBy: ctx, result: undefined, report: undefined, taskId: undefined,
       assignmentRef: undefined, submission: undefined, pushed:undefined, verification: undefined, integrated: undefined };
   }
 
@@ -1760,6 +1795,7 @@ export class WorkBoard {
         case "review": {
           const note = shortText(args.note, 4000);
           if (!note || (args.outcome !== "accept" && args.outcome !== "reopen")) return { error: "Provide a review note and choose accept or reopen." };
+          if (canResume(item)) return {error:"Resume the saved assignment from its ticket."};
           if (item.status !== "review" && !(["blocked", "done"].includes(item.status) && args.outcome === "reopen"))
             return { error: "Accept a card in review, or reopen a card in review, blocked or done." };
           if (args.outcome==="accept" && unfinishedSubtasks(this.state.items,item.id))
@@ -1883,7 +1919,8 @@ export class WorkBoard {
   private settle(item: WorkItem, task?: MailroomTask, error?: string): void {
     const status: WorkStatus = error ? "blocked"
       : !task || task.status === "needs_check" ? "needs_check"
-      : task.status === "completed" && item.report?.outcome !== "blocked" ? "review" : "blocked";
+      : task.status === "completed" && item.report?.outcome !== "blocked" &&
+        (!item.milestones?.length || (item.report && item.milestones.every(step=>step.completedAt))) ? "review" : "blocked";
     if (item.status === status) return;
     if (item.assignmentRef) this.journal.finish(item.assignmentRef,task?.status==="failed" || task?.status==="cancelled" ? task.status : status);
     const next = {
@@ -1893,7 +1930,8 @@ export class WorkBoard {
     };
     const label = item.report?.verdict === "implementation_changes_required" && status === "blocked" ? "requires implementation changes" : status === "review" ? "is ready for review" : status === "needs_check" ? "needs an outcome check" : "is blocked";
     const retained = recoverableSubmission(next);
-    const followUp = retained ? "Inspect and test retained commit " + retained.commit +
+    const followUp = canResume(next) ? "The original checkout is reserved. Ask the operator to resume the checkpoint after checking the worker stopped."
+      : retained ? "Inspect and test retained commit " + retained.commit +
       " with workspace.checkout. If it passes, use work.recover_submission with evidence to restore review without reassigning."
       : status === "needs_check" ? "Confirm the outcome before retrying."
       : status==="blocked" && item.verifies && !item.closes && item.report?.verdict==="blocked"

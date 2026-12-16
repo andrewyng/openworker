@@ -1494,3 +1494,105 @@ test("a named MXC roster binds independent stage owners and the Lead closer", as
     assert.deepEqual(result.item?.owners,{builder:"implementer-1",reviewer:"verifier-1",closer:"Lead"},result.error);
   }
 });
+
+test("a checkpoint survives restart and resumes the original checkout once", async t=>{
+  const f=await sandbox(t);
+  const git=new GitTeam(await gitRepository(f.work,true),f.home);
+  const ref=git.newSession();
+  await git.lead(ref);
+  let checkout,starts=0,resumes=0,sessionMissing=true,interrupted=true;
+  const identity="session_original";
+  const session={id:identity,async snapshot(){return {}}};
+  let board, room;
+  const get=()=>board.snapshot().items[0];
+  const action=(name,args)=>board.execute({role:"lead"},name,args,{sessionId:"s_test",turnId:"lead",callId:randomUUID()});
+  const worker=(name,args)=>board.execute({role:"worker",taskId:get().taskId,name:"implementer-1"},name,
+    {id:get().id,revision:get().revision,...args},{sessionId:identity,turnId:"builder",callId:randomUUID()});
+  const spawn=async()=>({shared:true,engine:{
+    start(_choice,path){
+      starts++;
+      checkout=path;
+      return {id:identity,ensureWorkerSession:async()=>session,async runTurn(){
+        await writeFile(join(path,"draft.txt"),"saved work");
+        const result=worker("complete_milestone",{milestone:"M1",evidence:"Draft saved"});
+        assert.ok(result.item,result.error);
+        return {status:"failed",failure:"Provider offline"};
+      }};
+    },
+    async resumeWorker(id,_choice,path){
+      assert.equal(id,identity);
+      assert.equal(path,checkout);
+      if (sessionMissing) throw Error("Session expired");
+      resumes++;
+      return {id,ensureWorkerSession:async()=>session,unfinished:async()=>interrupted ? [{id:"approval"}] : undefined,
+        async continueTurn(_handlers,pending){
+          assert.equal(pending[0].id,"approval");
+          interrupted=false;
+          return {status:"cancelled"};
+        },
+        async runTurn(prompt){
+          assert.match(prompt,/Draft saved/);
+          assert.equal(await readFile(join(path,"draft.txt"),"utf8"),"saved work");
+          assert.ok(worker("complete_milestone",{milestone:"M2",evidence:"Tested"}).item);
+          return {status:"failed",failure:"Stop before submission"};
+        }};
+    },
+  }});
+  const open=()=>{
+    const team=new CliTeam([],f.home,{},git,spawn,true,{},[],{},{},"local/test",undefined,true,undefined,true);
+    room=team.createRoom({model:{provider:"local",name:"fixture"},mode:"ask"});
+    team.bindLead("s_test",room,ref);
+    board=team.board(room);
+    return team;
+  };
+  const first=open();
+  const created=action("create",{title:"Draft",criteria:"Verify",strategy:"single"}).item;
+  const planned=action("plan_milestones",{id:created.id,revision:created.revision,
+    milestones:[{title:"Draft",criteria:"Write"},{title:"Check",criteria:"Read"}]}).item;
+  action("assign",{id:created.id,revision:planned.revision,worker:"implementer-1"});
+  const stopped=()=>until(()=>get().status==="blocked");
+  await stopped();
+  assert.equal(get().canResume,true);
+  await first.close();
+  // Simulate a crash between the checkpoint write and the next model turn.
+  const journal=join(f.home,"mailroom-s_test.json");
+  const previous=JSON.parse(await readFile(journal,"utf8"));
+  previous.tasks[0].status="running";
+  await writeFile(journal,JSON.stringify(previous));
+  const statePath=join(f.home,"work-board-s_test.json");
+  const state=JSON.parse(await readFile(statePath,"utf8"));
+  state.items[0].status="running";
+  delete state.items[0].result;
+  await writeFile(statePath,JSON.stringify(state));
+  const second=open();
+  t.after(()=>second.close());
+  await until(()=>get().status==="needs_check");
+  const resume=()=>{
+    const {id,revision}=get();
+    board.resumeCheckpoint(id,revision,"s_test");
+    assert.throws(()=>board.resumeCheckpoint(id,revision,"s_test"),/Refresh/);
+  };
+  assert.ok(action("assign",{id:created.id,revision:get().revision,worker:"implementer-2"}).error);
+  resume();
+  await stopped();
+  assert.match(get().result,/unavailable/);
+  assert.equal(resumes,0);
+  sessionMissing=false;
+  resume();
+  await stopped();
+  assert.equal(room.snapshot().tasks.at(-1).status,"cancelled");
+  assert.equal(resumes,1);
+  resume();
+  await stopped();
+  assert.equal(resumes,2);
+  assert.equal(starts,1);
+  assert.equal(get().milestones[1].evidence,"Tested");
+  const {rename}=await import("node:fs/promises");
+  await rename(checkout,checkout+"-unavailable");
+  resume();
+  await stopped();
+  assert.match(get().result,/missing/);
+  assert.equal(resumes,2);
+  assert.equal(starts,1);
+  assert.equal(board.workspaceSnapshot().leadActivity.filter(e=>e.tool==="work.complete_milestone").length,2);
+});

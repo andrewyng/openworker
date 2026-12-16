@@ -701,6 +701,15 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
             say(`Work board MCP · ${await engine.team!.mcp!.viewerUrl(board)}`);
             break;
           }
+          const resumeTicket = /^resume (work-[1-9]\d*)$/.exec(arg);
+          if (resumeTicket) {
+            const card = board.snapshot().items.find(item=>item.id===resumeTicket[1]);
+            if (!card?.canResume) throw new UsageError("Choose a stopped ticket with a saved checkpoint.");
+            if (card.status==="needs_check") throw new UsageError("Verify the worker stopped, then use /worker resolve TASK stopped or /board resolve CARD stopped.");
+            board.resumeCheckpoint(card.id,card.revision,conversation.id!);
+            say("Resuming "+card.id+" with "+card.assignee+".");
+            break;
+          }
           const resolution = /^resolve (work-[1-9]\d*) (completed|stopped)$/.exec(arg);
           if (resolution) {
             const id = resolution[1]!;
@@ -710,7 +719,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
             say(`Recorded ${id} as ${outcome}.`);
             break;
           }
-          if (arg) throw new UsageError("Use /board, /board mcp, /board invite NAME [--role ROLE] [--ttl SECONDS], /board revoke NAME, or /board resolve CARD completed|stopped.");
+          if (arg) throw new UsageError("Use /board, /board mcp, /board invite NAME [--role ROLE] [--ttl SECONDS], /board revoke NAME, /board resume CARD, or /board resolve CARD completed|stopped.");
         } else {
           if (arg) throw new UsageError("Use /ui to open this session's mailroom.");
         }
