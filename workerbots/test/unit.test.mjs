@@ -929,6 +929,53 @@ test("one-shot output: the agent's words go to one stream and activity to the ot
   assert.equal(side.text, "thinking\n\n● $ ls\n");
 });
 
+test("hidden prompts keep secrets out of terminal output, recall and saved history", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "ow-hidden-prompt-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const historyFile = join(dir, "history.json");
+  const previous = Array.from({ length: 200 }, (_, index) => "command " + index);
+  await writeFile(historyFile, JSON.stringify(previous));
+  const input = new PassThrough(), out = memory();
+  const term = process.env.TERM;
+  process.env.TERM = "xterm-256color";
+  const prompt = new Prompter({ input, output: out.stream, isTTY: true, color: false, interactiveChoices: true }, historyFile);
+  t.after(() => {
+    prompt.close();
+    if (term === undefined) delete process.env.TERM;
+    else process.env.TERM = term;
+  });
+  const hidden = () => prompt.ask("Key: ", { secret: true });
+  const typed = hidden();
+  input.write("fixture-secret\r");
+  assert.equal(await typed, "fixture-secret");
+  const skipped = hidden();
+  input.write("\r");
+  assert.equal(await skipped, "");
+  const cancelled = hidden();
+  input.write("discarded-key\x03\x03");
+  assert.equal(await cancelled, INTERRUPTED);
+  assert.deepEqual(JSON.parse(await readFile(historyFile, "utf8")), previous);
+  const recalled = prompt.ask("> ");
+  input.write("\x1b[A\r");
+  assert.equal(await recalled, previous[0]);
+  const next = prompt.ask("> ");
+  // Ctrl+Y must not recover text cleared with Ctrl+C from the previous editor.
+  input.write("\x19ordinary command\r");
+  assert.equal(await next, "ordinary command");
+  assert.deepEqual(JSON.parse(await readFile(historyFile, "utf8")), ["ordinary command", ...previous.slice(0, 199)]);
+  assert.doesNotMatch(out.text, /fixture-secret|discarded-key/);
+});
+
+test("a hidden prompt works with history disabled during onboarding", async t => {
+  const input = new PassThrough(), out = memory();
+  const prompt = new Prompter({ input, output: out.stream, isTTY: true, color: false });
+  t.after(() => prompt.close());
+  const answer = prompt.ask("Key: ", { secret: true });
+  input.write("fixture-key\r");
+  assert.equal(await answer, "fixture-key");
+  assert.doesNotMatch(out.text, /fixture-key/);
+});
+
 test("the prompt reader: lines, a trailing backslash, end of input and Ctrl-C", async () => {
   const input = new PassThrough();
   const out = memory();
