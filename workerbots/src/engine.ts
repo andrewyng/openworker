@@ -693,7 +693,7 @@ export class Conversation {
     return this.engine.options.openshell !== undefined;
   }
 
-  async compact(additionalInstructions?: string): Promise<"compacted" | "no_history"> {
+  async compact(additionalInstructions?: string, journal=this.workBoard?.journal): Promise<"compacted" | "no_history"> {
     if (this.engine.options.leadRuntime || this.engine.options.harnessProtocol) throw new UsageError("The selected runtime manages compaction for this Lead.");
     if (!this.session) return "no_history";
     const result = await this.session.compact({
@@ -701,7 +701,7 @@ export class Conversation {
       keepRecentTokens: 0,
     });
     if (!result) return "no_history";
-    this.workBoard?.journal.clearContext(this.session.id);
+    journal?.recordCompaction(this.session.id,result.estimatedTokensAfter);
     return "compacted";
   }
 

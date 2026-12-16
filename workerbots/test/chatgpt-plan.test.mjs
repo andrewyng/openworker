@@ -214,6 +214,13 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
   assert.equal(item.taskId,waiting.taskId);
   assert.equal(item.humanHistory[0].note,"Keep the Hello greeting");
   assert.equal(item.implementationOwner,"implementer-1");
+  const workerContext=state.workBoard.telemetry.contexts.find(c=>c.agent==="implementer-1");
+  assert.equal(workerContext.tools,undefined,"View mode omits the registered tool inventory");
+  assert.ok(workerContext.compactions>=3,"Inspect counts milestone and automatic compactions");
+  const operator=await (await fetch(new URL("snapshot.json",board.url),{headers:{"X-OpenWorker-Write":board.key}})).json();
+  const workerTools=operator.workBoard.telemetry.contexts.find(c=>c.agent==="implementer-1").tools;
+  assert.ok(workerTools.some(name=>name.includes("submit")), "worker tools include submission");
+  assert.ok(!workerTools.some(name=>name.endsWith("__assign")), "worker tools exclude Lead assignment");
   assert.ok(midStep,"automatic compaction during M3");
   assert.ok(compactions>=3);
   assert.deepEqual(item.milestones.map(m=>m.compacted),["compacted","compacted",undefined]);

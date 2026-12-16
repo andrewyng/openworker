@@ -1441,7 +1441,7 @@ export class CliTeam {
               const step = finished.at(-1)!;
               if (completed < current.milestones.length && needsCompaction(current,step)) {
                 control.signal.throwIfAborted();
-                const outcome = await active.compact("Keep decisions, user clarifications, changed files and incomplete work. "+checkpoint(current));
+                const outcome = await active.compact("Keep decisions, user clarifications, changed files and incomplete work. "+checkpoint(current),board.journal);
                 board.recordBoundary(task.id,step.id,outcome);
                 control.record({kind:"model",label:outcome==="compacted" ? "Compacted after "+step.id : "No history to compact",time:new Date().toISOString()});
               }

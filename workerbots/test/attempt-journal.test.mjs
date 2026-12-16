@@ -225,10 +225,10 @@ test("a resumed session reports attached skills without losing its last context 
   const file = join(dir, "board.json");
   let journal = new AttemptJournal(file);
   t.after(async () => { journal.close(); await rm(dir, {recursive:true,force:true}); });
-  const bind = (id, skills) => journal.bindContext("lead", {
-    id, snapshot:async () => ({session:{compaction_config:{context_window:1000},skills}})
+  const bind = (id, skills, tools) => journal.bindContext("lead", {
+    id, snapshot:async () => ({session:{compaction_config:{context_window:1000},skills,tool_policy:{tools}}})
   }, {request:async () => ({skills:[{name:"review",description:"Review a submission",source:"coworker_bundle"}]})});
-  await bind("first", undefined);
+  await bind("first", undefined, {work__assign:{internal:"private"},coding__read_file:{}});
   assert.equal(journal.snapshot().contexts[0].skills, undefined);
   journal.native(null, {sessionId:"first",event:{type:"model_usage",event_id:5,turn_id:"turn",data:{input_tokens:200,output_tokens:12}}});
   journal.close();
@@ -236,9 +236,23 @@ test("a resumed session reports attached skills without losing its last context 
   await bind("first", ["review"]);
   const current = journal.snapshot().contexts[0];
   assert.equal(current.used,212);
+  assert.deepEqual(current.tools,["coding__read_file","work__assign"]);
+  const compact=(id,manual=false)=>journal.native(null,{sessionId:"first",
+    event:{type:"compacted",event_id:id,data:{manual,estimatedTokensAfter:100}}});
+  compact(6);
+  compact(6);
+  compact(4);
+  assert.equal(journal.snapshot().contexts[0].compactions,1);
+  assert.equal(journal.snapshot().contexts[0].used,100);
+  journal.recordCompaction("first",55);
+  compact(7,true);
+  assert.equal(journal.snapshot().contexts[0].used,55);
+  assert.equal(journal.snapshot().contexts[0].compactions,2);
   assert.deepEqual(current.skills,[{name:"review",description:"Review a submission",source:"coworker_bundle"}]);
   await bind("second", []);
   assert.deepEqual(journal.snapshot().contexts[0].skills,[]);
+  assert.equal(journal.snapshot().contexts[0].tools,undefined);
+  assert.equal(journal.snapshot().contexts[0].compactions,undefined);
   assert.equal(journal.snapshot().contexts[0].used,null);
   await bind("third", undefined);
   assert.equal(journal.snapshot().contexts[0].skills,undefined);

@@ -300,6 +300,7 @@ export async function openMailroomView(
         const board = workBoard?.()?.workspaceSnapshot();
         const mail = room.snapshot();
         if (!writeKey || request.headers["x-openworker-write"] !== writeKey) {
+          for (const context of board?.telemetry?.contexts ?? []) delete context.tools;
           for (const task of mail.tasks) {
             for (const event of task.trace ?? []) delete (event as TraceEvent).toolDetails;
           }
