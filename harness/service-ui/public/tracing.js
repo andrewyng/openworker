@@ -224,8 +224,8 @@ export function mountSessionTracing(
             r,
           ]),
         ).values(),
-      ];
-      nextSearch = page.next_cursor;
+      ].slice(0, 1000);
+      nextSearch = results.length < 1000 ? page.next_cursor : null;
       $(".tr-directory-state").textContent =
         `${results.length} session${results.length === 1 ? "" : "s"} loaded${nextSearch ? " · more available" : ""}`;
       directory();
@@ -425,8 +425,8 @@ export function mountSessionTracing(
       const unique = new Map(
         (more ? [...turns, ...incoming] : incoming).map((t) => [t.turn_id, t]),
       );
-      turns = [...unique.values()];
-      nextTurns = p.next_cursor;
+      turns = [...unique.values()].slice(0, 1000);
+      nextTurns = turns.length < 1000 ? p.next_cursor : null;
       pending = false;
       if (target?.turn_id && !turns.some((t) => t.turn_id === target.turn_id))
         turns.unshift({ ...target, session_id: sid });

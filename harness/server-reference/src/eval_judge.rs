@@ -207,7 +207,7 @@ pub(crate) async fn score(
     let snapshot = claim
         .session_case
         .as_ref()
-        .and_then(|_| claim.output.as_deref())
+        .and(claim.output.as_deref())
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
     let receipt = claim
         .required_receipt
