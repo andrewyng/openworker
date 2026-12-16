@@ -128,6 +128,8 @@ pub struct RunResult {
     pub interruptions: Vec<Interruption>,
     /// Stable ID of the submitted input; reuse it to retry after `OutcomeUnknown`.
     pub submission_id: Option<String>,
+    /// The engine's ID of the turn this run was; pass it to `observability` reads.
+    pub turn_id: Option<String>,
     /// Lead session's journal cursor when the run returned.
     pub cursor: i64,
     /// Team board at the end of the run, for sessions with subagents.
@@ -153,6 +155,7 @@ impl RunResult {
                 .filter_map(Interruption::from_wire)
                 .collect(),
             submission_id: v["submission_id"].as_str().map(str::to_owned),
+            turn_id: v["turn_id"].as_str().map(str::to_owned),
             cursor: v["cursor"].as_i64().unwrap_or(0),
             board: v.get("board").filter(|b| !b.is_null()).cloned(),
             provider_error: serde_json::from_value(v["provider_error"].clone()).ok(),

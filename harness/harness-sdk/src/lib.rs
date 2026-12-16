@@ -16,7 +16,7 @@ mod callbacks;
 mod provider_callbacks;
 mod review_callbacks;
 mod safety_callbacks;
-pub use application_tools::{Tool, ToolContext};
+pub use application_tools::{Tool, ToolContext, ToolFailure};
 pub use conversation::{ConversationSinkConfig, MemoryConfig};
 pub use openworker_runtime::inference_options::{InferenceOptions, ModelTimeouts};
 pub use openworker_runtime::safety as guardrails;
@@ -547,6 +547,12 @@ pub use openworker_runtime::compliance_export::Sink as ComplianceSink;
 
 #[cfg(feature = "evaluations")]
 pub use openworker_observability::evaluations;
+#[cfg(feature = "evaluations")]
+pub use openworker_observability::run_record;
+#[cfg(feature = "evaluations")]
+pub use openworker_observability::{file_scorers, scorers};
+#[cfg(feature = "evaluations")]
+pub mod scoring;
 
 mod attachments;
 pub use attachments::{Attachment, InputContent, UserInput};

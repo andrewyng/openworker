@@ -117,7 +117,8 @@ exporter credentials in the browser.
 <details><summary>Advanced: evaluation records, delivery and audit evidence</summary>
 
 These APIs store results supplied by your application. They do not run judges
-or provide a cluster evaluation UI.
+or provide a cluster evaluation UI. To compute a result from a finished run, see
+[evaluations](evals.md).
 
 ### Record evaluations
 

@@ -6,6 +6,8 @@ import { Observability } from "./observability.js";
 import { SessionMemory } from "./memory.js";
 export * from "./memory.js";
 export * from "./observability.js";
+export * from "./run-record.js";
+export * from "./scorers.js";
 import { normalizeSafety, type SafetyOptions, type SafetyHandler, type SafetyContext, type SafetyDecision } from "./safety.js";
 export * from "./safety.js";
 import { Service, type ServiceOptions } from "./service.js";
@@ -18,6 +20,7 @@ import { Transport } from "./transport.js";
 import { agentWire, dataOptions, validateCompactionTokenCount } from "./config.js";
 import {sandboxWire} from "./team-placement.js";
 import {
+  ToolFailure,
   ToolImageResult,
   checkMemberErrors,
   record,
@@ -100,6 +103,7 @@ function resultOf(value: unknown): RunResult {
     limitReached: (v.limit_reached ?? undefined) as RunResult["limitReached"],
     interruptions: v.interruptions.map(interruptionOf),
     submissionId: v.submission_id as string | null,
+    turnId: typeof v.turn_id === "string" ? v.turn_id : null,
     failure: typeof v.failure === "string" ? v.failure : undefined,
     providerError: providerDiagnostic(v.provider_error),
     cursor: Number(v.cursor),
@@ -360,13 +364,17 @@ export class Harness {
               }
             : {}),
         });
-    } catch {
+    } catch (error) {
       if (!controller.signal.aborted)
         await this.transport
           .callbackMessage("application/result", {
             owner: this.callbackOwner,
             invocation_id: id,
-            error: { code: "application_error" },
+            // Only a failure the tool declared carries its message to the engine.
+            error:
+              error instanceof ToolFailure
+                ? { kind: "failed", message: String(error.message).slice(0, 4000) }
+                : { code: "application_error" },
           })
           .catch(() => {});
     } finally {

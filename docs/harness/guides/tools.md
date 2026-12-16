@@ -75,6 +75,46 @@ Callbacks use the application's privileges. For scoped filesystem operations,
 see the complete [file-organizer tools](../../../skills/openworker-harness-builder/assets/local-script/file-tools.mjs)
 and [Node example](../../../skills/openworker-harness-builder/references/local-script.md).
 
+## Report a failure from an application callback
+
+A callback can fail in two ways, and the harness treats them differently.
+
+| The callback | The model sees | The run |
+|---|---|---|
+| Declares the failure with `ToolFailure` | The message, as the error result of that call | Continues. The model can try something else |
+| Throws or returns any other error, panics, or times out | Nothing from the error | Ends as failed. The harness cannot tell whether the action happened, and never retries it |
+
+Use `ToolFailure` when the tool ran, could not do what was asked, and the reason is safe
+to show: a file that does not exist, a value outside the allowed range. Keep everything
+else as an ordinary error, so a stack trace or a secret in an error text never reaches the
+model.
+
+<!-- sdk-tabs -->
+### TypeScript
+
+```typescript
+import { ToolFailure } from '@openworkerai/harness-sdk';
+// Inside execute():
+if (!(await exists(folder))) throw new ToolFailure(`Folder not found: ${args.path}`);
+```
+
+### Rust
+
+```rust
+use openworker_sdk::ToolFailure;
+// Inside the handler:
+if !folder.exists() {
+    return Err(ToolFailure::new(format!("Folder not found: {path}")).into());
+}
+```
+
+<!-- /sdk-tabs -->
+
+Requires a host advertising `application_tool_failures`; an older host treats a declared
+failure like any other error. The host cuts the message to 500 characters and masks common
+credential shapes. The call is recorded with the error result, so `tool_finished` and the
+run record show a failed call rather than one with no result.
+
 ## Connect an MCP server
 
 Connect a trusted remote server or launch a local executable before creating the

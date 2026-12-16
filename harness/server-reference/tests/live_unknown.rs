@@ -158,6 +158,18 @@ async fn live_uncertain_effect_reaches_model_then_read_runs_without_replay() {
         .unwrap()
         .iter()
         .any(|e| e.kind == "attachment_settled" && e.data["outcome_unknown"] == true));
+    // The journal keeps the state as a field, so a reader does not have to parse the text
+    // written for the model: the write may have happened, the read did.
+    let events = store.read_events(sid, 0).unwrap();
+    let finished = |tool: &str| {
+        events
+            .iter()
+            .find(|e| e.kind == "tool_finished" && e.data["name"] == tool)
+            .unwrap_or_else(|| panic!("no tool_finished entry for {tool}"))
+    };
+    assert_eq!(finished("write_file").data["outcome"], "unknown");
+    assert_eq!(finished("write_file").data["result"]["isError"], true);
+    assert!(finished("read_file").data.get("outcome").is_none());
     rt.shutdown().await.unwrap();
     drop(rt);
     drop(store);

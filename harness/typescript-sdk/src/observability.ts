@@ -1,5 +1,11 @@
 /** Optional trace queries. This module neither starts a server nor installs an exporter. */
+import { createHash, randomUUID } from "node:crypto";
 import { HarnessError, type Telemetry } from "./types.js";
+import { hostJson } from "./transport.js";
+import { runRecordFromWire, type RunRecord } from "./run-record.js";
+import { scoreItems, verdictFromWire, type RunVerdict, type ScoredRun, type Scorer } from "./scorers.js";
+/** Snapshots up to this size, as JSON text, travel inside the scoring call; larger ones go first, in pieces of this size. */
+const FILES_PIECE_BYTES=256*1024;
 export interface TraceQuery { sessionId:string; turnId:string; after?:number; through?:number; limit?:number }
 export interface TraceStep {
   version:number; deployment:string; role:string; trace_id:string; span_id:string;
@@ -45,6 +51,7 @@ export interface ObservabilityAdapter {
   timeline(query:TraceQuery):Promise<Timeline>;
   summary(query:TraceQuery):Promise<Summary>;
 }
+const CHANGED=Symbol("changed");
 function checked(q:TraceQuery):void {
   if (![q.sessionId,q.turnId].every(s=>typeof s==="string"&&/^[a-zA-Z0-9_-]{1,80}$/.test(s)) ||
       ![q.after??0,q.through??0,q.limit??100].every(n=>Number.isSafeInteger(n)&&n>=0) ||
@@ -62,6 +69,96 @@ export class Observability implements ObservabilityAdapter {
   async evidence(q:{sessionId:string;turnId:string;afterEventId?:number}):Promise<Record<string,unknown>> {
     checked({sessionId:q.sessionId,turnId:q.turnId});
     return await this.request("observability/evidence",{session_id:q.sessionId,turn_id:q.turnId,after_event_id:q.afterEventId??0}) as Record<string,unknown>;
+  }
+  /**
+   * The record of one turn, for evals: replies, tool calls with outcomes, approval decisions,
+   * usage, and a label saying how much of each part was really recorded.
+   *
+   * The engine builds it from what it stored, so it is the same for every SDK and can be read
+   * long after the run. Content follows the recording's `evidence` options; without them the
+   * record has names, order, outcomes and cost only. Recorded steps are written in the
+   * background: call `flush()` first when the turn has just ended. The record is frozen.
+   */
+  async runRecord(q:{sessionId:string;turnId:string}):Promise<RunRecord> {
+    checked({sessionId:q.sessionId,turnId:q.turnId});
+    // A turn that is still running can change between two reads of a large record. The
+    // engine says so instead of mixing them, and the read starts again.
+    for (let attempt=0;attempt<3;attempt++) {
+      const wire=await this.readRunRecord(q);
+      if (wire!==CHANGED) return runRecordFromWire(wire);
+    }
+    throw new HarnessError("Remote","The run record kept changing while it was being read; is the turn still running?");
+  }
+  /**
+   * Run checks on one finished run and get one verdict.
+   *
+   * `run.record` comes from `runRecord()`. `run.files` are two snapshots of a folder, taken
+   * with `snapshotFiles()` before the run and after it; the file checks need them.
+   *
+   * The ready-made checks run in the engine, by the rules every SDK shares: the checks on
+   * the record, and the file checks on the snapshots, which are sent along (in pieces when
+   * they are large; the two together may be 16 MiB of JSON at most). Your own
+   * `scorers.custom` code runs here. The engine combines all of them: `fail` if any check
+   * failed, else `error`, else `insufficient_evidence`, else `pass`, over the checks that
+   * are not optional.
+   *
+   * A RegExp is sent as its source, in a file check too. The engine's patterns have no
+   * look-around and no back-references; a pattern that uses them is refused with
+   * `InvalidInput`. And `\d`, `\w`, `\s` and `\b` also match non-English letters and digits.
+   *
+   * Throws `InvalidInput` when a check is written wrongly, and `Remote` when the record is
+   * not the turn's current record (the turn went on, or the record was not read from this engine).
+   */
+  async runScorers(run:ScoredRun,list:Scorer[],options:{timeoutMs?:number}={}):Promise<RunVerdict> {
+    const items=await scoreItems(run,list,options);
+    checked({sessionId:run.record.sessionId,turnId:run.record.turnId});
+    const files=run.files===undefined?{}:await this.sendFiles(run.files);
+    const answer=await this.request("observability/score",{session_id:run.record.sessionId,turn_id:run.record.turnId,items,record_digest:run.record.digest,...files}) as Record<string,unknown>|null;
+    if (typeof answer?.invalid==="string") throw new HarnessError("InvalidInput",answer.invalid);
+    if (answer?.changed===true) throw new HarnessError("Remote","The run record is not the turn's current record: the turn went on after it was read, or the record was not read from this engine. Read it again with runRecord() and score that.");
+    const verdict=verdictFromWire(answer?.verdict);
+    if (verdict.recordDigest!==run.record.digest) throw new HarnessError("Remote","The engine returned a verdict for another run record");
+    return verdict;
+  }
+  /**
+   * How the snapshots reach the engine. Small ones travel inside the scoring call. Larger
+   * ones are sent first, in pieces, under a name the scoring call then refers to; the
+   * engine drops them once that call has used them.
+   */
+  private async sendFiles(files:unknown):Promise<Record<string,unknown>> {
+    if (files===null||typeof files!=="object") throw new HarnessError("InvalidInput","files must be two snapshots: `before` and `after`");
+    // The same text the transport would write for them: a file name that is not valid Unicode is sent with U+FFFD.
+    const bytes=Buffer.from(hostJson(files));
+    if (bytes.length<=FILES_PIECE_BYTES) return {files};
+    const upload=`files-${randomUUID()}`;
+    for (let start=0,index=0;start<bytes.length;index++) {
+      let end=Math.min(start+FILES_PIECE_BYTES,bytes.length);
+      // Never cut inside a character.
+      while (end<bytes.length&&(bytes[end]!&0xc0)===0x80) end--;
+      const last=end===bytes.length;
+      // With the last piece goes the fingerprint of the whole text: the engine checks that the pieces add up to it.
+      const answer=await this.request("observability/score-files",{upload,index,chunk:bytes.subarray(start,end).toString("utf8"),last,...(last?{sha256:createHash("sha256").update(bytes).digest("hex")}:{})}) as Record<string,unknown>|null;
+      if (typeof answer?.invalid==="string") throw new HarnessError("InvalidInput",answer.invalid);
+      start=end;
+    }
+    return {files_upload:upload};
+  }
+  /** A record larger than one message arrives in pieces; offsets are the engine's, in bytes. */
+  private async readRunRecord(q:{sessionId:string;turnId:string}):Promise<unknown> {
+    let text="",offset=0,digest:string|null=null;
+    for (;;) {
+      const part=await this.request("observability/run-record",{session_id:q.sessionId,turn_id:q.turnId,offset,digest}) as Record<string,unknown>;
+      if (part?.changed===true) return CHANGED;
+      if (typeof part?.chunk!=="string"||typeof part.digest!=="string") throw new HarnessError("Remote","The engine returned a malformed run record answer");
+      text+=part.chunk; digest=part.digest;
+      if (part.next_offset===null||part.next_offset===undefined) break;
+      if (typeof part.next_offset!=="number"||part.next_offset<=offset) throw new HarnessError("Remote","The engine returned a malformed run record answer");
+      offset=part.next_offset;
+    }
+    let value:unknown;
+    try { value=JSON.parse(text); } catch { throw new HarnessError("Remote","The engine returned a run record that is not valid JSON"); }
+    if ((value as Record<string,unknown>|null)?.digest!==digest) throw new HarnessError("Remote","The run record does not match the digest the engine announced");
+    return value;
   }
   async recordEvaluation(q:TraceQuery,input:EvaluationInput,spanId?:string):Promise<{result:Evaluation;duplicate:boolean}> {
     checked(q);

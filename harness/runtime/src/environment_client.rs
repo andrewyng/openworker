@@ -45,6 +45,28 @@ struct Live {
     reservation: Reservation,
     connection: Option<Box<dyn Connection>>,
 }
+/// The state of a `tools/call` answer that `RemoteClient::request` made up because the real
+/// one never arrived: `unknown` (the call may have run) or `not_dispatched` (it was never
+/// sent). `None` for an answer that came from the tool. The journal keeps this as a field,
+/// so a reader does not have to parse the text written for the model.
+fn not_dispatched() -> Value {
+    json!({"isError":true,"content":[{"type":"text","text":json!({"type":"tool_not_dispatched","attachment_outcome_unknown":true,"message":"Original environment or tool connection unavailable/changed. No tool method was sent; do not switch environments or silently weaken policy."}).to_string()}]})
+}
+fn outcome_unknown() -> Value {
+    json!({"isError":true,"content":[{"type":"text","text":json!({"type":"tool_outcome_unknown","may_still_be_running":true,"message":"No confirmed result after possible delivery. Inspect the original environment before deciding how to continue; this is not permission to retry."}).to_string()}]})
+}
+pub(crate) fn lost_outcome(result: &Value) -> Option<&'static str> {
+    if result["isError"] != true {
+        return None;
+    }
+    let parts = result["content"].as_array().filter(|c| c.len() == 1)?;
+    let inner: Value = serde_json::from_str(parts[0]["text"].as_str()?).ok()?;
+    match inner["type"].as_str()? {
+        "tool_outcome_unknown" => Some("unknown"),
+        "tool_not_dispatched" => Some("not_dispatched"),
+        _ => None,
+    }
+}
 pub struct RemoteClient {
     store: SharedStore,
     provider: Arc<dyn Provider>,
@@ -145,9 +167,7 @@ impl RemoteClient {
             self.release(true).await?;
             self.busy = false;
             if method == "tools/call" {
-                return Ok(
-                    json!({"isError":true,"content":[{"type":"text","text":json!({"type":"tool_not_dispatched","attachment_outcome_unknown":true,"message":"Original environment or tool connection unavailable/changed. No tool method was sent; do not switch environments or silently weaken policy."}).to_string()}]}),
-                );
+                return Ok(not_dispatched());
             }
             bail!("Original environment or tool connection unavailable/changed");
         }
@@ -172,9 +192,7 @@ impl RemoteClient {
                 self.release(true).await?;
                 self.busy = false;
                 if method == "tools/call" {
-                    Ok(
-                        json!({"isError":true,"content":[{"type":"text","text":json!({"type":"tool_outcome_unknown","may_still_be_running":true,"message":"No confirmed result after possible delivery. Inspect the original environment before deciding how to continue; this is not permission to retry."}).to_string()}]}),
-                    )
+                    Ok(outcome_unknown())
                 } else {
                     bail!("Remote MCP discovery failed")
                 }
@@ -185,5 +203,32 @@ impl RemoteClient {
         let unknown = self.busy;
         self.busy = true;
         self.release(unknown).await
+    }
+}
+
+#[cfg(test)]
+mod lost_outcome_tests {
+    use super::*;
+    #[test]
+    fn a_made_up_answer_is_told_apart_from_a_tool_that_failed() {
+        assert_eq!(lost_outcome(&outcome_unknown()), Some("unknown"));
+        assert_eq!(lost_outcome(&not_dispatched()), Some("not_dispatched"));
+        // An ordinary error from the tool, and an ordinary result.
+        assert_eq!(
+            lost_outcome(
+                &json!({"isError":true,"content":[{"type":"text","text":"No such folder"}]})
+            ),
+            None
+        );
+        assert_eq!(
+            lost_outcome(
+                &json!({"isError":true,"content":[{"type":"text","text":"{\"type\":\"other\"}"}]})
+            ),
+            None
+        );
+        let mut fine = outcome_unknown();
+        fine["isError"] = json!(false);
+        assert_eq!(lost_outcome(&fine), None);
+        assert_eq!(lost_outcome(&json!({"isError":true})), None);
     }
 }

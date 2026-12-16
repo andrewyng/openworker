@@ -81,10 +81,13 @@ impl Bridge {
                 Ok(callback_output(&value)?)
             } else {
                 // Error contents are app-provided. Do not forward arbitrary stack traces/secrets.
-                Err(ToolError::new(
-                    "outcome_unknown",
-                    "Application tool did not confirm its outcome; inspect the app before retrying",
-                ))
+                // The one exception is a failure the tool declared on purpose.
+                Err(declared_failure(&value["error"]).unwrap_or_else(|| {
+                    ToolError::new(
+                        "outcome_unknown",
+                        "Application tool did not confirm its outcome; inspect the app before retrying",
+                    )
+                }))
             };
             let mut pending = self.pending.lock().unwrap();
             let item = pending
@@ -96,6 +99,34 @@ impl Bridge {
         }
         Ok(json!({"accepted":true}))
     }
+}
+/// The longest message of a declared failure that reaches the model and the journal.
+const FAILURE_MESSAGE_CHARS: usize = 500;
+
+/// A failure the tool declared on purpose: `error: {"kind":"failed","message":"..."}`. The
+/// tool says it ran, did not do what was asked, and that the message may be shown. The
+/// message is cut and common credential shapes are masked. Every other error stays hidden.
+fn declared_failure(error: &Value) -> Option<ToolError> {
+    if error["kind"] != "failed" {
+        return None;
+    }
+    let text: String = error["message"]
+        .as_str()
+        .unwrap_or("")
+        .chars()
+        .take(8 * FAILURE_MESSAGE_CHARS)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    // Mask before cutting, so a credential cut in half cannot slip through.
+    let text = openworker_telemetry::redact(text.trim());
+    let mut message: String = text.chars().take(FAILURE_MESSAGE_CHARS).collect();
+    if text.chars().count() > FAILURE_MESSAGE_CHARS {
+        message.push('…');
+    }
+    if message.is_empty() {
+        message = "The tool reported a failure.".into();
+    }
+    Some(ToolError::new("tool_failed", message))
 }
 fn callback_output(value: &Value) -> Result<ToolOutput> {
     let output = value.get("output").context("Missing callback output")?;
@@ -202,6 +233,48 @@ impl Tool for Proxy {
                 response=rx=>response.unwrap_or_else(|_|Err(ToolError::new("outcome_unknown","Application callback result lost; do not replay"))),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+    #[test]
+    fn only_a_declared_failure_reaches_the_model_cut_and_masked() {
+        let told = declared_failure(&json!({"kind":"failed","message":"Folder not found: photos"}))
+            .unwrap();
+        assert_eq!(told.code, "tool_failed");
+        assert_eq!(told.message, "Folder not found: photos");
+        // An error that does not declare itself stays hidden: a thrown exception, a crash.
+        assert!(declared_failure(&json!({"code":"application_error"})).is_none());
+        assert!(declared_failure(&json!({"message":"stack trace"})).is_none());
+        assert!(declared_failure(&json!({"kind":"other","message":"x"})).is_none());
+        assert!(declared_failure(&json!("failed")).is_none());
+        // A long message is cut; line breaks and other control characters become spaces.
+        let long = declared_failure(&json!({"kind":"failed","message":"a\nb".repeat(400)}))
+            .unwrap()
+            .message;
+        assert_eq!(long.chars().count(), FAILURE_MESSAGE_CHARS + 1);
+        assert!(long.ends_with('…') && !long.contains('\n'));
+        // A credential in the message is masked.
+        let key = format!("sk-{}", "a1B2c3D4".repeat(5));
+        let masked = declared_failure(
+            &json!({"kind":"failed","message":format!("Upload refused for key {key}")}),
+        )
+        .unwrap()
+        .message;
+        assert!(masked.starts_with("Upload refused for key") && !masked.contains(&key));
+        // No message, or one that is not text, gives a fixed sentence.
+        for empty in [
+            json!({"kind":"failed"}),
+            json!({"kind":"failed","message":7}),
+            json!({"kind":"failed","message":"  "}),
+        ] {
+            assert_eq!(
+                declared_failure(&empty).unwrap().message,
+                "The tool reported a failure."
+            );
+        }
     }
 }
 

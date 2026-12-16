@@ -1,0 +1,518 @@
+//! Run record for evals. The host loads one turn from its own stores, applies the app's
+//! evidence policy, and hands plain data to the shared builder in `openworker-observability`.
+//! The rules live there; nothing here decides what a tool call's outcome was.
+//!
+//! Trusted host query boundary, like the other observability reads: no model tool can call it.
+use super::Host;
+use anyhow::{ensure, Result};
+use openworker_observability::{
+    file_scorers::Files,
+    run_record::{self, Approval, Config, Entry, Input, Policy, RunRecord, SubRuns, TurnData},
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::time::{Duration, Instant};
+
+/// One answer stays far below the 1 MiB frame limit, also after JSON escaping doubles it.
+const CHUNK_BYTES: usize = 256 * 1024;
+/// A turn whose kept journal entries are larger than this is read up to here and labelled.
+const MAX_JOURNAL_BYTES: usize = 32 * 1024 * 1024;
+const MAX_SUB_RUNS: usize = 64;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Query {
+    session_id: String,
+    turn_id: String,
+    #[serde(default)]
+    offset: usize,
+    /// The digest the first answer carried. Required after the first read. When the record
+    /// has changed since, the answer is `changed: true` and the client starts again, so two
+    /// versions are never glued together.
+    #[serde(default)]
+    digest: Option<String>,
+}
+
+/// One scoring call: the turn to judge and the checks, as data.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Score {
+    session_id: String,
+    turn_id: String,
+    /// Checked one by one, so a wrong check is answered with its position and its message.
+    items: Vec<Value>,
+    /// Two listings of a folder, one taken before the run and one after. The file checks are
+    /// made on them, and the verdict carries their fingerprint.
+    #[serde(default)]
+    files: Option<Value>,
+    /// The same listings, sent before in pieces because they are too large for one message:
+    /// the name the pieces were sent under. Used once.
+    #[serde(default)]
+    files_upload: Option<String>,
+    /// The digest of the record the caller's own results were made on. When the turn has
+    /// changed since, the answer is `changed: true`: results for two versions of a turn are
+    /// never combined into one verdict.
+    #[serde(default)]
+    record_digest: Option<String>,
+}
+/// A verdict is one answer, so it stays below the 1 MiB frame limit.
+const MAX_VERDICT_BYTES: usize = 512 * 1024;
+
+/// One piece of two folder listings that are too large for one message.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Piece {
+    /// A name the caller chose for this upload.
+    upload: String,
+    /// Pieces are numbered from 0 and arrive in order. Piece 0 starts the upload again.
+    index: usize,
+    /// The next part of the listings' JSON text.
+    chunk: String,
+    #[serde(default)]
+    last: bool,
+    /// With the last piece: SHA-256 of the whole text, in hex. The pieces must add up to it.
+    #[serde(default)]
+    sha256: Option<String>,
+}
+/// Both listings together, as JSON text. About 55,000 files in each.
+const MAX_FILES_BYTES: usize = 16 * 1024 * 1024;
+/// Listings held at one time. One more pushes out the one that was touched longest ago.
+const MAX_UPLOADS: usize = 4;
+/// Listings that no scoring call asked for are dropped after this long.
+const UPLOAD_KEPT: Duration = Duration::from_secs(600);
+
+enum Listings {
+    Arriving { text: String, pieces: usize },
+    Whole(Box<Files>),
+}
+pub(super) struct Upload {
+    listings: Listings,
+    touched: Instant,
+}
+/// Uploads by the name their caller gave them.
+pub(super) type Uploads = std::collections::BTreeMap<String, Upload>;
+
+/// The entry kinds the builder reads. Streaming deltas and progress are left in the store.
+fn kept(kind: &str) -> bool {
+    kind.starts_with("turn_")
+        || matches!(
+            kind,
+            "tool_started"
+                | "tool_finished"
+                | "assistant_message"
+                | "interaction_required"
+                | "interaction_resolved"
+        )
+}
+
+impl Host {
+    pub(super) async fn run_record_dispatch(&self, p: Value) -> Result<Value> {
+        let q: Query = serde_json::from_value(p)?;
+        crate::TraceQuery::turn(&q.session_id, &q.turn_id).validate()?;
+        ensure!(
+            q.offset == 0 || q.digest.is_some(),
+            "A later read of a run record needs the digest of the first"
+        );
+        let record = self.run_record(&q.session_id, &q.turn_id).await?;
+        // A turn that is still running can change between two reads. Say so as an answer,
+        // not as an error: clients do not show error texts to apps.
+        if q.digest.as_ref().is_some_and(|d| *d != record.digest) {
+            return Ok(json!({"version":1,"changed":true,"digest":record.digest}));
+        }
+        let text = serde_json::to_string(&record)?;
+        ensure!(
+            q.offset <= text.len() && text.is_char_boundary(q.offset),
+            "Invalid run record offset"
+        );
+        let mut end = (q.offset + CHUNK_BYTES).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        Ok(
+            json!({"version":1,"digest":record.digest,"bytes":text.len(),"offset":q.offset,"next_offset":(end<text.len()).then_some(end),"chunk":&text[q.offset..end]}),
+        )
+    }
+
+    /// Runs ready-made checks on one turn and combines them, with results the caller
+    /// computed itself, into one verdict. The rules are in `openworker-observability`.
+    ///
+    /// A request the caller wrote wrongly (an unknown check, a bad pattern, a duplicate name)
+    /// is answered with `invalid` and a message. It is an answer, not an error: clients do
+    /// not show error texts to apps, and this text is for the person who wrote the check.
+    pub(super) async fn score_dispatch(&self, p: Value) -> Result<Value> {
+        use openworker_observability::scorers;
+        let q: Score = serde_json::from_value(p)?;
+        crate::TraceQuery::turn(&q.session_id, &q.turn_id).validate()?;
+        let invalid = |message: String| Ok(json!({"version":1,"invalid":message}));
+        // Listings sent in pieces are taken out first: whatever this call answers, they are
+        // not kept.
+        let uploaded = q.files_upload.as_ref().map(|name| {
+            let mut uploads = self.score_files.lock().unwrap();
+            uploads.retain(|_, u| u.touched.elapsed() < UPLOAD_KEPT);
+            uploads.remove(name)
+        });
+        let files: Option<Files> = match (q.files, uploaded) {
+            (Some(_), Some(_)) => {
+                return invalid("give `files` or `files_upload`, and not both".into())
+            }
+            (Some(files), None) => match serde_json::from_value(files) {
+                Ok(files) => Some(files),
+                Err(error) => return invalid(format!("files: {error}")),
+            },
+            (
+                None,
+                Some(Some(Upload {
+                    listings: Listings::Whole(files),
+                    ..
+                })),
+            ) => Some(*files),
+            (None, Some(_)) => {
+                return invalid(
+                    "the listings named by `files_upload` are not here: their last piece never arrived, they were used by an earlier scoring call, or they were sent more than 10 minutes ago. Send them again".into(),
+                )
+            }
+            (None, None) => None,
+        };
+        let mut items = Vec::with_capacity(q.items.len().min(scorers::MAX_ITEMS));
+        if q.items.len() <= scorers::MAX_ITEMS {
+            for (n, item) in q.items.into_iter().enumerate() {
+                match serde_json::from_value::<scorers::Item>(item) {
+                    Ok(item) => items.push(item),
+                    Err(error) => return invalid(format!("check {}: {error}", n + 1)),
+                }
+            }
+        } else {
+            return invalid(format!(
+                "one scoring call takes at most {} checks, and this one has {}",
+                scorers::MAX_ITEMS,
+                q.items.len()
+            ));
+        }
+        let record = self.run_record(&q.session_id, &q.turn_id).await?;
+        if q.record_digest
+            .as_ref()
+            .is_some_and(|d| *d != record.digest)
+        {
+            return Ok(json!({"version":1,"changed":true,"digest":record.digest}));
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let verdict = match scorers::run(&record, &items, files.as_ref(), now) {
+            Ok(verdict) => verdict,
+            Err(scorers::Invalid(message)) => return invalid(message),
+        };
+        let bytes = serde_json::to_vec(&verdict)?.len();
+        if bytes > MAX_VERDICT_BYTES {
+            return invalid(format!(
+                "the verdict is too large for one answer ({bytes} bytes); score fewer checks in one call"
+            ));
+        }
+        Ok(json!({"version":1,"verdict":verdict}))
+    }
+
+    /// Takes one piece of two folder listings that are too large for one message. After the
+    /// last piece the listings are read; a scoring call then names them with `files_upload`.
+    ///
+    /// Like a wrong check, a wrong piece is answered with `invalid` and a message.
+    pub(super) fn score_files_dispatch(&self, p: Value) -> Result<Value> {
+        let piece: Piece = serde_json::from_value(p)?;
+        ensure!(
+            (1..=64).contains(&piece.upload.len())
+                && piece
+                    .upload
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+            "Invalid upload name"
+        );
+        let invalid = |message: &str| Ok(json!({"version":1,"invalid":message}));
+        let mut uploads = self.score_files.lock().unwrap();
+        uploads.retain(|_, u| u.touched.elapsed() < UPLOAD_KEPT);
+        if piece.index == 0 {
+            uploads.remove(&piece.upload);
+            while uploads.len() >= MAX_UPLOADS {
+                let oldest = uploads
+                    .iter()
+                    .min_by_key(|(_, u)| u.touched)
+                    .map(|(name, _)| name.clone());
+                match oldest {
+                    Some(name) => uploads.remove(&name),
+                    None => break,
+                };
+            }
+            uploads.insert(
+                piece.upload.clone(),
+                Upload {
+                    listings: Listings::Arriving {
+                        text: String::new(),
+                        pieces: 0,
+                    },
+                    touched: Instant::now(),
+                },
+            );
+        }
+        let Some(upload) = uploads.get_mut(&piece.upload) else {
+            return invalid("this piece belongs to listings that are not here: their first piece never arrived, or they were dropped. Send them again from the first piece");
+        };
+        let Listings::Arriving { text, pieces } = &mut upload.listings else {
+            return invalid("these listings are already whole. Start again from the first piece to replace them");
+        };
+        if piece.index != *pieces {
+            uploads.remove(&piece.upload);
+            return invalid("the pieces of the listings did not arrive in order. Send them again from the first piece");
+        }
+        if text.len() + piece.chunk.len() > MAX_FILES_BYTES {
+            uploads.remove(&piece.upload);
+            return invalid("the two listings are larger than 16 MiB together. List fewer files: lower the limit of entries, or leave folders out");
+        }
+        text.push_str(&piece.chunk);
+        *pieces += 1;
+        upload.touched = Instant::now();
+        let received = *pieces;
+        if piece.last {
+            let whole = openworker_observability::file_scorers::fingerprint(&mut text.as_bytes())?;
+            if piece.sha256.as_deref() != Some(whole.as_str()) {
+                uploads.remove(&piece.upload);
+                return invalid("the pieces do not add up to the listings that were sent: the fingerprint of the whole text is missing or differs. Send them again from the first piece");
+            }
+            match serde_json::from_str::<Files>(text) {
+                Ok(files) => upload.listings = Listings::Whole(Box::new(files)),
+                Err(error) => {
+                    uploads.remove(&piece.upload);
+                    return Ok(json!({"version":1,"invalid":format!("files: {error}")}));
+                }
+            }
+        }
+        Ok(json!({"version":1,"received":received}))
+    }
+
+    async fn run_record(&self, sid: &str, tid: &str) -> Result<RunRecord> {
+        // Without an evidence policy the app has not opted into content: names, order,
+        // outcomes and cost only.
+        let policy = self
+            .config
+            .recording
+            .as_ref()
+            .and_then(|r| r.evidence.as_ref())
+            .map_or(Policy::NO_CONTENT, |e| Policy {
+                user_input: e.user_input,
+                assistant_output: e.assistant_output,
+                tool_arguments: e.tool_arguments,
+                tool_results: e.tool_results,
+            });
+        let mut turn = self.load_turn(sid, tid, None).await?;
+        // A store that cannot list sub-agent runs says so; the builder labels the gap.
+        let links = self.store.lock().unwrap().observation_children(sid, tid);
+        let mut sub = SubRuns::default();
+        if let Ok(links) = links {
+            sub.listed = true;
+            let mut seen = std::collections::BTreeSet::new();
+            for link in links.into_iter().take(MAX_SUB_RUNS) {
+                let child_turn = link.child_turn_id.filter(|turn| {
+                    self.store
+                        .lock()
+                        .unwrap()
+                        .has_turn(&link.child_session_id, turn)
+                        .unwrap_or(false)
+                });
+                let Some(child_turn) = child_turn else {
+                    sub.without_turn.push(link.agent_id);
+                    continue;
+                };
+                if !seen.insert((link.child_session_id.clone(), child_turn.clone())) {
+                    continue;
+                }
+                let mut child = self
+                    .load_turn(&link.child_session_id, &child_turn, Some(link.agent_id))
+                    .await?;
+                // A sub-agent's record is not given sub-runs of its own.
+                child.sub_runs.listed = true;
+                sub.records.push(run_record::build(child, policy));
+            }
+        }
+        turn.sub_runs = sub;
+        Ok(run_record::build(turn, policy))
+    }
+
+    /// One turn, as it will stay. The engine core reports a turn as finished first and closes
+    /// the turn's own recorded step after its cleanup, and the recorder writes on its own
+    /// thread. A record read in between has no wall time and changes once more, so a check
+    /// that names its digest is refused. When that step is still missing, wait for it and
+    /// read once more. The wait is bounded; after it the record is built from what is there.
+    async fn load_turn(&self, sid: &str, tid: &str, agent_id: Option<String>) -> Result<TurnData> {
+        let (turn, closing_step_missing) = self.read_turn(sid, tid, agent_id.clone()).await?;
+        if !closing_step_missing {
+            return Ok(turn);
+        }
+        self.settle(sid).await;
+        Ok(self.read_turn(sid, tid, agent_id).await?.0)
+    }
+
+    /// The turn as the stores hold it now, and whether a finished turn's closing step has
+    /// not reached the recording store yet.
+    async fn read_turn(
+        &self,
+        sid: &str,
+        tid: &str,
+        agent_id: Option<String>,
+    ) -> Result<(TurnData, bool)> {
+        let (session, entries, entries_truncated, approvals, ended) = {
+            let store = self.store.lock().unwrap();
+            ensure!(
+                store.has_turn(sid, tid)?,
+                "Run record target turn unavailable"
+            );
+            let session = store.metadata(sid)?;
+            let through = store.cursor(sid)?;
+            let mut entries = Vec::new();
+            let mut approvals: Vec<Approval> = Vec::new();
+            let mut bytes = 0usize;
+            let mut truncated = false;
+            let mut observed: Option<openworker_runtime::store::TurnObservation> = None;
+            let mut ended = false;
+            let mut after = 0;
+            // Journal reads are bounded pages; walk them to the end of the session.
+            'pages: while after < through {
+                let page = store.events(sid, after)?;
+                if page.is_empty() {
+                    break;
+                }
+                for event in page {
+                    after = event.event_id;
+                    if event.turn_id.as_deref() != Some(tid) {
+                        continue;
+                    }
+                    match event.kind.as_str() {
+                        "execution_segment_started" => {
+                            observed = serde_json::from_value(event.data["observation"].clone())
+                                .ok()
+                                .or(observed);
+                        }
+                        "turn_completed" | "turn_failed" | "turn_cancelled" => ended = true,
+                        _ => {}
+                    }
+                    // The engine's own rule for what an approval entry means.
+                    if let Some(decision) =
+                        openworker_runtime::permissions::approval_decision(&event)
+                    {
+                        let decision: Approval =
+                            serde_json::from_value(serde_json::to_value(decision)?)?;
+                        if !approvals.iter().any(|a| {
+                            a.interaction_id == decision.interaction_id
+                                && a.origin == decision.origin
+                                && a.verdict == decision.verdict
+                        }) {
+                            approvals.push(decision);
+                        }
+                    }
+                    if !kept(&event.kind) {
+                        continue;
+                    }
+                    bytes += serde_json::to_vec(&event.data)?.len();
+                    if bytes > MAX_JOURNAL_BYTES {
+                        truncated = true;
+                        break 'pages;
+                    }
+                    entries.push(Entry {
+                        id: event.event_id,
+                        kind: event.kind,
+                        data: event.data,
+                    });
+                }
+            }
+            let ended = observed.filter(|_| ended && !truncated);
+            (session, entries, truncated, approvals, ended)
+        };
+        let current = session.turn.as_ref().filter(|t| t.id == tid);
+        let input = current.map_or_else(
+            || {
+                Input::Unavailable(
+                    "The engine keeps the request text only for the session's latest turn, and this is an earlier one.".into(),
+                )
+            },
+            |t| Input::Text(t.text.clone()),
+        );
+        let status = current.map(|t| t.status.clone());
+        let mut closing_step_missing = false;
+        let (steps, steps_truncated, summary) = match self.recording.clone() {
+            None => (None, false, None),
+            Some(recording) => {
+                use openworker_observability::{
+                    query::{Query, Scope, MAX_SUMMARY_STEPS},
+                    summary,
+                };
+                let mut canonical = super::observability::canonical(&session, tid);
+                // The session keeps a turn's closing state for its latest turn only. For an
+                // earlier turn that has ended, the journal holds the same values.
+                if let (None, Some(observed)) = (current, &ended) {
+                    canonical.terminal = true;
+                    canonical.expected_segments = Some(observed.segments);
+                    canonical.first_started_ms = Some(observed.first_started_at_ms);
+                    canonical.last_span_id = Some(
+                        observed
+                            .last_segment
+                            .span
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect(),
+                    );
+                }
+                let closing_step = canonical
+                    .terminal
+                    .then(|| canonical.last_span_id.clone())
+                    .flatten();
+                let read = Query {
+                    deployment: recording.options.deployment.clone(),
+                    scopes: vec![Scope {
+                        session_hash: openworker_runtime::bundle::digest(sid.as_bytes()),
+                        turn_hash: openworker_runtime::bundle::digest(tid.as_bytes()),
+                    }],
+                    after: 0,
+                    through: None,
+                    limit: MAX_SUMMARY_STEPS,
+                };
+                let permit = self
+                    .recording_readers
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| anyhow::anyhow!("Recording readers busy"))?;
+                let page = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    recording.options.open()?.timeline(&read)
+                })
+                .await??;
+                let summary = summary::build(&page, canonical);
+                let truncated = page.next.is_some();
+                closing_step_missing = !truncated
+                    && closing_step
+                        .is_some_and(|id| !page.steps.iter().any(|s| s.step.span_id == id));
+                (
+                    Some(page.steps.into_iter().map(|s| s.step).collect()),
+                    truncated,
+                    Some(summary),
+                )
+            }
+        };
+        let turn = TurnData {
+            session_id: sid.into(),
+            turn_id: tid.into(),
+            agent_id,
+            status,
+            input,
+            entries,
+            entries_truncated,
+            approvals: Some(approvals),
+            steps,
+            steps_truncated,
+            summary,
+            config: Some(Config {
+                agent: session.coworker.clone(),
+                model: session.model.clone(),
+                bundle_digest: session.bundle_digest.clone(),
+                tool_schema_digest: session.schema_digest.clone().unwrap_or_default(),
+            }),
+            sub_runs: SubRuns::default(),
+        };
+        Ok((turn, closing_step_missing))
+    }
+}
