@@ -1502,7 +1502,8 @@ test("a checkpoint survives restart and resumes the original checkout once", asy
   await git.lead(ref);
   let checkout,starts=0,resumes=0,sessionMissing=true,interrupted=true;
   const identity="session_original";
-  const session={id:identity,async snapshot(){return {}}};
+  const policies=[];
+  const session={id:identity,async snapshot(){return {}},async setLocalApprovalMode(mode,future){policies.push([mode,future])}};
   let board, room;
   const get=()=>board.snapshot().items[0];
   const action=(name,args)=>board.execute({role:"lead"},name,args,{sessionId:"s_test",turnId:"lead",callId:randomUUID()});
@@ -1539,7 +1540,7 @@ test("a checkpoint survives restart and resumes the original checkout once", asy
     },
   }});
   const open=()=>{
-    const team=new CliTeam([],f.home,{},git,spawn,true,{},[],{},{},"local/test",undefined,true,undefined,true);
+    const team=new CliTeam([],f.home,{},git,spawn,true,{},[],{},{},"local/test",undefined,true,undefined,true,undefined,undefined,true);
     room=team.createRoom({model:{provider:"local",name:"fixture"},mode:"ask"});
     team.bindLead("s_test",room,ref);
     board=team.board(room);
@@ -1578,6 +1579,8 @@ test("a checkpoint survives restart and resumes the original checkout once", asy
   assert.match(get().result,/unavailable/);
   assert.equal(resumes,0);
   sessionMissing=false;
+  await second.workerAccess("s_test","approval-mode",{name:"implementer-1",previous:"auto-approve",mode:"ask"});
+  policies.length=0;
   resume();
   await stopped();
   assert.equal(room.snapshot().tasks.at(-1).status,"cancelled");
@@ -1585,6 +1588,7 @@ test("a checkpoint survives restart and resumes the original checkout once", asy
   resume();
   await stopped();
   assert.equal(resumes,2);
+  assert.deepEqual(policies,[["ask",true],["ask",true]]);
   assert.equal(starts,1);
   assert.equal(get().milestones[1].evidence,"Tested");
   const {rename}=await import("node:fs/promises");
@@ -1595,4 +1599,43 @@ test("a checkpoint survives restart and resumes the original checkout once", asy
   assert.equal(resumes,2);
   assert.equal(starts,1);
   assert.equal(board.workspaceSnapshot().leadActivity.filter(e=>e.tool==="work.complete_milestone").length,2);
+});
+
+test("two managed builders resume their own milestones and integrate both parallel subtasks",async t=>{
+  const {team,board,execute,room,work}=await fixture(t,true,true);
+  const perform=(name,args)=>{const r=execute(name,args);assert.ok(r.item,r.error);return r.item};
+  const get=id=>board.snapshot().items.find(item=>item.id===id);
+  const parent=perform("create",{title:"Release",criteria:"Merge both files",strategy:"parallel",autoCompleteOnSubtasksDone:true});
+  const children=["One","Two"].map(title=>{
+    const card=perform("create",{title,criteria:"Verify the file",parentId:parent.id,strategy:"single",role:"implementer"});
+    return perform("plan_milestones",{id:card.id,revision:card.revision,milestones:[
+      {title:"Draft",criteria:"Write the file",compactAfter:true},{title:"Finish",criteria:"Commit and check",coding:true},
+    ]});
+  });
+  for (const name of ["builder-1","builder-2"])
+    await team.workerAccess("s_test","add",{role:"implementer",name,runtime:"claude"});
+  children.forEach(({id,revision},i)=>perform("assign",{id,revision,worker:"builder-"+(i+1)}));
+  await until(()=>children.every(({id})=>["review","blocked","needs_check"].includes(get(id).status)));
+  assert.equal(room.snapshot().tasks.length,2);
+  const workspace=team.leadTools().find(group=>group.namespace==="workspace").tools;
+  let merged;
+  for (const [index,{id}] of children.entries()) {
+    const card=get(id);
+    assert.equal(card.status,"review",card.result);
+    assert.equal(card.assignee,"builder-"+(index+1));
+    assert.deepEqual(card.milestones.map(m=>m.evidence),["Drafted "+id+".txt","Checked "+id+".txt"]);
+    assert.deepEqual(card.milestones[1].commits,[card.submission.commit]);
+    assert.equal(card.milestones[0].compacted,undefined);
+    assert.equal(board.workspaceSnapshot().telemetry.byCard[id].implementation,24);
+    assert.equal(get(parent.id).status,"running");
+    const receipt=await workspace.integrate.execute({id,revision:card.revision},
+      {sessionId:"s_test",turnId:"turn",callId:randomUUID(),signal:new AbortController().signal});
+    assert.ok(receipt.commit,receipt.error);
+    merged=receipt.commit;
+    perform("review",{id,revision:get(id).revision,outcome:"accept",note:"Checked the commit"});
+  }
+  assert.equal(get(parent.id).status,"done");
+  assert.equal(board.workspaceSnapshot().leadActivity.filter(e=>e.tool==="work.complete_milestone").length,4);
+  for(const {id} of children)
+    assert.equal(execFileSync("git",["-C",work,"show",merged+":"+id+".txt"],{encoding:"utf8"}).trim(),"draft for "+id);
 });

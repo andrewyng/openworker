@@ -4663,7 +4663,7 @@ function milestonePanel(card:WorkItem) {
   if (!steps?.length) return [];
   const list = element("ol",undefined,"milestone-list");
   const active = steps.find(m=>!m.completedAt);
-  const external = card.execution && card.execution.runtime!=="openworker";
+  const external = card.execution && (card.execution.runtime!=="openworker" || card.execution.source==="joined" || card.runtimeManagedContext);
   const policy = card.procedure?.compactPolicy ?? "auto";
   for (const step of steps) {
     const row = element("li");
@@ -4673,12 +4673,24 @@ function milestonePanel(card:WorkItem) {
     if (step.compacted==="compacted") row.append(element("small","Context compacted"));
     if (step.progress) row.append(element("p",step.progress));
     if (step.evidence) row.append(element("p",step.evidence));
-    for (const sha of step.commits ?? []) row.append(element("code",sha));
+    for (const sha of step.commits ?? []) {
+      const repository=card.pushed?.repository;
+      if (repository && /^[a-z0-9_-]+\/[a-z0-9_-][a-z0-9_.-]*$/i.test(repository) && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)) {
+        const link=element("a",sha.slice(0,12));
+        link.href="https://github.com/"+repository+"/commit/"+sha;
+        link.title=sha;
+        link.rel="noreferrer";
+        link.target="_blank";
+        row.append(link);
+      } else row.append(element("code",sha));
+    }
     if (!external && !step.completedAt && step!==steps.at(-1) && (policy==="every" || policy==="selected" && step.compactAfter))
       row.append(element("small","Compact after this step"));
     list.append(row);
   }
-  return [element("h3",milestoneCount(card)),list];
+  const panel:HTMLElement[] = [element("h3",milestoneCount(card))];
+  if (external && card.execution) panel.push(element("p","Context compaction is managed by "+(runtimeNames[card.execution.runtime] ?? card.execution.runtime)+"."));
+  return [...panel,list];
 }
 const ticketTabs = ["Milestones", "Acceptance", "Activity", "Resources"] as const;
 type TicketTab = typeof ticketTabs[number];

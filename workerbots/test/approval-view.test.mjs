@@ -132,6 +132,26 @@ test("procedure settings keep the saved template, workspace default and active p
   await ticket.getByText("Lead · Planned milestones").waitFor();
   await ticket.close();
 
+  const managed=await browser.newPage();
+  const commit="b".repeat(40);
+  await managed.route("**/snapshot.json",async route=>{
+    const response=await route.fetch();
+    const json=await response.json();
+    const card=json.workBoard.items.find(i=>i.id===old.id);
+    card.execution={runtime:"agy",source:"named"};
+    card.procedure.compactPolicy="every";
+    card.pushed={repository:"fixture/arcade",commit,branch:"test"};
+    card.milestones[0].commits=[commit];
+    await route.fulfill({response,json});
+  });
+  await managed.goto(view.url+"#task/"+old.id);
+  await managed.getByRole("tab",{name:"Milestones"}).click();
+  await managed.getByText("Context compaction is managed by Antigravity (agy).").waitFor();
+  assert.equal(await managed.getByText("Compact after this step").count(),0);
+  assert.equal(await managed.getByRole("link",{name:commit.slice(0,12)}).getAttribute("href"),
+    "https://github.com/fixture/arcade/commit/"+commit);
+  await managed.close();
+
   await page.getByRole("link", { name: "Appearance" }).click();
   await page.getByRole("heading", { name: "Appearance" }).waitFor();
   assert.equal(await editor.isVisible(), false);

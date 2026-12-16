@@ -8,7 +8,7 @@ const { randomUUID } = require("node:crypto");
 async function run() {
   const config = JSON.parse(process.argv[process.argv.indexOf("--mcp-config") + 1]);
   const prompt = process.argv.at(-1);
-  const id = /Work board assignment (work-\d+)/.exec(prompt)[1];
+  const id = /(?:Work board assignment|Continue the same assignment) (work-\d+)/.exec(prompt)[1];
   const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
   async function call(name, args) {
     const response = await fetch(config.mcpServers.openworker.url, {
@@ -21,6 +21,33 @@ async function run() {
   }
   const first = await call("work_get", { id });
   let card = first.item;
+  if (card.milestones?.length) {
+    const session = "fixture-" + id;
+    console.log(JSON.stringify({type:"system",subtype:"init",session_id:session}));
+    const resume = process.argv.indexOf("--resume");
+    const file = id+".txt";
+    if (resume < 0) {
+      assert.equal(card.milestones[0].completedAt,undefined);
+      writeFileSync(file, "draft for "+id+"\n");
+      await call("work_complete_milestone",{id,revision:card.revision,milestone:"M1",evidence:"Drafted "+file});
+    } else {
+      assert.equal(process.argv[resume+1],session);
+      assert.ok(prompt.includes("Drafted "+file));
+      assert.equal(require("node:fs").readFileSync(file,"utf8"),"draft for "+id+"\n");
+      git("add","--",file);
+      git("-c","user.name=Fixture","-c","user.email=test@localhost","commit","-qm","Submit "+id);
+      const commit=git("rev-parse","HEAD");
+      assert.equal(git("show",commit+":"+file),"draft for "+id);
+      await call("work_complete_milestone",{id,revision:card.revision,milestone:"M2",
+        evidence:"Checked "+file,commits:[commit]});
+      await call("workspace_submit",{});
+      const latest=(await call("work_get",{id})).item;
+      await call("work_report",{id,expected_ticket_revision:latest.revision,outcome:"ready_for_review",
+        summary:"Finished "+id,details:"Verified file contents from "+commit});
+    }
+    console.log(JSON.stringify({type:"result",usage:{input_tokens:10,output_tokens:2}}));
+    return;
+  }
   if (card.closes) {
     await call("workspace_finish_merge",{});
     console.log(JSON.stringify({type:"result",usage:{input_tokens:10,output_tokens:2}}));

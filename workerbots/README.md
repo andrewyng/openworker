@@ -61,6 +61,7 @@ The example below uses a custom roster. While `pixel` tunes Gravity Run, `nova` 
 | --- | --- |
 | See a worker’s tasks or send guidance | Select the worker on **Team** or open its chat in the sidebar. |
 | Duplicate a worker | Type `/worker`, highlight a managed worker and press **D**. |
+| Keep a long task with one worker | In **New task**, choose **Single agent** and pick a worker. Follow its progress in [Milestones](docs/cli-reference.md#keep-one-worker-on-a-long-task). |
 | Choose who builds, verifies and integrates | Open **Settings → Operating procedure**. |
 | Remember a preference across sessions | Tell the Lead “Remember to show me a mock before changing a screen.” Review it in **Settings → Lead memory**. |
 | Give a role skills or connected tools | Open **Settings → Models & keys → Agent defaults**. |

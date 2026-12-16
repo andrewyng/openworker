@@ -84,6 +84,7 @@ export type WorkItem = {
   workerSession?: string;
   continuation?: {workspaceRef:string; base:string; owner:string; runtime:string; resuming?:boolean};
   canResume?: boolean;
+  runtimeManagedContext?: boolean;
   resolution?: { workspaceRef:string; feature:CodeSubmission; target:string; files:string[]; checks:string[] };
   integrationUncertain?: string;
   status: WorkStatus;
@@ -852,14 +853,15 @@ export class WorkBoard {
 
   addRole(name: string, role: string): void { this.roles[name] = role; if (/^[a-z][a-z0-9-]{0,39}$/.test(role) && !this.routingRoles.includes(role)) this.routingRoles.push(role); }
 
-  recordAssignmentSandbox(taskId: string, target: NonNullable<WorkerAssignment["sandbox"]>): void {
+  recordAssignmentSandbox(taskId: string, target: NonNullable<WorkerAssignment["sandbox"]>, runtimeManagedContext=false): void {
     const ref = this.assignment(taskId)?.assignmentRef;
     const assignments = this.state.assignments;
     if (this.closed || !ref || !assignments?.some(entry => entry.ref === ref)) return;
     const {id, name, gateway, gatewayWorkspace} = target;
     const updated = assignments.map(entry => entry.ref === ref
       ? {...entry, sandbox: {id, name, gateway, gatewayWorkspace}} : entry);
-    if (!this.commit({...this.state, assignments: updated})) throw new UsageError(saveError);
+    const items = this.state.items.map(item=>item.assignmentRef===ref ? {...item,runtimeManagedContext} : item);
+    if (!this.commit({...this.state, items, assignments: updated})) throw new UsageError(saveError);
   }
 
   saveStageBase(card:WorkItem,base:string){
@@ -1354,7 +1356,7 @@ export class WorkBoard {
     const limits=control.model ? control.limits : this.state.roleLimits?.[key];
     const execution=model && assignment?.execution && assignment.execution.source!=="joined"
       ? {...assignment.execution,model,...(limits?{limits}:{})} : assignment?.execution;
-    return { ...item, continuation:undefined, workerSession:item.resolution?item.workerSession:undefined, triage: undefined, status: "assigned", assignee: worker, execution:item.resolution?item.execution:execution, assignedBy: ctx, result: undefined, report: undefined, taskId: undefined,
+    return { ...item, continuation:undefined, runtimeManagedContext:undefined, workerSession:item.resolution?item.workerSession:undefined, triage: undefined, status: "assigned", assignee: worker, execution:item.resolution?item.execution:execution, assignedBy: ctx, result: undefined, report: undefined, taskId: undefined,
       assignmentRef: undefined, submission: undefined, pushed:undefined, verification: undefined, integrated: undefined };
   }
 

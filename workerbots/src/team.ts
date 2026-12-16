@@ -820,7 +820,7 @@ export class CliTeam {
     let pendingSubmit: Promise<Json> | undefined;
     let bridge: Awaited<ReturnType<WorkMcp["assignmentUrl"]>> | undefined;
     try {
-      if (target) board.recordAssignmentSandbox(task.id, target);
+      if (target) board.recordAssignmentSandbox(task.id, target, true);
       const workspace = await this.prepareAssignment(board, ref, card, target);
       const actor = { role: "worker" as const, name, taskId: task.id };
       const mail = Mailroom.tools("worker", () => room, name).tools;
@@ -888,38 +888,58 @@ export class CliTeam {
         }
         return await mail[tool.slice("mailroom_".length)]!.execute(args, ctx) as Json;
       });
-      const prompt = [canRecord?"For marketing deliverables, direct your own browser_record shots, captions and gameplay. Use work_share_video to share the recorded MP4 in the requested channel. Report the revision and video ID on your ticket. Marketing tasks do not require a code submission.":"",preview?"Use browser_play to open the local HTML and play the game. Each call returns an image and visible text. Use caption to attach a screenshot to the review. Use work_share_screenshot to share it in a channel.":"",`Your worker name is ${name}. Role: ${persona.role}.`, persona.instructions, task.text,
+      const initialPrompt = [canRecord?"For marketing deliverables, direct your own browser_record shots, captions and gameplay. Use work_share_video to share the recorded MP4 in the requested channel. Report the revision and video ID on your ticket. Marketing tasks do not require a code submission.":"",preview?"Use browser_play to open the local HTML and play the game. Each call returns an image and visible text. Use caption to attach a screenshot to the review. Use work_share_screenshot to share it in a channel.":"",`Your worker name is ${name}. Role: ${persona.role}.`, persona.instructions, task.text,
         card.procedure?.mode===2 ? "Use Git for code delivery and report with work_report, including repository, branch and commit in git." : "Use workspace_submit for committed implementation changes. Report verification against the full SHA you tested.",
         "Before reporting, call work_get with your last known ticket revision. Use work_report with expected_ticket_revision, outcome, summary and optional details. Use work_comment for progress updates. End your turn after reporting."].filter(Boolean).join("\n\n");
       const autoReview=this.workerApproval(room,name)==="auto-approve" || (this.vendorReview.get(room) ?? (this.roomChoices.get(room)?.mode==="auto-approve"));
-      const continuation={
-        resume:card.resolution?card.workerSession:undefined,
-        onSession:(identity:string)=>board.recordWorkerSession(task.id,identity),
-      };
-      if (this.protocol==="app-server" && runtime==="codex") {
-        if (!target?.appServerUrl) throw new UsageError("This Codex worker requires a sandbox with its app server exposed.");
-        await runCodexTurn({worker:true,limits:card.execution?.limits,target,workspace:workspace.path,url:bridge.url,prompt,
-          instructions:persona.instructions??"",model:persona.model,env:{},signal:control.signal,
-          resume:continuation.resume,onReady:continuation.onSession,onEvent:event=>control.record(event),confirm:async()=>false});
-      } else if (runtime === "agy" || ((this.protocol==="acp" || target?.transport==="mxc") && runtime!=="opencode")) {
-        const model=runtime==="openworker" && persona.model ? parseModel(persona.model) : this.roomChoices.get(room)?.model;
-        const provider=this.sandboxSpecs.find(s=>s.id===model?.provider);
-        if(runtime==="openworker" && (!provider || !model || target?.transport!=="mxc"))throw new UsageError("Choose a configured MXC worker model.");
-        const choice = this.roomChoices.get(room);
-        const native = runtime === "openworker" && provider && model ? {
-          provider, model, keyless: !!target?.keyless,
-          approvalMode: this.workerApproval(room,name) ?? choice?.mode,
-          reviewer: choice?.reviewer ?? model,
-        } : undefined;
-        await runAcp({runtime,target,native,role:"worker",claudeAutoReview:autoReview,codexAutoReview:autoReview,workspace:workspace.path,url:bridge.url,instructions:persona.instructions ?? "",
-          prompt,model:persona.model,env:this.externalWorkerEnv,signal:control.signal,record:event=>control.record(event),
-          resume:continuation.resume,ready:continuation.onSession,confirm:async(title,detail,signal)=>{
-            const decision=await this.approval(name,{kind:"approval",id:randomUUID(),session_id:task.id,agent:name,
-              tool:title,arguments:{request:detail}},{...control,signal},room,task.id,true);
-            return !signal.aborted && decision==="once";
-          }});
-      } else if(runtime==="openworker")throw new UsageError("MXC workers require ACP.");
-      else await runExternalWorker(runtime, workspace.path, bridge.url, prompt, control, this.externalWorkerEnv, persona.model, target, (event, usage) => board.journal.record(card.assignmentRef!, "external:"+card.assignmentRef,event,null,usage),undefined,autoReview,card.execution?.limits,continuation);
+      // Keep one assignment, bridge and checkout. Only a successful turn with a
+      // new durable completion can trigger another call to the vendor.
+      const managed = runtime==="agy" || runtime==="claude" || runtime==="codex";
+      let resume = card.resolution || card.continuation?.resuming ? card.workerSession : undefined;
+      let completed = card.milestones?.filter(step=>step.completedAt).length ?? 0;
+      const nextPrompt = (current:WorkItem) => checkpoint(current)+
+        "\nUse work_get to refresh the ticket. Check Git status before editing. Use work_complete_milestone for each remaining step and work_report at final handoff.";
+      let prompt = card.continuation?.resuming ? nextPrompt(card) : initialPrompt;
+      for (;;) {
+        control.signal.throwIfAborted();
+        const continuation={
+          resume,
+          onSession:(identity:string)=>board.recordWorkerSession(task.id,identity,managed ? workspace.base : undefined),
+        };
+        if (this.protocol==="app-server" && runtime==="codex") {
+          if (!target?.appServerUrl) throw new UsageError("This Codex worker requires a sandbox with its app server exposed.");
+          await runCodexTurn({worker:true,limits:card.execution?.limits,target,workspace:workspace.path,url:bridge.url,prompt,
+            instructions:persona.instructions??"",model:persona.model,env:{},signal:control.signal,
+            resume:continuation.resume,onReady:continuation.onSession,onEvent:event=>control.record(event),confirm:async()=>false});
+        } else if (runtime === "agy" || ((this.protocol==="acp" || target?.transport==="mxc") && runtime!=="opencode")) {
+          const model=runtime==="openworker" && persona.model ? parseModel(persona.model) : this.roomChoices.get(room)?.model;
+          const provider=this.sandboxSpecs.find(s=>s.id===model?.provider);
+          if(runtime==="openworker" && (!provider || !model || target?.transport!=="mxc"))throw new UsageError("Choose a configured MXC worker model.");
+          const choice = this.roomChoices.get(room);
+          const native = runtime === "openworker" && provider && model ? {
+            provider, model, keyless: !!target?.keyless,
+            approvalMode: this.workerApproval(room,name) ?? choice?.mode,
+            reviewer: choice?.reviewer ?? model,
+          } : undefined;
+          await runAcp({runtime,target,native,role:"worker",claudeAutoReview:autoReview,codexAutoReview:autoReview,workspace:workspace.path,url:bridge.url,instructions:persona.instructions ?? "",
+            prompt,model:persona.model,env:this.externalWorkerEnv,signal:control.signal,record:event=>control.record(event),
+            resume:continuation.resume,ready:continuation.onSession,confirm:async(title,detail,signal)=>{
+              const decision=await this.approval(name,{kind:"approval",id:randomUUID(),session_id:task.id,agent:name,
+                tool:title,arguments:{request:detail}},{...control,signal},room,task.id,true);
+              return !signal.aborted && decision==="once";
+            }});
+        } else if(runtime==="openworker")throw new UsageError("MXC workers require ACP.");
+        else await runExternalWorker(runtime, workspace.path, bridge.url, prompt, control, this.externalWorkerEnv, persona.model, target, (event, usage) => board.journal.record(card.assignmentRef!, "external:"+card.assignmentRef,completed ? completed+":"+event : event,null,usage),undefined,autoReview,card.execution?.limits,continuation);
+        const current = board.assignment(task.id);
+        if (!managed || !current?.milestones || current.report || current.resolution) break;
+        const finished = current.milestones.filter(step=>step.completedAt);
+        if (finished.length<=completed) break;
+        if (!current.workerSession) throw new UsageError("The worker session could not be confirmed. Check the saved milestone.");
+        completed = finished.length;
+        resume = current.workerSession;
+        prompt = nextPrompt(current);
+        control.record({kind:"model",label:"Resuming "+runtime+" after "+finished.at(-1)!.id,time:new Date().toISOString()});
+      }
       const result = board.assignment(task.id);
       if (!result?.report) throw new UsageError(`${runtime} exited without a Board report.`);
       if (result.report.outcome === "review" && persona.preset === "implementer" && !card.verification && !result.submission && !result.pushed)
@@ -1027,6 +1047,8 @@ export class CliTeam {
           const source=board.sourceFor(card),evidence=typeof args.evidence==="string"?args.evidence.trim():"";
           if(args.action!=="open" && (!evidence || evidence.length>4000))throw new UsageError("Provide a short account of what you did.");
           if(args.action==="blocked")return board.finishLeadStage(card.id,evidence,"blocked");
+          if(args.action==="finish" && card.milestones?.some(m=>!m.completedAt))
+            throw new UsageError("Complete the remaining milestones before finishing this stage.");
           const work=card.procedure?.mode===2 && this.leadSandbox
             ? await this.git!.githubCheckout(this.leadSandbox,ref,card.assignmentRef!,source?.pushed?.commit??ref.base,source?.pushed?.branch)
             : await this.git!.prepareLeadStage(ref,card.assignmentRef!,source?.submission,card.stageBase,this.leadSandbox);
@@ -1285,7 +1307,7 @@ export class CliTeam {
                 const leadId=[...this.leadRooms].find(([,r])=>r===room)?.[0];
                 await this.updatePolicy(leadId+"/"+member.name,async()=>{
                   const mode=this.workerApproval(room,member.name);
-                  if(mode && (mode!==choiceForTask.mode || card?.resolution))await session.setLocalApprovalMode(mode,true);
+                  if(mode && (mode!==choiceForTask.mode || card?.resolution || card?.continuation?.resuming))await session.setLocalApprovalMode(mode,true);
                   const sessions=this.workerSessions.get(room) ?? new Map<string,Session>();
                   sessions.set(member.name,session);
                   this.workerSessions.set(room,sessions);

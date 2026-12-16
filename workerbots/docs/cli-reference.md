@@ -270,7 +270,9 @@ In **Settings → Operating procedure**, choose **Let the Lead decide**, **Singl
 
 The Lead plans sequential steps and the builder records progress and evidence in **Milestones**. Each parallel subtask can have its own plan. Plan review asks the Lead to wait in chat before dispatch. A direct assignment from the Board goes straight to its chosen worker.
 
-Native workers can compact automatically, at selected boundaries, or after every intermediate milestone. For a stopped local assignment, inspect its checkout and session first. Choose **Resume checkpoint** on the ticket or use `/board resume work-1`. If a crash left the previous attempt uncertain, confirm that it stopped before resuming. The terminal accepts `/worker resolve task-1 stopped` for a tracked attempt. Recovery keeps the original worker, conversation, Git base and checkout and records a new attempt. Restore missing sessions or checkouts before retrying. For a retained submission, review the existing commit.
+Native workers can compact automatically, at selected boundaries, or after every intermediate milestone. Codex, Claude Code and Antigravity manage their own context windows. If one of these workers ends a turn after completing a milestone, the host resumes its saved session on the same ticket. A turn with no new completion and no report stops for inspection.
+
+For a stopped local assignment, inspect its checkout and session first. Choose **Resume checkpoint** on the ticket or use `/board resume work-1`. If a crash left the previous attempt uncertain, confirm that it stopped before resuming. The terminal accepts `/worker resolve task-1 stopped` for a tracked attempt. Recovery keeps the original worker, conversation, Git base and checkout and records a new attempt. Restore missing sessions or checkouts before retrying. For a retained submission, review the existing commit.
 
 ### Assign and verify a ticket
 

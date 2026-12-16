@@ -88,7 +88,7 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
         }
         else if(leadStep===1){
           assert.ok(prior.shellCwd && prior.path && prior.path!==prior.shellCwd);
-          reply=call("work__create",{title:"Add a welcome file",criteria:"hello.txt contains Hello",role:"implementer",parentId:"work-1"});
+          reply=call("work__create",{title:"Add a welcome file",criteria:"hello.txt contains Hello",role:"implementer",strategy:"single",parentId:"work-1"});
         }
         else if(leadStep===2)reply=call("work__plan_milestones",{id:prior.item.id,revision:prior.item.revision,
           milestones:["Plan","Write","Test"].map(title=>({title,criteria:"Complete "+title,compactAfter:true}))});
@@ -200,6 +200,8 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
   assert.ok((await snapshot()).workBoard.leadActivity.some(c=>c.action==="Prepared Git workspace"));
   const state = await snapshot();
   assert.equal(item.parentId,"work-1");
+  assert.equal(item.strategy,"single");
+  assert.equal(item.implementationOwner,"implementer-1");
   assert.ok(midStep,"automatic compaction during M3");
   assert.ok(compactions>=3);
   assert.deepEqual(item.milestones.map(m=>m.compacted),["compacted","compacted",undefined]);

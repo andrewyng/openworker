@@ -95,7 +95,7 @@ export function applyMilestone(item: WorkItem, actor: WorkActor, name: keyof typ
 }
 
 export function needsCompaction(item: WorkItem, step: Milestone) {
-  if (item.execution?.runtime !== "openworker" || item.execution.source === "joined" || step.compacted) return false;
+  if (item.runtimeManagedContext || item.execution?.runtime !== "openworker" || item.execution.source === "joined" || step.compacted) return false;
   const policy = item.procedure?.compactPolicy;
   return policy === "every" || policy === "selected" && step.compactAfter;
 }
