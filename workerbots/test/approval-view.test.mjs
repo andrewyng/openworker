@@ -987,3 +987,77 @@ test("Inspect scopes handoffs and conversations, keeps ticket submissions and re
   assert.equal(new URL(page.url()).hash,"#lead/activity");
   assert.deepEqual(errors,[]);
 });
+
+test("Inspect shows per-agent usage, milestones, tools, MCP access and scoped approvals",async t=>{
+  const {page,view,errors,snapshot}=await inspectorFixture(t);
+  const board=snapshot.workBoard;
+  snapshot.modelSettings={lead:{runtime:"openworker",model:"chatgpt/gpt-6.2-sol"},
+    providers:[{id:"chatgpt",configured:true}],roleConnectors:true};
+  snapshot.approvalSettings={mode:"ask"};
+  snapshot.approvalGrants=[{range:"board",action:"Read ticket",expiresAt:Date.now()+600000}];
+  snapshot.approvals=[{agent:"worker:finch",tool:"coding__run_shell",taskId:"task-1",arguments:{command:"npm test"}}];
+  board.staffing={managed:{finch:{runtime:"openworker",model:"chatgpt/gpt-6.2-sol",approvalMode:"auto-approve"},
+    jay:{runtime:"codex"}},types:{}};
+  board.items[0].milestones=[{title:"Plan",completedAt:"2026-12-15T20:00:00Z"},{title:"Check focus order"}];
+  board.telemetry.contexts=[{agent:"finch",used:96000,capacity:200000,compactions:2,
+    skills:[{name:"accessibility",description:"Test keyboard controls.",source:"project"}],
+    tools:["work__get","workspace__submit","coding__run_shell"]}];
+  snapshot.tasks.push({id:"task-2",text:"Review",worker:"jay",status:"running",
+    createdAt:"2026-12-15T20:00:00Z",trace:[{kind:"tool",time:"2026-12-15T20:00:01Z",label:"review.check",detail:"Started"}]});
+  const requests=[];
+  await page.route("**/api/worker-access",async route=>{
+    const {action,role}=route.request().postDataJSON();
+    requests.push([action,role]);
+    await route.fulfill({json:{assigned:[{connection:"docs",tool:"search"}],connections:[
+      {id:"docs",label:"Project docs",status:"connected",tools:[{name:"search"},{name:"delete_page"}]},
+      {id:"other",label:"Other account",status:"connected",tools:[]}
+    ]}});
+  });
+  await page.goto(view.url+"#write="+view.writeKey+"&view=lead");
+  await page.locator('[data-view="worker:finch"]').click();
+  await page.locator("#agent-inspect").click();
+  const panel=page.locator("#agent-tasks");
+  await panel.getByText("48%").waitFor();
+  assert.match(await panel.innerText(),/Awaiting approval/);
+  assert.match(await panel.innerText(),/6\.2/);
+  assert.match(await panel.innerText(),/Milestone 2 of 2/);
+  assert.match(await panel.innerText(),/96,000 \/ 200,000/);
+  assert.match(await panel.innerText(),/2 compactions recorded/);
+  assert.equal(await panel.locator("meter").getAttribute("max"),"200000");
+  assert.deepEqual(requests,[]);
+  await panel.locator("#agent-skills > summary").click();
+  await panel.getByText("accessibility",{exact:true}).click();
+  await panel.getByText("Test keyboard controls.").waitFor();
+  await panel.locator("#agent-permissions > summary").click();
+  assert.match(await panel.locator("#inspect-permissions").innerText(),/LLM reviewer[\s\S]*coding.run_shell/);
+  assert.doesNotMatch(await panel.innerText(),/Read ticket/);
+  await panel.locator("#agent-tools > summary").click();
+  await panel.getByText("Project docs · Connected").click();
+  await panel.getByText("search",{exact:true}).waitFor();
+  assert.deepEqual(requests,[["role-tools","implementer"]]);
+  assert.doesNotMatch(await panel.textContent(),/Other account|delete_page/);
+  await panel.getByText("Workspace · 1",{exact:true}).click();
+  await panel.getByText("workspace.submit",{exact:true}).waitFor();
+  await page.locator("#board-mode > summary").click();
+  await page.locator("#mode-viewer").click();
+  await panel.getByText("Connection details are available in Operator mode.").waitFor();
+  assert.doesNotMatch(await panel.textContent(),/Project docs|workspace.submit/);
+  await page.locator('[data-view="worker:jay"]').click();
+  await page.locator("#agent-inspect").click();
+  await panel.locator("#agent-tools > summary").click();
+  await panel.getByText("Tools seen in activity").waitFor();
+  assert.match(await panel.textContent(),/review.check/);
+  assert.doesNotMatch(await panel.textContent(),/finch|Project docs|accessibility/);
+  snapshot.workBoard.telemetry.contexts.push({agent:"lead",used:25,capacity:24000});
+  await page.locator('[data-view="lead"]').click();
+  await page.locator("#agent-inspect").click();
+  await panel.getByText("<1%",{exact:true}).waitFor();
+  await panel.locator("#agent-permissions > summary").click();
+  assert.match(await panel.innerText(),/Read ticket · Whole Board/);
+  await page.setViewportSize({width:390,height:800});
+  const size=await panel.boundingBox();
+  assert.ok(size.x>=0 && size.width+size.x<=391);
+  await panel.locator("#inspect-close").click();
+  await panel.waitFor({state:"hidden"});
+  assert.deepEqual(errors,[]);
+});

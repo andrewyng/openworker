@@ -294,6 +294,10 @@ For eligible requests in Lead chat or **Approvals**, a timed permission can cove
 
 The host serves a loopback Board while the CLI runs. `/board` opens **Operator mode**. The private link grants editing, messaging and approval access. Do not paste it into a ticket, commit or shared log. With redirected output, the CLI prints the location of a private links file. `/board view-only` opens **View mode** even in a browser previously authorized to operate this Board. An authorized tab can switch modes. Viewers can still read the Board and its evidence. A loopback link only works on the host unless you arrange a separate connection.
 
+Open an agent’s chat and select **Inspect** to see current and queued tickets, milestone progress, recent completions, context usage, skills and approvals. **Agent messages** links handoffs and replies to their assignments and opens the agent’s DMs and group chats. On a ticket, **Activity** keeps the assignment, submission and review together.
+
+In **Tools & MCP**, Operator mode shows registered native session tools and MCP tools assigned to the role. External runtimes and View mode show tools seen in recorded activity. Context estimates, token totals and compaction counts depend on what the runtime reports.
+
 In **New task**, choose Unassigned, Let Lead assign, a role or a named worker. Routing to the Lead requests triage and dispatch. A reserved card waits if the worker is busy or offline. Change routing while the card is in Backlog. A direct operator message can steer an active native task or wait for the next assignment. Compatible chats accept one UTF-8 text file up to 64 KiB or one PNG, JPEG or WebP up to 1 MiB.
 
 Use **Team → Add agent** to add a managed worker or invite another client. Custom roles save instructions, a capability summary, tags and skill references. **Tiles**, **List** and **Canvas** show the roster. **Readiness** helps diagnose runtime and model configuration. Pause idle workers, drain busy ones or resume them from Team. Draining lets the active task finish and releases unstarted assignments to Backlog.

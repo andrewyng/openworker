@@ -460,8 +460,23 @@ const inspectButton=find<HTMLButtonElement>("agent-inspect");
 function setInspect(open:boolean) {
   agentTasks.hidden=!open;
   inspectButton.setAttribute("aria-expanded",String(open));
+  if(open) {
+    renderInspectorTools(agentInfo(selected));
+    if(messagePanel.open)renderAgentMessages();
+    void inspectConnections();
+  } else {
+    clearConnections();
+    const inventory=find("inspect-tools");
+    inventory.replaceChildren();
+    delete inventory.dataset.key;
+    find("tool-count").textContent="";
+  }
 }
 inspectButton.onclick=()=>setInspect(agentTasks.hidden);
+find("inspect-close").onclick=()=>{ setInspect(false); inspectButton.focus(); };
+agentTasks.onkeydown=event=>{
+  if(event.key==="Escape"){event.preventDefault();setInspect(false);inspectButton.focus();}
+};
 
 const messagePanel=find<HTMLDetailsElement>("agent-messages");
 messagePanel.ontoggle=renderAgentMessages;
@@ -471,7 +486,7 @@ function renderAgentMessages() {
   const peer=lead ? "lead" : name==="lead" ? "worker:lead" : name;
   const rooms=data.workBoard?.rooms?.filter(r=>r.kind!=="channel" && r.members.includes(peer)) ?? [];
   find("agent-message-count").textContent=messages.length ? String(messages.length) : "";
-  if (!messagePanel.open) {
+  if (!messagePanel.open || agentTasks.hidden) {
     find("agent-mail").replaceChildren();
     find("agent-rooms").replaceChildren();
     return;
@@ -491,12 +506,12 @@ function renderAgentMessages() {
     const sender=message.from==="lead" ? "Lead" : message.worker;
     const recipient=message.to==="lead" ? "Lead" : message.worker;
     const label=message.kind==="message" ? "Message" : topicLabels[message.kind];
-    summary.append(element("small",label+" · "+formatTurnDate.format(new Date(message.time))),
+    const task=message.taskId && tasks.get(message.taskId);
+    const card=task ? cardForAttempt(task) : undefined;
+    summary.append(element("small",[card?.id,label,formatTurnDate.format(new Date(message.time))].filter(Boolean).join(" · ")),
       document.createTextNode(sender+" → "+recipient),element("span",message.text));
     entry.append(summary);
-    const task=message.taskId && tasks.get(message.taskId);
     if(task) {
-      const card=cardForAttempt(task);
       if(card)entry.append(routeLink(card.id,"task/"+card.id));
       if(workers.has(task.worker))entry.append(routeLink("Open assignment",attemptRoute(task)));
     }
@@ -518,16 +533,26 @@ function renderAgentTasks(cards: WorkItem[]): void {
     const links = items.map(card=>{
       const link=routeLink("", "task/"+card.id, "assignment-link");
       link.append(element("small",[card.id,workLabels[card.status],selected==="lead" && card.assignee].filter(Boolean).join(" · ")),element("span",card.title));
+      if(card.milestones?.length){
+        const next=card.milestones.findIndex(m=>!m.completedAt);
+        const label=next<0 ? "All milestones complete" : "Milestone "+(next+1)+" of "+card.milestones.length+" · "+card.milestones[next]!.title;
+        link.append(element("small",label));
+      }
+      if(card.humanRequest)link.append(element("small","Waiting for your input"));
       return link;
     });
     find(id).replaceChildren(...(links.length ? links : [element("p",empty,"rail-empty")]));
   }
-  const current=cards.filter(c=>!["backlog","assigned","done","cancelled"].includes(c.status) || (selected==="lead" && c.triage && c.status==="backlog"));
+  const pending=new Set(data.tasks.filter(t=>t.status==="queued").map(t=>t.id));
+  const isQueued=(card:WorkItem)=>card.status==="assigned" || (card.status==="running" && !!card.taskId && pending.has(card.taskId));
+  const queued=cards.filter(isQueued);
+  const current=cards.filter(c=>!isQueued(c) && (!["backlog","done","cancelled"].includes(c.status)
+    || (selected==="lead" && c.triage && c.status==="backlog")));
   list("agent-ongoing",current,"No current tasks");
-  find("ongoing-heading").textContent=selected==="lead"?"Current team work":"Current";
-  const queued=cards.filter(c=>c.status==="assigned");
-  find("queued-heading").hidden=find("agent-queued").hidden=!queued.length;
-  list("agent-queued",queued,"");
+  find("ongoing-heading").textContent=selected==="lead"?"Current team work":"Current task"+(current.length===1?"":"s");
+  find("current-count").textContent=String(current.length);
+  find("queue-count").textContent=String(queued.length);
+  list("agent-queued",queued,"No queued tasks");
   find("recent-count").textContent=String(recent.length);
   list("agent-recent", recent, "No completions in this period");
 }
@@ -809,17 +834,32 @@ function messageReceipt(m:NonNullable<NonNullable<SessionViewSnapshot["workBoard
   return m.assignment ? "Assignment delivery unconfirmed" : "Queued for next assignment";
 }
 
-function renderSessionFacts(context:ReturnType<typeof agentInfo>["context"]) {
+type InspectorInfo = ReturnType<typeof agentInfo>;
+
+function renderSessionFacts(info:InspectorInfo, model:string|null|undefined) {
+  const {context,status,runtime,measured,tokens,partial}=info;
+  find("inspect-status").replaceChildren(teamState(status),document.createTextNode(status));
+  find("inspect-model").textContent=[runtime!=="Unreported" && runtime,model && modelName(model)].filter(Boolean).join(" · ");
   const box=find("agent-context-body");
   const used=context?.used, capacity=context?.capacity;
-  const line=used!=null && capacity ? Math.max(0,capacity-used).toLocaleString()+" of "+capacity.toLocaleString()+" tokens remaining"
-    : capacity ? capacity.toLocaleString()+" tokens configured · usage unreported"
-    : used!=null ? used.toLocaleString()+" tokens used · capacity unreported" : "Context window unreported.";
-  box.replaceChildren(element("p",line));
+  box.replaceChildren();
+  const percent=used!=null && capacity ? used*100/capacity : undefined;
+  find("context-percent").textContent=percent===undefined ? "" : percent>0 && percent<1 ? "<1%" : Math.round(percent)+"%";
   if(used!=null && capacity) {
-    const meter=element("meter");meter.max=capacity;meter.value=Math.min(used,capacity);meter.setAttribute("aria-label","Context tokens used");
-    box.append(meter,element("small","Estimated at last model call · configured window"));
+    const meter=element("meter");
+    meter.max=capacity;
+    meter.value=Math.min(used,capacity);
+    meter.setAttribute("aria-label","Estimated context tokens used");
+    box.append(meter);
   }
+  const line=used!=null && capacity ? used.toLocaleString()+" / "+capacity.toLocaleString()+" context tokens"
+    : capacity ? capacity.toLocaleString()+" token window"
+    : used!=null ? used.toLocaleString()+" context tokens" : undefined;
+  if(line)box.append(element("p",line+(used!=null?" · estimated":"")));
+  if(context?.compactions)box.append(element("p",context.compactions+" compaction"+(context.compactions===1?"":"s")+" recorded"));
+  if(measured)box.append(element("p",tokens.toLocaleString()+(info.lead?" coordination":" worker")+" tokens on this Board"+(partial?" · partial":"")));
+  if(!box.childElementCount)box.append(element("p","No usage reported yet.","inspect-note"));
+  find("skill-count").textContent=context?.skills ? String(context.skills.length) : "";
   const list=find("agent-skill-list");
   const expanded=new Set([...list.querySelectorAll("details[open]")].map(d=>d.getAttribute("data-skill")));
   list.replaceChildren(...(context?.skills ?? []).map(skill=>{
@@ -829,6 +869,106 @@ function renderSessionFacts(context:ReturnType<typeof agentInfo>["context"]) {
     return item;
   }));
   if(!list.childElementCount)list.append(element("p",context?.skills ? "No skills attached." : "This runtime has not reported attached skills."));
+}
+
+const toolsPanel=find<HTMLDetailsElement>("agent-tools");
+const connectionsBox=find("inspect-connections");
+let connectorRequest=0;
+function clearConnections() {
+  connectorRequest++;
+  connectionsBox.replaceChildren();
+}
+
+// Load only on demand using the same operator-only route as role configuration.
+async function inspectConnections() {
+  clearConnections();
+  if(agentTasks.hidden || !toolsPanel.open || !data.modelSettings?.roleConnectors)return;
+  const info=agentInfo(selected);
+  if(info.lead ? info.runtime!=="OpenWorker" : info.managed?.runtime!=="openworker")return;
+  connectionsBox.append(element("h3","Role MCP connections"));
+  if(!writeKey) {
+    connectionsBox.append(element("p","Connection details are available in Operator mode.","inspect-note"));
+    return;
+  }
+  const request=connectorRequest;
+  const note=element("p","Loading connections…","inspect-note");
+  connectionsBox.append(note);
+  try {
+    const {assigned,connections}=await accessRequest("role-tools",{role:info.lead?"lead":info.role}) as RoleToolSettings;
+    if(request!==connectorRequest)return;
+    if(!assigned.length){note.textContent="No MCP tools assigned to this role.";return;}
+    note.remove();
+    for(const id of new Set(assigned.map(grant=>grant.connection))) {
+      const connection=connections.find(c=>c.id===id);
+      const state=connection?.status==="connected"?"Connected":connection?.status==="needs-sign-in"?"Sign in required":"Disconnected";
+      const section=element("details");
+      section.append(element("summary",(connection?.label ?? "Unavailable connection")+" · "+state));
+      const list=element("ul");
+      for(const grant of assigned.filter(g=>g.connection===id)){
+        const available=connection?.status==="connected" && connection.tools.some(t=>t.name===grant.tool);
+        list.append(element("li",grant.tool+(available?"":" · unavailable")));
+      }
+      section.append(list);
+      connectionsBox.append(section);
+    }
+  } catch {
+    if(request===connectorRequest)note.textContent="Couldn’t load connections. Reopen this section to retry.";
+  }
+}
+toolsPanel.ontoggle=()=>void inspectConnections();
+
+function renderInspectorTools(info:InspectorInfo) {
+  const tools=find("inspect-tools");
+  const registered=writeKey ? info.context?.tools : undefined;
+  // External agents expose events, not a complete tool inventory.
+  const events=registered ? [] : info.lead ? data.sessionTrace.turns.flatMap(t=>t.events)
+    : data.tasks.filter(t=>t.worker===info.name).flatMap(t=>t.trace ?? []);
+  const observed=new Set(events.filter(e=>e.kind==="tool").map(e=>e.label.replace("__",".")));
+  const names=registered?.map(t=>t.replace("__",".")) ?? [...observed].sort();
+  find("tool-count").textContent=names.length ? String(names.length) : "";
+  const key=JSON.stringify([selected,!!registered,names]);
+  if(tools.dataset.key===key && tools.childElementCount)return;
+  tools.dataset.key=key;
+  const expanded=new Set([...tools.querySelectorAll("details[open]")].map(d=>d.getAttribute("data-group")));
+  tools.replaceChildren(element("h3",registered?"Registered session tools":"Tools seen in activity"));
+  const groups=new Map<string,string[]>();
+  for(const name of names){
+    const split=name.indexOf(".");
+    const group=split>0 ? name.slice(0,split) : "Other";
+    const list=groups.get(group) ?? [];
+    list.push(name);
+    groups.set(group,list);
+  }
+  for(const [group,entries] of groups) {
+    const section=element("details");
+    section.dataset.group=group;
+    section.open=expanded.has(group);
+    const list=element("ul");
+    for(const name of entries)list.append(element("li",name));
+    section.append(element("summary",fieldLabel(group)+" · "+entries.length),list);
+    tools.append(section);
+  }
+  if(!names.length)tools.append(element("p",registered?"No tools registered.":"No tool calls recorded yet.","inspect-note"));
+}
+
+function renderInspectorPermissions(info:InspectorInfo) {
+  const box=find("inspect-permissions");
+  const mode=info.lead ? data.approvalSettings?.mode : info.managed?.approvalMode;
+  const label=[...find<HTMLSelectElement>("compose-mode").options].find(o=>o.value===(mode ?? "runtime"))?.textContent;
+  box.replaceChildren(element("p",label ?? "Managed by runtime"));
+  const count=info.approvals.length;
+  find("pending-count").textContent=count ? String(count) : "";
+  if(count){
+    const pending=element("ul");
+    for(const request of info.approvals)pending.append(element("li",request.tool.replace("__",".")));
+    box.append(element("h3","Pending approvals"),pending);
+    if(data.workBoard)box.append(routeLink("Open approvals","approvals"));
+  } else box.append(element("p","No pending approvals.","inspect-note"));
+  if(info.lead){
+    const grants=(data.approvalGrants ?? []).filter(g=>g.expiresAt>Date.now());
+    if(grants.length)box.append(element("h3","Timed permissions"));
+    for(const grant of grants)box.append(element("p",grant.action+" · "+grantScope(grant)),element("small",grantExpiry(grant),"inspect-note"));
+  }
 }
 
 const toolLabels: Record<string, [active: string, complete: string, failed: string]> = {
@@ -1478,7 +1618,7 @@ function renderAgent(): void {
   for(const control of questionForm.querySelectorAll<HTMLInputElement|HTMLButtonElement>("input,button"))control.disabled=!writeKey;
   const chat = (board?.agentMessages ?? []).filter(m=>m.agent===selected);
   const usageHour = lead && historyMode && !runId ? Math.floor(Date.now() / activityHourMs) : undefined;
-  const key = JSON.stringify([selected,historyMode,runId,chatTaskId,board,approvals,data.approvalSettings,data.modelSettings?.lead,data.modelSettings?.nativeDefault,!!writeKey,data.sessionTrace,data.messages,data.tasks,usageHour]);
+  const key = JSON.stringify([selected,historyMode,runId,chatTaskId,board,approvals,data.approvalSettings,data.approvalGrants,data.modelSettings?.roleConnectors,data.modelSettings?.lead,data.modelSettings?.nativeDefault,!!writeKey,data.sessionTrace,data.messages,data.tasks,usageHour]);
   if (key === agentRevision) return;
   agentRevision = key;
   const feed = find("agent-feed");
@@ -1608,7 +1748,9 @@ function renderAgent(): void {
   subtitle.replaceChildren();
   if (model) subtitle.append(element("span",modelName(model)));
   if (size) subtitle.append(element("span",size));
-  renderSessionFacts(context);
+  renderSessionFacts(info,model);
+  if(!agentTasks.hidden)renderInspectorTools(info);
+  renderInspectorPermissions(info);
   renderAgentMessages();
   const list=find("agent-approvals");
   list.hidden=!approvals.length;
@@ -1897,7 +2039,7 @@ function agentInfo(agent: string) {
     partial: attempts.some(a=>!a.observations || a.gaps || a.outcome==="needs_check"),
     hasUsage: measured || context?.used != null, muted: attempts.some(a=>!a.ended && a.muted.length),
     role: lead ? "Team lead" : board?.roles[name] ?? "Worker",
-    runtime: runtime === "openworker" ? "OpenWorker" : runtime === "claude" ? "Claude Code" : runtime === "codex" ? "Codex" : runtime ?? "Unreported",
+    runtime: runtime ? runtimeNames[runtime] ?? runtime : "Unreported",
     membership: member ? "Joined" : "Managed"};
 }
 
@@ -2870,7 +3012,7 @@ function selectView(view: string): void {
   if (selected!==view) {
     setInspect(false);
     agentTasks.scrollTop=0;
-    for(const section of agentTasks.querySelectorAll("details"))section.open=false;
+    for(const section of agentTasks.querySelectorAll("details"))section.open=section.id==="agent-current" || section.id==="agent-context";
   }
   selected = view;
   for (const button of nav.querySelectorAll<HTMLButtonElement>("[data-view]"))
@@ -2990,6 +3132,7 @@ function invalidateWriteViews(): void {
   agentRevision = "";
   workRevision = "";
   backlogRevision = "";
+  void inspectConnections();
   if (!writeKey) resetLeadPreferences();
   if (!writeKey) memoryPanel.reset();
 }
@@ -5138,7 +5281,7 @@ function ticketActivity(card: WorkItem, board: NonNullable<SessionViewSnapshot["
     const time = element("time", formatTurnDate.format(new Date(row.time)));
     time.dateTime = row.time;
     const assignment = row.ref && !row.content ? board.assignments?.find(entry => entry.ref === row.ref) : undefined;
-    const task = assignment && data.tasks.find(t=>t.assignmentRef===assignment.ref && t.worker===assignment.worker);
+    const task = row.ref ? data.tasks.find(t=>t.assignmentRef===row.ref && t.worker===row.worker) : undefined;
     const report = assignment?.updates?.filter(update => update.kind === "report").at(-1);
     const okReport = report && (report.report ?? {outcome:"review" as const,evidence:report.text});
     if (row.decision) {
@@ -5149,7 +5292,7 @@ function ticketActivity(card: WorkItem, board: NonNullable<SessionViewSnapshot["
       summary.append(element("span", row.label));
       details.append(summary, ticketArtifactText(row.decision.note, card.id, board));
       line.append(details);
-    } else if (row.attempt || okReport || task) {
+    } else if (row.attempt || okReport || (assignment && task)) {
       const details = element("details", undefined, "ticket-attempt");
       details.dataset.attempt = row.ref;
       details.open = expanded.has(row.ref);
@@ -5180,7 +5323,6 @@ function ticketActivity(card: WorkItem, board: NonNullable<SessionViewSnapshot["
     }
     if (row.worker === "Lead") line.append(routeLink("Open agent session", "lead"));
     else if (row.worker && workerNames().includes(row.worker)) {
-      const task = row.ref && data.tasks.find(task => task.assignmentRef === row.ref && task.worker === row.worker);
       const base = chatRoute("worker:" + row.worker);
       line.append(routeLink("Open agent session", task ? base + "/chat/" + task.id : base));
     }
@@ -5534,7 +5676,12 @@ async function refresh(scheduleNext=true): Promise<void> {
     }
     if (selected==="lead" || selected.startsWith("worker:")) {
       const minute=Math.floor(Date.now()/60000);
-      if(minute!==lastRecentMinute){lastRecentMinute=minute;renderAgentTasks((data.workBoard?.items??[]).filter(c=>selected==="lead" || c.assignee===selected.slice(7)));}
+      if(minute!==lastRecentMinute){
+        lastRecentMinute=minute;
+        const info=agentInfo(selected);
+        renderInspectorPermissions(info);
+        renderAgentTasks(info.tasks);
+      }
     }
     const room=data.workBoard?.rooms?.find(r=>selected==="room/"+r.id);
     if(room) await showRoom(room);
