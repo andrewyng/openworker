@@ -14,7 +14,7 @@
 # its own Python, so the system's Python version does not matter).
 #
 # Settings (environment variables):
-#   OPENWORKER_VERSION       install this exact version (default: the latest)
+#   OPENWORKER_VERSION       install this exact version, e.g. 0.3.1 or v0.3.1 (default: latest)
 #   OPENWORKER_INSTALL       "program" or "python" to choose the route (default: automatic)
 #   OPENWORKER_PACKAGE       the Python route: what to install (default: "openworker";
 #                            a wheel path or URL also works)
@@ -28,6 +28,10 @@ set -eu
 
 main() {
     repo="https://github.com/andrewyng/openworker"
+    release_version="${OPENWORKER_VERSION:-}"
+    case "$release_version" in
+        v[0-9]*) release_version="${release_version#v}" ;;
+    esac
 
     say() { printf '%s\n' "$*"; }
     fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -95,9 +99,9 @@ install_program() {
         fail "sha256sum (or shasum) is needed to check the download."
     fi
 
-    if [ -n "${OPENWORKER_VERSION:-}" ]; then
-        file="openworker-${OPENWORKER_VERSION}-${os}-${arch}.tar.gz"
-        base="${OPENWORKER_DOWNLOAD_URL:-$repo/releases/download/v${OPENWORKER_VERSION}}"
+    if [ -n "$release_version" ]; then
+        file="openworker-${release_version}-${os}-${arch}.tar.gz"
+        base="${OPENWORKER_DOWNLOAD_URL:-$repo/releases/download/v${release_version}}"
     else
         file="openworker-${os}-${arch}.tar.gz"  # the stable name of the latest release
         base="${OPENWORKER_DOWNLOAD_URL:-$repo/releases/latest/download}"
@@ -152,8 +156,8 @@ install_program() {
 
 install_python() {
     package="${OPENWORKER_PACKAGE:-openworker}"
-    if [ -n "${OPENWORKER_VERSION:-}" ] && [ "$package" = "openworker" ]; then
-        package="openworker==${OPENWORKER_VERSION}"
+    if [ -n "$release_version" ] && [ "$package" = "openworker" ]; then
+        package="openworker==${release_version}"
     fi
 
     if command -v uv >/dev/null 2>&1; then
