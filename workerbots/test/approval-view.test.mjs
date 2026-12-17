@@ -1101,6 +1101,24 @@ test("task details keep tabs accessible and remember subtask expansion across re
   assert.deepEqual(errors,[]);
 });
 
+test("desktop sidebar gives agent names room and leaves the composer usable with Inspect",async t=>{
+  const {page,view,errors}=await inspectorFixture(t);
+  await page.goto(view.url+"#write="+view.writeKey+"&view=lead");
+  const sidebar=page.locator(".sidebar"),inspect=page.locator("#agent-tasks");
+  await page.locator("#agent-inspect").click();
+  await inspect.waitFor();
+  for(const [width,expected] of [[1440,260],[1260,260],[1100,231],[920,200]]){
+    await page.setViewportSize({width,height:800});
+    assert.equal((await sidebar.boundingBox()).width,expected);
+    const input=await page.locator("#agent-text").boundingBox();
+    const send=await page.locator("#agent-send").boundingBox();
+    assert.ok(input.width>100 && input.x>=expected);
+    assert.ok(send.x+send.width<=(await inspect.boundingBox()).x);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
+  }
+  assert.deepEqual(errors,[]);
+});
+
 test("Board mode menu aligns icons with each label and keeps the trigger borderless",async t=>{
   const {page,view,errors}=await inspectorFixture(t);
   await page.goto(view.url+"#write="+view.writeKey+"&view=lead");
