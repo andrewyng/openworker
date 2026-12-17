@@ -946,6 +946,14 @@ DESCRIPTORS: list[ProviderDescriptor] = [
         recommended_model="llama-3.3-70b-versatile",
         env_key="GROQ_API_KEY",
     ),
+    _compat(
+        "inferencenet",
+        "Inference.net",
+        base_url="https://api.inference.net/v1",
+        recommended_model="kimi-k3.1-pro-cyber",
+        env_key="INFERENCE_API_KEY",
+        endpoint_help="Prefilled with Inference.net's official OpenAI-compatible endpoint.",
+    ),
     # Four more OpenAI-compatible vendors (2026-10-26); endpoints, key pages and the
     # recommended ids read from each vendor's docs that day (sources in matrix.py).
     _compat(

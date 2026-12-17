@@ -422,6 +422,33 @@ def test_sarvam_reads_type_window_and_what_the_key_may_call():
     assert emb.kind == "embedding"
 
 
+def test_inferencenet_reads_modalities_tools_windows_and_reasoning():
+    """Inference.net /v1/models (fixture read 2026-12-08) exposes context_length,
+    max_output_tokens, supports_tools, reasoning_efforts, and input/output modalities."""
+    rows = _parsed("inferencenet")
+    kimi = rows["kimi-k3.1-pro-cyber"]
+    assert (kimi.kind, kimi.kind_source, kimi.context, kimi.max_output, kimi.input_image, kimi.input_pdf, kimi.tools, kimi.reasoning) == (
+        "chat", "provider", 1_048_576, 1_048_576, True, False, True, True
+    )
+    ds = rows["deepseek-v4.1-flash-1017-cyber"]
+    assert (ds.kind, ds.context, ds.max_output, ds.input_image, ds.tools, ds.reasoning) == (
+        "chat", 1_040_000, 393_216, True, True, None
+    )
+    glm = rows["glm-5.3"]
+    assert (glm.context, glm.max_output, glm.input_image, glm.tools, glm.reasoning) == (
+        1_048_576, 943_718, False, True, True
+    )
+    schematron = rows["inference-net/schematron-v2-turbo"]
+    assert (schematron.kind, schematron.context, schematron.max_output, schematron.tools) == (
+        "chat", 128_000, 8_192, False
+    )
+    comp = live_models.parse_listing(
+        "inferencenet",
+        {"data": [{"id": "base-only", "input_modalities": ["text"], "output_modalities": ["text"], "supported_endpoints": ["completions"]}]},
+    )[0]
+    assert comp.kind == "completion"
+
+
 def test_garbage_is_tolerated():
     assert live_models.parse_listing("openai", {"data": "nope"}) == []
     assert live_models.parse_listing("openai", {"data": [1, "x", {"id": ""}, {"name": 5}]}) == []
