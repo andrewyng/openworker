@@ -2,9 +2,9 @@
 
 `duckduckgo` works with no API key (our "starting version of our own"). `you` is also usable
 keyless and takes an optional key to lift the free-tier limits. `tavily`, `brave`, `serper`,
-`exa` and `firecrawl` give better results but need a key (configured via the SecretStore /
-env). All providers return a uniform `list[SearchResult]`; the heavy client libs are
-lazy-imported.
+`exa`, `firecrawl` and `searchapi` give better results but need a key (configured via the
+SecretStore / env). All providers return a uniform `list[SearchResult]`; the heavy client
+libs are lazy-imported.
 """
 
 from __future__ import annotations
@@ -379,6 +379,58 @@ class FirecrawlProvider(WebSearchProvider):
         return str(text)
 
 
+class SearchApiProvider(WebSearchProvider):
+    """Google search results via SearchApi (https://www.searchapi.io/docs/google).
+
+    GETs the search endpoint with `engine=google` and a bearer key, and maps
+    `organic_results[]` into uniform SearchResult items. Requires a key from
+    https://www.searchapi.io (`SEARCHAPI_API_KEY` in the environment).
+    """
+
+    name = "searchapi"
+    display_name = "SearchApi"
+    key_url = "https://www.searchapi.io"
+    key_mode = "required"
+    requires_key = True
+
+    _URL = "https://www.searchapi.io/api/v1/search"
+    # A query Google has nothing for comes back as a 200 with this error and no results.
+    _NO_RESULTS = "didn't return any results"
+
+    def __init__(self, api_key: str) -> None:
+        self.api_key = api_key
+
+    def search(self, query: str, max_results: int = 5) -> list[SearchResult]:
+        import httpx
+
+        resp = httpx.get(
+            self._URL,
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Accept": "application/json",
+                "User-Agent": "searchapi-integration/andrewyng-openworker",
+            },
+            params={"engine": "google", "q": query, "num": max_results},
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        rows = data.get("organic_results")
+        if rows is None:
+            error = data.get("error")
+            if error and self._NO_RESULTS not in error:
+                raise RuntimeError(f"SearchApi: {error}")
+            return []
+        return [
+            SearchResult(
+                title=r.get("title", ""),
+                url=r.get("link", ""),
+                snippet=r.get("snippet", ""),
+            )
+            for r in rows[:max_results]
+        ]
+
+
 _PROVIDERS = {
     "duckduckgo": DuckDuckGoProvider,
     "you": YouProvider,
@@ -387,6 +439,7 @@ _PROVIDERS = {
     "serper": SerperProvider,
     "exa": ExaProvider,
     "firecrawl": FirecrawlProvider,
+    "searchapi": SearchApiProvider,
 }
 
 
