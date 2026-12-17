@@ -1,6 +1,7 @@
 import { approvalLabels, approvalHelp } from "./approval-modes.js";
 import { avatarShade, avatarShades, avatarThemes } from "./avatar-themes.js";
 const viewIcon = '<svg class="mode-icon icon-view" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
+const modeCheck = '<svg class="mode-icon mode-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg>';
 const operatorIcon = '<svg class="mode-icon icon-operator" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16-1 5 5-1L21 7l-4-4L4 16Zm10-10 4 4"/></svg>';
 
 export const page = `<!doctype html>
@@ -69,13 +70,17 @@ export const page = `<!doctype html>
           <span id="connection" role="status" class="connection">Connecting</span>
           <button disabled id="new-work" class="work-primary" type="button" hidden>＋ New task</button>
           <details id="board-mode">
-            <summary class="toggle">${viewIcon}${operatorIcon}<span id="mode-label">View mode</span><span class="mode-chevron" aria-hidden="true">▾</span></summary>
+            <summary>${viewIcon}${operatorIcon}<span id="mode-label">View mode</span>
+              <svg class="mode-icon mode-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
             <div class="mode-menu">
               <button type="button" id="mode-write" aria-pressed="false" aria-labelledby="operator-label" aria-describedby="mode-help" disabled>
-                ${operatorIcon}<span><strong id="operator-label">Operator mode</strong><small id="mode-help">Run /board in the CLI to get the operator URL.</small></span>
+                ${operatorIcon}<span id="operator-label">Operator mode</span>${modeCheck}
+                <small id="mode-help">Run /board in the CLI to get the operator URL.</small>
               </button>
               <button type="button" id="mode-viewer" aria-pressed="true" aria-labelledby="view-label" aria-describedby="view-help">
-                ${viewIcon}<span><strong id="view-label">View mode</strong><small id="view-help">Read tasks and follow activity.</small></span>
+                ${viewIcon}<span id="view-label">View mode</span>${modeCheck}
+                <small id="view-help">Read tasks and follow activity.</small>
               </button>
             </div>
           </details>
@@ -759,7 +764,7 @@ input, select, textarea { accent-color: var(--accent); }
 .toolbar { min-height:48px; padding:8px 20px; gap:12px; background:var(--surface) }
 .header-content { display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-width:0 }
 .toolbar h1 { font-size:15px; font-weight:600; letter-spacing:-.02em }
-.toolbar:has(#agent-subtitle:not([hidden])) :is(h1,#board-mode summary) { font-weight:500 }
+.toolbar:has(#agent-subtitle:not([hidden])) h1 { font-weight:500 }
 #connection[data-state=live] { display:none }
 #connection { margin-left:auto }
 #back-board { font-size:13px; color:var(--muted); text-decoration:none }
@@ -810,18 +815,20 @@ input, select, textarea { accent-color: var(--accent); }
 .toolbar:has(.board-actions) {flex-wrap:wrap}
 .board-actions {margin-inline-start:auto;justify-content:flex-end;flex-wrap:wrap;gap:8px;max-width:100%}
 .board-actions button {white-space:nowrap}
-#board-mode {position:relative}
-#board-mode summary {display:inline-flex;align-items:center;gap:6px;list-style:none;cursor:pointer;white-space:nowrap}
+#board-mode {position:relative;font-size:13px;font-weight:500;line-height:18px;color:var(--text)}
+#board-mode summary {display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:6px;list-style:none;cursor:pointer;white-space:nowrap}
+#board-mode summary:hover {background:var(--surface-hover)}
 #board-mode summary::-webkit-details-marker {display:none}
 .mode-icon {width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 #board-mode:not([data-operator]) summary .icon-operator,#board-mode[data-operator] summary .icon-view {display:none}
+.mode-chevron {width:14px;height:14px;color:var(--muted);stroke-width:2}
 #board-mode[open] .mode-chevron {transform:rotate(180deg)}
 .mode-menu {position:absolute;right:0;top:calc(100% + 5px);z-index:12;width:max-content;max-width:calc(100vw - 32px);background:var(--surface-raised);border:1px solid var(--control-border);border-radius:8px;padding:5px;box-shadow:0 5px 20px var(--shadow)}
-.mode-menu button {display:grid;grid-template-columns:18px 1fr 14px;align-items:start;gap:9px;width:100%;border:0;border-radius:4px;background:transparent;color:var(--ink);font:inherit;text-align:left;white-space:normal;padding:8px}
+.mode-menu button {display:grid;grid-template-columns:16px minmax(0,1fr) 16px;align-items:center;gap:2px 9px;width:100%;border:0;border-radius:4px;background:transparent;color:var(--ink);font:inherit;text-align:left;white-space:normal;padding:8px}
 .mode-menu button:enabled:hover {background:var(--surface-muted)}
-.mode-menu button[aria-pressed="true"]::after {content:"✓";grid-column:3}
+.mode-menu button[aria-pressed="false"] .mode-check {visibility:hidden}
 .mode-menu button:disabled {opacity:.6}
-.mode-menu small {display:block;margin-top:3px;color:var(--muted);font-size:12px}
+.mode-menu small {grid-column:2;color:var(--muted);font-size:12px;font-weight:400;line-height:17px}
 .work-primary:disabled {opacity:.48;cursor:default}
 .work-primary:hover { background:var(--surface-muted) }
 .work-split { flex:1; min-height:0; min-width:0; display:flex; flex-direction:column }

@@ -1101,6 +1101,41 @@ test("task details keep tabs accessible and remember subtask expansion across re
   assert.deepEqual(errors,[]);
 });
 
+test("Board mode menu aligns icons with each label and keeps the trigger borderless",async t=>{
+  const {page,view,errors}=await inspectorFixture(t);
+  await page.goto(view.url+"#write="+view.writeKey+"&view=lead");
+  const trigger=page.locator("#board-mode summary");
+  await trigger.getByText("Operator mode",{exact:true}).waitFor();
+  const font=locator=>locator.evaluate(el=>{
+    const style=getComputedStyle(el);
+    return [style.fontFamily,style.fontSize,style.fontWeight];
+  });
+  const center=async locator=>{
+    const box=await locator.boundingBox();
+    return box.y+box.height/2;
+  };
+  const label=trigger.locator("#mode-label"),chevron=trigger.locator("svg.mode-chevron");
+  assert.equal(await trigger.evaluate(el=>getComputedStyle(el).borderTopWidth),"0px");
+  assert.equal(await center(chevron),await center(label));
+  await trigger.press("Enter");
+  assert.notEqual(await chevron.evaluate(el=>getComputedStyle(el).transform),"none");
+  for(const id of ["mode-write","mode-viewer"]){
+    const button=page.locator("#"+id),title=button.locator("span");
+    assert.deepEqual(await font(title),await font(label));
+    assert.equal(await center(button.locator("svg:first-child")),await center(title));
+    assert.equal((await button.locator("small").boundingBox()).x,(await title.boundingBox()).x);
+  }
+  assert.equal(await center(page.locator("#mode-write .mode-check")),await center(page.locator("#operator-label")));
+  assert.equal(await page.locator("#mode-viewer .mode-check").isVisible(),false);
+  await page.locator("#mode-viewer").click();
+  await trigger.click();
+  assert.ok(await page.locator("#mode-viewer .mode-check").isVisible());
+  assert.equal(await page.locator("#mode-write .mode-check").isVisible(),false);
+  await page.keyboard.press("Escape");
+  assert.ok(await page.locator(".mode-menu").isHidden());
+  assert.deepEqual(errors,[]);
+});
+
 test("agent composer follows its draft, attachments and available width in both themes",async t=>{
   const {page,snapshot,view,errors}=await inspectorFixture(t);
   snapshot.modelSettings={lead:{runtime:"openworker",model:"chatgpt/gpt-6.2-sol",editable:true},
