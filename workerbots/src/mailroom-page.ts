@@ -466,7 +466,7 @@ export const css = `
   /* Keep the chrome neutral. Reserve color for state, diffs and artwork. */
   --surface: light-dark(#fff, #171717);
   --surface-raised: light-dark(#fff, #242424);
-  --sidebar: light-dark(#f7f7f7, #202020);
+  --sidebar: light-dark(#f9f9f9, #202020);
   --surface-subtle: light-dark(#fafafa, #1c1c1c);
   --surface-muted: light-dark(#f3f3f3, #262626);
   --surface-hover: light-dark(#ededed, #333);
@@ -517,7 +517,11 @@ a { color: var(--link); }
 input, select, textarea { accent-color: var(--accent); }
 :where(a, button, input, select, summary, textarea):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .shell { display: grid; grid-template-columns: 238px minmax(0, 1fr); min-height: 100dvh; }
-.sidebar { background: var(--sidebar); color: var(--text); padding: 17px 12px; }
+.sidebar {
+  background: var(--sidebar); color: light-dark(#303030, var(--text)); padding: 17px 12px;
+  font: 500 13.4px/1.3 -apple-system, BlinkMacSystemFont, Inter, "Helvetica Neue", Arial, sans-serif;
+  letter-spacing: -.018em; -webkit-font-smoothing: antialiased;
+}
 .agent-overview h2 { font-size: 16px; }
 .agent-overview article { padding: 12px 0; border-bottom: 1px solid var(--line); }
 .agent-overview p { color: var(--muted); }
@@ -1246,14 +1250,14 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
 .brand {
   display:flex; flex-direction:column; align-items:flex-start; gap:3px;
   padding:2px 8px 0; margin:0 0 18px; color:var(--ink);
-  font-size:16px; font-weight:680; letter-spacing:-.35px; line-height:1.2; white-space:nowrap;
+  font-size:1.24em; font-weight:700; letter-spacing:-.052em; white-space:nowrap;
 }
-.brand-product { display:flex; align-items:center; gap:5px; color:var(--muted); font-size:12px; font-weight:600; letter-spacing:0 }
+.brand-product { display:flex; align-items:center; gap:5px; color:var(--muted); font-size:13px; font-weight:600; letter-spacing:-.018em }
 .brand-product .brand-icon { width:14px; height:14px }
 .nav-group { margin-top:21px }.nav-group:first-child { margin-top:0 }
-.nav-group h2 { font-size:11px; color:var(--muted); margin:0 9px 7px }
-.nav-item { min-height:36px; margin:1px 0; padding:8px 10px; gap:10px; color:var(--text); font-size:13px; font-weight:450 }
-.nav-item:hover { background:var(--surface-muted) }.nav-item[aria-pressed=true],.nav-item[aria-current=page] { background:var(--accent-soft); color:var(--accent-ink); font-weight:640 }
+.nav-group h2 { font-size:.9em; font-weight:450; color:var(--muted); margin:0 9px 7px }
+.nav-item { min-height:36px; margin:1px 0; padding:8px 10px; gap:10px; color:inherit; font:inherit; letter-spacing:inherit }
+.nav-item:hover { background:var(--surface-muted) }.nav-item[aria-pressed=true],.nav-item[aria-current=page] { background:var(--accent-soft); color:var(--accent-ink) }
 .rail-icon { flex:none; width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.4; stroke-linecap:round; stroke-linejoin:round }
 .nav-item .hash { width:17px }
 #approval-count { margin-left:auto; background:var(--surface-muted); color:var(--muted); padding:0 6px; font-size:11px; border-radius:5px }
@@ -1739,7 +1743,7 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 #room-messages .room-follow-up time { font-size:10px; font-variant-numeric:tabular-nums }
 #room-older { display:block; margin:0 0 16px; background:var(--surface); border:1px solid var(--line); border-radius:7px; padding:5px 10px }
 .room-empty { color:var(--muted); font-size:13px; margin:0 }
-.room-nav-empty { margin:0 12px; color:var(--muted); font-size:12px }
+.room-nav-empty { margin:0 12px; color:var(--muted); font-size:.94em; font-weight:420 }
 .room-reactions { display:inline-block; margin-block-start:7px; font-size:12px; color:var(--muted); padding:1px 7px; border:1px solid var(--line); border-radius:7px }
 .evidence-figure { margin:12px 0 20px }.video-indicator {color:var(--muted);font-weight:400}.evidence-figure video {display:block;max-width:100%;width:auto;height:min(480px,58vh);aspect-ratio:390/750;border-radius:8px;background:#17171b}.evidence-figure img { display:block;max-height:320px;max-width:100%;border-radius:8px;border:1px solid var(--line) }.evidence-figure figcaption { font-size:12px;color:var(--muted);margin-top:5px }
 #agent-mail details { padding:9px 0; overflow-wrap:anywhere }

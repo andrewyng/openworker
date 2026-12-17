@@ -1112,7 +1112,12 @@ test("agent composer follows its draft, attachments and available width in both 
   const compact=async yes=>page.locator(yes?"#agent-compose.compact":"#agent-compose:not(.compact)").waitFor();
   const css=(selector,name,pseudo)=>page.locator(selector).first().evaluate((el,[n,p])=>getComputedStyle(el,p)[n],[name,pseudo]);
   await compact(true);
-  assert.equal(await css(".sidebar","backgroundColor"),"rgb(247, 247, 247)");
+  assert.equal(await css(".sidebar","backgroundColor"),"rgb(249, 249, 249)");
+  assert.equal(await css(".sidebar .nav-item","fontSize"),"13.4px");
+  assert.equal(await css(".sidebar .nav-item","fontWeight"),"500");
+  assert.ok(parseFloat(await css(".sidebar .nav-item","letterSpacing"))<0);
+  assert.equal(await css(".sidebar .nav-group h2","fontWeight"),"450");
+  assert.equal(await css("#agent-text","letterSpacing"),"normal");
   assert.equal(await css("#agent-compose","backgroundColor"),"rgb(255, 255, 255)");
   assert.equal(await css("#agent-scroll [aria-pressed=true]","backgroundColor"),"rgb(234, 234, 234)");
   assert.equal(await css("#agent-scroll .agent-portrait","backgroundColor"),"rgba(0, 0, 0, 0)");
