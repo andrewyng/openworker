@@ -388,3 +388,109 @@ test("legacy ticket claims alone are never operator authority",async()=>{
   const cards=[{id:"work-1",status:"review",title:"User approved push",criteria:"Deploy"}];
   assert.throws(()=>taskEvidence({scopes:{}},cards,[],{tickets:["work-1"],delegated:true,messages:[]}),/No verified/);
 });
+
+test("execution strategy survives template changes and reserves a single worker", async t => {
+  const f=await fixture(t);
+  const profile={...f.board.templates().profiles[0],strategy:"single"};
+  assert.equal(f.board.saveProcedure({revision:0,profile,makeDefault:true}).status,200);
+  assert.equal(f.board.publishProcedure(0,1).status,200);
+  const id=f.create();
+  const override=f.board.browserCommand(undefined,{requestId:randomUUID(),title:"Split me",strategy:"parallel"},"s");
+  assert.equal(f.get(override.body.id).strategy,"parallel");
+  assert.equal(f.board.saveProcedure({revision:1,profile:{...profile,strategy:"auto"},makeDefault:true}).status,200);
+  f.board.publishProcedure(0,2);
+  f.restart();
+  assert.equal(f.get(id).strategy,"single");
+  assert.match(f.call("create",{title:"Split",criteria:"Test",parentId:id}).error,/Single-agent/);
+  assert.ok(f.call("verify",{source:id,title:"Review",criteria:"Check"}).item);
+  assert.equal(f.get(f.create()).strategy,"auto");
+  f.board.pauseDispatch();
+  for (const ticket of [id,f.create({strategy:"single"})]) {
+    const item=f.change(ticket,"assign",{worker:"dev"}).item;
+    assert.equal(item.implementationOwner,"dev");
+    assert.equal(item.status,"assigned");
+  }
+});
+
+test("parallel children have independent plans, ordered owner-only updates and replay-safe evidence", async t=>{
+  const f=await fixture(t);
+  const parent=f.create({strategy:"parallel"});
+  const a=f.create({parentId:parent,strategy:"single"}), b=f.create({parentId:parent});
+  const milestones=["Scope","Build","Check"].map(title=>({title,criteria:"Verify "+title}));
+  for (const id of [a,b]) {
+    assert.equal(f.change(id,"plan_milestones",{milestones}).item.milestones.length,3);
+    assert.ok(f.change(id,"plan_milestones",{milestones}).error);
+  }
+  const revision=f.get(a).revision;
+  const revised=f.change(a,"revise_milestones",{milestones:[{...milestones[0],id:"M1"},milestones[1]]});
+  assert.deepEqual(revised.item.milestones.map(m=>m.id),["M1","M4"]);
+  assert.ok(f.call("revise_milestones",{id:a,revision,milestones}).error);
+  assert.ok(f.change(a,"update_milestone",{milestone:"M1",progress:"Unauthorized"}).error);
+  f.board.pauseDispatch();
+  f.change(a,"assign",{worker:"dev"});
+  f.board.close();
+  const state=JSON.parse(await readFile(f.path,"utf8"));
+  Object.assign(state.items.find(i=>i.id===a),{status:"running",taskId:"task-1",assignmentRef:a+"/3"});
+  await writeFile(f.path,JSON.stringify(state));
+  f.restart();
+  const actor={role:"worker",name:"dev",taskId:"task-1"};
+  const args={id:a,revision:f.get(a).revision,milestone:"M1",evidence:"Design recorded"};
+  const ctx={turnId:"step",sessionId:"dev",callId:"finish"};
+  const complete=(params)=>f.board.execute(actor,"complete_milestone",params,ctx);
+  assert.ok(complete({...args,milestone:"M4"}).error);
+  assert.ok(complete({...args,commits:["invalid"]}).error);
+  f.board.setUpdateBatchSeconds(0);
+  assert.equal(complete(args).item.milestones[0].evidence,args.evidence);
+  assert.ok(complete(args).replayed);
+  await until(()=>f.board.pendingNotices().some(n=>n.text.includes("completed M1")));
+  assert.equal(f.board.workspaceSnapshot().leadActivity.filter(e=>e.tool==="work.complete_milestone").length,1);
+  assert.ok(f.change(a,"revise_milestones",{milestones:[{...milestones[0],id:"M1"}]}).error);
+  assert.equal(f.get(b).milestones[0].completedAt,undefined);
+});
+
+test("solo operator owns work without dispatch and unlocks dependent work once",async t=>{
+  const f=await fixture(t);
+  const id=f.create({title:"Check the hardware"});
+  const assigned=f.change(id,"assign",{worker:"You"}).item;
+  assert.equal(assigned.assignee,"You");
+  assert.equal(assigned.execution,undefined);
+  assert.equal(assigned.taskId,undefined);
+  assert.ok(f.change(id,"review",{outcome:"accept",note:"Assume done"}).error);
+  assert.ok(f.change(id,"cancel").error);
+  assert.ok(f.call("verify",{source:id,title:"Check",criteria:"Check"}).error);
+  assert.ok(f.call("create",{parentId:id,title:"Split",criteria:"Check"}).error);
+  const next=f.create({dependencies:[id]});
+  f.change(next,"assign",{worker:"dev"});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.room.snapshot().tasks.length,0);
+  f.restart();
+  const args={action:"complete",revision:assigned.revision,note:"Tested on the device"};
+  f.board.respondAsOperator(id,args);
+  assert.throws(()=>f.board.respondAsOperator(id,args),/changed/);
+  assert.equal(f.get(id).result,args.note);
+  assert.equal(f.get(id).status,"done");
+  await until(()=>f.get(next).status==="review");
+  assert.deepEqual(f.room.snapshot().tasks.map(task=>task.worker),["dev"]);
+});
+
+test("operator answers survive restart and stale sign-offs cannot approve a different revision",async t=>{
+  const f=await fixture(t);
+  const id=f.create();
+  const request=()=>f.change(id,"request_input",{kind:"review",prompt:"Approve the preview?"}).item;
+  const review=request();
+  assert.ok(f.change(id,"assign",{worker:"dev"}).error);
+  assert.ok(f.change(id,"cancel").error);
+  assert.throws(()=>f.board.respondAsOperator(id,{revision:review.revision,action:"changes"}));
+  assert.throws(()=>f.board.respondAsOperator(id,{revision:review.revision,action:"answer",note:"yes"}));
+  f.restart();
+  f.board.respondAsOperator(id,{revision:review.revision,action:"changes",note:"Use larger type"});
+  assert.equal(f.get(id).humanHistory[0].note,"Use larger type");
+  const revised=request();
+  assert.throws(()=>f.board.respondAsOperator(id,{revision:review.revision,action:"approve"}));
+  f.board.respondAsOperator(id,{revision:revised.revision,action:"approve"});
+  assert.equal(f.get(id).status,"backlog");
+  assert.equal(f.get(id).humanHistory.length,2);
+  assert.equal(f.get(id).humanRequest,undefined);
+  assert.ok(f.board.pendingNotices().some(n=>n.text.includes("approved")));
+  assert.equal(f.room.snapshot().tasks.length,0);
+});

@@ -8,19 +8,17 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import type { MailroomWorkerControl } from "@openworkerai/harness-sdk";
 import { VendorSessionMissing, UsageError } from "./config.js";
-import { commandTarget, failureReason, toolTarget, type TraceEvent } from "./trace.js";
+import { activityEdit, activityPreview, commandDetails, commandTarget, failureReason, toolTarget, type TraceEvent } from "./trace.js";
+
+import { localWorkerExecutable, type WorkerRuntime } from "./worker-runtime.js";
 
 export class WorkerDisconnected extends Error {}
-
-export type WorkerRuntime = "claude" | "codex" | "opencode";
-export function isWorkerRuntime(value: unknown): value is WorkerRuntime {
-  return value === "claude" || value === "codex" || value === "opencode";
-}
 
 export function workerEnv(runtime: WorkerRuntime, source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const platform = /^(?:HOME|PATH|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|LANG|LC_\w+|TERM|SystemRoot|WINDIR|USERPROFILE|APPDATA|LOCALAPPDATA|XDG_\w+|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS)$/i;
   const provider = runtime === "claude" ? /^(?:ANTHROPIC_|CLAUDE_CODE_|CLAUDE_CONFIG_DIR$)/
     : runtime === "codex" ? /^(?:OPENAI_|CODEX_HOME$)/
+      : runtime === "agy" ? /^(?:GEMINI_API_KEY$|GOOGLE_API_KEY$|GOOGLE_CLOUD_PROJECT$|GOOGLE_CLOUD_LOCATION$|GOOGLE_APPLICATION_CREDENTIALS$)/
       : /^(?:OPENCODE_|OPENAI_|ANTHROPIC_|OPENROUTER_|GEMINI_|GOOGLE_GENERATIVE_AI_)/;
   return Object.fromEntries(Object.entries(source).filter(([key]) => platform.test(key) || provider.test(key)));
 }
@@ -97,12 +95,20 @@ function claudeTool(name: unknown): string {
   return owned ? owned[1] + "." + owned[2] : claudeTools.get(name) ?? "runtime.tool";
 }
 
-export function codexActivity(record:(event:TraceEvent)=>void){
+export function codexActivity(record:(event:TraceEvent)=>void, details = false){
+  let reply: string | undefined;
+  function message(finalReply = false) {
+    if (reply) record({kind:"tool",label:"Worker update",time:new Date().toISOString(),commentary:reply,finalReply});
+    reply = undefined;
+  }
   return (event:Record<string,unknown>)=>{
     const item=object(event.item),time=new Date().toISOString();
+    if (details && event.type === "turn.completed") { message(true); return; }
     if(event.type!=="item.started" && event.type!=="item.completed")return;
     if(item.type==="agent_message" && event.type==="item.completed" && typeof item.text==="string"){
-      record({kind:"tool",label:"Worker update",time,commentary:item.text.slice(0,8192)});return;
+      if (details) { message(); reply = activityPreview(item.text); }
+      else record({kind:"tool",label:"Worker update",time,commentary:item.text.slice(0,8192)});
+      return;
     }
     if(typeof item.id!=="string")return;
     const name=item.type==="mcp_tool_call" && item.server==="openworker" && typeof item.tool==="string"
@@ -110,6 +116,7 @@ export function codexActivity(record:(event:TraceEvent)=>void){
     const label=name ? name[1]+"."+name[2] : item.type==="command_execution" ? "coding.run_shell"
       : item.type==="file_change" ? "coding.apply_patch" : item.type==="mcp_tool_call" ? "runtime.tool" : undefined;
     if(!label)return;
+    if (details) message();
     const input=object(item.arguments);
     const changes=Array.isArray(item.changes)?item.changes:[];
     const target=item.type==="command_execution"?commandTarget(item.command):
@@ -117,17 +124,27 @@ export function codexActivity(record:(event:TraceEvent)=>void){
     const result=object(item.result);
     const content=Array.isArray(result.content)?object(result.content[0]).text:undefined;
     const failed=item.status==="failed" || item.error!=null || object(item.result).isError===true || (typeof item.exit_code==="number" && item.exit_code!==0);
+    const patch = details && item.type === "file_change" && event.type === "item.completed"
+      ? activityPreview(changes.map(change => object(change).diff).filter(patch => typeof patch === "string").join("\n"))
+      : undefined;
     record({kind:"tool",label,time,callId:item.id,...target,
+      ...(details && item.type === "command_execution" ? {toolDetails: commandDetails(item.command, item.aggregated_output, item.exit_code)}
+        : patch ? {toolDetails: {patch}} : {}),
       ...(failed?{failureReason:failureReason(item.aggregated_output ?? object(item.error).message ?? content,item.exit_code)}:{}),
       detail:event.type==="item.started"?"Started":failed?"Failed":"Finished"});
   };
 }
 
-/** Project the public content and outcomes needed by Chat. Skip tool inputs, outputs, and thinking. */
-export function claudeActivity(record: (event: TraceEvent) => void) {
+/** Project Claude Code’s public messages and selected tool details into Chat. */
+export function claudeActivity(record: (event: TraceEvent) => void, details = false) {
   const calls = new Map<string, TraceEvent>();
   const seenMessages = new Set<string>();
+  const edits = new Map<string, NonNullable<ReturnType<typeof activityEdit>>>();
   return (event: Record<string, unknown>) => {
+    if (details && event.type === "result" && !event.is_error && event.subtype === "success") {
+      const reply = activityPreview(event.result);
+      if (reply) record({kind:"tool",label:"Worker update",time:new Date().toISOString(),commentary:reply,finalReply:true});
+    }
     if (event.type !== "assistant" && event.type !== "user") return;
     const message = object(event.message);
     if (!Array.isArray(message.content)) return;
@@ -142,13 +159,27 @@ export function claudeActivity(record: (event: TraceEvent) => void) {
         record({kind:"tool",label:"Worker update",time,commentary:text});
       } else if (event.type === "assistant" && part.type === "tool_use" && typeof part.id === "string" && !calls.has(part.id)) {
         const label = claudeTool(part.name);
-        const call = {kind:"tool",label,time,callId:part.id,detail:"Started",...toolTarget(label,part.input)} satisfies TraceEvent;
+        const input = object(part.input);
+        const command = details && label === "coding.run_shell" ? activityPreview(input.command) : undefined;
+        const call: TraceEvent = {kind:"tool",label,time,callId:part.id,detail:"Started",...toolTarget(label,part.input),
+          ...(command ? {toolDetails:{command}} : {})};
+        if (details && label === "coding.edit_file") {
+          const edit = activityEdit(input.file_path, input.old_string, input.new_string);
+          if (edit) edits.set(part.id, edit);
+        }
         calls.set(part.id,call);
         record(call);
       } else if (event.type === "user" && part.type === "tool_result" && typeof part.tool_use_id === "string") {
         const call = calls.get(part.tool_use_id);
         if (call?.detail !== "Started") continue;
-        const finished = {...call,time,...(part.is_error===true?{failureReason:failureReason(typeof part.content==="string"?part.content:Array.isArray(part.content)?object(part.content[0]).text:undefined)}:{}),detail:part.is_error === true ? "Failed" : "Finished"};
+        const output = typeof part.content === "string" ? part.content
+          : Array.isArray(part.content) ? part.content.map(block => object(block).text).filter(text => typeof text === "string").join("\n") : undefined;
+        const edit = edits.get(part.tool_use_id);
+        edits.delete(part.tool_use_id);
+        const toolDetails = details && call.label === "coding.run_shell" ? commandDetails(call.toolDetails?.command, output)
+          : edit && !part.is_error ? { edits: [edit] } : undefined;
+        const finished = {...call,time,...(toolDetails ? {toolDetails} : {}),
+          ...(part.is_error===true?{failureReason:failureReason(output)}:{}),detail:part.is_error === true ? "Failed" : "Finished"};
         calls.set(part.tool_use_id,finished);
         record(finished);
       }
@@ -187,7 +218,8 @@ export async function runExternalWorker(runtime: WorkerRuntime, workspace: strin
   prompt: string, control: MailroomWorkerControl, source: NodeJS.ProcessEnv, model?: string, target?: OpenShellSession, onUsage?: (event: string, usage: TokenCounts) => void, lead?: ManagedLeadTurn, autoReview=false, limits?:ModelLimits, worker?:WorkerConversation): Promise<void> {
   control.signal.throwIfAborted();
   let directory: string | undefined;
-  let command: string = runtime;
+  if (runtime === "agy") throw new UsageError("Antigravity workers use ACP.");
+  let command: string = (target ? undefined : localWorkerExecutable(runtime, source)) ?? runtime;
   let launch = invocation(runtime, url, prompt, target ? {} : source, model, lead,autoReview,limits,worker);
   if (target) {
     directory = await mkdtemp(join(tmpdir(), "ow-worker-ssh-"));
@@ -217,7 +249,7 @@ export async function runExternalWorker(runtime: WorkerRuntime, workspace: strin
   control.signal.addEventListener("abort", stop, { once: true });
   const record = (label: string) => control.record({ kind: "tool", time: new Date().toISOString(), label });
   record(`Started ${runtime}`);
-  const activity = runtime === "claude" ? claudeActivity(event => control.record(event)) : runtime==="codex" ? codexActivity(event=>control.record(event)) : undefined;
+  const activity = runtime === "claude" ? claudeActivity(event => control.record(event), !!worker) : runtime==="codex" ? codexActivity(event=>control.record(event), !!worker) : undefined;
   // Persist a projection. Raw streams can contain file contents, credentials, and private setup.
   const output = createInterface({ input: child.stdout });
   let last = "";

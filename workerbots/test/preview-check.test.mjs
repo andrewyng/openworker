@@ -48,7 +48,11 @@ test("native browser checks an isolated preview and cleans up on navigation, can
   const pending=check({id,actions:[{click:"missing"}]},{...ctx,signal:controller.signal});
   setTimeout(()=>controller.abort(),750);
   assert.match((await pending).error,/cancelled/);
-  const result2=await browserTools(previews,1400).tools.check.execute({id,actions:[{click:"missing"}]},ctx);
+  const timed=browserTools(previews,1400).tools.check.execute({id,actions:[{click:"missing"}]},ctx);
+  // Exercise Node 20's weak references to the sources of AbortSignal.any.
+  await new Promise(resolve=>setImmediate(resolve));
+  global.gc?.();
+  const result2=await timed;
   assert.match(result2.error,/timed out/);
   stop.execute({id},ctx);
   assert.match((await check(args,ctx)).error,/No matching/);

@@ -130,6 +130,25 @@ async function fixture(t, externalReview = false, seeded = false, concurrency = 
   return { ...f, team, board, execute, room, startTeam, ref };
 }
 
+test("queued Board decisions honor per-worker grants and never upgrade one-off or owner requests",async t=>{
+  const {team,room}=await fixture(t);
+  const control={signal:new AbortController().signal,waiting(){}};
+  for(const [tool,onceOnly,eligible] of [
+    ["coding__run_shell",false,true],["coding__run_shell",true,false],
+    ["workspace.integrate",false,false],["workspace__finish_merge",false,false],
+  ]){
+    const id=randomUUID();
+    const result=team.approval("finch",{kind:"approval",session_id:"worker",id,agent:"finch",tool,arguments:{}},
+      control,room,"task-1",onceOnly);
+    const [request]=team.approvalsFor(room);
+    assert.equal(request.sessionLabel,eligible?"Allow shell commands for this session":undefined);
+    assert.equal(team.decideApproval(room,"worker/"+id,"session"),eligible);
+    if(!eligible)assert.equal(team.decideApproval(room,"worker/"+id,"deny"),true);
+    assert.equal(await result,eligible?"session":"deny");
+    assert.equal(team.decideApproval(room,"worker/"+id,"session"),false);
+  }
+});
+
 test("local native assignments enforce role tools on a shared OAuth MCP connection", async t => {
   const f = await sandbox(t);
   const endpoint = await testMcpEndpoint(t);
@@ -449,7 +468,7 @@ test("Board defaults affect only future native workers and persist independently
   const access=(action,args)=>team.workerAccess("s_test",action,args);
   const staff=()=>board.snapshot().staffing;
   assert.equal(staff().defaultWorkerApproval,"auto-approve");
-  await assert.rejects(access("approval-default",{mode:"bypass-approvals",previous:"auto-approve"}),/Manual/);
+  await assert.rejects(access("approval-default",{mode:"bypass-approvals",previous:"auto-approve"}),/Ask me.*Approve for me/);
   await access("approval-default",{mode:"ask",previous:"auto-approve"});
   await assert.rejects(access("approval-default",{mode:"ask",previous:"auto-approve"}),/changed/);
   await assert.rejects(access("approval-mode",{name:"implementer-1",mode:"auto-approve",previous:"ask",applyDefault:true}),/default changed/);
@@ -467,7 +486,7 @@ test("Board defaults affect only future native workers and persist independently
   assert.equal(snapshot().managed["implementer-1"].approvalMode,"auto-approve");
 });
 
-test("a native Manual default does not control external workers",async t=>{
+test("a native Ask me default does not control external workers",async t=>{
   const {team,board}=await fixture(t);
   const access=(action,args)=>team.workerAccess("s_test",action,args);
   await access("approval-default",{mode:"ask",previous:"auto-approve"});
@@ -919,7 +938,13 @@ test("ACP routes one-use decisions, excludes replay, cancels the peer and handle
     const events=[];
     const reply=await runAcp({...base,resume:"fixture-session",prompt:"check",record:e=>events.push(e),confirm:async()=>allowed});
     assert.equal(reply,allowed?"Confirmed":"Denied");
-    assert.deepEqual(events.map(e=>[e.callId,e.detail]),[["one","Started"],["one",allowed?"Finished":"Failed"]]);
+    assert.deepEqual(events.filter(e=>e.callId).map(e=>[e.callId,e.detail]),[
+      ["one","Started"],["one","Waiting for human decision"],["one",allowed?"Allowed · human":"Denied · human"],
+      ["one",allowed?"Finished":"Failed"],
+    ]);
+    assert.equal(events.at(-1).finalReply,true);
+    assert.equal(events.at(-1).commentary,reply);
+    assert.ok(!JSON.stringify(events).includes("OLD REPLAY"));
     assert.equal(requests,1);
   }
   const claudePeer=join(f.root,"claude-agent-acp");
@@ -1487,4 +1512,275 @@ test("a named MXC roster binds independent stage owners and the Lead closer", as
     const result = execute("assign",{id:item.id,revision:item.revision,worker:"implementer-1"});
     assert.deepEqual(result.item?.owners,{builder:"implementer-1",reviewer:"verifier-1",closer:"Lead"},result.error);
   }
+});
+
+test("a checkpoint survives restart and resumes the original checkout once", async t=>{
+  const f=await sandbox(t);
+  const git=new GitTeam(await gitRepository(f.work,true),f.home);
+  const ref=git.newSession();
+  await git.lead(ref);
+  let checkout,starts=0,resumes=0,sessionMissing=true,interrupted=true;
+  const identity="session_original";
+  const policies=[];
+  const session={id:identity,async snapshot(){return {}},async setLocalApprovalMode(mode,future){policies.push([mode,future])}};
+  let board, room;
+  const get=()=>board.snapshot().items[0];
+  const action=(name,args)=>board.execute({role:"lead"},name,args,{sessionId:"s_test",turnId:"lead",callId:randomUUID()});
+  const worker=(name,args)=>board.execute({role:"worker",taskId:get().taskId,name:"implementer-1"},name,
+    {id:get().id,revision:get().revision,...args},{sessionId:identity,turnId:"builder",callId:randomUUID()});
+  const spawn=async()=>({shared:true,engine:{
+    start(_choice,path){
+      starts++;
+      checkout=path;
+      return {id:identity,ensureWorkerSession:async()=>session,async runTurn(){
+        await writeFile(join(path,"draft.txt"),"saved work");
+        const result=worker("complete_milestone",{milestone:"M1",evidence:"Draft saved"});
+        assert.ok(result.item,result.error);
+        return {status:"failed",failure:"Provider offline"};
+      }};
+    },
+    async resumeWorker(id,_choice,path){
+      assert.equal(id,identity);
+      assert.equal(path,checkout);
+      if (sessionMissing) throw Error("Session expired");
+      resumes++;
+      return {id,ensureWorkerSession:async()=>session,unfinished:async()=>interrupted ? [{id:"approval"}] : undefined,
+        async continueTurn(_handlers,pending){
+          assert.equal(pending[0].id,"approval");
+          interrupted=false;
+          return {status:"cancelled"};
+        },
+        async runTurn(prompt){
+          assert.match(prompt,/Draft saved/);
+          assert.equal(await readFile(join(path,"draft.txt"),"utf8"),"saved work");
+          assert.ok(worker("complete_milestone",{milestone:"M2",evidence:"Tested"}).item);
+          return {status:"failed",failure:"Stop before submission"};
+        }};
+    },
+  }});
+  const open=()=>{
+    const team=new CliTeam([],f.home,{},git,spawn,true,{},[],{},{},"local/test",undefined,true,undefined,true,undefined,undefined,true);
+    room=team.createRoom({model:{provider:"local",name:"fixture"},mode:"ask"});
+    team.bindLead("s_test",room,ref);
+    board=team.board(room);
+    return team;
+  };
+  const first=open();
+  const created=action("create",{title:"Draft",criteria:"Verify",strategy:"single"}).item;
+  const planned=action("plan_milestones",{id:created.id,revision:created.revision,
+    milestones:[{title:"Draft",criteria:"Write"},{title:"Check",criteria:"Read"}]}).item;
+  action("assign",{id:created.id,revision:planned.revision,worker:"implementer-1"});
+  const stopped=()=>until(()=>get().status==="blocked");
+  await stopped();
+  assert.equal(get().canResume,true);
+  await first.close();
+  // Simulate a crash between the checkpoint write and the next model turn.
+  const journal=join(f.home,"mailroom-s_test.json");
+  const previous=JSON.parse(await readFile(journal,"utf8"));
+  previous.tasks[0].status="running";
+  await writeFile(journal,JSON.stringify(previous));
+  const statePath=join(f.home,"work-board-s_test.json");
+  const state=JSON.parse(await readFile(statePath,"utf8"));
+  state.items[0].status="running";
+  delete state.items[0].result;
+  await writeFile(statePath,JSON.stringify(state));
+  const second=open();
+  t.after(()=>second.close());
+  await until(()=>get().status==="needs_check");
+  const resume=()=>{
+    const {id,revision}=get();
+    board.resumeCheckpoint(id,revision,"s_test");
+    assert.throws(()=>board.resumeCheckpoint(id,revision,"s_test"),/Refresh/);
+  };
+  assert.ok(action("assign",{id:created.id,revision:get().revision,worker:"implementer-2"}).error);
+  resume();
+  await stopped();
+  assert.match(get().result,/unavailable/);
+  assert.equal(resumes,0);
+  sessionMissing=false;
+  await second.workerAccess("s_test","approval-mode",{name:"implementer-1",previous:"auto-approve",mode:"ask"});
+  policies.length=0;
+  resume();
+  await stopped();
+  assert.equal(room.snapshot().tasks.at(-1).status,"cancelled");
+  assert.equal(resumes,1);
+  resume();
+  await stopped();
+  assert.equal(resumes,2);
+  assert.deepEqual(policies,[["ask",true],["ask",true]]);
+  assert.equal(starts,1);
+  assert.equal(get().milestones[1].evidence,"Tested");
+  const {rename}=await import("node:fs/promises");
+  await rename(checkout,checkout+"-unavailable");
+  resume();
+  await stopped();
+  assert.match(get().result,/missing/);
+  assert.equal(resumes,2);
+  assert.equal(starts,1);
+  assert.equal(board.workspaceSnapshot().leadActivity.filter(e=>e.tool==="work.complete_milestone").length,2);
+});
+
+test("two managed builders resume their own milestones and integrate both parallel subtasks",async t=>{
+  const {team,board,execute,room,work}=await fixture(t,true,true);
+  const perform=(name,args)=>{const r=execute(name,args);assert.ok(r.item,r.error);return r.item};
+  const get=id=>board.snapshot().items.find(item=>item.id===id);
+  const parent=perform("create",{title:"Release",criteria:"Merge both files",strategy:"parallel",autoCompleteOnSubtasksDone:true});
+  const children=["One","Two"].map(title=>{
+    const card=perform("create",{title,criteria:"Verify the file",parentId:parent.id,strategy:"single",role:"implementer"});
+    return perform("plan_milestones",{id:card.id,revision:card.revision,milestones:[
+      {title:"Draft",criteria:"Write the file",compactAfter:true},{title:"Finish",criteria:"Commit and check",coding:true},
+    ]});
+  });
+  for (const name of ["builder-1","builder-2"])
+    await team.workerAccess("s_test","add",{role:"implementer",name,runtime:"claude"});
+  children.forEach(({id,revision},i)=>perform("assign",{id,revision,worker:"builder-"+(i+1)}));
+  await until(()=>children.every(({id})=>["review","blocked","needs_check"].includes(get(id).status)));
+  assert.equal(room.snapshot().tasks.length,2);
+  const workspace=team.leadTools().find(group=>group.namespace==="workspace").tools;
+  let merged;
+  for (const [index,{id}] of children.entries()) {
+    const card=get(id);
+    assert.equal(card.status,"review",card.result);
+    assert.equal(card.assignee,"builder-"+(index+1));
+    assert.deepEqual(card.milestones.map(m=>m.evidence),["Drafted "+id+".txt","Checked "+id+".txt"]);
+    assert.deepEqual(card.milestones[1].commits,[card.submission.commit]);
+    assert.equal(card.milestones[0].compacted,undefined);
+    assert.equal(board.workspaceSnapshot().telemetry.byCard[id].implementation,24);
+    assert.equal(get(parent.id).status,"running");
+    const receipt=await workspace.integrate.execute({id,revision:card.revision},
+      {sessionId:"s_test",turnId:"turn",callId:randomUUID(),signal:new AbortController().signal});
+    assert.ok(receipt.commit,receipt.error);
+    merged=receipt.commit;
+    perform("review",{id,revision:get(id).revision,outcome:"accept",note:"Checked the commit"});
+  }
+  assert.equal(get(parent.id).status,"done");
+  assert.equal(board.workspaceSnapshot().leadActivity.filter(e=>e.tool==="work.complete_milestone").length,4);
+  for(const {id} of children)
+    assert.equal(execFileSync("git",["-C",work,"show",merged+":"+id+".txt"],{encoding:"utf8"}).trim(),"draft for "+id);
+});
+
+test("managed builder resumes the same assignment for changes and human sign-off",async t=>{
+  const {team,board,execute,room}=await fixture(t,true,true);
+  const card=execute("create",{title:"Human sign-off",role:"implementer",criteria:"Review before implementation"}).item;
+  assert.ok(execute("assign",{id:card.id,revision:card.revision}).item);
+  const get=()=>board.snapshot().items[0];
+  const waiting=()=>until(()=>room.snapshot().tasks[0]?.status==="waiting" && get().humanRequest);
+  assert.equal((await waiting()).prompt,"Mock 1");
+  const {taskId,assignee,revision}=get();
+  board.respondAsOperator(card.id,{action:"changes",revision,note:"Larger"});
+  assert.equal((await waiting()).prompt,"Mock 2");
+  assert.equal(get().taskId,taskId);
+  assert.equal(get().assignee,assignee);
+  assert.equal(get().submission,undefined);
+  assert.throws(()=>board.respondAsOperator(card.id,{action:"approve",revision}));
+  board.respondAsOperator(card.id,{action:"approve",revision:get().revision});
+  await until(()=>["review","blocked"].includes(get().status));
+  assert.equal(get().status,"review",get().result);
+  assert.ok(get().submission.commit);
+  assert.equal(room.snapshot().tasks.length,1);
+  assert.equal(get().taskId,taskId);
+});
+
+test("output limits are scoped to the full model ID and inherit profile settings on reset", async t => {
+  const { ModelOutputLimits } = await import("../dist/output-limits.js");
+  const f = await sandbox(t);
+  const model = "vllm/nvidia/nemotron";
+  const limits = new ModelOutputLimits(f.root, { [model]: 24000 });
+  assert.equal(limits.forModel(model).maxOutputTokensPerCall, 24000);
+  assert.equal(limits.forModel("ollama/nvidia/nemotron").maxOutputTokensPerCall, 16384);
+  assert.equal(limits.forModel("chatgpt/example"), undefined);
+  limits.set(model, 32768);
+  for (const value of [0, 1.5, -1, 255489, "8192", undefined]) assert.throws(() => limits.set(model, value));
+  assert.throws(() => limits.set("model", 1234));
+  assert.throws(() => limits.set("chatgpt/example", 1234));
+  assert.equal(new ModelOutputLimits(f.root).forModel(model).maxOutputTokensPerCall, 32768);
+  limits.set(model, null);
+  assert.equal(limits.forModel(model).maxOutputTokensPerCall, 24000);
+});
+
+test("Codex refresh preserves live order, pagination and defaults, with a safe fallback", {skip:process.platform==="win32"},async t=>{
+  const { BoardModelSettings }=await import("../dist/board-models.js");
+  const f=await sandbox(t);
+  await writeFile(join(f.root,"models_cache.json"),JSON.stringify({models:[{slug:"cached"},{slug:"hidden",visibility:"hide"}]}));
+  const executable=join(f.root,"codex");
+  await writeFile(executable,"#!"+process.execPath+"\n"+[
+    'require("readline").createInterface({input:process.stdin}).on("line",line=>{',
+    ' const {id,method,params}=JSON.parse(line);',
+    ' if(method==="initialized")return;',
+    ' if(method==="initialize")return console.log(JSON.stringify({id,result:{}}));',
+    ' if(method!=="model/list" || params.includeHidden)process.exit(2);',
+    ' const result=params.cursor==="two"?{data:[{id:"gpt-6.2-sol",isDefault:true}]}:',
+    ' {data:[{id:"gpt-6.3-astra"},{id:"hidden",hidden:true}],nextCursor:"two"};',
+    ' console.log(JSON.stringify({id,result}));',
+    '});'
+  ].join("\n"),{mode:0o700});
+  const settings=new BoardModelSettings({options:{env:{CODEX_HOME:f.root,HOME:f.root,PATH:f.root},paths:{dir:f.root},specs:[]}});
+  assert.deepEqual(settings.read().vendors.codex,["cached"]);
+  assert.deepEqual(settings.read().vendors.claude,["claude-sonnet-5-5","claude-opus-5-5","claude-fable-5-2","claude-haiku-5-5"]);
+  await settings.change({action:"codex-models"});
+  assert.deepEqual(settings.read().vendors.codex,["gpt-6.3-astra","gpt-6.2-sol"]);
+  assert.equal(settings.read().vendorDefaults.codex,"gpt-6.2-sol");
+  await chmod(executable,0o600);
+  await assert.rejects(settings.change({action:"codex-models"}),/saved list/);
+  assert.equal(settings.read().vendors.codex.length,2);
+});
+
+test("per-provider defaults preserve actual model IDs across restarts",async t=>{
+  const { modelName,suggestedModel }=await import("../dist/model-catalog.js");
+  const { loadProjectEndpoints,providerSpecs }=await import("../dist/providers.js");
+  const { BoardModelSettings }=await import("../dist/board-models.js");
+  const f=await sandbox(t);
+  const env={CODEX_HOME:f.root,OPENAI_API_KEY:"test"};
+  const specs=providerSpecs({},env);
+  const settings=new BoardModelSettings({options:{paths:{dir:f.root},env,specs}});
+  assert.equal(suggestedModel("openai",["text-embedding-3-small","gpt-6.3-astra"]),"gpt-6.3-astra");
+  assert.equal(suggestedModel("ollama",["embedding-small","my-local-model"]),"my-local-model");
+  assert.equal(suggestedModel("chatgpt",["my-plan-model","other"]),"my-plan-model");
+  assert.equal(suggestedModel("azure",["deployment-x"]),"deployment-x");
+  assert.equal(modelName("claude-opus-5-5"),"Opus 5.5");
+  assert.equal(modelName("claude-fable-5-2"),"Fable 5.2");
+  assert.equal(modelName("chatgpt/gpt-6.2-sol"),"GPT-6.2 Sol");
+  settings.rememberModel("openai","gpt-6.2-sol");
+  const reloaded=providerSpecs({},env);
+  loadProjectEndpoints(f.root,reloaded);
+  assert.equal(reloaded.find(p=>p.id==="openai").defaultModel,"gpt-6.2-sol");
+  assert.equal(settings.read().nativeDefault,"openai/gpt-6.2-sol");
+});
+
+test("llama.cpp verifies chat and the selected model before saving a local credential", async t=>{
+  const { BoardModelSettings } = await import("../dist/board-models.js");
+  const { loadProjectEndpoints } = await import("../dist/providers.js");
+  const f=await sandbox(t),key=randomUUID(),stored=[],specs=[];
+  const manager=new BoardModelSettings({options:{env:{CODEX_HOME:f.root},specs,paths:{dir:f.root}},
+    harness:{setModelProvider:p=>{stored.push(p);}}});
+  let good=false;
+  t.mock.method(globalThis,"fetch",async(address,options)=>{
+    const url=new URL(address);
+    assert.equal(url.origin,"http://127.0.0.1:8080");
+    assert.equal(options.headers.authorization,"Bearer "+key);
+    assert.equal(options.redirect,"error");
+    if(url.pathname==="/v1/models")return Response.json({data:[{id:"first"},{id:"chosen"}]});
+    assert.equal(url.pathname,"/v1/chat/completions");
+    assert.equal(JSON.parse(options.body).model,"chosen");
+    return Response.json({choices:good?[{message:{content:"OK"}}]:[]});
+  });
+  await assert.rejects(manager.discoverLlama("http://remote.example/v1",key),/loopback/);
+  await assert.rejects(manager.connectLlama("",key,"unknown"),/currently loaded/);
+  await assert.rejects(manager.connectLlama("",key,"chosen"),/chat reply/);
+  assert.equal(stored.length,0);
+  assert.equal(manager.read().providers.length,0);
+  good=true;
+  await manager.connectLlama("http://127.0.0.1:8080",key,"chosen");
+  assert.equal(stored[0].credentials.apiKey,key);
+  const row=manager.read().providers[0];
+  assert.equal(row.verified,true);
+  assert.equal(row.defaultModel,"chosen");
+  assert.equal(manager.read().nativeDefault,"llamacpp/chosen");
+  assert.ok(!JSON.stringify(row).includes(key));
+  const reloaded=[];
+  loadProjectEndpoints(f.root,reloaded);
+  assert.equal(reloaded[0].defaultModel,"chosen");
+  assert.equal(reloaded[0].baseUrl,"http://127.0.0.1:8080/v1");
+  for(const filename of ["provider-defaults.json","provider-endpoints.json","model-catalogs.json"])
+    assert.ok(!(await readFile(join(f.root,filename),"utf8")).includes(key));
 });

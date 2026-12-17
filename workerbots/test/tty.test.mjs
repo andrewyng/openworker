@@ -1,9 +1,10 @@
 import { test } from "node:test";
+import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
-import { CLI, call, here, plan, sandbox, shell, skipWithoutHost } from "./helpers.mjs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
+import { CLI, call, here, plan, sandbox, shell, skipWithoutHost, until } from "./helpers.mjs";
 
 // These drive the CLI through a real pseudo-terminal, which needs Python 3 on macOS or Linux.
 let python = process.platform === "win32" ? undefined : "python3";
@@ -67,13 +68,18 @@ test("a clean team profile shows the cloud and local choices and enters API key 
   assert.match(screen, /\[pty\] ok, exit status 130/);
 });
 
-for(const [name,selection] of [["vllm","3"],["ollama","4"]]){
+for(const [name,selection] of [["vllm","3"],["ollama","4"],["llamacpp","5"]]){
   test("first-run setup starts a native team with "+name,opts,async t=>{
     const s=await sandbox(t);
     delete s.env.ANTHROPIC_API_KEY;
     s.env.OW_HOME=join(s.root,"local-profile");
     const {createServer}=await import("node:http");
     const server=createServer((req,res)=>{
+      if(name==="llamacpp" && req.url==="/v1/chat/completions") {
+        res.setHeader("Content-Type","application/json");
+        res.end(JSON.stringify({choices:[{message:{content:"OK"}}]}));
+        return;
+      }
       if(req.url!=="/v1/models"){res.writeHead(404).end();return;}
       res.setHeader("Content-Type","application/json");
       res.end(JSON.stringify({data:[{id:"fixture/alpha"},{id:"fixture/beta"}]}));
@@ -84,7 +90,8 @@ for(const [name,selection] of [["vllm","3"],["ollama","4"]]){
     const screen=await terminal(s,[
       {expect:"Connect Ollama.*Esc back",send:selection},
       {expect:"Server base URL",send:endpoint+"\r"},
-      {expect:"Choose your first model.*fixture/beta",send:"2"},
+      ...(name==="llamacpp" ? [{expect:"Optional llama.cpp key",send:"\r"},{expect:"Choose a llama.cpp model.*fixture/beta",send:"2"}] :
+        [{expect:"Choose your first model.*fixture/beta",send:"2"}]),
       {expect:PROMPT,send:"/status\r"},
       {expect:"Session.*Team lead.*"+name+"/fixture/beta.*› $",send:"/exit\r"},
     ],[]);
@@ -287,6 +294,42 @@ test("consecutive slash commands are separated by one empty transcript line",opt
   assert.match(transcript,/Session tokens[^\n]*\n\n You +\/status/);
 });
 
+test("tmux keeps both Lead replies visible after resizing a detached session", {
+  skip:skipWithoutHost || (process.platform==="win32" && "Needs tmux"),timeout:90000,
+},async t=>{
+  try { execFileSync("tmux",["-V"]); }
+  catch { return t.skip("Needs tmux"); }
+  const s=await sandbox(t);
+  // Check the rendered pane. Raw PTY bytes still contain replies overwritten by the dock.
+  const socket="ow-resize-"+randomUUID();
+  const tmux=(...args)=>execFileSync("tmux",["-L",socket,"-f","/dev/null",...args],
+    {cwd:s.work,env:s.env,encoding:"utf8",stdio:["ignore","pipe","pipe"]});
+  tmux("new-session","-d","-x","120","-y","36","-s","chat",process.execPath,CLI,"team");
+  t.after(()=>{try{tmux("kill-server");}catch{/* Server already stopped. */}});
+  const pane=()=>tmux("capture-pane","-p","-t","chat");
+  await until(()=>pane().includes("Shift+Tab to switch"));
+  tmux("resize-window","-t","chat","-x","132","-y","34");
+  await until(()=>tmux("display-message","-p","-t","chat","#{scroll_region_lower}").trim()==="29");
+  const send=message=>{
+    tmux("send-keys","-t","chat","-l",message);
+    tmux("send-keys","-t","chat","Enter");
+  };
+  for (let i=1;i<=2;i++) {
+    send(plan([]));
+    if(i===1){
+      const working=await until(()=>{const text=pane();return text.includes("Working ·") && text;});
+      assert.match(working,/TEST_RESOURCE_GRANTS [^\n]*\n\n\S Working · [^\n]+\n\n─+\n›/);
+    }
+    await until(()=>(pane().match(/Worked for/g)??[]).length===i,30000);
+  }
+  const rendered=pane();
+  assert.equal(rendered.match(/Resource fixture finished/g)?.length,2);
+  assert.equal(rendered.match(/TEST_RESOURCE_GRANTS/g)?.length,2);
+  assert.doesNotMatch(rendered,/@ tickets|\/ commands/);
+  assert.match(rendered.trimEnd().split("\n").at(-1),/Ask me · Shift\+Tab to switch · Lead/);
+  send("/exit");
+});
+
 test("command picker selects usage and releases the draft on Escape", opts, async (t) => {
   const s = await sandbox(t);
   const screen = await terminal(s, [
@@ -294,7 +337,7 @@ test("command picker selects usage and releases the draft on Escape", opts, asyn
     { expect: "Tab fill", send: "\u001b[B\t\r" },
     { expect: "Session tokens · 0 in · 0 out.*› $", send: "/sta" },
     { expect: "Tab fill.*› /sta$", send: "\u001b" },
-    { expect: "/ commands.*› /sta$", send: "tus\r" },
+    { expect: "Ask me.*› /sta$", send: "tus\r" },
     { expect: "Session   not started yet.*› $", send: "/exit\r" },
   ]);
   assert.match(screen, /\[pty\] ok, exit status 0/);
@@ -324,13 +367,15 @@ test("a busy Board Lead accepts terminal steering and preserves a draft across a
   const output=await terminal(s,[
     {expect:PROMPT,send:plan([shell("sleep 4")])+"\r"},
     {expect:"\\$ sleep 4.*Ctrl-C to stop",send:"Focus on the score display\r"},
-    {expect:"Guidance saved.*Worked for.*› $",send:"\x1b[Z"},
-    {expect:"Manual · Shift\\+Tab to switch",send:plan([write("result.txt","new")])+"\r"},
+    {expect:"Guidance saved.*Worked for.*› $",send:"\x1b[Z".repeat(4)},
+    {expect:"Ask me · Shift\\+Tab to switch",send:plan([write("result.txt","new")])+"\r"},
     {expect:"Enter to steer Lead",send:"keep this draft",pause:0},
     {expect:"› 1. Allow once",send:"3\r"},
     {expect:"Worked for.*› keep this draft$",send:"\u0015/exit\r"},
   ],["--board","--approval-mode","bypass-approvals"]);
   assert.match(output,/\[pty\] ok, exit status 0/);
+  assert.match(output, /Switching to Ask me…/);
+  assert.doesNotMatch(output, /An approval mode change is in progress/);
   assert.match(output, /Denied · Write result.txt/);
   assert.equal(existsSync(join(s.work,"result.txt")),false);
   const {readdirSync,readFileSync}=await import("node:fs");
@@ -341,34 +386,59 @@ test("a busy Board Lead accepts terminal steering and preserves a draft across a
   assert.equal(readState("trace-").turns.length,2,"steering did not start a separate turn");
 });
 
+test("Shift+Tab switches a running native Lead and leaves an open approval and draft intact",opts,async t=>{
+  const s=await sandbox(t);
+  const output=await terminal(s,[
+    {expect:PROMPT,send:plan([shell("sleep 4"),write("pending.txt","new")])+"\r"},
+    {expect:"\\$ sleep 4.*Ctrl-C to stop",send:"keep my draft"+"\x1b[Z".repeat(4),pause:0},
+    {expect:"Ask me · Shift\\+Tab to switch · Enter to steer Lead",pause:0},
+    {expect:"› 1. Allow once",send:"\x1b[Z"},
+    {expect:"Approve for me · Shift\\+Tab to switch for future calls",send:"3\r"},
+    {expect:"Worked for.*› keep my draft$",send:"\u0015/status\r"},
+    {expect:"Approvals +Approve for me",send:"/exit\r"},
+  ],["team","--approval-mode","bypass-approvals"]);
+  assert.match(output,/\[pty\] ok, exit status 0/);
+  assert.doesNotMatch(output,/approval mode change is in progress|Finish the active Lead turn/);
+  assert.match(output,/Denied · Write pending.txt/);
+  assert.equal(existsSync(join(s.work,"pending.txt")),false);
+  const resumed=await terminal(s,[
+    {expect:"Approve for me · Shift\\+Tab to switch",send:"/exit\r"},
+  ],["team"]);
+  assert.match(resumed,/\[pty\] ok, exit status 0/);
+});
+
 test("worker roster cycles only the selected worker and Enter shows its activity",opts,async t=>{
   const s=await sandbox(t);
   const output=await terminal(s,[
     {expect:PROMPT,send:"/worker\r"},
-    {expect:"implementer-1.*Idle.*LLM reviewer.*Tab cycle approval",send:"\t"},
-    {expect:"implementer-1 · Manual · Applies to future calls",send:"\r"},
-    {expect:"Approvals changed to Manual.*› $",send:"/worker implementer-1 approvals auto\r"},
-    {expect:"implementer-1 · LLM reviewer.*› $",send:"/exit\r"},
+    {expect:"implementer-1.*Idle.*Approve for me.*Tab cycle approval",send:"\t"},
+    {expect:"implementer-1 · Ask me · Applies to future calls",send:"\r"},
+    {expect:"Approvals changed to Ask me.*› $",send:"/worker implementer-1 approvals auto\r"},
+    {expect:"implementer-1 · Approve for me.*› $",send:"/exit\r"},
   ],["team"]);
-  assert.match(output,/implementer-2 +— +Idle +LLM reviewer/);
+  assert.match(output,/implementer-2 +— +Idle +Approve for me/);
   assert.deepEqual(readdirSync(s.work),[]);
 });
 
 test("worker roster adds and duplicates with the reviewer default and keeps selection",opts,async t=>{
   const s=await sandbox(t);
+  // Always exercise the runtime picker, even on CI hosts without a vendor CLI.
+  writeFileSync(join(s.root, "agy"), "#!/bin/sh\nexit 1\n", {mode:0o700});
+  s.env.PATH = s.root + delimiter + s.env.PATH;
   const output=await terminal(s,[
     {expect:PROMPT,send:"/worker\r"},
     {expect:"D duplicate",send:"\x1b[A"},
     {expect:"Enter add worker",send:"\r"},
     {expect:"Choose a role.*Implementer",send:"1"},
+    {expect:"Choose a runtime.*OpenWorker.*agy",send:"1"},
     {expect:"Use role default",send:"1"},
     {expect:"Name › implementer-4",send:"\r"},
-    {expect:"› implementer-4 +— +Idle +LLM reviewer",send:"\t"},
-    {expect:"implementer-4 · Manual",send:"d"},
+    {expect:"› implementer-4 +— +Idle +Approve for me",send:"\t"},
+    {expect:"implementer-4 · Ask me",send:"d"},
     {expect:"Duplicate implementer-4.*Name › implementer-5",send:"\r"},
-    {expect:"implementer-4 +— +Idle +Manual.*› implementer-5 +— +Idle +LLM reviewer",send:"d"},
+    {expect:"implementer-4 +— +Idle +Ask me.*› implementer-5 +— +Idle +Approve for me",send:"d"},
     {expect:"Name › implementer-6",send:"\x1b"},
-    {expect:"› implementer-5 +— +Idle +LLM reviewer",send:"\r"},
+    {expect:"› implementer-5 +— +Idle +Approve for me",send:"\r"},
     {expect:"implementer-5.*0 assignments.*› $",send:"/exit\r"},
   ],["team"]);
   assert.match(output,/\[pty\] ok, exit status 0/);

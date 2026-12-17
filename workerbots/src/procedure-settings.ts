@@ -1,4 +1,4 @@
-import { choices, describeProcedure, modes, type Procedure } from "./procedures.js";
+import { strategies, type Strategy, choices, describeProcedure, modes, type Procedure } from "./procedures.js";
 import { type Prompter } from "./prompter.js";
 import type { WorkBoard } from "./work-board.js";
 
@@ -29,13 +29,17 @@ export async function procedureSettings(board:WorkBoard, prompt:Prompter, say:(t
   }
   const profile={...saved.profiles[mode]!};
   let makeDefault=saved.defaultMode===mode;
-  const labels=["Implement","Review","Merge and close","Task sizing","Additional instructions","Workspace default","Save settings","Publish saved procedure"];
+  const labels=["Implement","Review","Merge and close","Task sizing","Additional instructions","Workspace default","Save settings","Publish saved procedure","Execution strategy"];
   const keys=["builder","reviewer","closer","size"] as const;
   for(;;){
     say(describeProcedure(profile));
     const field=await select("Procedure settings",labels.map((text,i)=>i===5?text+" · "+(makeDefault?"yes":"no"):text));
     if(field<0)return;
-    if(field<4){
+    if (field === 8) {
+      const ids = Object.keys(strategies) as Strategy[];
+      const n = await select("Execution strategy",Object.values(strategies),ids.indexOf(profile.strategy ?? "auto"));
+      if (n >= 0) profile.strategy = ids[n];
+    }else if(field<4){
       const key=keys[field]!,items:readonly string[]=choices[key];
       const n=await select(labels[field]!,items,items.indexOf(profile[key]));
       if(n<0)continue;

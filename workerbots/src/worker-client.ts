@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Mailroom, type ApplicationTools, type Json } from "@openworkerai/harness-sdk";
-import { projectPaths, UsageError, writeJsonAtomic } from "./config.js";
+import { ModelOutputLimits } from "./output-limits.js";
+import { loadConfig, projectPaths, UsageError, writeJsonAtomic } from "./config.js";
 import { Engine, type SessionChoice, type TurnResult } from "./engine.js";
 import { GitTeam, gitRepository } from "./git-team.js";
 import type { WorkerOutcome } from "./invited-worker.js";
@@ -201,6 +202,7 @@ export async function runInvitedWorker(options: {
   try {
     const { name, persona, reportsUsage, reportsSessions } = await connection.repeat(() => connection.credential(), shutdown.signal);
     engine = await Engine.open({
+      outputLimits: new ModelOutputLimits(paths.dir, loadConfig(options.home).modelOutputLimits),
       paths, specs: options.specs, env: options.env, executable: options.executable, thinking: options.thinking,
       scripted: options.env.OPENWORKER_CLI_SCRIPTED === "1", workerRole: true, gitWorker: true, invitedWorkerEvidence:true,
       boardWorkerRole: persona.role, workerPersona: { ...persona, instructions: [persona.instructions,

@@ -106,7 +106,7 @@ export class WorkMcp {
             const binding = lookup(context);
             if (!binding || context.signal.aborted) return { error: "This session has no active board for that role." };
             try {
-              if (role === "lead" && name === "assign") {
+              if (role === "lead" && name === "assign" && args.worker!=="You") {
                 const item = binding.board.snapshot().items.find(card => card.id === args.id);
                 if (item && !item.verifies && !item.owners && item.status === "backlog" && item.revision === args.revision &&
                     (args.role ?? item.role ?? "implementer") === "implementer") {

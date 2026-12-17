@@ -15,7 +15,7 @@ import { boardToolNames, workTools, type WorkBoard } from "./work-board.js";
 // These operations have no human decision in the local managed Lead's ask policy.
 // Newly added capabilities take the approval path until deliberately classified.
 const routine = new Set([
-  "work.set_completion",
+  "work.request_input", "work.set_completion", "work.plan_milestones", "work.update_milestone", "work.complete_milestone", "work.revise_milestones",
   "work.read_attachment","workspace.read_file","workspace.git_diff","work.list", "work.get", "work.create", "work.assign", "work.verify", "work.review", "work.close_attempt",
   "work.choose_procedure", "work.comment", "work.report", "work.recover_submission", "work.list_conversations", "work.open_conversation", "work.read_channel",
   "work.post_channel", "work.react", "work.snooze_updates", "work.resume_updates", "team.personas",
