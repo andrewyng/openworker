@@ -10,6 +10,7 @@ The session saves its resolved model. Unavailable models fail explicitly.
 | Anthropic | Native Messages | `name: "Anthropic", api: "anthropic"` |
 | Google Gemini | Google OpenAI-compatible Chat Completions | Google's `/v1beta/openai` base URL and a Gemini API key |
 | Sarvam AI | Chat Completions | `https://api.sarvam.ai/v2` base URL and a Sarvam API key |
+| Morse | Chat Completions | `https://inference.trymorse.ai/v1` base URL and a Morse API key (`MORSE_API_KEY`) |
 | OpenRouter or a compatible proxy | Chat Completions | Custom `baseUrl` and credentials |
 | Ollama / vLLM | Chat Completions | Local base URL and an installed model ID |
 
@@ -90,6 +91,38 @@ harness.set_model_provider(
         .credentials(Credentials::from_env("SARVAM_API_KEY").memory_only()),
 ).await?;
 // Then use Model::new("Sarvam", "sarvam-105b") as the agent's default model.
+```
+<!-- /sdk-tabs -->
+
+**Morse.** Morse is a private, OpenAI-compatible Chat Completions API whose catalog
+includes uncensored and abliterated open-weight models (DeepSeek V4.1 Flash, GLM 5.3,
+Qwen3.8 27B and Kimi K3.1 Pro uncensored variants) alongside standard ones, with zero data
+retention on every model. Model ids keep their lab's prefix, such as
+`deepseek/deepseek-v4.1-flash`. Create a key at
+[console.trymorse.ai](https://console.trymorse.ai); the model list is public at
+`https://inference.trymorse.ai/v1/models`.
+
+<!-- sdk-tabs -->
+### TypeScript
+
+```typescript
+await harness.setModelProvider({
+  name: 'Morse', api: 'chat-completions',
+  baseUrl: 'https://inference.trymorse.ai/v1',
+  credentials: { apiKeyEnv: 'MORSE_API_KEY', storage: 'memory' },
+});
+// Then use { provider: 'Morse', name: 'deepseek/deepseek-v4.1-flash' } as the agent's defaultModel.
+```
+
+### Rust
+
+```rust,ignore
+harness.set_model_provider(
+    ModelProvider::chat_completions("Morse")
+        .base_url("https://inference.trymorse.ai/v1")
+        .credentials(Credentials::from_env("MORSE_API_KEY").memory_only()),
+).await?;
+// Then use Model::new("Morse", "deepseek/deepseek-v4.1-flash") as the agent's default model.
 ```
 <!-- /sdk-tabs -->
 
