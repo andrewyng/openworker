@@ -362,6 +362,11 @@ pub trait StateStore: Send {
     ) -> Result<Vec<crate::observation_links::ChildLink>> {
         bail!("Spawn trace queries unsupported")
     }
+    /// Metadata for sessions that may hold pending observer receipts. Adapters
+    /// with an outbox table should narrow this so idle observer passes stay cheap.
+    fn observer_sessions(&self) -> Result<Vec<Session>> {
+        self.list_metadata()
+    }
     fn pending_observers(&self, _sid: &str) -> Result<Vec<Value>> {
         Ok(vec![])
     }
@@ -1890,6 +1895,9 @@ impl StateStore for Store {
         Ok(children)
     }
 
+    fn observer_sessions(&self) -> Result<Vec<Session>> {
+        Store::observer_sessions(self)
+    }
     fn pending_observers(&self, sid: &str) -> Result<Vec<Value>> {
         Store::pending_observers(self, sid)
     }
