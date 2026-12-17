@@ -1779,8 +1779,8 @@ function renderAgent(): void {
   mode.value=lead ? settings?.mode ?? "ask" : worker?.approvalMode ?? "runtime";
   const bypass=mode.querySelector<HTMLOptionElement>('[value="bypass-approvals"]')!;
   bypass.hidden=!lead && mode.value!=="bypass-approvals";
-  bypass.disabled=!lead;
-  mode.disabled=input.disabled || savingApproval || (lead ? !settings?.editable || !!settings.busy : !worker?.editableApprovals);
+  bypass.disabled=!lead || !!settings?.busy;
+  mode.disabled=input.disabled || savingApproval || (lead ? !settings?.editable || (!!settings.busy && !settings.duringTurn) : !worker?.editableApprovals);
   find("compose-auth").tabIndex=mode.disabled ? 0 : -1;
   renderScopeTooltip();
   const picker=find<HTMLButtonElement>("compose-model"), leadModel=data.modelSettings?.lead;
@@ -2166,10 +2166,12 @@ function grantExpiry(grant:NonNullable<SessionViewSnapshot["approvalGrants"]>[nu
   const duration=remaining>=60 && remaining%60===0 ? (remaining/60)+"h" : remaining+"m";
   return "Expires "+new Date(grant.expiresAt).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+" · "+duration+" left";
 }
+const liveApprovalHelp="Changes apply to future tool calls. Pending requests still need an answer.";
 function renderScopeTooltip(){
   const mode=find<HTMLSelectElement>("compose-mode").value as ApprovalMode | "runtime";
   const help=mode==="runtime" ? "This runtime manages its own approval mode." : approvalHelp[mode];
   const lines=[help];
+  if(selected==="lead" && data.approvalSettings?.busy && data.approvalSettings.duringTurn)lines.push(liveApprovalHelp);
   if(selected.startsWith("worker:")){
     if(data.workBoard?.staffing?.managed[selected.slice(7)]?.editableApprovals)
       lines.push("Changes apply to future actions by this worker on this Board.");
@@ -3477,14 +3479,17 @@ function renderApprovalSettings(){
   if(!setting)return;
   if(approvalSelect.dataset.saved!==setting.mode) approvalSelect.value=setting.mode;
   approvalSelect.dataset.saved=setting.mode;
-  approvalSelect.disabled=!setting.editable || !!setting.busy || !writeKey || savingApproval;
+  const bypass=approvalSelect.querySelector<HTMLOptionElement>('[value="bypass-approvals"]')!;
+  bypass.disabled=!!setting.busy;
+  if(setting.busy && approvalSelect.value===bypass.value)approvalSelect.value=setting.mode;
+  approvalSelect.disabled=!setting.editable || (!!setting.busy && !setting.duringTurn) || !writeKey || savingApproval;
   const save=approvalForm.querySelector("button")!;
   save.disabled=approvalSelect.disabled || approvalSelect.value===setting.mode;
   save.textContent=savingApproval ? "Saving…" : "Save";
   let description = approvalHelp[approvalSelect.value as ApprovalMode] ?? "";
   if (!writeKey) description = "Open the operator link to change Lead approvals.";
   else if (!setting.editable) description = "This runtime’s approval mode is fixed for this session.";
-  else if (setting.busy) description += " You can change the mode when the Lead finishes this turn.";
+  else if (setting.busy) description += setting.duringTurn ? " "+liveApprovalHelp : " You can change the mode when the Lead finishes this turn.";
   find("lead-approval-help").textContent = description;
 }
 approvalSelect.onchange=()=>{find("lead-approval-status").textContent="";renderApprovalSettings();};
@@ -3511,7 +3516,7 @@ async function saveApprovalMode(mode:string){
     const result=await response.json();
     if(!response.ok)throw Error(result.error || "Could not save approval mode.");
     data.approvalSettings=result;
-    status.textContent="Saved for the next turn.";
+    status.textContent=result.busy ? "Saved for future tool calls." : "Saved for the next turn.";
   }catch(error){status.textContent=error instanceof Error?error.message:"Could not save approval mode.";}
   finally{savingApproval=false;renderApprovalSettings();if(selected==="lead"){agentRevision="";renderAgent();}}
 }

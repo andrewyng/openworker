@@ -386,6 +386,27 @@ test("a busy Board Lead accepts terminal steering and preserves a draft across a
   assert.equal(readState("trace-").turns.length,2,"steering did not start a separate turn");
 });
 
+test("Shift+Tab switches a running native Lead and leaves an open approval and draft intact",opts,async t=>{
+  const s=await sandbox(t);
+  const output=await terminal(s,[
+    {expect:PROMPT,send:plan([shell("sleep 4"),write("pending.txt","new")])+"\r"},
+    {expect:"\\$ sleep 4.*Ctrl-C to stop",send:"keep my draft"+"\x1b[Z".repeat(4),pause:0},
+    {expect:"Ask me · Shift\\+Tab to switch · Enter to steer Lead",pause:0},
+    {expect:"› 1. Allow once",send:"\x1b[Z"},
+    {expect:"Approve for me · Shift\\+Tab to switch for future calls",send:"3\r"},
+    {expect:"Worked for.*› keep my draft$",send:"\u0015/status\r"},
+    {expect:"Approvals +Approve for me",send:"/exit\r"},
+  ],["team","--approval-mode","bypass-approvals"]);
+  assert.match(output,/\[pty\] ok, exit status 0/);
+  assert.doesNotMatch(output,/approval mode change is in progress|Finish the active Lead turn/);
+  assert.match(output,/Denied · Write pending.txt/);
+  assert.equal(existsSync(join(s.work,"pending.txt")),false);
+  const resumed=await terminal(s,[
+    {expect:"Approve for me · Shift\\+Tab to switch",send:"/exit\r"},
+  ],["team"]);
+  assert.match(resumed,/\[pty\] ok, exit status 0/);
+});
+
 test("worker roster cycles only the selected worker and Enter shows its activity",opts,async t=>{
   const s=await sandbox(t);
   const output=await terminal(s,[

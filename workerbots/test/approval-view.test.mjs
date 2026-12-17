@@ -9,7 +9,49 @@ import { openMailroomView } from "../dist/ui.js";
 import { WorkBoard } from "../dist/work-board.js";
 import { formatLeadPreferences } from "../dist/lead-preferences.js";
 import { SessionTrace } from "../dist/trace.js";
-import { cli, privateBoard, sandbox, skipWithoutHost, until } from "./helpers.mjs";
+import { call, cli, plan, privateBoard, sandbox, skipWithoutHost, until } from "./helpers.mjs";
+
+test("Lead composer and Settings switch mid-turn without deciding pending tool requests", {skip:skipWithoutHost,timeout:90000},async t=>{
+  const f=await sandbox(t);
+  let log="";
+  const team=cli(["team","--approval-mode","ask"],{cwd:f.work,env:f.env,onStdout:s=>{log=s;}});
+  t.after(()=>team.child.kill());
+  team.child.stdin.write("/board-links\n");
+  const board=await until(()=>privateBoard(log));
+  const snapshot=async()=>(await fetch(new URL("snapshot.json",board.base))).json();
+  const post=(path,body,key=board.key)=>fetch(new URL("api/"+path,board.base),{method:"POST",
+    headers:{Origin:new URL(board.base).origin,"X-OpenWorker-Write":key,"Content-Type":"application/json"},body:JSON.stringify(body)});
+  team.child.stdin.write(plan([call("coding__write_file",{path:"pending.txt",content:"new"})])+"\n");
+  const pending=await until(async()=>(await snapshot()).approvals[0]);
+  assert.equal((await snapshot()).approvalSettings.busy,true);
+  assert.equal((await post("board-settings",{approvalMode:"auto-approve"},"viewer")).status,403);
+  assert.equal((await post("board-settings",{approvalMode:"bypass-approvals"})).status,409);
+  const browser=await chromium.launch({channel:"chrome"});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  page.setDefaultTimeout(10000);
+  await page.goto(board.url+"&view=lead");
+  const mode=page.locator("#compose-mode");
+  await page.locator("#compose-mode:enabled").waitFor();
+  assert.ok(await mode.locator('option[value="bypass-approvals"]').isDisabled());
+  await mode.selectOption("auto-approve");
+  await page.locator("#agent-send-status").filter({hasText:"Saved for future tool calls"}).waitFor();
+  assert.equal((await snapshot()).approvalSettings.mode,"auto-approve");
+  await page.goto(board.url+"&view=settings%2Fapprovals");
+  const settings=page.locator("#lead-approval-mode");
+  await page.locator("#lead-approval-mode:enabled").waitFor();
+  assert.equal(await settings.inputValue(),"auto-approve");
+  assert.ok(await settings.locator('option[value="bypass-approvals"]').isDisabled());
+  await settings.selectOption("ask");
+  await page.locator("#lead-approval-settings button").click();
+  await until(async()=>(await snapshot()).approvalSettings.mode==="ask");
+  assert.equal((await snapshot()).approvals[0].requestKey,pending.requestKey);
+  assert.equal((await post("approval-decisions",{key:pending.requestKey,decision:"deny"})).status,200);
+  await until(async()=>!(await snapshot()).approvalSettings.busy);
+  await page.waitForFunction(()=>!document.querySelector('#lead-approval-mode option[value="bypass-approvals"]').disabled);
+  team.child.stdin.end("/exit\n");
+  assert.equal((await team).code,0);
+});
 
 test("operator manages native approval defaults, individual modes and bulk changes independently of Lead", {skip:skipWithoutHost,timeout:90000},async t=>{
   const f=await sandbox(t);

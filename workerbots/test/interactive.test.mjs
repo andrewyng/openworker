@@ -572,6 +572,8 @@ test("a legacy runtime without local tool policy still supports timed ticket app
   lead.child.stdin.write(plan([read("work-1"),read("work-1"),read("work-2"),read("work-2"),read("work-1")])+"\n");
   const first=await until(async()=>(await snapshot()).approvals[0]);
   assert.equal(first.timedScope,"Read ticket · work-1");
+  assert.equal((await snapshot()).approvalSettings.duringTurn,false);
+  assert.equal((await post("board-settings",{approvalMode:"ask"})).status,409);
   assert.equal((await post("board-settings",{approvalMode:"bypass-approvals"})).status,409);
   assert.equal((await post("approval-decisions",{key:first.requestKey,decision:"once",minutes:31})).status,400);
   assert.equal((await post("approval-decisions",{key:first.requestKey,decision:"once",minutes:30})).status,200);

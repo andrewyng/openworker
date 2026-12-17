@@ -182,7 +182,8 @@ export class Prompter {
 
   private handleMenu(key: Key): boolean {
     if (!this.composer) return false;
-    if(!this.busy && !this.composer.choices && key.name==="tab" && key.shift && this.onCycleMode){
+    const approvalPanel = this.busy && this.approval && !this.approval.question && !this.approval.command;
+    if((!this.composer.choices || approvalPanel) && key.name==="tab" && key.shift && this.onCycleMode){
       this.onCycleMode();return true;
     }
     if(this.composer.choices){
@@ -352,7 +353,12 @@ export class Prompter {
 
   endBusy(){this.busy=undefined;this.composer=undefined;}
 
-  updateStatus(status: string): void {
+  updateStatus(status: string, approvalStatus?: string): void {
+    if (this.busy) this.busy.status = status;
+    if (this.approval) {
+      if (this.approval.question || !approvalStatus) return;
+      status = approvalStatus;
+    }
     if (!this.composer || this.composer.status === status) return;
     this.composer.status = status;
     this.refreshComposer();

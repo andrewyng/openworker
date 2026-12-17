@@ -119,9 +119,22 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
   const modeLabel=()=>approvalLabels[conversation.approvalMode];
   const nextInputs:string[]=[];
   let modeSwitch: { mode: ApprovalMode; done: Promise<void> } | undefined;
+  let turnHint: string | undefined;
+  function modeStatus(){
+    if(modeSwitch)return "Switching to "+approvalLabels[modeSwitch.mode]+"…";
+    const canSwitch = turnHint ? conversation.canChangeLeadApprovalDuringTurn : conversation.canChangeLeadApprovalMode;
+    return modeLabel()+(canSwitch ? " · Shift+Tab to switch" : "");
+  }
+  function approvalStatus(){
+    const lead = turnHint && activeApproval?.agent==="lead" && conversation.canChangeLeadApprovalDuringTurn;
+    return (lead ? modeStatus()+" for future calls" : modeLabel())+" · ↑↓ or number · Enter to confirm · Esc cancels";
+  }
+  function refreshMode(){
+    if(turnHint)prompter.updateStatus(modeStatus()+turnHint,approvalStatus());
+    else if(readingMessage)prompter.updateStatus(idleStatus());
+  }
   function idleStatus(){
-    const parts=[modeSwitch ? "Switching to "+approvalLabels[modeSwitch.mode]+"…" : modeLabel()];
-    if(!modeSwitch && conversation.canChangeLeadApprovalMode)parts.push("Shift+Tab to switch");
+    const parts=[modeStatus()];
     parts.push(conversation.workBoard?"Lead":"OpenWorker",conversation.statusModel.replace(/ \(.*?\)$/,""));
     if(engine.team){
       const tasks=conversation.mailroom.snapshot().tasks;
@@ -132,17 +145,15 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     }
     return parts.join(" · ");
   }
+  function switchFromTerminal(mode: ApprovalMode){
+    if(modeSwitch)return;
+    void changeApprovalMode(conversation,mode).catch(error=>say(style.red(error.message)));
+  }
   prompter.onCycleMode=()=>{
-    if(!readingMessage || modeSwitch || !conversation.canChangeLeadApprovalMode)return;
-    const mode = conversation.approvalMode==="ask" ? "auto-approve" : "ask";
-    const done = changeApprovalMode(conversation,mode)
-      .catch(error=>say(style.red(error.message)))
-      .finally(()=>{
-        modeSwitch=undefined;
-        if(readingMessage)prompter.updateStatus(idleStatus());
-      });
-    modeSwitch={mode,done};
-    prompter.updateStatus(idleStatus());
+    if (turnHint) {
+      if (!conversation.canChangeLeadApprovalDuringTurn || (activeApproval && activeApproval.agent!=="lead")) return;
+    } else if (!readingMessage || !conversation.canChangeLeadApprovalMode) return;
+    switchFromTerminal(conversation.approvalMode==="ask" ? "auto-approve" : "ask");
   };
   const modelManagers=new WeakMap<Conversation,BoardModelSettings>();
   function modelsFor(c:Conversation){let settings=modelManagers.get(c);if(!settings){settings=new BoardModelSettings(engine,c);modelManagers.set(c,settings);}return settings;}
@@ -150,8 +161,18 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
 
   const timedApprovals = new WeakMap<Conversation["mailroom"],TimedApprovals>();
   async function changeApprovalMode(target:Conversation, mode:ApprovalMode) {
-    await target.setLeadApprovalMode(mode);
-    timedApprovals.delete(target.mailroom);
+    if (modeSwitch) throw new UsageError("An approval mode change is in progress.");
+    const change = target.setLeadApprovalMode(mode);
+    // The initiating caller reports errors. New turns wait for either outcome.
+    modeSwitch = {mode, done: change.catch(()=>{})};
+    refreshMode();
+    try {
+      await change;
+      timedApprovals.delete(target.mailroom);
+    } finally {
+      modeSwitch=undefined;
+      refreshMode();
+    }
   }
   let activeApproval: {scope?:ReturnType<typeof ticketApprovalScope>; key:string; room:Conversation["mailroom"]; agent:string; tool:string; summary:string; arguments:Approval["arguments"]; signal?:AbortSignal} | undefined;
 
@@ -194,7 +215,10 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
           const answer = pickAnswer(activeQuestion.options,text) ?? (activeQuestion.custom && text.trim());
           return !!answer && prompter.answerApproval(answer);
         },
-        read:()=>({mode:conversationForView.approvalMode,editable:conversationForView.canChangeLeadApprovalMode,busy:conversationForView.busy}),
+        read:()=>({
+          mode:conversationForView.approvalMode,editable:conversationForView.canChangeLeadApprovalMode,
+          busy:conversationForView.busy,duringTurn:conversationForView.canChangeLeadApprovalDuringTurn,
+        }),
         change:mode=>changeApprovalMode(conversationForView,mode),
       },options.boardPort);
       views.set(room, view);
@@ -304,9 +328,11 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       for (;;) {
         if (options?.signal?.aborted) return "cancel";
         const reply = await prompter.ask("  Allow? ",rich?{
-          status:modeLabel()+" · ↑↓ or number · Enter to confirm · Esc cancels",choices, approval:panel,
+          status:approvalStatus(),choices, approval:panel,
         }:{});
         if (reply === null || reply === INTERRUPTED) return "cancel";
+        // Apply any pending switch before an answer resumes the tool queue.
+        await modeSwitch?.done;
         if(/^\/worker(?:\s|$)/.test(reply.trim())){
           try{await command(reply.trim());}catch(error){say(error instanceof Error?error.message:"Worker unavailable.");}
           continue;
@@ -420,6 +446,13 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       if(!text)return;
       const board=conversation.workBoard;
       if(!board && openingBoard && !text.startsWith("/")){early.push(text);return;}
+      if (conversation.canChangeLeadApprovalDuringTurn && /^\/approvals(?:\s|$)/.test(text)) {
+        const mode = text.slice("/approvals".length).trim();
+        if (mode==="ask" || mode==="auto-approve") switchFromTerminal(mode);
+        else if (!mode) say("Approval mode: "+modeLabel());
+        else say(style.dim("During a turn, use /approvals ask or /approvals auto-approve."));
+        return;
+      }
       if(!board || text.startsWith("/")){
         nextInputs.push(text);
         say(style.dim("Queued for after this turn."));return;
@@ -432,10 +465,14 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       }
       say(style.dim(steering?"Guidance saved for the Lead.":"Queued for the Lead’s next turn."));
     };
-    prompter.startBusy(modeLabel()+" · "+(steering?"Enter to steer Lead":"Enter to queue a message")+" · Ctrl-C to stop",submit);
+    turnHint=" · "+(steering?"Enter to steer Lead":"Enter to queue a message")+" · Ctrl-C to stop";
+    prompter.startBusy(modeStatus()+turnHint,submit);
     screen.startWork();
     try {
-      if(openingBoard)await conversation.ensureCreated(titleFrom(firstMessage!));
+      if(openingBoard){
+        await conversation.ensureCreated(titleFrom(firstMessage!));
+        refreshMode();
+      }
       for(const message of early.splice(0))submit(message);
       report(await run());
     } catch (e) {
@@ -443,7 +480,12 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       screen.settle();
       say(style.red(`Something went wrong: ${(e as Error).message}`));
       say();
-    }finally{nextInputs.push(...early);prompter.endBusy();}
+    }finally{
+      nextInputs.push(...early);
+      turnHint=undefined;
+      prompter.endBusy();
+      await modeSwitch?.done;
+    }
   };
 
   prompter.onInterrupt = () => {

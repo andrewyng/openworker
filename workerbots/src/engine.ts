@@ -594,15 +594,22 @@ export class Conversation {
     return this.supportsCodexReviewer || (!!this.entry?.boardRoles && !this.entry.subagents && !!this.session
       && this.engine.harness.capabilities.session_approval_mode === true);
   }
+  get canChangeLeadApprovalDuringTurn(): boolean {
+    const { leadRuntime, harnessProtocol, openshell } = this.engine.options;
+    return !leadRuntime && !harnessProtocol && !openshell && !!this.session && this.canChangeLeadApprovalMode
+      && this.engine.harness.capabilities.future_call_approval_mode === true;
+  }
   private changingApprovalMode = false;
   async setLeadApprovalMode(mode:ApprovalMode) {
     if (!this.canChangeLeadApprovalMode || !this.entry) throw new UsageError("This Lead does not support changing its approval mode in place.");
-    if (this.busy || this.pendingApprovals.length) throw new UsageError("Finish the active Lead turn or approval before changing its mode.");
+    const futureCalls = this.busy || this.pendingApprovals.length > 0;
+    if (futureCalls && (!this.canChangeLeadApprovalDuringTurn || mode === "bypass-approvals"))
+      throw new UsageError("Finish the active Lead turn or approval before switching to this mode.");
     if (this.changingApprovalMode) throw new UsageError("An approval mode change is in progress.");
     if (mode === this.approvalMode) return;
     this.changingApprovalMode = true;
     try {
-      if (this.session) await this.session.setLocalApprovalMode(mode === "bypass-approvals" ? "bypass" : mode);
+      if (this.session) await this.session.setLocalApprovalMode(mode === "bypass-approvals" ? "bypass" : mode, futureCalls);
       this.entry = {...this.entry, leadApprovalMode:mode};
       this.engine.index.save(this.entry);
       this.managedGrants.clear();

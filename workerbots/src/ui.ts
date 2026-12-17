@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import type { Json, Mailroom } from "@openworkerai/harness-sdk";
 import { css, page } from "./mailroom-page.js";
 import { changeLeadMemory } from "./lead-memory.js";
-import type { PendingApprovalView, SessionTrace, SessionViewSnapshot, TraceEvent } from "./trace.js";
+import type { LeadApprovalSettings, PendingApprovalView, SessionTrace, SessionViewSnapshot, TraceEvent } from "./trace.js";
 import type { WorkBoard } from "./work-board.js";
 
 export async function openMailroomView(
@@ -17,7 +17,7 @@ export async function openMailroomView(
   activeSession?: () => string | undefined,
   decideApproval?: (key:string,decision:"once"|"deny",minutes?:number,range?:GrantRange)=>boolean,
   workerAccess?: (session:string, action:string, args:Record<string,Json>)=>Promise<Json>,
-  approvalSettings?:{grants?():ApprovalGrant[];revoke?(id:string):boolean;models?:import("./board-models.js").BoardModelSettings;question?():import("./trace.js").BoardQuestion|undefined;answer?(id:string,text:string):boolean;read():{mode:ApprovalMode;editable:boolean;busy?:boolean};change(mode:ApprovalMode):void|Promise<void>},
+  approvalSettings?:{grants?():ApprovalGrant[];revoke?(id:string):boolean;models?:import("./board-models.js").BoardModelSettings;question?():import("./trace.js").BoardQuestion|undefined;answer?(id:string,text:string):boolean;read():LeadApprovalSettings;change(mode:ApprovalMode):void|Promise<void>},
   port = 0,
 ): Promise<{ url: string; writeKey?: string; close(): Promise<void> }> {
   const js = readFileSync(new URL("./mailroom-client.js", import.meta.url));
