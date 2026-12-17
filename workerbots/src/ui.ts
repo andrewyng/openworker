@@ -8,14 +8,14 @@ import { createServer } from "node:http";
 import type { Json, Mailroom } from "@openworkerai/harness-sdk";
 import { css, page } from "./mailroom-page.js";
 import { changeLeadMemory } from "./lead-memory.js";
-import type { LeadApprovalSettings, PendingApprovalView, SessionTrace, SessionViewSnapshot, TraceEvent } from "./trace.js";
+import type { BoardDecision, LeadApprovalSettings, PendingApprovalView, SessionTrace, SessionViewSnapshot, TraceEvent } from "./trace.js";
 import type { WorkBoard } from "./work-board.js";
 
 export async function openMailroomView(
   room: Mailroom, trace: SessionTrace, workBoard?: () => WorkBoard | undefined,
   approvals?: () => PendingApprovalView[],
   activeSession?: () => string | undefined,
-  decideApproval?: (key:string,decision:"once"|"deny",minutes?:number,range?:GrantRange)=>boolean,
+  decideApproval?: (key:string,decision:BoardDecision,minutes?:number,range?:GrantRange)=>boolean,
   workerAccess?: (session:string, action:string, args:Record<string,Json>)=>Promise<Json>,
   approvalSettings?:{grants?():ApprovalGrant[];revoke?(id:string):boolean;models?:import("./board-models.js").BoardModelSettings;question?():import("./trace.js").BoardQuestion|undefined;answer?(id:string,text:string):boolean;read():LeadApprovalSettings;change(mode:ApprovalMode):void|Promise<void>},
   port = 0,
@@ -130,7 +130,7 @@ export async function openMailroomView(
           response.writeHead(revoked?200:409).end(JSON.stringify({revoked}));return;
         }
         if(path==="api/approval-decisions"){
-          if(!session || typeof args.key!=="string" || (args.decision!=="once" && args.decision!=="deny")){response.writeHead(400).end();return;}
+          if(!session || typeof args.key!=="string" || (args.decision!=="once" && args.decision!=="deny" && args.decision!=="session")){response.writeHead(400).end();return;}
           const minutes = args.minutes;
           if (minutes !== undefined && (args.decision !== "once" || !isApprovalDuration(minutes))) {
             response.writeHead(400).end(JSON.stringify({error:"Choose an available approval duration."}));return;
@@ -138,6 +138,9 @@ export async function openMailroomView(
           const range = args.scope;
           if(range !== undefined && (minutes === undefined || (range !== "ticket" && range !== "board"))) {
             response.writeHead(400).end(JSON.stringify({error:"Choose a ticket or Board scope."}));return;
+          }
+          if(args.decision==="session" && !approvals?.().some(a=>a.requestKey===args.key && a.sessionLabel)){
+            response.writeHead(409).end(JSON.stringify({error:"Session approval is unavailable for this request."}));return;
           }
           if(!decideApproval?.(args.key,args.decision,minutes,range)){response.writeHead(409).end(JSON.stringify({error:"This request is no longer awaiting your decision."}));return;}
           response.writeHead(200).end(JSON.stringify({accepted:true}));return;

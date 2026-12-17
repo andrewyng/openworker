@@ -8,7 +8,7 @@ import { compactPolicies, strategies, type Strategy, modes,choices,stageOwners,s
 import { leadPreferenceChoices, leadPreferenceFields, leadPreferenceMaxLength, leadPreferenceSections, type LeadPreferences, type SavedLeadPreferences } from "./lead-preferences.js";
 import type { Attempt, ChannelPost, ConversationRoom, VideoAttachment } from "./attempt-journal.js";
 import type { Json, MailroomTask, MailroomTraceEvent } from "@openworkerai/harness-sdk";
-import type { ActivityDetails, ActivityEdit, SessionViewSnapshot, TraceEvent, TraceStatus, TraceTurn } from "./trace.js";
+import type { BoardDecision, ActivityDetails, ActivityEdit, SessionViewSnapshot, TraceEvent, TraceStatus, TraceTurn } from "./trace.js";
 import type { LeadBoardChange, WorkerAssignment, WorkItem, WorkStatus } from "./work-board.js";
 
 const taskLabels = {
@@ -475,7 +475,9 @@ function setInspect(open:boolean) {
   }
 }
 inspectButton.onclick=()=>setInspect(agentTasks.hidden);
-find("inspect-close").onclick=()=>{ setInspect(false); inspectButton.focus(); };
+inspectButton.onkeydown=event=>{
+  if(event.key==="Escape" && !agentTasks.hidden){event.preventDefault();setInspect(false);}
+};
 agentTasks.onkeydown=event=>{
   if(event.key==="Escape"){event.preventDefault();setInspect(false);inspectButton.focus();}
 };
@@ -2245,6 +2247,43 @@ function renderApprovalInbox():void {
   list.replaceChildren(...approvalRows(requests));
 }
 
+function approvalBody(row:HTMLElement,tool:string,args:Record<string,Json>,heading:string,ticketAction:boolean,reason?:string){
+  const shell=tool==="coding.run_shell" || tool==="run_shell";
+  const edit=tool==="coding.edit_file" || tool==="edit_file";
+  const patch=tool==="coding.apply_patch" || tool==="apply_patch";
+  const command=shell && typeof args.command==="string" ? args.command : undefined;
+  if(command===undefined)row.append(element("strong",heading));
+  const justification=reason ?? (typeof args.justification==="string" ? args.justification : undefined);
+  if(justification?.trim())row.append(element("div",justification,"approval-purpose"));
+  const fields={...args};
+  if(justification===args.justification)delete fields.justification;
+  if(command!==undefined){
+    const block=element("pre",undefined,"approval-command");
+    block.tabIndex=0;
+    block.setAttribute("aria-label","Shell command");
+    block.append(element("code",command));
+    row.append(block);
+    delete fields.command;
+    delete fields.timeout_seconds;
+    delete fields.yield_ms;
+    if(!fields.log_file)delete fields.log_file;
+  }else if(edit && typeof args.path==="string" && typeof args.old_text==="string" && typeof args.new_text==="string"){
+    row.append(activityPatch(editPatch({path:args.path,before:args.old_text,after:args.new_text})));
+    delete fields.old_text;
+    delete fields.new_text;
+  }else if(patch && typeof args.patch==="string"){
+    row.append(activityPatch(args.patch));
+    delete fields.patch;
+  }
+  if(!Object.keys(fields).length)return;
+  if(ticketAction || command!==undefined)row.append(approvalFields(fields));
+  else{
+    const details=element("details");
+    details.append(element("summary","Request details"),approvalFields(fields));
+    row.append(details);
+  }
+}
+
 function approvalRows(requests: NonNullable<SessionViewSnapshot["approvals"]>, inChat=false): HTMLElement[] {
   if (!requests.length) return [element("p","No pending approvals.","team-empty")];
   return requests.map(request=>{
@@ -2260,16 +2299,8 @@ function approvalRows(requests: NonNullable<SessionViewSnapshot["approvals"]>, i
     if (!heading || heading === request.tool || heading.includes(" {") || heading.includes(" ["))
       heading = fieldLabel(tool);
     if (ticketAction) heading = tool === "workspace.integrate" ? "Merge the reviewed change?" : "Cancel this ticket?";
-    row.append(element("small",(inChat?"Approval needed · ":"")+name+(task?" · "+task.id:"")),element("strong",heading));
-    if (Object.keys(args).length) {
-      const fields = approvalFields(args);
-      if (ticketAction) row.append(fields);
-      else {
-        const details = element("details");
-        details.append(element("summary","Request details"),fields);
-        row.append(details);
-      }
-    }
+    row.append(element("small",(inChat?"Approval needed · ":"")+name+(task?" · "+task.id:"")));
+    approvalBody(row,tool,args,heading,ticketAction,request.justification);
     if (!inChat) {
       const target = request.agent === "lead" && request.turnId
         ? "lead/chat/"+encodeURIComponent(request.turnId) : chatRoute(request.agent);
@@ -2293,7 +2324,7 @@ function approvalRows(requests: NonNullable<SessionViewSnapshot["approvals"]>, i
       panel.append(confirm);
       more.setAttribute("aria-expanded","false");
       more.onclick=()=>{panel.hidden=!panel.hidden;more.setAttribute("aria-expanded",String(!panel.hidden));if(!panel.hidden)duration.focus();};
-      async function decide(decision:"deny"|"once",timed=false){
+      async function decide(decision:BoardDecision,timed=false){
         const controls=row.querySelectorAll<HTMLButtonElement|HTMLSelectElement>("button,select");
         controls.forEach(c=>c.disabled=true);
         try{
@@ -2304,7 +2335,16 @@ function approvalRows(requests: NonNullable<SessionViewSnapshot["approvals"]>, i
         }catch{actions.append(element("small","Delivery unconfirmed. Check the current request."));controls.forEach(c=>c.disabled=false);}
       }
       deny.onclick=()=>void decide("deny");once.onclick=()=>void decide("once");confirm.onclick=()=>void decide("once",true);
-      actions.append(deny,once);if(request.timedScope)actions.append(more);
+      actions.append(deny);
+      if(request.sessionLabel){
+        const session=element("button",request.sessionLabel,"toggle");
+        session.type="button";
+        session.title="Applies to future calls of this tool by "+name+" in this session, even with different arguments.";
+        session.onclick=()=>void decide("session");
+        actions.append(session);
+      }
+      if(request.timedScope)actions.append(more);
+      actions.append(once);
       row.append(actions,panel);
     }
     if(!writeKey && key)row.append(element("small","Read-only view. Open the operator link from /board in this browser to allow or deny."));
@@ -3044,6 +3084,7 @@ find("room-older").onclick=()=>{
   if(room)void showRoom(room,true);
 };
 function selectView(view: string): void {
+  const keepInspector=selected!==view && !agentTasks.hidden && (view==="lead" || view.startsWith("worker:"));
   if (selected!==view) {
     setInspect(false);
     agentTasks.scrollTop=0;
@@ -3078,7 +3119,10 @@ function selectView(view: string): void {
   else if (view==="team") renderTeam();
   else if(view==="approvals") renderApprovalInbox();
   else if (working) renderWork();
-  else if (agent) renderAgent();
+  else if (agent) {
+    renderAgent();
+    if(keepInspector)setInspect(true);
+  }
 }
 
 nav.addEventListener("click", (event) => {

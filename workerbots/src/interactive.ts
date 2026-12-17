@@ -15,7 +15,7 @@ import { shortTool } from "./events.js";
 import { INTERRUPTED, Prompter, type Io } from "./prompter.js";
 import { formatModel, resolveModel, type ProviderSpec } from "./providers.js";
 import { fileApprovalPreview } from "./file-approval.js";
-import { sessionApprovalLabel, clip, makeStyle, toolDetail, toolLine, usageLine, type Style } from "./render.js";
+import { boardSessionLabel, sessionApprovalLabel, clip, makeStyle, toolDetail, toolLine, usageLine, type Style } from "./render.js";
 import { duration } from "./terminal-turn.js";
 import { Screen } from "./screen.js";
 import { procedureSettings } from "./procedure-settings.js";
@@ -174,7 +174,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       refreshMode();
     }
   }
-  let activeApproval: {scope?:ReturnType<typeof ticketApprovalScope>; key:string; room:Conversation["mailroom"]; agent:string; tool:string; summary:string; arguments:Approval["arguments"]; signal?:AbortSignal} | undefined;
+  let activeApproval: {sessionLabel?:string; scope?:ReturnType<typeof ticketApprovalScope>; key:string; room:Conversation["mailroom"]; agent:string; tool:string; summary:string; arguments:Approval["arguments"]; signal?:AbortSignal} | undefined;
 
   async function workspaceView() {
     const conversationForView = conversation;
@@ -189,13 +189,14 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         return [...queued.filter(row => row !== pending), {
           agent: active.agent, tool: active.tool, taskId: pending?.taskId,
           turnId: pending?.turnId ?? (active.agent === "lead" ? conversationForView.trace.snapshot().turns.at(-1)?.id : undefined),
-          requestKey: active.key, timedScope:active.scope?.label, timedTicket:active.scope?.ticket, summary: active.summary, arguments: active.arguments,
+          requestKey: active.key, sessionLabel: active.sessionLabel, timedScope:active.scope?.label, timedTicket:active.scope?.ticket, summary: active.summary, arguments: active.arguments,
         }];
       }, () => conversation.mailroom === room ? conversation.id : undefined, (key, decision, minutes, range) => {
         const active = activeApproval;
         if (active?.key === key && active.room === room && !active.signal?.aborted) {
           if (minutes !== undefined && (!active.scope || decision !== "once")) return false;
-          if (!prompter.answerApproval(decision === "once" ? "y" : "n")) return false;
+          if (decision === "session" && !active.sessionLabel) return false;
+          if (!prompter.answerApproval(decision === "once" ? "y" : decision === "session" ? "a" : "n")) return false;
           if (minutes !== undefined && active.scope) {
             const grants = timedApprovals.get(room) ?? new TimedApprovals();
             grants.allow(active.scope, minutes, range);
@@ -318,7 +319,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       const requestKey = approval.session_id + "/" + approval.id;
       const withdraw = () => { if (activeApproval?.key === requestKey) prompter.withdrawApproval(); };
       options?.signal?.addEventListener("abort",withdraw,{once:true});
-      activeApproval={scope,key:requestKey, signal:options?.signal, room:room ?? conversation.mailroom, agent:worker?"worker:"+worker:"lead",tool:approval.tool,
+      activeApproval={sessionLabel:boardSessionLabel(approval.tool,options?.onceOnly),scope,key:requestKey, signal:options?.signal, room:room ?? conversation.mailroom, agent:worker?"worker:"+worker:"lead",tool:approval.tool,
         summary:toolLine(tool,approval.arguments),arguments:approval.arguments};
       try {
       if (conversation.workBoard && activeApproval.room === conversation.mailroom && !views.has(conversation.mailroom)) {

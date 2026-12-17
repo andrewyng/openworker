@@ -130,6 +130,25 @@ async function fixture(t, externalReview = false, seeded = false, concurrency = 
   return { ...f, team, board, execute, room, startTeam, ref };
 }
 
+test("queued Board decisions honor per-worker grants and never upgrade one-off or owner requests",async t=>{
+  const {team,room}=await fixture(t);
+  const control={signal:new AbortController().signal,waiting(){}};
+  for(const [tool,onceOnly,eligible] of [
+    ["coding__run_shell",false,true],["coding__run_shell",true,false],
+    ["workspace.integrate",false,false],["workspace__finish_merge",false,false],
+  ]){
+    const id=randomUUID();
+    const result=team.approval("finch",{kind:"approval",session_id:"worker",id,agent:"finch",tool,arguments:{}},
+      control,room,"task-1",onceOnly);
+    const [request]=team.approvalsFor(room);
+    assert.equal(request.sessionLabel,eligible?"Allow shell commands for this session":undefined);
+    assert.equal(team.decideApproval(room,"worker/"+id,"session"),eligible);
+    if(!eligible)assert.equal(team.decideApproval(room,"worker/"+id,"deny"),true);
+    assert.equal(await result,eligible?"session":"deny");
+    assert.equal(team.decideApproval(room,"worker/"+id,"session"),false);
+  }
+});
+
 test("local native assignments enforce role tools on a shared OAuth MCP connection", async t => {
   const f = await sandbox(t);
   const endpoint = await testMcpEndpoint(t);

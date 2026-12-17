@@ -305,8 +305,8 @@ export const page = `<!doctype html>
         <section class="thread agent-overview" id="agent-view" aria-label="Agent overview" hidden>
           <div class="agent-controls">
             <nav aria-label="Agent views"><a id="agent-chat-link">Chat</a><a id="agent-history-link">History</a></nav>
-            <button id="agent-inspect" type="button" aria-expanded="false" aria-controls="agent-tasks">
-              <svg class="rail-icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M12 3v14"/></svg>Inspect
+            <button id="agent-inspect" type="button" aria-label="Inspect session" title="Inspect session" aria-expanded="false" aria-controls="agent-tasks">
+              <svg class="rail-icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M12 3v14"/></svg>
             </button>
           </div>
           <div class="agent-main">
@@ -325,7 +325,8 @@ export const page = `<!doctype html>
             </form>
           </div>
           <aside id="agent-tasks" class="agent-facts" aria-label="Agent inspector" hidden>
-            <header><h2 id="inspect-status"></h2><button type="button" id="inspect-close" aria-label="Close inspector">×</button></header>
+            <header><h2>Session details</h2></header>
+            <div id="inspect-status"></div>
             <div id="inspect-model"></div>
             <details id="agent-current" open><summary><span id="ongoing-heading">Current</span><small id="current-count"></small></summary>
               <div id="agent-ongoing"></div>
@@ -733,6 +734,7 @@ input, select, textarea { accent-color: var(--accent); }
 .toolbar { min-height:48px; padding:8px 20px; gap:12px; background:var(--surface) }
 .header-content { display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-width:0 }
 .toolbar h1 { font-size:15px; font-weight:600; letter-spacing:-.02em }
+.toolbar:has(#agent-subtitle:not([hidden])) :is(h1,#board-mode summary) { font-weight:500 }
 #connection[data-state=live] { display:none }
 #connection { margin-left:auto }
 #back-board { font-size:13px; color:var(--muted); text-decoration:none }
@@ -1425,9 +1427,19 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
  overscroll-behavior:contain; margin:4px clamp(12px,3vw,38px) 12px;
 }
 .approval-request,.agent-overview .approval-request {
- display:grid; gap:7px; padding:12px 16px; border:0; border-radius:9px;
+ display:grid; grid-template-columns:minmax(0,1fr); gap:7px; padding:12px 16px; border:0; border-radius:9px;
  background:var(--surface-muted); overflow-wrap:anywhere;
 }
+.approval-command {
+ margin:0; padding:9px 11px; background:var(--surface); border-radius:7px;
+ overflow:auto; max-height:calc(6lh + 18px); white-space:pre; overflow-wrap:normal;
+ font:13px/1.5 ui-monospace,Menlo,Consolas,monospace; color:var(--ink);
+}
+.approval-command code { font:inherit; white-space:pre }
+.approval-command code::before { content:"$ "; color:var(--muted) }
+.approval-purpose { white-space:pre-wrap; font-size:13px; color:var(--text) }
+.approval-request .activity-patch { max-height:10rem; overflow:auto }
+.approval-actions .toggle { font-weight:500; min-width:0; max-width:100%; white-space:normal }
 .approval-request + .approval-request { margin-top:8px }
 .approval-request small { color:var(--muted) }
 .approval-request strong { font-size:14px; font-weight:600 }
@@ -1543,18 +1555,21 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 
 #agent-view { position:relative; display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) }
 #agent-view:has(#agent-tasks:not([hidden])) { grid-template-columns:minmax(0,1fr) clamp(280px,28%,355px) }
-.agent-controls { grid-column:1/-1; display:flex; align-items:center; justify-content:space-between; padding:0 18px; border-bottom:1px solid var(--line); gap:12px }
+.agent-controls { grid-area:1/1; display:flex; align-items:center; padding:0 52px 0 18px; min-height:42px }
 .agent-controls nav { display:flex; gap:16px; padding:0 }
 .agent-controls a { color:var(--muted); padding:10px 2px; font-size:13px; text-decoration:none; border-bottom:2px solid transparent }
 .agent-controls a[aria-current=page] { color:var(--accent-ink); border-color:var(--accent); font-weight:600 }
-#agent-inspect { display:inline-flex; align-items:center; gap:6px; font:inherit; font-size:12px; color:var(--text); background:var(--surface); border:1px solid var(--line); border-radius:7px; padding:4px 9px }
-#agent-inspect[aria-expanded=true] { background:var(--surface-muted) }
-#agent-tasks { grid-column:2; grid-row:2; padding:16px; overflow:auto; max-height:none; background:var(--surface-subtle); overflow-wrap:anywhere; font-size:12px }
-#agent-tasks>header,#agent-tasks h2,#agent-tasks>details>summary { display:flex; align-items:center; gap:7px }
-#agent-tasks>header { justify-content:space-between }
-#agent-tasks h2 { font-size:15px; margin:0 }
-#inspect-close { background:none; color:var(--muted); font:inherit; font-size:19px; line-height:1; width:26px; height:26px; border:0; border-radius:6px }
-#inspect-close:hover { color:var(--text); background:var(--surface-muted) }
+#agent-inspect {
+ position:absolute; top:5px; right:14px; z-index:3; width:32px; height:32px; padding:0;
+ display:grid; place-items:center; color:var(--muted); background:transparent; border:0; border-radius:7px;
+}
+#agent-inspect:hover { color:var(--ink); background:var(--surface-muted) }
+#agent-inspect[aria-expanded=true] { background:var(--accent-soft); color:var(--accent-ink) }
+#agent-tasks { grid-column:2; grid-row:1/-1; padding:0 16px 16px; overflow:auto; max-height:none; background:var(--surface-subtle); overflow-wrap:anywhere; font-size:12px }
+#agent-tasks>header,#inspect-status,#agent-tasks>details>summary { display:flex; align-items:center; gap:7px }
+#agent-tasks>header { position:sticky; top:0; z-index:1; min-height:42px; margin:0 -16px 8px; padding:0 54px 0 16px; background:inherit }
+#agent-tasks h2 { font-size:14px; font-weight:550; margin:0 }
+#inspect-status { font-size:13px; font-weight:500 }
 #inspect-model { color:var(--muted); margin:2px 0 14px }
 #agent-tasks h3 { margin:10px 0 4px }
 #agent-tasks>details { border-top:1px solid var(--line); padding:0 0 1px }
@@ -1642,7 +1657,7 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 .run-record details { padding:10px 0; border-block:1px solid var(--line) }
 @media(max-width:860px){
  #agent-view:has(#agent-tasks:not([hidden])) { grid-template-columns:minmax(0,1fr) }
- #agent-tasks { grid-column:1; justify-self:end; align-self:start; z-index:2; background:var(--surface); width:min(340px,100%); max-height:100%; box-shadow:-4px 6px 20px var(--shadow); border:1px solid var(--line); border-top:0; border-radius:0 0 0 10px }
+ #agent-tasks { grid-column:1; justify-self:end; align-self:stretch; z-index:2; background:var(--surface); width:min(340px,100%); max-height:100%; box-shadow:-4px 6px 20px var(--shadow); border:1px solid var(--line); border-top:0; border-radius:0 0 0 10px }
  #agent-view .agent-main { grid-area:2/1 }
 }
 

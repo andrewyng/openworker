@@ -18,7 +18,8 @@ import { Mailroom, type ApplicationTools, type Json, type Session, type Mailroom
 import { UsageError, writeJsonAtomic, type WorkerConcurrency, type WorkerRoles } from "./config.js";
 import type { Approval, Conversation, Engine, Question, SessionChoice, TurnHandlers } from "./engine.js";
 import { formatModel, parseModel, type ProviderSpec } from "./providers.js";
-import { activityPreview, journalTrace, publicAssistantText, type PendingApprovalView, type TraceEvent } from "./trace.js";
+import { boardSessionLabel } from "./render.js";
+import { activityPreview, journalTrace, publicAssistantText, type BoardDecision, type PendingApprovalView, type TraceEvent } from "./trace.js";
 import { WorkBoard, boardToolNames, workTools, type WorkActor, type WorkItem, type WorkerApprovalMode } from "./work-board.js";
 import { WorkMcp } from "./work-mcp.js";
 import { parseConnectorGrants, type ConnectorGrant } from "./connector-store.js";
@@ -103,7 +104,7 @@ function readRoster(path: string): Roster {
   }
 }
 
-type PendingDecision = { approval?: { room: Mailroom; view: PendingApprovalView; decide?:(decision:"once"|"deny")=>boolean }; answer(handlers: TurnHandlers): Promise<void> };
+type PendingDecision = { approval?: { room: Mailroom; view: PendingApprovalView; decide?:(decision:BoardDecision)=>boolean }; answer(handlers: TurnHandlers): Promise<void> };
 
 type Worker = {
   name: string;
@@ -1499,15 +1500,16 @@ export class CliTeam {
     return [...merges,...this.pending.flatMap(({approval}) => approval?.room === room ? [approval.view] : [])];
   }
 
-  decideApproval(room: Mailroom,key:string,decision:"once"|"deny") {
-    if (this.board(room)?.decideLeadMerge(key,decision)) return true;
+  decideApproval(room: Mailroom,key:string,decision:BoardDecision) {
+    if (decision!=="session" && this.board(room)?.decideLeadMerge(key,decision)) return true;
     const item=this.pending.find(p=>p.approval?.room===room && p.approval.view.requestKey===key);
+    if(decision==="session" && !item?.approval?.view.sessionLabel)return false;
     return item?.approval?.decide?.(decision) ?? false;
   }
 
   private approval(name: string, approval: Approval, control: MailroomWorkerControl, room: Mailroom, taskId: string, onceOnly=false, localWorkspace?:string): ReturnType<TurnHandlers["onApproval"]> {
     return this.decision("Waiting for tool approval", control,
-      (handlers) => handlers.onApproval(approval, name, room,{signal:control.signal,onceOnly,localWorkspace}), "cancel", { room, view: { agent: "worker:" + name, tool: approval.tool, taskId,requestKey:approval.session_id+"/"+approval.id,summary:approval.tool,arguments:approval.arguments } });
+      (handlers) => handlers.onApproval(approval, name, room,{signal:control.signal,onceOnly,localWorkspace}), "cancel", { room, view: { agent: "worker:" + name, tool: approval.tool, sessionLabel:boardSessionLabel(approval.tool,onceOnly), taskId,requestKey:approval.session_id+"/"+approval.id,summary:approval.tool,arguments:approval.arguments } });
   }
 
   private question(name: string, question: Question, control: MailroomWorkerControl): ReturnType<TurnHandlers["onQuestion"]> {

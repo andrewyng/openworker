@@ -286,6 +286,8 @@ Routine assigned Board and team messaging calls can use application policy. The 
 
 The reviewer receives relevant operator requests, collaborator reports and application facts as separate evidence when supported. A teammate cannot authorize an action. Missing context or a changed assignment can require a human decision. For a managed preview, the proposed tool’s restrictions and an already running listener are different facts.
 
+In agent chat or **Approvals**, use **Allow once** for one request. If offered, **Allow shell commands for this session** covers later shell commands from this agent, even with different arguments. The same rule applies to other named tools. Choose **Don’t allow** to decline. Owner merge requests and one-time prompts cannot grant session access.
+
 For eligible requests in Lead chat or **Approvals**, a timed permission can cover a ticket or all tickets on the Board. Durations are 30 minutes, 1 hour, 2 hours or 4 hours. Review **Approvals → Active permissions** to revoke a grant. A mode change or Board restart clears temporary grants. Owner merge decisions remain individual.
 
 ## Board and worktrees
@@ -294,7 +296,7 @@ For eligible requests in Lead chat or **Approvals**, a timed permission can cove
 
 The host serves a loopback Board while the CLI runs. `/board` opens **Operator mode**. The private link grants editing, messaging and approval access. Do not paste it into a ticket, commit or shared log. With redirected output, the CLI prints the location of a private links file. `/board view-only` opens **View mode** even in a browser previously authorized to operate this Board. An authorized tab can switch modes. Viewers can still read the Board and its evidence. A loopback link only works on the host unless you arrange a separate connection.
 
-Open an agent’s chat and select **Inspect** to see current and queued tickets, milestone progress, recent completions, context usage, skills and approvals. **Agent messages** links handoffs and replies to their assignments and opens the agent’s DMs and group chats. On a ticket, **Activity** keeps the assignment, submission and review together.
+Open an agent’s chat and select the **Inspect session** sidebar icon in the upper right to see current and queued tickets, milestone progress, recent completions, context usage, skills and approvals. **Agent messages** links handoffs and replies to their assignments and opens the agent’s DMs and group chats. On a ticket, **Activity** keeps the assignment, submission and review together.
 
 In **Tools & MCP**, Operator mode shows registered native session tools and MCP tools assigned to the role. External runtimes and View mode show tools seen in recorded activity. Context estimates, token totals and compaction counts depend on what the runtime reports.
 

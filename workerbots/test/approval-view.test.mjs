@@ -53,6 +53,43 @@ test("Lead composer and Settings switch mid-turn without deciding pending tool r
   assert.equal((await team).code,0);
 });
 
+test("Board session grant covers later shell commands but not file writes", {skip:skipWithoutHost,timeout:90000},async t=>{
+  const f=await sandbox(t);
+  let log="";
+  const team=cli(["team","--approval-mode","ask"],{cwd:f.work,env:f.env,onStdout:s=>{log=s;}});
+  t.after(()=>team.child.kill());
+  team.child.stdin.write("/board-links\n");
+  const board=await until(()=>privateBoard(log));
+  const snapshot=async()=>(await fetch(new URL("snapshot.json",board.base))).json();
+  const browser=await chromium.launch({channel:"chrome"});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  page.setDefaultTimeout(15000);
+  await page.goto(board.url+"&view=lead");
+  const shell=command=>call("coding__run_shell",{command,timeout_seconds:5});
+  team.child.stdin.write(plan([shell("echo first"),shell("echo second"),call("coding__write_file",{path:"pending.txt",content:"new"})])+"\n");
+  const first=await until(async()=>(await snapshot()).approvals[0]);
+  const post=(extra,key=board.key)=>fetch(new URL("api/approval-decisions",board.base),{method:"POST",
+    headers:{Origin:new URL(board.base).origin,"X-OpenWorker-Write":key,"Content-Type":"application/json"},
+    body:JSON.stringify({key:first.requestKey,decision:"session",...extra})});
+  assert.equal((await post({},"viewer")).status,403);
+  assert.equal((await post({minutes:30})).status,400);
+  const card=page.locator("#agent-approvals");
+  const grant=card.getByRole("button",{name:"Allow shell commands for this session"});
+  await grant.waitFor();
+  assert.equal(await card.locator(".approval-command code").textContent(),"echo first");
+  assert.doesNotMatch(await card.innerText(),/timeout|request details/i);
+  await grant.click();
+  const next=await until(async()=>{const a=(await snapshot()).approvals[0];return a && a.requestKey!==first.requestKey && a;});
+  assert.match(next.tool,/write_file/);
+  assert.equal((await post({})).status,409);
+  await card.getByRole("button",{name:"Allow file writes for this session"}).waitFor();
+  await card.getByRole("button",{name:"Don’t allow"}).click();
+  await until(async()=>(await snapshot()).sessionTrace.turns.at(-1)?.status==="completed");
+  team.child.stdin.end("/exit\n");
+  assert.equal((await team).code,0);
+});
+
 test("operator manages native approval defaults, individual modes and bulk changes independently of Lead", {skip:skipWithoutHost,timeout:90000},async t=>{
   const f=await sandbox(t);
   let log="";
@@ -390,10 +427,11 @@ test("approval cards describe the action and open the requesting agent's chat", 
     trace.settle(id,{status:"completed",interruptions:[],finalOutput:"Checked the ticket."});
   }
   const commit = "b6354464396587b7b3f1013a9a62c24ff12e914f";
+  const longCommand="echo '<hello>' | "+"cat | ".repeat(45)+"cat\n"+"echo more\n".repeat(9);
   const approvals = [
     {agent:"lead",tool:"workspace.integrate",turnId:"request-turn",requestKey:"fixture-merge",arguments:{id:"work-1",revision:6,commit}},
     {agent:"lead",tool:"work__cancel",arguments:{id:"work-2",revision:4}},
-    {agent:"worker:qa",tool:"coding__run_shell",taskId:"task-1",arguments:{command:"echo '<hello>'"}},
+    {agent:"worker:qa",tool:"coding__run_shell",taskId:"task-1",arguments:{command:longCommand,timeout_seconds:5},justification:"Check the pipeline."},
   ];
   const view = await openMailroomView(room,trace,()=>board,()=>approvals);
   t.after(()=>view.close());
@@ -408,7 +446,7 @@ test("approval cards describe the action and open the requesting agent's chat", 
   await merge.getByText(commit,{exact:true}).waitFor();
   assert.deepEqual(await merge.locator("dt").allTextContents(),["Ticket","Revision","Commit"]);
   assert.equal(await merge.getByRole("link",{name:"work-1"}).getAttribute("href"),"#task/work-1");
-  assert.equal(await inbox.locator("pre").count(),0);
+  assert.equal(await merge.locator("pre").count(),0);
   await inbox.getByText("Cancel this ticket?").waitFor();
   await merge.getByText("View conversation").click();
   await page.waitForSelector('#agent-chat-link[aria-current="page"]');
@@ -420,8 +458,11 @@ test("approval cards describe the action and open the requesting agent's chat", 
   await page.waitForSelector('#agent-chat-link[aria-current="page"]');
   await page.goto(view.url+"#approvals");
   const worker=inbox.locator("article").filter({hasText:"qa"});
-  await worker.getByText("Request details").click();
-  await worker.getByText("echo '<hello>'",{exact:true}).waitFor();
+  assert.equal(await worker.locator("code").textContent(),longCommand);
+  assert.equal(await worker.locator("button").count(),0);
+  await worker.getByText("Check the pipeline.").waitFor();
+  assert.ok(await worker.locator(".approval-command").evaluate(el=>el.scrollWidth>el.clientWidth && el.scrollHeight>el.clientHeight));
+  assert.doesNotMatch(await worker.innerText(),/timeout|request details/i);
   await worker.getByText("View conversation").click();
   await page.waitForURL("**/#worker/qa");
   await page.waitForSelector('#agent-chat-link[aria-current="page"]');
@@ -1114,8 +1155,7 @@ test("Inspect scopes handoffs and conversations, keeps ticket submissions and re
   assert.equal(await page.getByText("Diagnostics",{exact:true}).count(),0);
   assert.equal(await panel.locator("#agent-rooms a").count(),0);
   await page.locator('[data-view="worker:finch"]').click();
-  await panel.waitFor({state:"hidden"});
-  await page.locator("#agent-inspect").click();
+  await panel.waitFor({state:"visible"});
   await panel.locator("#agent-messages > summary").click();
   const mail=panel.locator("#agent-mail");
   await mail.getByText("All checks passed.").waitFor();
@@ -1161,9 +1201,17 @@ test("Inspect shows per-agent usage, milestones, tools, MCP access and scoped ap
   });
   await page.goto(view.url+"#write="+view.writeKey+"&view=lead");
   await page.locator('[data-view="worker:finch"]').click();
-  await page.locator("#agent-inspect").click();
+  const inspect=page.getByRole("button",{name:"Inspect session"});
+  const closed=await inspect.boundingBox();
+  assert.equal((await inspect.textContent()).trim(),"");
+  assert.equal(await page.locator(".agent-controls").evaluate(el=>getComputedStyle(el).borderBottomWidth),"0px");
+  await inspect.click();
   const panel=page.locator("#agent-tasks");
   await panel.getByText("48%").waitFor();
+  assert.deepEqual(await inspect.boundingBox(),closed);
+  assert.equal((await panel.boundingBox()).y,(await page.locator(".agent-controls").boundingBox()).y);
+  const composer=await page.locator("#agent-compose").boundingBox();
+  assert.ok(composer.x+composer.width<=(await panel.boundingBox()).x);
   assert.match(await panel.innerText(),/Awaiting approval/);
   assert.match(await panel.innerText(),/6\.2/);
   assert.match(await panel.innerText(),/Milestone 2 of 2/);
@@ -1189,21 +1237,21 @@ test("Inspect shows per-agent usage, milestones, tools, MCP access and scoped ap
   await panel.getByText("Connection details are available in Operator mode.").waitFor();
   assert.doesNotMatch(await panel.textContent(),/Project docs|workspace.submit/);
   await page.locator('[data-view="worker:jay"]').click();
-  await page.locator("#agent-inspect").click();
+  assert.equal(await inspect.getAttribute("aria-expanded"),"true");
   await panel.locator("#agent-tools > summary").click();
   await panel.getByText("Tools seen in activity").waitFor();
   assert.match(await panel.textContent(),/review.check/);
   assert.doesNotMatch(await panel.textContent(),/finch|Project docs|accessibility/);
   snapshot.workBoard.telemetry.contexts.push({agent:"lead",used:25,capacity:24000});
   await page.locator('[data-view="lead"]').click();
-  await page.locator("#agent-inspect").click();
+  assert.ok(await panel.isVisible());
   await panel.getByText("<1%",{exact:true}).waitFor();
   await panel.locator("#agent-permissions > summary").click();
   assert.match(await panel.innerText(),/Read ticket · Whole Board/);
   await page.setViewportSize({width:390,height:800});
   const size=await panel.boundingBox();
   assert.ok(size.x>=0 && size.width+size.x<=391);
-  await panel.locator("#inspect-close").click();
+  await inspect.click();
   await panel.waitFor({state:"hidden"});
   assert.deepEqual(errors,[]);
 });
