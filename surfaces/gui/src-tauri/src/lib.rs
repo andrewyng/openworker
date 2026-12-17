@@ -914,7 +914,14 @@ pub fn run() {
                     // Nudge the traffic lights down + in so they sit vertically centered in a
                     // roomier top strip, aligned with the sidebar toggle and title rather than
                     // jammed against the top edge.
-                    .traffic_light_position(tauri::LogicalPosition::new(19.0, 24.0));
+                    .traffic_light_position(tauri::LogicalPosition::new(19.0, 24.0))
+                    // WKWebView suspends the WebContent process some minutes after the window
+                    // stops being visible. Under memory pressure it may never resume, leaving a
+                    // dead window while the sidecar keeps working (#665). Opt out of that
+                    // suspension. Needs macOS 14+; older versions keep the default.
+                    .background_throttling(
+                        tauri::utils::config::BackgroundThrottlingPolicy::Disabled,
+                    );
             }
             let win = builder.build()?;
 
