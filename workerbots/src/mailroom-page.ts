@@ -422,6 +422,32 @@ export const page = `<!doctype html>
 </body>
 </html>`;
 
+// The legacy portrait sprite has opaque tiles. Trace their silhouettes in tile
+// coordinates (152 × 162.5) so chat can use the same artwork on either theme.
+const chatOutlines = {
+  robots: [
+    "20,154 25,141 34,132 46,131 44,122 53,117 40,111 33,101 24,100 17,94 16,79 21,70 29,68 38,54 49,46 63,42 64,39 75,37 73,29 56,26 49,22 51,17 68,13 94,14 106,18 109,22 101,26 84,29 84,37 93,40 94,43 109,49 122,67 131,70 137,77 136,92 130,100 121,101 111,112 100,117 110,121 109,131 124,138 132,154",
+    "20,154 24,142 33,133 47,128 42,120 47,114 29,104 27,96 14,95 12,62 25,58 32,58 40,40 53,34 59,27 92,26 101,31 116,42 123,57 134,58 142,64 142,94 124,97 112,110 102,114 113,126 128,134 136,154",
+    "19,154 25,139 39,131 46,127 45,115 30,101 20,97 15,86 15,75 23,65 30,63 44,42 62,30 84,26 104,31 111,23 123,22 131,30 131,42 121,51 126,64 136,71 136,91 126,100 118,99 111,110 123,115 129,125 112,128 126,132 134,140 137,154",
+    "22,154 29,139 43,131 48,116 34,108 28,98 17,95 11,84 13,68 21,59 31,57 40,42 53,34 74,30 98,34 105,20 102,11 110,7 115,12 111,21 105,38 118,55 132,58 140,69 140,87 134,96 125,99 114,111 102,116 109,127 125,135 132,154",
+    "16,154 20,136 30,129 47,127 41,113 32,102 28,95 19,92 14,85 15,71 22,64 31,62 40,49 41,36 46,26 60,22 72,29 72,36 82,36 86,26 96,23 111,29 115,43 124,62 135,69 138,80 134,91 125,94 113,110 100,116 108,127 124,133 135,154",
+  ],
+  animals: [
+    "14,155 18,141 27,128 26,109 33,103 21,96 17,77 23,66 31,53 20,40 21,20 50,34 74,30 94,35 134,21 133,40 123,53 134,72 140,86 132,100 125,105 129,116 125,129 140,155",
+    "17,155 24,138 37,129 32,116 37,110 17,96 9,84 21,68 19,50 22,26 32,17 45,20 59,31 87,30 110,17 124,21 132,37 130,64 143,84 134,99 112,112 114,128 127,136 132,155",
+    "25,155 28,139 41,130 42,115 48,110 29,100 11,85 25,70 20,44 25,19 32,11 47,17 64,37 91,37 111,14 124,13 131,24 132,48 126,72 141,85 128,99 111,110 119,126 132,137 138,155",
+    "29,155 37,137 50,131 47,115 29,103 23,85 32,65 43,54 30,35 31,15 39,7 51,8 65,23 71,44 80,44 92,20 108,8 121,9 126,20 125,37 111,57 120,69 125,89 119,103 103,114 111,128 125,138 131,155",
+    "20,155 25,137 41,126 40,114 22,102 14,90 24,67 19,43 23,27 38,22 58,34 90,33 109,23 126,27 134,42 130,68 141,91 130,104 111,115 111,126 129,135 134,155",
+  ],
+};
+const chatCrops=Object.entries(chatOutlines).flatMap(([theme,tiles])=>tiles.map((outline,i)=>{
+  const points=outline.split(" ").map(point=>{
+    const [x,y]=point.split(",").map(Number);
+    return (x!/1.52).toFixed(1)+"% "+(y!/1.625).toFixed(1)+"%";
+  });
+  return 'html[data-avatars="'+theme+'"] #agent-feed .chat-avatar[data-portrait="'+i+'"]::after { clip-path:polygon('+points.join(",")+') }';
+})).join("\n");
+
 export const css = `
 .muted-channel { color:var(--muted); width:14px; height:14px; flex:none } .journal-row {padding:6px 0; border-bottom:1px solid var(--line)} .journal-row summary {cursor:pointer} #channel-posts {max-height:14em;overflow:auto}
 
@@ -844,9 +870,16 @@ input, select, textarea { accent-color: var(--accent); }
 @media(max-width:650px){.work-tools:has(#for-operator:not([hidden])) #work-count {display:none}}
 .subtasks { margin:20px 0; font-size:var(--section-size); }
 .subtasks header { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px }
-.subtasks header h3 { margin:0 }
-.subtasks header button { margin-left:auto }
-.subtask-progress { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap }
+.issue-content .subtasks header h3 { margin:0 }
+.subtasks header > button { margin-left:auto }
+.subtask-toggle,.subtask-more { padding:3px 0; border:0; background:transparent; color:inherit }
+.subtask-toggle { display:flex; align-items:center; gap:9px }
+.subtask-toggle::before { content:""; width:6px; height:6px; margin-inline:1px 2px; border:solid var(--muted); border-width:0 1px 1px 0; transform:rotate(-45deg) }
+.subtask-toggle[aria-expanded=true]::before { transform:rotate(45deg) }
+.subtask-more { margin:3px 0 8px; color:var(--accent-ink); font-size:var(--metadata-size) }
+.subtask-more:hover { text-decoration:underline }
+.subtask-toggle:hover { color:var(--accent-ink) }
+.subtask-progress { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:12px; font-weight:400; font-variant-numeric:tabular-nums; white-space:nowrap }
 .subtask-progress progress { accent-color:var(--accent); width:56px; height:6px }
 .subtask-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:baseline; gap:10px; border-top:1px solid var(--line); padding:10px 0; color:var(--ink); text-decoration:none; overflow-wrap:anywhere }
 .subtask-row:hover { color:var(--accent-ink); background:var(--surface-muted) }
@@ -928,7 +961,7 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
 .ticket-inline-image a { display:block; }
 .ticket-inline-image img { display:block; max-width:100%; max-height:220px; border-radius:8px; }
 .ticket-missing-artifact { color:var(--muted); }
-.ticket-description .description-preview { max-block-size:10lh; overflow:hidden; }
+.ticket-description .description-preview { max-block-size:6lh; overflow:hidden; }
 .ticket-description-toggle { margin-top:7px; padding:2px 0; border:0; background:transparent; color:var(--accent-text,var(--accent)); font:inherit; cursor:pointer; }
 .ticket-description-toggle:hover { text-decoration:underline; }
 
@@ -1654,11 +1687,13 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 .lead-work { margin:14px 0 7px 41px; max-width:74ch; color:var(--muted) }
 .lead-work>summary { display:inline-flex; align-items:center; gap:7px; padding:2px 0; cursor:pointer; font-size:13px; list-style:none; font-variant-numeric:tabular-nums }
 .lead-work>summary::-webkit-details-marker { display:none }
-.lead-work>summary::after { content:"›"; font-size:16px; line-height:1 }
-.lead-work[open]>summary::after { transform:rotate(90deg) }
+.lead-work>summary::after { content:""; width:5px; height:5px; border:solid currentColor; border-width:0 1px 1px 0; transform:rotate(-45deg); margin-inline-end:3px }
+.lead-work[open]>summary::after { transform:rotate(45deg) }
 .lead-work-body { margin:8px 0 14px; padding:2px 12px; border-left:2px solid var(--line) }
 .chat-avatar.agent-portrait { position:relative; border-radius:50% }
 .chat-avatar.agent-portrait[data-portrait]::after { inset:0 }
+#agent-feed .chat-avatar.agent-portrait { background:transparent; border-radius:0 }
+${chatCrops}
 .turn-event-time { margin-inline-start:auto; font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums }
 .turn-commentary .turn-event-time { display:block }
 .turn-filter-row { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; color:var(--muted) }
@@ -1693,11 +1728,20 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 .lead-thread-message.user header { justify-content:flex-end }
 .lead-thread-message.user .chat-content { padding:5px 12px; border-radius:12px 12px 3px 12px; background:var(--accent-hover) }
 .lead-thread-message.agent .chat-body { flex:1 }
-.lead-thread-message .lead-work { margin:9px 0 }
-.lead-thread-message details.lead-work>summary { color:var(--text); font-weight:600; gap:8px }
-.lead-thread-message details.lead-work>summary::after { display:none }
-.lead-thread-message details.lead-work>summary::before { content:""; width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);margin-inline-end:4px }
-.lead-thread-message details.lead-work[open]>summary::before { transform:rotate(45deg) }
+.lead-thread-message.agent .chat-body header > strong { font-weight:500 }
+.lead-thread-message :is(.lead-message-text,.ticket-report) strong { font-weight:600 }
+.lead-thread-message .lead-work { margin:7px 0; font-size:13px; font-variant-numeric:tabular-nums }
+.lead-thread-message .lead-work>summary { margin:0; color:var(--muted); font-weight:400 }
+.lead-thread-message .lead-work>summary:is(:hover,:focus-visible) { color:var(--ink) }
+.work-status,.working-dots { display:inline-flex; align-items:center; gap:6px }
+.working-dots { gap:3px }
+.working-dots span { width:3px; height:3px; border-radius:50%; background:currentColor }
+@media (prefers-reduced-motion:no-preference) {
+  .working-dots span { animation:work-pulse 1.2s ease-in-out infinite }
+  .working-dots span:nth-child(2) { animation-delay:.15s }
+  .working-dots span:nth-child(3) { animation-delay:.3s }
+}
+@keyframes work-pulse { 0%,65%,100% { opacity:.35 } 30% { opacity:1; transform:translateY(-1px) } }
 .lead-thread-message .turn-steps { gap:0 }
 .lead-thread-message .turn-steps li { padding-block:6px }
 .lead-thread-message .turn-steps li+li { border-top:1px solid var(--line) }

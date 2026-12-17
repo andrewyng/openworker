@@ -1099,22 +1099,39 @@ function toolAction(call: ToolCall, live: boolean, pending = false) {
   if (call.outcome === "Started") return {label: label(0), state: "No result recorded"};
 }
 
-function elapsedText(start: string, finish: string): string {
-  const seconds = Math.max(0, Math.round((Date.parse(finish) - Date.parse(start)) / 1000));
-  return seconds >= 60 ? Math.floor(seconds / 60) + "m " + seconds % 60 + "s" : seconds + "s";
+function elapsedText(start: number, finish: number) {
+  const seconds = Math.max(0, Math.round((finish-start)/1000));
+  return seconds >= 60 ? Math.floor(seconds/60)+"m "+seconds%60+"s" : seconds+"s";
 }
 
-function leadTurnLabel(turn: TraceTurn, calls: ToolCall[], pending: boolean) {
-  if (turn.finishedAt) {
-    const duration = elapsedText(turn.time,turn.finishedAt);
-    return turn.status === "completed" ? "Worked for " + duration : turnLabels[turn.status] + " after " + duration;
+function activityStatus(status: TraceStatus | MailroomTask["status"], start: number, finish: number | undefined, pending: boolean) {
+  const label=element("span",undefined,"work-status");
+  const live=status==="running" || status==="waiting";
+  if (live && pending) label.textContent="Waiting for your approval";
+  else if (status==="running") {
+    const dots=element("span",undefined,"working-dots");
+    dots.setAttribute("aria-hidden","true");
+    dots.append(element("span"),element("span"),element("span"));
+    label.append("Working ",dots);
+    if (Number.isFinite(start)) {
+      const time=element("span",elapsedText(start,Date.now()));
+      time.dataset.workingSince=String(start);
+      label.append(" ",time);
+    }
+  } else {
+    const duration=finish!==undefined && Number.isFinite(finish-start) ? elapsedText(start,finish) : undefined;
+    const state=status==="needs_check" || status==="queued" ? taskLabels[status] : turnLabels[status];
+    label.textContent=!duration ? state : status==="completed" ? "Worked for "+duration : state+" after "+duration;
   }
-  if (pending) return "Waiting for your approval";
-  if (turn.status === "waiting") return "Waiting for input";
-  if (turn.status !== "running") return turnLabels[turn.status];
-  const running = [...calls].reverse().find(call => call.outcome === "Started");
-  return running ? toolAction(running,true)!.label : "Working…";
+  return label;
 }
+
+// Only update the clock, keeping the disclosure, its focus and any open tools intact.
+window.setInterval(()=>{
+  for(const time of document.querySelectorAll<HTMLElement>("#agent-feed [data-working-since]")){
+    time.textContent=elapsedText(Number(time.dataset.workingSince),Date.now());
+  }
+},1000);
 
 function leadChanges(changes: LeadBoardChange[]) {
   const list = element("ol",undefined,"board-activity-rail");
@@ -1366,7 +1383,7 @@ function activityToolDetails(content: ActivityDetails): HTMLElement {
   return panel;
 }
 
-type TurnStep = {time:string; order?:number; node:HTMLElement; scope:TurnScope; call?:ToolCall; summary?:string};
+type TurnStep = {time:string; order?:number; node:HTMLElement; scope:TurnScope; call?:ToolCall};
 function turnSteps(calls: ToolCall[], updates: {time:string; text:string; order?:number}[], live: boolean, pendingTools: Set<string>) {
   const steps: TurnStep[] = [];
   for (const call of calls) {
@@ -1395,7 +1412,7 @@ function turnSteps(calls: ToolCall[], updates: {time:string; text:string; order?
     }
     const time = approved || !call.outcome ? call.request ?? call.time : call.time;
     row.title = formatTraceTime.format(new Date(time));
-    steps.push({time:call.started ?? time,order:call.order,node:row,call,scope:call.tool.startsWith("work.") || call.tool === "workspace.submit" ? "board" : "all",summary:action.label});
+    steps.push({time:call.started ?? time,order:call.order,node:row,call,scope:call.tool.startsWith("work.") || call.tool === "workspace.submit" ? "board" : "all"});
   }
   for (const update of updates) {
     const node = element("li",undefined,"turn-commentary");
@@ -1439,30 +1456,34 @@ function leadDisclosure(turn: TraceTurn, changes: LeadBoardChange[], pendingTool
     if(change.card)label.append(routeLink(change.card,"task/"+change.card));
     row.append(activityIcon(tool ?? "work.assign"),label);
     if(match?.call?.decision==="Allowed · Codex reviewer") row.append(element("small","Codex reviewer"));
-    const receipt:TurnStep = {time:change.time,node:row,scope:"changes",summary:change.action+" "+change.card};
+    const receipt:TurnStep = {time:change.time,node:row,scope:"changes"};
     if (match) Object.assign(match,receipt);
     else steps.push(receipt);
   }
   steps.sort((a,b)=>a.time.localeCompare(b.time));
-  const status = leadTurnLabel(turn,calls,pendingTools.size > 0);
   if (!steps.length && turn.status === "completed") return;
-  if (!steps.length) return element("p",status,"lead-work");
-  const details = element("details",undefined,"lead-work");
-  for (const step of steps) {
-    const clock = element("time",formatTraceTime.format(new Date(step.time)),"turn-event-time");
-    clock.dateTime = step.time;
+  const status=activityStatus(turn.status,Date.parse(turn.time),turn.finishedAt ? Date.parse(turn.finishedAt) : undefined,pendingTools.size>0);
+  return activityDisclosure(turn.id,status,steps);
+}
+
+function activityDisclosure(key:string, status:HTMLElement, steps:TurnStep[], worker=false) {
+  const block=element(steps.length ? "details" : "div",undefined,worker ? "lead-work worker-work" : "lead-work");
+  if (!(block instanceof HTMLDetailsElement)) {
+    block.append(status);
+    return block;
+  }
+  for(const step of steps){
+    const clock=element("time",formatTraceTime.format(new Date(step.time)),"turn-event-time");
+    clock.dateTime=step.time;
     step.node.append(clock);
   }
-  const changed = steps.filter(step=>step.scope==="changes").at(-1);
-  const last = steps.filter(step=>step.summary).at(-1);
-  const first = steps.find(step=>step.call && step.scope==="all" && step.call.outcome==="Finished");
-  const headline = [first !== (changed ?? last) && first?.summary, (changed ?? last)?.summary].filter(Boolean).join(" · ");
-  const summary = element("summary",turn.status === "completed" ? (headline || "Lead update") : status);
-  if (turn.status === "completed" && turn.finishedAt) summary.append(element("small","· "+elapsedText(turn.time,turn.finishedAt)));
-  details.append(summary);
-  appendActivityFilter(details,turn.id,steps);
-  return details;
+  const summary=element("summary");
+  summary.append(status);
+  block.append(summary);
+  appendActivityFilter(block,key,steps);
+  return block;
 }
+
 function appendActivityFilter(details:HTMLDetailsElement,key:string,steps:TurnStep[]) {
   const body = element("div",undefined,"lead-work-body");
   const controls = element("div",undefined,"turn-filter-row");
@@ -1497,7 +1518,7 @@ function workerTurn(task:MailroomTask, entry:AssignmentTimelineEntry|undefined, 
   avatar.classList.add("agent-portrait");setAgentPortrait(avatar,task.worker,board?.roles[task.worker] ?? "implementer",1+Math.max(0,workerNames().indexOf(task.worker))%4);avatar.textContent="";
   const body=row.querySelector(".chat-body")!;
   body.lastElementChild!.remove();
-  body.querySelector("header")!.append(element("small","Attempt "+number+" · "+status,"chat-note"));
+  body.querySelector("header")!.append(element("small","Attempt "+number,"chat-note"));
   const events:TraceEvent[]=task.trace ?? [];
   const reply = events.filter(e => e.finalReply).at(-1)?.commentary;
   const updates=events.flatMap((e,order)=>e.commentary && !e.finalReply && e.commentary.trim()!==reply?.trim()
@@ -1518,14 +1539,17 @@ function workerTurn(task:MailroomTask, entry:AssignmentTimelineEntry|undefined, 
     else {
       const label=update.kind==="report"?"Posted a report":"Submitted "+update.text.slice(0,8);
       const node=element("li",undefined,"turn-tool");node.append(activityIcon(tool),element("span",label));
-      steps.push({time:update.time,node,scope:"changes",summary:label});
+      steps.push({time:update.time,node,scope:"changes"});
     }
   }
-  if(steps.length){
+  if (steps.length || live || task.status==="queued") {
     steps.sort((a,b)=>a.time.localeCompare(b.time) || (a.order ?? events.length) - (b.order ?? events.length));
-    const disclosure=element("details",undefined,"lead-work worker-work");
-    disclosure.append(element("summary",steps.filter(s=>s.summary).at(-1)?.summary ?? "Worker activity"));
-    appendActivityFilter(disclosure,"worker-"+task.id,steps);body.append(disclosure);
+    // A task has no finishedAt. Prefer its recorded attempt or result receipt over the last tool call.
+    const attempt=board?.telemetry?.attempts.find(a=>a.ref===task.assignmentRef);
+    const receipt=data.messages.find(m=>m.kind==="result" && m.taskId===task.id && m.worker===task.worker);
+    const finish=live ? undefined : attempt?.ended ?? (receipt ? Date.parse(receipt.time) : undefined);
+    const label=activityStatus(task.status,attempt?.started ?? Date.parse(task.createdAt),finish,pending.size>0);
+    body.append(activityDisclosure("worker-"+task.id,label,steps,true));
   }
   const report=entry?.updates?.filter(u=>u.report).at(-1)?.report ?? (card?.taskId===task.id ? card.report : undefined);
   if (reply && reply.trim() !== task.result?.trim() && reply.trim() !== report?.evidence?.trim())
@@ -1561,7 +1585,11 @@ function publicMessageText(text:string) {
       message.append(element("pre",block.slice(3,-3).replace(/^[\w+-]*\n/,"")));continue;
     }
     for(const part of block.split(/(\*\*[^*]+\*\*|`[^`\n]+`)/g)){
-      if(part.startsWith("**") && part.endsWith("**") && part.length>4)message.append(element("strong",part.slice(2,-2)));
+      if(part.startsWith("**") && part.endsWith("**") && part.length>4){
+        const strong=element("strong");
+        appendChatLinks(strong,part.slice(2,-2));
+        message.append(strong);
+      }
       else if(part.startsWith("`") && part.endsWith("`") && part.length>2){
         const code=element("code");appendChatLinks(code,part.slice(1,-1));message.append(code);
       } else appendChatLinks(message,part);
@@ -4488,23 +4516,54 @@ function subtaskProgress(card: WorkItem) {
   return indicator;
 }
 
+// Preserve the user's choice across Board refreshes until the group changes completion state.
+const subtaskViews=new Map<string,{complete:boolean; expanded:boolean; all:boolean}>();
 function taskRelationships(card:WorkItem, items:WorkItem[]) {
   const section=element("section",undefined,"subtasks");
   const heading=element("header");
   const children=items.filter(item=>item.parentId===card.id);
-  if (children.length) heading.append(element("h3","Subtasks"),subtaskProgress(card));
+  const panel=element("div");
+  panel.id="subtasks-"+card.id;
+  if (children.length) {
+    const complete=children.every(child=>child.status==="done");
+    const saved=subtaskViews.get(card.id);
+    const state=saved?.complete===complete ? saved : {complete,expanded:!complete,all:false};
+    subtaskViews.set(card.id,state);
+    const title=element("h3");
+    const toggle=element("button","Subtasks","subtask-toggle");
+    toggle.id="toggle-"+panel.id;
+    toggle.setAttribute("aria-controls",panel.id);
+    toggle.append(subtaskProgress(card));
+    title.append(toggle);
+    heading.append(title);
+    const rows=children.map(child=>{
+      const row=routeLink("","task/"+child.id,"subtask-row");
+      row.append(element("small",child.id),element("span",child.title),element("small",workLabels[child.status]));
+      return row;
+    });
+    panel.append(...rows);
+    const more=element("button",undefined,"subtask-more");
+    more.id="more-"+panel.id;
+    const limit=3;
+    if(rows.length>limit)panel.append(more);
+    const update=()=>{
+      panel.hidden=!state.expanded;
+      toggle.setAttribute("aria-expanded",String(state.expanded));
+      rows.forEach((row,index)=>{row.hidden=!state.all && index>=limit;});
+      more.textContent=state.all ? "Show fewer" : "Show all "+rows.length+" subtasks";
+      more.setAttribute("aria-expanded",String(state.all));
+    };
+    toggle.onclick=()=>{state.expanded=!state.expanded;update();};
+    more.onclick=()=>{state.all=!state.all;update();};
+    update();
+  }
   if (writeKey && canParent(card)) {
     const add=element("button","＋ Add subtask","task-action");
     add.onclick=()=>openEditor(undefined,card.id);
     heading.append(add);
   }
-  section.append(heading);
-  for (const child of children) {
-    const row=routeLink("","task/"+child.id,"subtask-row");
-    row.append(element("small",child.id),element("span",child.title),element("small",workLabels[child.status]));
-    section.append(row);
-  }
-  if (children.length || card.autoCompleteOnSubtasksDone) {
+  section.append(heading,panel);
+  if (card.status!=="done" && card.status!=="cancelled" && (children.length || card.autoCompleteOnSubtasksDone)) {
     const label=element("label"), toggle=element("input");
     toggle.type="checkbox";
     toggle.checked=!!card.autoCompleteOnSubtasksDone;
@@ -4512,7 +4571,7 @@ function taskRelationships(card:WorkItem, items:WorkItem[]) {
     label.append(toggle,"Mark Done once all subtasks are Done");
     const hint=element("small",card.subtaskGroup || !children.length
       ? "Leave unchecked for the Lead to review the combined result." : "This task also needs its own review and integration.");
-    section.append(label,hint);
+    panel.append(label,hint);
     toggle.onchange=async()=>{
       if (!writeKey) return;
       toggle.disabled=true;
@@ -4622,8 +4681,8 @@ function ticketDescription(card: WorkItem, board: TicketBoard): HTMLElement {
     body.classList.toggle("description-preview", !expanded);
     button.setAttribute("aria-expanded", String(expanded));
     button.textContent = expanded ? "Less" : "More…";
-    const tenLines = 10 * parseFloat(getComputedStyle(body).lineHeight);
-    button.hidden = body.scrollHeight <= tenLines + 1;
+    const previewHeight = 6 * parseFloat(getComputedStyle(body).lineHeight);
+    button.hidden = body.scrollHeight <= previewHeight + 1;
     const bottom = body.getBoundingClientRect().bottom;
     for (const link of body.querySelectorAll("a")) {
       link.tabIndex = !expanded && link.getBoundingClientRect().bottom > bottom + 1 ? -1 : 0;
@@ -5597,7 +5656,7 @@ function renderWork(): void {
   article.append(...content);
   body.append(article,properties);
   const detailKey = card.id + "/" + fullTask;
-  const focusedControl = document.activeElement?.closest<HTMLButtonElement>(".ticket-tab,.ticket-description-toggle")?.id;
+  const focusedControl = document.activeElement?.closest<HTMLButtonElement>(".ticket-tab,.ticket-description-toggle,.subtask-toggle,.subtask-more")?.id;
   const scroll = workDetail.dataset.detail === detailKey ? workDetail.querySelector(".inspect-body")?.scrollTop ?? 0 : 0;
   if (workDetail.dataset.detail === detailKey) {
     for (const selector of [".ticket-handoff", ".ticket-usage"]) {

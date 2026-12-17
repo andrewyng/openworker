@@ -1015,6 +1015,97 @@ async function inspectorFixture(t) {
   return {page,snapshot,view,errors};
 }
 
+test("task details keep tabs accessible and remember subtask expansion across refreshes",async t=>{
+  const {page,snapshot,view,errors}=await inspectorFixture(t);
+  const [parent]=snapshot.workBoard.items;
+  parent.description=Array.from({length:9},(_,i)=>"- Requirement "+(i+1)).join("\n");
+  const children=Array.from({length:4},(_,i)=>({
+    id:"work-"+(i+2),parentId:parent.id,title:"Part "+(i+1),status:i===3?"running":"done",revision:1,dependencies:[],criteria:"Test"
+  }));
+  snapshot.workBoard.items.push(...children);
+  parent.subtasks=children;
+  await page.goto(view.url+"#task/work-1");
+  const toggle=page.locator(".subtask-toggle");
+  const visible=page.locator(".subtask-row:visible");
+  await toggle.waitFor();
+  assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+  assert.equal(await visible.count(),3);
+  assert.match(await toggle.innerText(),/3\/4/);
+  const preview=page.locator(".ticket-description .description-preview");
+  assert.ok(await preview.evaluate(el=>el.clientHeight<=6*parseFloat(getComputedStyle(el).lineHeight)+1));
+  await page.locator(".ticket-description-toggle").click();
+  assert.equal(await preview.count(),0);
+  await page.locator(".ticket-description-toggle").click();
+  await page.getByRole("button",{name:"Show all 4 subtasks"}).click();
+  assert.equal(await visible.count(),4);
+  await page.getByRole("button",{name:"Show fewer"}).click();
+  assert.equal(await visible.count(),3);
+  await toggle.click();
+  assert.equal(await visible.count(),0);
+  await page.getByRole("tab",{name:"Activity"}).click();
+  assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+  await toggle.click();
+  children[3].status="done";
+  parent.status="done";
+  parent.revision++;
+  await toggle.filter({hasText:"4/4"}).waitFor();
+  assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+  assert.equal(await page.locator(".subtasks input").count(),0);
+  assert.ok(await page.getByRole("tab",{name:"Resources"}).evaluate(el=>el.getBoundingClientRect().bottom<innerHeight));
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await visible.count(),3);
+  await page.getByRole("tab",{name:"Acceptance"}).click();
+  assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+  assert.deepEqual(errors,[]);
+});
+
+test("agent chat shows elapsed work, safe links in bold text and a live clock independent of the timeline",async t=>{
+  const {page,snapshot,view,errors}=await inspectorFixture(t);
+  const start=new Date(Date.now()-240000).toISOString();
+  const end=new Date(Date.parse(start)+115000).toISOString();
+  const event={kind:"tool",time:start,label:"coding.run_shell",detail:"Finished"};
+  const finished={id:"first",time:start,finishedAt:end,status:"completed",model:"test",events:[event],
+    result:"**PixelBoard is ready. [Open the local preview](http://127.0.0.1:54766/).** All checks passed.\n\n**[Unsafe](javascript:alert)**"};
+  const running={id:"second",time:new Date(Date.now()-45000).toISOString(),status:"running",
+    model:"test",events:[{...event,detail:"Started"}]};
+  snapshot.sessionTrace.turns=[finished,running];
+  snapshot.tasks[0].trace=[event];
+  snapshot.tasks[0].createdAt=start;
+  snapshot.messages[1].time=end;
+  await page.goto(view.url+"#lead");
+  const feed=page.locator("#agent-feed");
+  const summary=feed.locator(".lead-work > summary").first();
+  await summary.waitFor();
+  assert.equal(await summary.innerText(),"Worked for 1m 55s");
+  assert.equal(await summary.evaluate(el=>getComputedStyle(el).fontWeight),"400");
+  const link=feed.getByRole("link",{name:"Open the local preview"});
+  assert.equal(await link.getAttribute("href"),"http://127.0.0.1:54766/");
+  assert.equal(await link.evaluate(el=>el.closest("strong") && getComputedStyle(el.parentElement).fontWeight),"600");
+  assert.equal(await feed.locator('a[href^="javascript:"]').count(),0);
+  assert.equal(await feed.locator(".chat-body header strong").first().evaluate(el=>getComputedStyle(el).fontWeight),"500");
+  assert.equal(await feed.locator(".chat-avatar").first().evaluate(el=>getComputedStyle(el).backgroundColor),"rgba(0, 0, 0, 0)");
+  await summary.click();
+  await feed.getByText("Ran a command",{exact:true}).waitFor();
+  const clock=feed.locator("[data-working-since]");
+  const initial=await clock.innerText();
+  await page.waitForFunction(value=>document.querySelector("#agent-feed [data-working-since]").textContent!==value,initial);
+  assert.equal(await feed.locator(".lead-work[open]").count(),1);
+  const dot=feed.locator(".working-dots span").first();
+  await page.emulateMedia({reducedMotion:"no-preference"});
+  assert.equal(await dot.evaluate(el=>getComputedStyle(el).animationName),"work-pulse");
+  await page.emulateMedia({reducedMotion:"reduce"});
+  assert.equal(await dot.evaluate(el=>getComputedStyle(el).animationName),"none");
+  snapshot.approvals=[{agent:"lead",turnId:"second",tool:"coding__run_shell"}];
+  await feed.locator(".work-status").filter({hasText:"Waiting for your approval"}).waitFor();
+  assert.equal(await clock.count(),0);
+  await page.locator('[data-view="worker:finch"]').first().click();
+  await feed.locator(".worker-work > summary").filter({hasText:"Worked for 1m 55s"}).waitFor();
+  snapshot.tasks[0].status="running";
+  await feed.locator(".worker-work .working-dots").waitFor();
+  assert.deepEqual(errors,[]);
+});
+
 test("Inspect scopes handoffs and conversations, keeps ticket submissions and redirects Diagnostics bookmarks",async t=>{
   const {page,view,errors}=await inspectorFixture(t);
   await page.goto(view.url+"#mailroom");
