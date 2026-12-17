@@ -9783,11 +9783,8 @@ class SessionManager:
         return {"tasks": tasks}
 
     def mark_automation_seen(self, task_id: str) -> dict[str, Any]:
-        task = self.task_store.get(task_id)
-        if task is None:
+        if not self.task_store.mark_runs_seen(task_id, at=time.time()):
             return {"ok": False, "error": "not found"}
-        task.seen_runs_at = time.time()
-        self.task_store.save(task)
         return {"ok": True}
 
     def get_automation(self, task_id: str) -> dict[str, Any]:
