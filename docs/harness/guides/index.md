@@ -22,6 +22,7 @@ multiple agents and remote service deployments as your application grows.
 | Agents that act on your systems | [Application tools and MCP](tools.md) |
 | Work split between agents | [Sub-agents and teams](subagents.md) |
 | Conversations that survive restarts | [Sessions and recovery](sessions.md) |
+| Facts an agent can save and recall | [Agent memory](memory.md) |
 | Images, PDFs and text files | [Attachments](attachments.md) |
 | Control over actions and sensitive content | [Approvals](alignment.md) · [Guardrails and hooks](guardrails.md) |
 | Visibility into latency, token usage and failures | [Observability](observability.md) |

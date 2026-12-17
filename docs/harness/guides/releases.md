@@ -4,41 +4,44 @@ npm installs the SDK and the native runtime it requires.
 
 ## Published packages
 
-Verified on November 13, 2026:
+Verified on December 3, 2026.
 
 | Package | Version | Purpose |
 | --- | --- | --- |
-| `@openworkerai/harness-sdk` | **0.1.0-beta.4** | TypeScript/Node client |
-| Matching platform runtime | **0.1.0-beta.3** | Rust harness executable; selected automatically by npm |
-| `@openworkerai/openworker-harness-builder` | **0.1.0-beta.7** | App-building skill installer |
+| `@openworkerai/harness-sdk` | **0.1.0-beta.6** | TypeScript/Node client |
+| Matching platform runtime | **0.1.0-beta.6** | Rust harness executable selected automatically by npm |
+| `@openworkerai/openworker-harness-builder` | **0.1.0-beta.9** | App-building skill installer |
 
 Install with `npm install @openworkerai/harness-sdk`, or append
-`@0.1.0-beta.4` to pin this release. Keep npm optional dependencies enabled and
-commit your lockfile. Node.js 20+ is supported; the complete Desktop/Web examples
-require **22.12+**. Native packages cover macOS, Windows and glibc Linux on ARM64
-and x64. Alpine/musl is not one of these targets.
+`@0.1.0-beta.6` to pin this release. Keep npm optional dependencies enabled and
+commit your lockfile. Node.js 20+ is supported. The complete Desktop and Web
+examples require **22.12+**. Native packages cover ARM64 and x64 on macOS,
+Windows and glibc Linux. On Linux, use a glibc distribution such as Debian or Ubuntu.
 
-Client beta.4 updates documentation; executable code and declarations match
-beta.3. Its native dependency remains beta.3. Do not replace that binary based on
-the client version alone. Applications that set `OPENWORKER_EXECUTABLE` must
-supply the runtime required by their installed client.
+If your app sets `OPENWORKER_EXECUTABLE` or bundles the helper explicitly, use
+the runtime version required by your installed client.
 
-Builder beta.7 targets SDK beta.4. The installer records its tested SDK version in
-`references/installation.json`. Skill versions advance independently of the SDK.
-The previous `build-with-sdk-skills` package and `openworker-apps` skill name are
-legacy. Use the [current installer](../../../skills/README.md).
+Builder beta.9 targets SDK beta.6 and bundles the [agent memory guide](memory.md).
+Use `npx @openworkerai/openworker-harness-builder --agent codex --project .`
+for a project install. Use `--detect-agents` to install for supported coding
+agents with existing configuration directories. The installer records its
+tested SDK version in `references/installation.json`. See the
+[installer README](../../../skills/README.md) for global installs and other agents.
 
-## What this release includes
+## What changed in this release
 
-The current runtime includes native user attachments, standalone sub-agents,
-attempt-aware streaming, provider usage/caching support and optional recording.
-Use [attachments](attachments.md), [delegation](subagents.md),
-[streaming](streaming.md) and [observability](observability.md) for their APIs.
-A remote service must advertise the corresponding capabilities too.
+- Compatible saved conversations and pending approvals can resume after an
+  upgrade from beta.3 or beta.5. See [sessions and recovery](sessions.md).
+- Apps can switch between manual approval and LLM review between turns.
+  Local apps can opt in to editing application tools between restarts while
+  keeping their saved conversations. See [approval modes and tool updates](sessions.md#tool-changes-and-saved-sessions).
+- The builder detects configured coding agents and includes guidance for
+  saving, recalling, and sharing selected facts with agent memory.
 
-Application-tool images and per-session reviewer guidance have their own capability
-checks. These guides identify limits; a feature in GitHub `main` is not automatically
-available in every older package or custom host.
+Published capabilities also include [attachments](attachments.md),
+[standalone sub-agents](subagents.md), [streaming and retries](streaming.md),
+and [observability](observability.md). Remote services and custom hosts
+advertise the capabilities they support.
 
 ## Rust from source
 
@@ -47,7 +50,7 @@ Rust. This docs revision uses the following source revision:
 
 ```toml
 [dependencies]
-openworker-sdk = { git = "https://github.com/andrewyng/openworker.git", rev = "4af48474" }
+openworker-sdk = { git = "https://github.com/andrewyng/openworker.git", rev = "37f62333cbe6b08fb1e31f72f4362c8ca77acb70" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 futures-util = "0.3"
 anyhow = "1"

@@ -24,6 +24,10 @@
     "slug": "sessions"
   },
   {
+    "source": "docs/harness/guides/memory.md",
+    "slug": "memory"
+  },
+  {
     "source": "docs/harness/guides/streaming.md",
     "slug": "streaming"
   },

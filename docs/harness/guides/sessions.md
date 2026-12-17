@@ -9,6 +9,9 @@ timers. On restart, reattach to the saved session rather than creating a replace
 Reconnect/replay does not mean replaying side effects. If an action's outcome is
 unknown, inspect its status before retrying it.
 
+Use [agent memory](memory.md) when an agent needs to save and recall selected
+facts in addition to continuing a conversation.
+
 ## Agent identity and workspace
 
 Agent names identify persisted definitions. Changing instructions or other
