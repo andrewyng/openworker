@@ -877,6 +877,15 @@ DESCRIPTORS: list[ProviderDescriptor] = [
         env_key="SARVAM_API_KEY",
         endpoint_help="Prefilled with Sarvam's OpenAI-compatible /v2 endpoint; keep it (the /v1 route serves only the two Sarvam-105B models).",
     ),
+    # Nodecode: OpenAI-compatible /v1 endpoint (api.nodecode.ai/v1/models, read 2026-12-10;
+    # Bearer auth is verified on /v1/models with 401 for bad keys; docs at nodecode.ai/docs/cyber).
+    _compat(
+        "nodecode",
+        "Nodecode",
+        base_url="https://api.nodecode.ai/v1",
+        recommended_model="nodecode-cyber-v1",
+        env_key="NODECODE_API_KEY",
+    ),
     # Resellers: many labs' models behind one key, using THEIR model namespaces (the curated
     # ids + display labels live in providers/matrix.py). Groq was deferred on 2026-07-04 to
     # bound how much needed verifying at once; it landed 2026-10-25 with verified rows.
@@ -1274,6 +1283,8 @@ def detect_provider(api_key: str) -> Optional[str]:
         return "anthropic"
     if key.startswith("sk-orca-"):
         return "orcarouter"
+    if key.startswith("sk-nc-"):
+        return "nodecode"
     if key.startswith("sk-or-"):
         return "openrouter"
     if key.startswith("AIza"):
