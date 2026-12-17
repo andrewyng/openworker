@@ -427,6 +427,8 @@ const messageResize = new ResizeObserver(queueMessageLayout);
 for (const id of ["agent-feed","agent-history","room-messages"]) messageResize.observe(find(id));
 
 function replaceChatChildren(root: HTMLElement, ...children: (Node | string)[]) {
+  const focusedMessage = document.activeElement?.matches(".user[data-message]") ?
+    (document.activeElement as HTMLElement).dataset.message : undefined;
   const opened = new Map<string,number>();
   let focused: string | undefined;
   for (const row of root.querySelectorAll<HTMLElement>("[data-message]")) {
@@ -438,6 +440,8 @@ function replaceChatChildren(root: HTMLElement, ...children: (Node | string)[]) 
   const failureKey=(d:HTMLDetailsElement)=>d.closest<HTMLElement>("[data-chat-row]")?.dataset.chatRow+"/"+d.dataset.failure;
   const failures=new Set([...root.querySelectorAll<HTMLDetailsElement>("details.activity-failure[open]")].map(failureKey));
   root.replaceChildren(...children);
+  if(focusedMessage) [...root.querySelectorAll<HTMLElement>(".user[data-message]")]
+    .find(row=>row.dataset.message===focusedMessage)?.focus({preventScroll:true});
   for(const d of root.querySelectorAll<HTMLDetailsElement>("details.activity-failure"))d.open=failures.has(failureKey(d));
   for (const row of root.querySelectorAll<HTMLElement>("[data-message]")) {
     const toggle = row.querySelector<HTMLButtonElement>(".chat-more");
@@ -1603,6 +1607,13 @@ function publicMessageText(text:string) {
 function leadMessage(author:string,text:string,time:string,kind:string,note?:string) {
   const row=conversationRow(author,"",time,kind);
   row.classList.add("lead-thread-message");
+  if (kind==="user") {
+    row.tabIndex=0;
+    row.onclick=event=>{
+      if(!(event.target as Element).closest("a,button,[tabindex]:not(article)") && !window.getSelection()?.toString())
+        row.focus({preventScroll:true});
+    };
+  }
   if (kind==="agent") {
     const avatar=row.querySelector<HTMLElement>(".chat-avatar")!;
     avatar.classList.add("agent-portrait");
@@ -1731,7 +1742,9 @@ function renderAgent(): void {
   }
   for (const m of chat) {
     if(!lead && chatTaskId && m.task!==chatTaskId && m.receipt!==chatTaskId)continue;
-    const row=lead ? leadMessage("You",m.text,m.time,"user",(m.source ?? "Browser")+" · "+messageReceipt(m)) : conversationRow("You",m.text,m.time,"user",messageReceipt(m));
+    const row=leadMessage("You",m.text,m.time,"user",(m.source ?? "Browser")+" · "+messageReceipt(m));
+    // Acknowledged messages can tuck away the receipt. Unconfirmed delivery stays visible.
+    row.classList.toggle("delivery-pending",!m.delivery || m.delivery==="steering");
     if(m.attachment){
       const link=element("a",undefined,"sent-file");link.href="chat-files/"+encodeURIComponent(m.id);
       if(m.attachment.mediaType.startsWith("image/")){
@@ -1795,7 +1808,7 @@ function renderAgent(): void {
   const muted=attempts.some(a=>!a.ended && a.muted.length);
   if (muted) subtitle.append(element("span","Channel updates muted","tag"));
   const input=find<HTMLTextAreaElement>("agent-text");
-  if (changed) {input.value=readDraft(selected);resizeComposer();find("agent-send-status").textContent="";}
+  if (changed) {input.value=readDraft(selected);find("agent-send-status").textContent="";}
   input.disabled=!writeKey || !board || historyMode || !!chatTaskId && chatTaskId !== active?.taskId;
   compose.dataset.access=writeKey ? "operator" : "viewer";
   find("agent-send").setAttribute("aria-label",lead ? (lastTurn?.status==="running"?(data.sessionTrace.runtime?"Queue message":"Steer current turn"):"Send") : active?.execution?.runtime==="openworker"?"Steer current turn":"Queue message");
@@ -1832,6 +1845,7 @@ function renderAgent(): void {
   }
   if (!picker.disabled && model) picker.textContent+=" ⌄";
   input.dataset.task=active?.taskId ?? "";
+  resizeComposer();
   if (!historyMode) {
     layoutMessages(feed);
     const replacement = anchor && [...feed.querySelectorAll<HTMLElement>(":scope > [data-chat-row]")].find(row=>row.dataset.chatRow===anchor.dataset.chatRow);
@@ -1852,7 +1866,22 @@ function saveDraft(agent:string,text:string){
   drafts.set(agent,text);
   try{if(text) sessionStorage.setItem(draftKey(agent),text);else sessionStorage.removeItem(draftKey(agent));}catch{}
 }
-function resizeComposer(){chatInput.style.height="auto";chatInput.style.height=Math.min(140,chatInput.scrollHeight)+"px";}
+function resizeComposer(){
+  if(!compose.offsetWidth)return;
+  const feed=find("agent-feed");
+  const following=feed.scrollHeight-feed.scrollTop-feed.clientHeight<24;
+  const previousScroll=chatInput.scrollTop;
+  const single=compose.dataset.access==="operator" && !composeFiles.has(selected) && !chatInput.value.includes("\n");
+  // Measure at the compact width even when expanded. Otherwise one long line
+  // can alternate between wrapping and fitting on successive Board refreshes.
+  compose.classList.toggle("compact",single);
+  chatInput.style.height="auto";
+  if(single && (chatInput.clientWidth<160 || chatInput.scrollHeight>chatInput.clientHeight+1))
+    compose.classList.remove("compact");
+  chatInput.style.height=Math.min(140,chatInput.scrollHeight)+"px";
+  if(previousScroll)chatInput.scrollTop=previousScroll;
+  if(following)feed.scrollTop=feed.scrollHeight;
+}
 function updateSend(){find<HTMLButtonElement>("agent-send").disabled=chatInput.disabled || chatPosting || (!chatInput.value.trim() && !composeFiles.has(selected));}
 
 let chatPosting=false;
@@ -1874,7 +1903,7 @@ function renderComposeFile(){
   if(!item)return;
   if(item.url){const img=element("img");img.alt="Attachment preview";img.src=item.url;fileBox.append(img);}
   const remove=element("button","×","remove-file");remove.type="button";remove.setAttribute("aria-label","Remove attachment");
-  remove.disabled=chatPosting;remove.onclick=()=>{clearComposeFile(selected);renderComposeFile();updateSend();};
+  remove.disabled=chatPosting;remove.onclick=()=>{clearComposeFile(selected);renderComposeFile();resizeComposer();updateSend();chatInput.focus();};
   fileBox.append(document.createTextNode(item.file.name),remove);
 }
 addFile.onclick=()=>{filePicker.accept=allowsImage()?".txt,.md,.json,.csv,.log,.js,.ts,.html,.css,.py,.yaml,.yml,text/*,image/png,image/jpeg,image/webp":".txt,.md,.json,.csv,.log,.js,.ts,.html,.css,.py,.yaml,.yml,text/*";filePicker.click();};
@@ -1884,7 +1913,7 @@ filePicker.onchange=()=>{
   const status=find("agent-send-status");
   if(file.type.startsWith("image/") && (!img || !allowsImage())){status.textContent="This agent or image format does not support image delivery.";return;}
   if(!file.size || file.size>(img?1048576:65536)){status.textContent="Choose text up to 64 KiB or an image up to 1 MiB.";return;}
-  clearComposeFile(selected);composeFiles.set(selected,{file,url:img?URL.createObjectURL(file):""});status.textContent="";renderComposeFile();updateSend();
+  clearComposeFile(selected);composeFiles.set(selected,{file,url:img?URL.createObjectURL(file):""});status.textContent="";renderComposeFile();resizeComposer();updateSend();
 };
 async function messagePost(agent:string,id:string,task:string,text:string,file?:File){
   let attachment:{filename:string;data:string}|undefined;
@@ -1911,6 +1940,14 @@ find<HTMLFormElement>("board-question").onsubmit=async event=>{
 };
 const compose=find<HTMLFormElement>("agent-compose");
 const chatInput=find<HTMLTextAreaElement>("agent-text");
+// Inspect and the sidebar can resize the chat without resizing the window.
+let composerWidth=0;
+new ResizeObserver(()=>{
+  if(compose.offsetWidth!==composerWidth){
+    composerWidth=compose.offsetWidth;
+    resizeComposer();
+  }
+}).observe(compose);
 chatInput.oninput=()=>{saveDraft(selected,chatInput.value);resizeComposer();updateSend();};
 chatInput.onkeydown=e=>{if(e.key==="Enter" && !e.shiftKey && !e.isComposing){e.preventDefault();compose.requestSubmit();}};
 compose.onsubmit=async e=>{

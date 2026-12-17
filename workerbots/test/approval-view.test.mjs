@@ -1101,6 +1101,97 @@ test("task details keep tabs accessible and remember subtask expansion across re
   assert.deepEqual(errors,[]);
 });
 
+test("agent composer follows its draft, attachments and available width in both themes",async t=>{
+  const {page,snapshot,view,errors}=await inspectorFixture(t);
+  snapshot.modelSettings={lead:{runtime:"openworker",model:"chatgpt/gpt-6.2-sol",editable:true},
+    providers:[{id:"chatgpt",configured:true}]};
+  snapshot.approvalSettings={mode:"ask",editable:true};
+  await page.emulateMedia({colorScheme:"light"});
+  await page.goto(view.url+"#write="+view.writeKey+"&view=lead");
+  const input=page.locator("#agent-text"),composer=page.locator("#agent-compose");
+  const compact=async yes=>page.locator(yes?"#agent-compose.compact":"#agent-compose:not(.compact)").waitFor();
+  const css=(selector,name,pseudo)=>page.locator(selector).first().evaluate((el,[n,p])=>getComputedStyle(el,p)[n],[name,pseudo]);
+  await compact(true);
+  assert.equal(await css(".sidebar","backgroundColor"),"rgb(247, 247, 247)");
+  assert.equal(await css("#agent-compose","backgroundColor"),"rgb(255, 255, 255)");
+  assert.equal(await css("#agent-scroll [aria-pressed=true]","backgroundColor"),"rgb(234, 234, 234)");
+  assert.equal(await css("#agent-scroll .agent-portrait","backgroundColor"),"rgba(0, 0, 0, 0)");
+  assert.match(await css("#agent-scroll .agent-portrait","clipPath","::after"),/^polygon/);
+  assert.ok((await composer.boundingBox()).width<=816);
+  const first=(await composer.boundingBox()).height;
+  const glow=await css("#agent-compose","boxShadow");
+  await input.fill("Check export.");
+  assert.notEqual(await css("#agent-compose","boxShadow"),glow);
+  await compact(true);
+  await input.press("Shift+Enter");
+  await compact(false);
+  assert.equal(await input.inputValue(),"Check export.\n");
+  await input.press("Backspace");await compact(true);
+  await input.fill("A long instruction that should wrap. ".repeat(6));
+  await compact(false);
+  assert.ok((await composer.boundingBox()).height>first);
+  await input.fill("Use this file");
+  await compact(true);
+  await page.locator("#agent-file").setInputFiles({name:"example.md",mimeType:"text/markdown",buffer:Buffer.from("Test data")});
+  await compact(false);
+  await page.locator('[data-view="worker:finch"]').click();
+  await page.locator("#compose-attachment").waitFor({state:"hidden"});
+  await input.fill("Worker draft");
+  await page.locator('[data-view="lead"]').click();
+  await page.locator("#compose-attachment").waitFor({state:"visible"});
+  assert.equal(await input.inputValue(),"Use this file");
+  await page.locator("#compose-attachment").getByRole("button",{name:"Remove attachment"}).click();
+  await compact(true);
+  await page.emulateMedia({colorScheme:"dark"});
+  assert.equal(await css(".sidebar","backgroundColor"),"rgb(32, 32, 32)");
+  assert.equal(await css("#agent-compose","backgroundColor"),"rgb(23, 23, 23)");
+  await page.setViewportSize({width:390,height:844});
+  await compact(false);
+  assert.equal(await page.locator(".room-nav-empty:visible").count(),0);
+  const send=await page.locator("#agent-send").boundingBox();
+  assert.ok(send.y+send.height<=844 && send.x+send.width<=390);
+  await page.setViewportSize({width:1260,height:820});
+  await compact(true);
+  assert.equal(await input.inputValue(),"Use this file");
+  assert.deepEqual(errors,[]);
+});
+
+test("message bubbles fit the text and show delivery details on demand while pending stays visible",async t=>{
+  const {page,snapshot,view,errors}=await inspectorFixture(t);
+  const time=new Date().toISOString();
+  snapshot.workBoard.agentMessages=[
+    {id:"one",text:"Hey",agent:"lead",time,delivery:"turn"},
+    {id:"two",text:"Check export",agent:"lead",time,source:"CLI",delivery:"steering"},
+    {id:"three",text:"Please wait",agent:"lead",time},
+    {id:"four",text:"OK",agent:"worker:finch",time,delivery:"tool"},
+  ];
+  await page.goto(view.url+"#lead");
+  const row=id=>page.locator('#agent-feed [data-chat-row="'+id+'"]');
+  const opacity=id=>row(id).locator("header").evaluate(el=>getComputedStyle(el).opacity);
+  await row("one").waitFor();
+  await page.mouse.move(8,8);
+  assert.equal(await opacity("one"),"0");
+  assert.ok((await row("one").locator(".chat-content").boundingBox()).width<95);
+  await row("one").locator(".chat-content").hover();
+  assert.equal(await opacity("one"),"1");
+  assert.match(await row("one").innerText(),/Browser · Delivered/);
+  await row("one").focus();
+  await page.mouse.move(8,8);
+  assert.equal(await opacity("one"),"1");
+  await page.locator("#agent-inspect").focus();
+  assert.equal(await opacity("one"),"0");
+  for(const id of ["two","three"])assert.equal(await opacity(id),"1");
+  assert.match(await row("two").innerText(),/CLI · Steering requested/);
+  assert.match(await row("three").innerText(),/Queued for Lead/);
+  await page.locator('[data-view="worker:finch"]').click();
+  await row("four").waitFor();
+  assert.equal(await opacity("four"),"0");
+  await row("four").locator(".chat-content").click();
+  await page.mouse.move(8,8);
+  assert.equal(await opacity("four"),"1");
+  assert.deepEqual(errors,[]);
+});
+
 test("agent chat shows elapsed work, safe links in bold text and a live clock independent of the timeline",async t=>{
   const {page,snapshot,view,errors}=await inspectorFixture(t);
   const start=new Date(Date.now()-240000).toISOString();
