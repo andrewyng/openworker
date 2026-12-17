@@ -4345,7 +4345,7 @@ def _sanitize_mangled_calls(turn: AssistantTurn) -> None:
 
 
 def _tool_result_message(tool_call: ToolCall, result: Any) -> dict[str, Any]:
-    content = result if isinstance(result, str) else json.dumps(result, default=str)
+    content = toolresult.serialize_result(result)
     return {
         "role": "tool",
         "tool_call_id": tool_call.id,
