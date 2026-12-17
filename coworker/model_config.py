@@ -16,6 +16,7 @@ What a saved value does:
 - `compaction_threshold_pct`: when to auto-compact, as a share of the window; overrides
   the machine-wide setting for this model.
 - `default`: true on the model new sessions start with (the picker's default).
+- `fallback_model`: the model id a failed call switches to automatically (busy/quota/withdrawn/no-access/no-tools only; see `coworker/providers/errors.py`). Unset means no fallback.
 
 Unset values mean "the recommendation, else the provider's default"
 (providers/recommended.py). `effective()` shows the merge; `model_settings_for()` turns it
@@ -38,7 +39,7 @@ FILE_NAME = "model_config.json"
 _INT_KEYS = ("context_size", "max_output_tokens")
 _FLOAT_KEYS = ("temperature", "top_p", "compaction_threshold_pct")
 _BOOL_KEYS = ("thinking", "default")
-_STR_KEYS = ("reasoning_effort",)
+_STR_KEYS = ("reasoning_effort", "fallback_model")
 KEYS = _INT_KEYS + _FLOAT_KEYS + _BOOL_KEYS + _STR_KEYS
 
 _lock = threading.Lock()
@@ -117,6 +118,8 @@ def set(model: str, values: dict[str, Any]) -> tuple[dict[str, Any], Optional[st
     record, error = clean(values)
     if error:
         return {}, error
+    if record.get("fallback_model") == model:
+        return {}, "fallback model must be different from the model"
     with _lock:
         records = load()
         current = dict(records.get(model, {}))
@@ -168,6 +171,7 @@ def effective(model: str) -> dict[str, Any]:
     put("max_output_tokens", rec.max_output_tokens if rec else None)
     put("thinking", (rec.thinking_default if rec and rec.thinking_available else None))
     put("reasoning_effort", None)
+    put("fallback_model", None)
     put("temperature", rec.sampling.get("temperature") if rec else None)
     put("top_p", rec.sampling.get("top_p") if rec else None)
     put("compaction_threshold_pct", None)
