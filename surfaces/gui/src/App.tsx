@@ -2110,7 +2110,7 @@ export function App() {
         {/* overlay (not desktop): ?overlay=1 previews the splash's top-left in the browser
             too — the wordmark/traffic-light alignment is exactly what it exists to tune. */}
         {overlay && (
-          <div className="titlebar-drag" data-tauri-drag-region>
+          <div className="titlebar-drag" data-tauri-drag-region="deep">
             <span className="titlebar-brand brand-wordmark">
               <Icon name="logo" size={13} className="mark" /> OpenWorker<span className="beta-tag">beta</span>
             </span>

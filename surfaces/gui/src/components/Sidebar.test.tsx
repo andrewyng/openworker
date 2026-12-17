@@ -211,3 +211,13 @@ describe("New session button", () => {
     expect(baseProps.onNewSession).toHaveBeenCalledWith("cowork");
   });
 });
+
+describe("Sidebar title-bar drag region", () => {
+  afterEach(cleanup);
+
+  it("drags from the wordmark too, not only the row's empty padding", () => {
+    render(<Sidebar {...baseProps} onCollapse={() => {}} />);
+    const row = screen.getByText("OpenWorker").closest("[data-tauri-drag-region]");
+    expect(row?.getAttribute("data-tauri-drag-region")).toBe("deep");
+  });
+});
