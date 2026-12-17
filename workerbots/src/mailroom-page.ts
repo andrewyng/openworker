@@ -521,7 +521,7 @@ button { font: inherit; cursor: pointer; }
 a { color: var(--link); }
 input, select, textarea { accent-color: var(--accent); }
 :where(a, button, input, select, summary, textarea):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.shell { display: grid; grid-template-columns: 238px minmax(0, 1fr); min-height: 100dvh; }
+.shell { display: grid; grid-template-columns: clamp(200px, 21vw, 260px) minmax(0, 1fr); min-height: 100dvh; padding: 8px 8px 8px 0; }
 .sidebar {
   background: var(--sidebar); color: light-dark(#303030, var(--text)); padding: 17px 12px;
   font: 500 13.4px/1.3 -apple-system, BlinkMacSystemFont, Inter, "Helvetica Neue", Arial, sans-serif;
@@ -620,7 +620,6 @@ input, select, textarea { accent-color: var(--accent); }
 .status.interrupted { color: var(--warning); background: var(--warning-soft); }
 .storage-notice { color: var(--warning); padding: 8px 10px; border: 1px solid var(--warning-line); background: var(--warning-soft); border-radius: 6px; }
 @media (max-width: 860px) {
-  .shell { grid-template-columns: 190px minmax(0, 1fr); }
   .workspace-grid { display: flex; flex-direction: column; }
   .thread { flex: 1; }
 }
@@ -755,7 +754,6 @@ input, select, textarea { accent-color: var(--accent); }
 .chat-more { padding:3px 0; background:none; border:none; color:var(--accent-ink); font:inherit; font-size:12px; cursor:pointer; }
 .chat-more:hover { text-decoration:underline; }
 @media (prefers-reduced-motion:reduce) { .chat-message-window { transition:none; } }
-.shell { grid-template-columns:clamp(174px,15vw,226px) minmax(0,1fr); padding:8px 8px 8px 0 }
 .sidebar { padding:14px 9px }
 .nav-item { font-weight:500; min-height:32px; border-radius:6px }
 .nav-item .hash { color:var(--muted); font-size:16px }
@@ -1036,7 +1034,6 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
 #work-editor { align-self:center; width:min(100%,640px); padding:20px; overflow:auto; background:var(--surface-raised); border:1px solid var(--line); border-radius:8px }
 .editor-actions { display:flex; gap:8px }
 @media(max-width:860px) {
- .shell { grid-template-columns:160px minmax(0,1fr) }
  .inspect-body { grid-template-columns:minmax(0,1fr) minmax(120px,25%) }
 }
 @media(max-width:590px) {
@@ -1067,7 +1064,6 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
  .agent-facts[open]>summary { margin-bottom:8px }
 }
 /* Workspace navigation and team inspector */
-.shell { grid-template-columns:200px minmax(0,1fr) }
 .sidebar { display:flex; flex-direction:column; max-height:100dvh; padding:20px 12px 12px; overflow:auto }
 .sidebar nav { min-height:0; overflow:auto; }
 .sidebar .brand,#settings-link { flex:none }
