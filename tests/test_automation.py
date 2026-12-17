@@ -299,6 +299,46 @@ async def test_scheduled_run_persists_continuable_session(tmp_path, monkeypatch)
     assert _last_assistant_text(engine.messages) == "Sure — here is more detail."
 
 
+async def test_scheduled_provider_error_is_persisted_as_failure(tmp_path, monkeypatch):
+    from coworker.providers import ModelCapabilities, ProviderClient
+    from coworker.server.manager import SessionManager
+
+    class UnavailableProvider(ProviderClient):
+        def complete(self, **_kwargs):
+            raise RuntimeError("fixture provider unavailable")
+
+        def capabilities(self, model):
+            return ModelCapabilities()
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    manager = SessionManager(
+        data_dir=tmp_path / "data", provider=UnavailableProvider()
+    )
+    task = manager.task_store.save(_task(workspace=str(workspace)))
+    notified = []
+
+    async def notify(_task, run):
+        notified.append(run.run_id)
+
+    monkeypatch.setattr(manager, "_notify_task_done", notify)
+
+    run = await manager.scheduler.run_task(task, trigger="schedule")
+
+    assert run is not None
+    assert run.status == "error"
+    assert run.error == "fixture provider unavailable"
+    assert notified == []
+    saved_run = manager.task_store.find_run(run.run_id)
+    assert saved_run.status == "error" and saved_run.error == run.error
+    assert manager.task_store.get(task.id).last_status == "error"
+    record = manager.session_store.load(run.session_id)
+    assert any(
+        message.get("kind") == "error" and message.get("text") == run.error
+        for message in record.messages
+    )
+
+
 def test_task_engine_has_no_scheduling_tools(tmp_path, monkeypatch):
     """A scheduled run executes its instructions — it must not be able to (re)schedule. With
     instructions like 'every day at 5:32pm, prepare…', an agent holding create_scheduled_task
