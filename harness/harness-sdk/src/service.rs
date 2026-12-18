@@ -474,6 +474,35 @@ impl Service {
             operation_id: None,
         })
     }
+    /// Use an operator-authenticated service client. The returned handle pins this revision.
+    pub async fn save_variation(&self, mut config: Value, key: &str) -> Result<Agent> {
+        let fields = config
+            .as_object_mut()
+            .ok_or_else(|| error("invalid_variation"))?;
+        fields.insert("action".into(), json!("save"));
+        fields.entry("description").or_insert(json!(""));
+        for name in ["tools", "skills", "rules"] {
+            fields.entry(name).or_insert(json!([]));
+        }
+        let receipt = self
+            .json("POST", "/v1/catalog", Some(config), Some(key))
+            .await?;
+        self.agent(
+            receipt["pin"]
+                .as_str()
+                .ok_or_else(|| error("invalid_reference"))?,
+        )
+        .await
+    }
+    pub async fn variations(&self, family: &str) -> Result<Value> {
+        self.json(
+            "GET",
+            &format!("/v1/agents/{}/variations", id(family)?),
+            None,
+            None,
+        )
+        .await
+    }
     pub async fn agent(&self, name: &str) -> Result<Agent> {
         let a = self
             .json("GET", &format!("/v1/agents/{}", id(name)?), None, None)
@@ -568,6 +597,14 @@ impl Agent {
         .await
     }
     pub async fn admit_session(&self, options: SessionOptions, key: &str) -> Result<Value> {
+        self.admit_with_tag(options, key, None).await
+    }
+    async fn admit_with_tag(
+        &self,
+        options: SessionOptions,
+        key: &str,
+        tag: Option<&str>,
+    ) -> Result<Value> {
         if options.limits.is_some() {
             return Err(error("turn_limits_require_message"));
         }
@@ -576,7 +613,16 @@ impl Agent {
         }
         let mut input =
             serde_json::to_value(options).map_err(|_| error("invalid_session_options"))?;
+        if let Some(tag) = tag {
+            if self.service.capabilities()["features"]["sessionTags"] != true {
+                return Err(error("unsupported_session_option"));
+            }
+            input["tag"] = json!(tag);
+        }
         input["agent"] = json!(self.selector.as_deref().unwrap_or(&self.id));
+        if self.service.capabilities()["features"]["agentVariations"] == true {
+            input["origin"] = json!("sdk");
+        }
         self.service
             .json("POST", "/v1/sessions", Some(input), Some(key))
             .await
@@ -586,9 +632,21 @@ impl Agent {
         options: SessionOptions,
         key: Option<&str>,
     ) -> Result<Session> {
+        self.start_session(options, key, None).await
+    }
+    /// Assign a non-sensitive category to all turns for Observe sampling.
+    pub async fn new_tagged_session(&self, tag: &str, key: Option<&str>) -> Result<Session> {
+        self.start_session(Default::default(), key, Some(tag)).await
+    }
+    async fn start_session(
+        &self,
+        options: SessionOptions,
+        key: Option<&str>,
+        tag: Option<&str>,
+    ) -> Result<Session> {
         let generated = openworker_runtime::id("idem");
         let key = key.unwrap_or(&generated);
-        let mut value = self.admit_session(options, key).await?;
+        let mut value = self.admit_with_tag(options, key, tag).await?;
         if let Some(operation) = value["operation"]["id"].as_str() {
             let op = self
                 .service

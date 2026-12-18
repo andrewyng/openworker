@@ -93,7 +93,7 @@ const stats = (items) =>
 const token = location.hash.slice(1) || sessionStorage.getItem('observe');
 if (token) {
   sessionStorage.setItem('observe', token);
-  history.replaceState(null, '', location.pathname);
+  history.replaceState(null, '', location.pathname + location.search);
 }
 const state = {
   view: 'home',
@@ -120,9 +120,10 @@ const titles = {
   list: 'Sessions',
   inline: 'Inline Evals',
   guard: 'Guardrails',
-  datasets: 'Datasets',
+  test_sets: 'Test sets',
   rubrics: 'Evaluators',
-  runs: 'Experiments',
+  runs: 'Evaluations',
+  comparisons: 'Comparisons',
   online: 'Online Evals',
   review: 'Review queue',
   detail: 'Session',
@@ -154,8 +155,25 @@ const badge = (status) =>
         : 'muted',
   );
 const jsonValue = (v) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2));
-const show = (v) =>
-  v == null ? '<small>Not captured</small>' : `<pre class="wraptext">${esc(jsonValue(v))}</pre>`;
+
+function decoded(value) {
+  if (typeof value !== 'string' || !['{', '['].includes(value.trimStart()[0])) return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+function rawBlock(value, label = 'JSON') {
+  if (value == null) return '<small>Not captured</small>';
+  return `<div class="raw-block">${ib('copyRaw', 'Copy', 'Copy ' + label)}<pre>${esc(jsonValue(value))}</pre></div>`;
+}
+function show(value) {
+  const data = decoded(value);
+  if (data == null) return '<small>Not captured</small>';
+  return typeof data === 'string' ? `<pre class="wraptext">${esc(data)}</pre>` : rawBlock(data);
+}
+
 const short = (s) => String(s ?? '').slice(0, 18);
 const dt = (d) =>
   new Date(d * 86400000).toLocaleString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -166,6 +184,10 @@ async function request(path, params = {}, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
+    if (res.status===401 && typeof handoff!=='undefined') {
+      handoff.authorize();
+      throw Object.assign(Error('Authorization required'),{status:401});
+    }
     const v = await res.json().catch(() => ({}));
     throw Error(
       res.status === 401
@@ -183,7 +205,7 @@ function problem(e) {
   else app.innerHTML = none(e.message);
 }
 function nav(id, symbol) {
-  const active = id === state.view || (id === 'list' && state.view === 'detail');
+  const active = (id === 'agents' && state.view === 'edit') || id === state.view || (id === 'list' && state.view === 'detail') || (id==='runs' && state.view==='recorded');
   const count = id === 'review' ? reviewCount('Open') : 0;
   return button(
     'view:' + id,
@@ -201,11 +223,11 @@ function shell() {
  <div class="toptools"><span class="row small"><i class="dot green"></i>${feed.builtin ? 'Built-in' : 'Standalone'}</span><i class="divider"></i>${ib('reload', 'RefreshCw', 'Refresh')}${ib('theme', dark ? 'Sun' : 'Moon', 'Change theme')}</div></header>
  <aside>${button('services', `${tile('Bot', 'blue')}<span class="words"><b>${service}</b><small>${feed.builtin ? 'Local recording' : 'OTLP · HTTP'}</small></span>${icon('ChevronDown')}`, 'project', 'Select service')}
  <div class="navgroup"><div class="navtitle">Workspace</div>${nav('home', 'LayoutDashboard')}${nav('list', 'MessagesSquare')}</div>
- <div class="navgroup"><div class="navtitle">Quality</div>${nav('inline', 'FlaskConical')}${nav('guard', 'ShieldCheck')}</div>
+ ${feed.sdk ? `<div class="navgroup"><div class="navtitle">Quality</div>${nav('inline', 'FlaskConical')}${nav('guard', 'ShieldCheck')}</div>` : ''}
  ${
    feed.builtin
      ? ''
-     : `<div class="navgroup"><div class="navtitle">Evaluate</div>${nav('datasets', 'Database')}${nav('rubrics', 'ListChecks')}${nav('runs', 'GitCompareArrows')}</div>
+     : `<div class="navgroup"><div class="navtitle">Evaluate</div>${nav('test_sets', 'Database')}${nav('rubrics', 'ListChecks')}${nav('runs', 'FlaskConical')}${nav('comparisons', 'GitCompareArrows')}</div>
  <div class="navgroup"><div class="navtitle">Production</div>${nav('online', 'Radio')}${nav('review', 'ClipboardCheck')}</div>`
  }
  <div class="navfoot">${btn('help', '<span>About Observe</span>', 'CircleHelp', 'navlink')}<div class="spread"><small>${feed.builtin ? 'Built-in · Read only' : 'Standalone Observe'}</small>${ib('collapse', 'PanelLeft', 'Toggle sidebar')}</div></div></aside>
@@ -215,17 +237,26 @@ function shell() {
 async function refresh() {
   const here = ++epoch;
   clearTimeout(tabTimer);
-  const f = await request('sessions', { app: state.service, offset: state.offset, q: state.search });
+  const context = typeof perspectiveContext==='function' ? await perspectiveContext() : null;
+  if (here !== epoch) return;
+  const f = await request('sessions', { app: context?.app || state.service, offset: state.offset, q: state.search });
   if (here !== epoch) return;
   const service = f.service;
   const params = {
     app: service,
     compact: true,
     run_offset: state.runPage,
+    run_kind: state.view === 'runs' ? (context?'':'evaluation') : state.view === 'comparisons' ? 'comparison' : '',
     queue: state.view === 'review' ? state.queue : '',
     offset: state.view === 'review' ? state.reviewPage : 0,
   };
-  if (state.doc?.kind === 'dataset') Object.assign(params, { dataset: state.doc.id, rev: state.doc.rev });
+  if (state.doc?.kind === 'test_set') Object.assign(params, { test_set: state.doc.id, rev: state.doc.rev });
+  if (context && state.view==='review') {
+    const page=perspectiveIssues(context).filter(r=>r.state===state.queue).slice(state.reviewPage,state.reviewPage+100);
+    if(!page.some(r=>r.id===state.review)) state.review=page[0]?.id;
+    params.single=true;
+    params.offset=0;
+  }
   if (state.review) params.review = state.review;
   const [library, values] = f.builtin
     ? [null, []]
@@ -244,17 +275,30 @@ async function refresh() {
     library.reviews = full.reviews;
   }
   state.service = service;
+  if(context) installPerspective(context, f, library);
   feed = f;
   lib = library;
   series = values;
   if (state.view === 'detail') await readSession(state.sid);
+  if (context && state.view==='reports') await refreshPapers();
   if (state.run) job = await request('run/' + state.run);
   if (here !== epoch) return;
   shell();
-  if (state.run && ['queued', 'running'].includes(job.state))
+  if(context && state.view==='recorded' && recordedJob.state==='running') {
+    tabTimer=setTimeout(()=>openRecorded(state.service,recordedJob.id,state.choice).catch(problem),1200);
+  } else if (state.run && ['queued', 'running'].includes(job.state))
     tabTimer = setTimeout(() => refresh().catch(problem), 1300);
+  else if(state.view==='runs'&&!state.run&&lib?.schedules?.length&&(!context||trial)){
+    const delays=lib.schedules.flatMap(s=>['queued','running'].includes(s.lastState)?[2000]:s.status==='active'?[Math.max(2000,s.next-Date.now()+1100)]:[]);
+    if(delays.length){
+      const check=()=>{if(dialog.open||document.hidden||$('#sheetSearch')?.value)tabTimer=setTimeout(check,2500);else refresh().catch(problem)};
+      tabTimer=setTimeout(check,Math.min(3600000,...delays));
+    }
+  }
 }
 async function go(view, values = {}) {
+  if(typeof handoff!=='undefined' && view!==state.view&&!values.keepVariation&&view!=='detail'&&state.view!=='detail'){handoff.variation='';handoff.batch=''}
+  if(view!=='recorded' && new URLSearchParams(location.search).has('recorded')) history.replaceState(null,'',location.pathname);
   Object.assign(
     state,
     {
@@ -306,13 +350,14 @@ function list() {
 function groupSteps(steps) {
   const groups = new Map();
   for (const s of steps) {
-    const key = s.turn_hash || s.trace_id;
-    if (!groups.has(key)) groups.set(key, { key, rows: [], start: s.started_ms, end: s.ended_ms });
+    const runtime = !s.turn_hash && s.operation === 'runtime.command';
+    const key = runtime ? '__runtime__' : s.turn_hash || s.trace_id;
+    if (!groups.has(key)) groups.set(key, { key, runtime, rows: [], start: s.started_ms, end: s.ended_ms });
     const g = groups.get(key);
     g.rows.push(s);
     g.end = Math.max(g.end, s.ended_ms);
   }
-  return [...groups.values()];
+  return [...groups.values()].sort((a,b)=>Number(a.runtime)-Number(b.runtime));
 }
 function blocked(s) {
   return /block|denied|reject/.test(s.outcome) || s.enforcement === 'blocked';
@@ -320,8 +365,8 @@ function blocked(s) {
 function guard(s) {
   return blocked(s) || /guardrail|approval|policy/.test(s.operation) || s.enforcement;
 }
-async function readSession(sid) {
-  const data = await request('session', { app: state.service, sid });
+async function readSession(sid, inspection) {
+  const data = inspection || await request('session', { app: state.service, sid });
   const groups = groupSteps(data.steps);
   for (const g of groups) {
     g.record = data.evidence.findLast((e) => e.turn === g.key);
@@ -374,6 +419,10 @@ async function openSession(sid, origin, tab = 'tree') {
 }
 function detail() {
   const d = state.detail;
+  const turns = d.groups.filter(g=>!g.runtime && g.rows.some(x=>x.turn_hash)).length;
+  const traces = d.groups.filter(g=>!g.runtime && !g.rows.some(x=>x.turn_hash)).length;
+  const headline = [[turns,'turn'],[traces,'trace'],[d.steps.length,'span'],[d.steps.filter(s=>s.tool).length,'tool call']]
+    .filter(([n],i)=>n||i>1).map(([n,unit])=>n+' '+unit+(n===1?'':'s')).join(' · ');
   const content =
     state.tab === 'tree'
       ? tree()
@@ -387,16 +436,22 @@ function detail() {
     back('back', titles[state.origin?.view] || 'Sessions') +
     head(
       'Session ' + short(state.sid),
-      feed.builtin ? '' : btn('capture', 'Save case', 'Plus'),
-      esc(state.sid),
+      feed.builtin || d.temporary ? '' : (typeof perspectiveContext==='function'?btn('ow:grade:one','Evaluate session','FlaskConical'):'')+btn('capture', 'Save case', 'Plus'),
+      (d.temporary ? 'Temporary inspection · ' : '') + esc(state.sid),
     ) +
-    `<div class="detmeta">${d.groups.length} groups · ${d.steps.length} spans · ${d.steps.filter((s) => s.tool).length} tool calls · ${tokens.length ? fmt(sum(tokens, 'input') + sum(tokens, 'output')) + ' tokens' : 'Tokens unavailable'}</div>` +
+    `<div class="detmeta">${headline} · ${tokens.length ? fmt(sum(tokens, 'input') + sum(tokens, 'output')) + ' tokens' : 'Tokens unavailable'}</div>` +
     tabs(
       [
         ['tree', 'Trace', 'ListTree'],
         ['messages', 'Transcript', 'MessageSquareText'],
-        ['eval', 'Inline Evals', 'FlaskConical'],
-        ['guard', 'Guardrails', 'ShieldCheck'],
+        ...(feed.sdk
+          ? [
+              ['eval', 'Evals', 'FlaskConical'],
+              ['guard', 'Guardrails', 'ShieldCheck'],
+            ]
+          : d.online.length
+            ? [['eval', 'Online Evals', 'FlaskConical']]
+            : []),
       ],
       state.tab,
       'tab',
@@ -435,7 +490,7 @@ function tree() {
           );
         })
         .join('');
-      return `<div class="turn-group">${button('turn:' + i, icon(open ? 'ChevronDown' : 'ChevronRight') + `<b>${group.rows.some((x) => x.turn_hash) ? 'Turn' : 'Trace'} ${i + 1}</b><span class="title">${esc(short(group.key))}</span><span class="time">${ms(duration)}</span>`, 'turn')}${open ? `<div class="steps">${rows}</div>` : ''}</div>`;
+      return `<div class="turn-group">${button('turn:' + i, icon(open ? 'ChevronDown' : 'ChevronRight') + `<b>${group.runtime ? 'Runtime' : (group.rows.some((x) => x.turn_hash) ? 'Turn ' : 'Trace ') + (i + 1)}</b><span class="title">${group.runtime?'Session commands':esc(short(group.key))}</span><span class="time">${ms(duration)}</span>`, 'turn')}${open ? `<div class="steps">${rows}</div>` : ''}</div>`;
     })
     .join('');
   const evidence = g?.record?.steps.find((x) => x.spanId === s?.span_id);
@@ -449,7 +504,7 @@ function tree() {
    state.inspect,
    'inspect',
  )}
- <div class="callmain">${state.inspect === 'meta' ? show(s) : `<div class="payload"><label>Input</label>${show(s.input ?? evidence?.arguments)}</div><div class="payload"><label>${blocked(s) ? 'Decision' : 'Output'}</label>${show(s.output ?? evidence?.result)}</div>${guard(s) ? link('tab:guard', 'View guardrails', 'ShieldCheck') : ''}`}</div>`
+ <div class="callmain">${state.inspect === 'meta' ? show(s) : `<div class="payload"><label>Input</label>${show(s.input ?? evidence?.arguments)}</div><div class="payload"><label>${blocked(s) ? 'Decision' : 'Output'}</label>${show(s.output ?? evidence?.result)}</div>${feed.sdk && guard(s) ? link('tab:guard', 'View guardrails', 'ShieldCheck') : ''}`}</div>`
     : none('No evidence available.');
   return `<div class="split"><section class="panel execution">${cardHead(
     'Execution',
@@ -467,8 +522,10 @@ function tree() {
 function transcript() {
   const turns = state.detail.groups
     .map((g, i) => {
+      const captured = state.detail.case?.messages?.filter((m) => m.turn === g.key);
       const messages = g.record
         ? [g.record]
+        : captured?.length ? captured
         : g.rows.filter((r) => !r.tool && (r.input != null || r.output != null));
       return messages.length
         ? `<div class="casebody"><h3>Turn ${i + 1} ${link('step:' + i + ':0', 'Open trace', 'ArrowUpRight')}</h3>${messages.map((m) => `<p>User / model input</p>${show(m.input)}<p>Response</p>${show(m.output)}`).join('')}${g.record?.approvals?.length ? show(g.record.approvals) : ''}</div>`
@@ -483,17 +540,21 @@ function decisions() {
 function scores() {
   const d = state.detail;
   return (
-    `<section class="panel">${cardHead('Inline Evals')}${
-      d.scores
-        .map((s) => {
-          const t = d.groups.findIndex((g) => g.key === s.turn || g.rows.some((r) => r.span_id === s.span));
-          const i = d.groups[t]?.rows.findIndex((r) => r.span_id === s.span);
-          return `<div class="casebody"><div class="spread"><strong>${esc(s.name)}</strong>${badge(s.status)}</div><p>${esc(s.reason || s.score?.value || '')}</p>${t >= 0 ? link('step:' + t + ':' + Math.max(0, i), 'Open evidence', 'ArrowUpRight') : ''}</div>`;
-        })
-        .join('') || none('No Inline Evals saved.')
-    }</section>` +
+    (feed.sdk
+      ? `<section class="panel">${cardHead('Inline Evals')}${
+          d.scores
+            .map((s) => {
+              const t = d.groups.findIndex(
+                (g) => g.key === s.turn || g.rows.some((r) => r.span_id === s.span),
+              );
+              const i = d.groups[t]?.rows.findIndex((r) => r.span_id === s.span);
+              return `<div class="casebody"><div class="spread"><strong>${esc(s.name)}</strong>${badge(s.status)}</div><p>${esc(s.reason || s.score?.value || '')}</p>${t >= 0 ? link('step:' + t + ':' + Math.max(0, i), 'Open evidence', 'ArrowUpRight') : ''}</div>`;
+            })
+            .join('') || none('No Inline Evals saved.')
+        }</section>`
+      : '') +
     (d.online.length
-      ? `<section class="panel below">${cardHead('Online Evals')}${d.online.map((r) => `<div class="casebody"><b>${esc(r.name)}</b>${gradeList(r.grade)}</div>`).join('')}</section>`
+      ? `<section class="panel below">${cardHead('Online Evals')}${d.online.map((r) => `<div class="casebody"><b>${esc(r.name)}</b>${closureInfo(r)}${gradeList(r.grade)}</div>`).join('')}</section>`
       : '')
   );
 }
@@ -582,7 +643,7 @@ function home() {
     .join(' ');
   return (
     head(
-      'Production',
+      titles.home,
       `<select id="days" aria-label="Time range" class="choice slim">${options(
         [1, 7, 30, 90].map((n) => [n, n === 1 ? 'Last 24 hours' : 'Last ' + n + ' days']),
         state.days,
@@ -633,7 +694,7 @@ function render() {
   const view =
     { home, list, detail, inline: () => findings('scores'), guard: () => findings('guards') }[state.view] ||
     pages[state.view];
-  $('#main').innerHTML = !state.service
+  $('#main').innerHTML = !state.service && typeof perspectiveContext!=='function'
     ? head('Connect an application') +
       none(
         feed.builtin
@@ -642,15 +703,42 @@ function render() {
         btn('reload', 'Refresh') + (feed.builtin ? '' : btn('newapp', 'New application', 'Plus')),
       )
     : view();
+  if(typeof handoff!=='undefined' && state.service && !state.detail?.temporary) handoff.saved();
+  if (state.view === 'comparisons' && typeof perspectiveContext!=='function') bindTraffic();
 }
 async function act(action, target) {
   const [name, a, b] = action.split(':');
+  if(typeof perspectiveAction==='function' && await perspectiveAction(action,target)) return;
   if (name === 'menu') {
     document.body.classList.toggle('showmenu');
     return;
   }
   document.body.classList.remove('showmenu');
   switch (name) {
+    case 'copyLink':
+      return handoff.copy();
+    case 'drill': {
+      const left=$('#First').value,right=$('#Second').value;
+      if(left===right)return notify('Choose two different variations.');
+      location.assign(handoff.href({recorded:recordedJob.id,left,right}));
+      return;
+    }
+    case 'copyRaw': {
+      const block = target.closest('.raw-block').querySelector('pre');
+      try {
+        await navigator.clipboard.writeText(block.textContent);
+        target.innerHTML = icon('Check');
+        target.setAttribute('aria-label', 'Copied');
+        setTimeout(() => {
+          target.innerHTML = icon('Copy');
+          target.setAttribute('aria-label', target.title);
+        }, 1500);
+      } catch {
+        window.getSelection().selectAllChildren(block);
+        notify('Text selected. Copy with Ctrl+C or ⌘C.');
+      }
+      return;
+    }
     case 'close':
       dialog.close();
       return;
@@ -674,11 +762,11 @@ async function act(action, target) {
       return formDialog(
         'New application',
         field('service', 'Application name', '', 'support-bot') +
-          '<small>Use the same name as the OpenTelemetry service. The first saved dataset or evaluator keeps the application in this list.</small>',
+          '<small>Use the same name as the OpenTelemetry service. The first saved test set or evaluator keeps the application in this list.</small>',
         'Open application',
         async (v) => {
           if (!v.service.trim()) throw Error('Enter an application name.');
-          return () => go('datasets', { service: v.service.trim() });
+          return () => go('test_sets', { service: v.service.trim() });
         },
       );
     case 'app':
@@ -689,7 +777,7 @@ async function act(action, target) {
     case 'help':
       showDialog(
         'OpenWorker Observe',
-        `<p>${feed.builtin ? 'Read-only local recordings. Start standalone Observe and forward OTLP traces to create datasets and run experiments.' : `Loopback service · ${esc(location.origin)}/v1/traces. Use the separate ingest bearer printed on startup. Content capture is ${feed.capture ? 'enabled' : 'disabled'}.`}</p><p><a href="/assets/Inter-OFL.txt" target="_blank" rel="noreferrer">Inter font license</a></p>${btn('close', 'Done')}`,
+        `<p>${feed.builtin ? 'Read-only local recordings. Start standalone Observe and forward OTLP traces to create test sets and evaluate saved answers.' : `Loopback service · ${esc(location.origin)}/v1/traces. Use the separate ingest bearer printed on startup. Content capture is ${feed.capture ? 'enabled' : 'disabled'}.`}</p><p><a href="/assets/Inter-OFL.txt" target="_blank" rel="noreferrer">Inter font license</a></p>${btn('close', 'Done')}`,
       );
       return;
     case 'view':
@@ -697,7 +785,7 @@ async function act(action, target) {
     case 'search':
       showDialog(
         'Search sessions',
-        `<form id="searchForm" class="formbox">${field('q', 'ID, model, tag or release', state.search)}<button type="submit" class="primary">Search</button></form>`,
+        `<form id="searchForm" class="formbox">${field('q', 'ID, model, tag or variation', state.search)}<button type="submit" class="primary">Search</button></form>`,
       );
       $('#searchForm').onsubmit = (e) => {
         e.preventDefault();
@@ -723,6 +811,7 @@ async function act(action, target) {
       );
     case 'back': {
       const old = state.origin;
+      if(old?.url) history.replaceState(null,'',old.url);
       state.view = old?.view || 'list';
       state.origin = null;
       return refresh();

@@ -37,7 +37,117 @@ pub fn model_count(rule: &Value) -> usize {
     })
 }
 
+// A top-level chain may serialize the entire LangGraph message history. Only
+// the last message belongs to this invocation. Preserve raw span attributes.
+pub(super) fn chain_text(raw: &Value, role: &str) -> Value {
+    let Some(s) = raw.as_str() else {
+        return raw.clone();
+    };
+    if !s.trim_start().starts_with('{') {
+        return raw.clone();
+    }
+    let Ok(data) = serde_json::from_str::<Value>(s) else {
+        return raw.clone();
+    };
+    let Some(history) = data["messages"].as_array() else {
+        return raw.clone();
+    };
+    let Some(m) = history.last() else {
+        return Value::Null;
+    };
+    if m["role"] == role {
+        return m["content"].clone();
+    }
+    if m["type"] == (if role == "user" { "human" } else { "ai" }) {
+        return m["data"]["content"].clone();
+    }
+    Value::Null
+}
+
+// OpenInference traces can include an empty workflow envelope, nested chains,
+// tool invocations and several generations for a single user turn.
+fn kind(s: &Value) -> Option<&str> {
+    s["attributes"]["openinference.span.kind"].as_str()
+}
+fn turn_id(s: &Value) -> Option<&str> {
+    s["turn_hash"].as_str().or_else(|| s["trace_id"].as_str())
+}
+fn chain_field(s: &Value, field: &str, role: &str) -> Value {
+    // Previously stored spans retain the unparsed envelope. Never parse a
+    // second time if the extracted user message itself happens to be JSON.
+    let key = if field == "input" {
+        "input.value"
+    } else {
+        "output.value"
+    };
+    if s[field] == s["attributes"][key] {
+        chain_text(&s[field], role)
+    } else {
+        s[field].clone()
+    }
+}
+fn conversation(steps: &[Value]) -> Option<Vec<Value>> {
+    if !steps
+        .iter()
+        .any(|s| matches!(kind(s), Some("CHAIN" | "AGENT")))
+    {
+        return None;
+    }
+    let mut turns = Vec::<Vec<&Value>>::new();
+    let mut index = std::collections::HashMap::new();
+    for s in steps {
+        let key = turn_id(s)?;
+        let i = *index.entry(key).or_insert_with(|| {
+            turns.push(vec![]);
+            turns.len() - 1
+        });
+        turns[i].push(s);
+    }
+    let mut messages = vec![];
+    for group in turns {
+        let root = group.iter().copied().find(|s| {
+            s["parent_span_id"].is_null()
+                && matches!(kind(s), Some("CHAIN" | "AGENT"))
+                && (!s["input"].is_null() || !s["output"].is_null())
+        });
+        let (source, answer, input, output) = if let Some(s) = root {
+            (
+                s,
+                s,
+                chain_field(s, "input", "user"),
+                chain_field(s, "output", "assistant"),
+            )
+        } else {
+            let mut generations = group.iter().copied().filter(|s| kind(s) == Some("LLM"));
+            let Some(first) = generations.next() else {
+                // Leave non-OpenInference turns in a mixed stream intact.
+                if let Some(envelope) = group.iter().find(|s| {
+                    s["parent_span_id"].is_null() && matches!(kind(s), Some("CHAIN" | "AGENT"))
+                }) {
+                    // An empty last turn must never inherit a prior answer.
+                    messages.push(json!({"turn":turn_id(envelope),"span":envelope["span_id"],"input":null,"output":null}));
+                    continue;
+                }
+                for s in group {
+                    if s["tool"].is_null() && (!s["input"].is_null() || !s["output"].is_null()) {
+                        messages.push(json!({"turn":turn_id(s),"span":s["span_id"],"input":s["input"],"output":s["output"]}));
+                    }
+                }
+                continue;
+            };
+            let last = generations.next_back().unwrap_or(first);
+            (first, last, first["input"].clone(), last["output"].clone())
+        };
+        messages.push(
+            json!({"turn":turn_id(source),
+            "span":source["span_id"],"outputSpan":answer["span_id"],"input":input,"output":output}),
+        );
+    }
+    Some(messages)
+}
+
 pub fn capture(steps: &[Value], sid: &str) -> Value {
+    let normalized = conversation(steps);
     let mut messages = vec![];
     let mut tools = vec![];
     let mut tokens = None;
@@ -57,8 +167,8 @@ pub fn capture(steps: &[Value], sid: &str) -> Value {
         let user = s.get("input").cloned().unwrap_or_default();
         let answer = s.get("output").cloned().unwrap_or_default();
         if !s["tool"].is_null() {
-            tools.push(json!({"tool":s["tool"],"span":s["span_id"],"turn":turn,"input":user,"output":answer,"outcome":s["outcome"]}));
-        } else if !user.is_null() || !answer.is_null() {
+            tools.push(json!({"tool":s["tool"],"sdk":s["sdk"],"qualifiedTool":s["attributes"]["openworker.tool.qualified_name"],"span":s["span_id"],"turn":turn,"input":user,"output":answer,"outcome":s["outcome"]}));
+        } else if normalized.is_none() && (!user.is_null() || !answer.is_null()) {
             if !user.is_null() {
                 inputs.push(
                     user.as_str()
@@ -86,11 +196,29 @@ pub fn capture(steps: &[Value], sid: &str) -> Value {
     if missing_output {
         reply = Value::Null
     }
+    if let Some(turns) = normalized {
+        messages = turns;
+        inputs = messages
+            .iter()
+            .filter_map(|m| m["input"].as_str().map(str::to_owned))
+            .collect();
+        reply = messages
+            .last()
+            .map(|m| m["output"].clone())
+            .unwrap_or_default();
+    }
     let start = steps
         .first()
         .and_then(|v| v["started_ms"].as_i64())
         .unwrap_or_default();
-    json!({"source":sid,"toolCoverage":steps.iter().any(|s|s["attributes"]["observe.tools.complete"]==true),"input":inputs.join("\n"),"reply":reply,"messages":messages,"tools":tools,"tokens":tokens,"ms":end-start,"release":steps.iter().find_map(|s|s["release"].as_str())})
+    let mut releases = steps
+        .iter()
+        .filter_map(|s| s["release"].as_str())
+        .filter(|s| !s.trim().is_empty());
+    let release = releases
+        .next()
+        .filter(|first| releases.all(|next| next == *first));
+    json!({"source":sid,"toolCoverage":steps.iter().any(|s|s["attributes"]["observe.tools.complete"]==true),"input":inputs.join("\n"),"reply":reply,"messages":messages,"tools":tools,"tokens":tokens,"ms":end-start,"release":release})
 }
 
 async fn send(app: &App, url: &str, token: &str, body: Value) -> Result<Value> {
@@ -118,9 +246,37 @@ async fn send(app: &App, url: &str, token: &str, body: Value) -> Result<Value> {
     }
     serde_json::from_slice(&bytes).context("Expected JSON response")
 }
-pub async fn execute(app: &App, case: &Value, version: &str, key: &str) -> Result<Value> {
+pub async fn execute(
+    app: &App,
+    service: &str,
+    case: &Value,
+    version: &str,
+    key: &str,
+) -> Result<Value> {
+    if let Some(ws) = app.workspace.get() {
+        let mut inputs: Vec<String> = case["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m["input"].as_str())
+            .map(str::to_owned)
+            .collect();
+        if inputs.is_empty() {
+            inputs.push(text(&case["input"]));
+        }
+        ensure!(
+            inputs.len() <= 32
+                && inputs
+                    .iter()
+                    .all(|i| !i.trim().is_empty() && i.len() <= 32000),
+            "Invalid or oversized conversation"
+        );
+        let mut observed = ws.execute(service.into(), version.into(), inputs).await?;
+        observed["expected"] = case["expected"].clone();
+        return Ok(observed);
+    }
     ensure!(
-        app.executors.iter().any(|v| v == version),
+        app.can_execute(service) && app.executors.iter().any(|v| v == version),
         "Executor version unavailable"
     );
     let url = setting("OW_OBSERVE_EXECUTOR_URL").context("No executor configured")?;
@@ -169,6 +325,32 @@ async fn ask(app: &App, criterion: &str, case: &Value) -> Result<(bool, String)>
     )
     .map_err(|_| anyhow::anyhow!("No valid verdict from judge"))?;
     Ok((reading.outcome == ScoreOutcome::Pass, reading.reason))
+}
+// Prefer the explicit SDK identity. Older SDKs sent only the wire spelling.
+// A third-party tool name is opaque and must continue to match exactly.
+pub(super) fn tool_matches(
+    expected: &str,
+    actual: &str,
+    qualified: Option<&str>,
+    sdk: bool,
+) -> bool {
+    if expected == actual {
+        return true;
+    }
+    if !sdk {
+        return false;
+    }
+    if let Some(name) = qualified {
+        return expected == name;
+    }
+    let wire = |s: &str| {
+        s.split_once('.')
+            .filter(|(ns, tool)| {
+                !ns.is_empty() && !tool.is_empty() && !tool.contains('.') && !s.contains("__")
+            })
+            .map(|(ns, tool)| format!("{ns}__{tool}"))
+    };
+    wire(expected).as_deref() == Some(actual) || wire(actual).as_deref() == Some(expected)
 }
 async fn decide(app: &App, c: &Value, case: &Value) -> Result<(bool, String)> {
     let spec = required_spec(c)?;
@@ -221,10 +403,24 @@ async fn decide(app: &App, c: &Value, case: &Value) -> Result<(bool, String)> {
                 !names.is_empty() || case["source"].is_null() || case["toolCoverage"] == true,
                 "No tool spans recorded. Tool coverage is unknown."
             );
+            let matches = |i: usize, expected: &str| {
+                tool_matches(
+                    expected,
+                    names[i],
+                    calls[i]["qualifiedTool"].as_str(),
+                    calls[i]["sdk"] == true,
+                )
+            };
+            let present = (0..names.len()).any(|i| matches(i, spec));
+            if case["strictCoverage"] == true && case["toolCoverage"] != true {
+                ensure!(k == "Tool called" && present, "Incomplete tool coverage");
+            }
             let ok = if k == "Tool called" {
-                names.contains(&spec)
+                present
             } else {
-                names == spec.split(',').map(str::trim).collect::<Vec<_>>()
+                let order = spec.split(',').map(str::trim);
+                names.len() == order.clone().count()
+                    && order.enumerate().all(|(i, s)| matches(i, s))
             };
             Ok((
                 ok,
@@ -324,5 +520,73 @@ mod tests {
             let check = json!({"name":"bad","type":kind,"text":text});
             assert!(validate(&json!({"checks":[check]})).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod tool_identity_tests {
+    use super::tool_matches;
+    #[test]
+    fn aliases_are_sdk_scoped_and_unambiguous() {
+        let qualified = "energy.create_dispute";
+        let wire = "energy__create_dispute";
+        assert!(tool_matches(qualified, wire, None, true));
+        assert!(tool_matches(wire, qualified, None, true));
+        assert!(tool_matches(qualified, "alias", Some(qualified), true));
+        assert!(!tool_matches(qualified, wire, Some("other.tool"), true));
+        assert!(!tool_matches(qualified, wire, Some(qualified), false));
+        assert!(tool_matches(wire, wire, None, false));
+        assert!(!tool_matches("a.b.c", "a__b__c", None, true));
+        assert!(!tool_matches("a.b__c", "a__b__c", None, true));
+    }
+}
+
+#[cfg(test)]
+mod openinference_tests {
+    use super::*;
+
+    #[test]
+    fn graph_history_yields_one_pair_per_turn() {
+        let prompt = r#"{"messages":[{"role":"user","content":"keep this JSON"}]}"#;
+        let history = json!({"messages":[{"type":"human","data":{"content":"old prompt"}},
+            {"role":"user","content":prompt}]})
+        .to_string();
+        let response = json!({"messages":[{"type":"tool","data":{"content":"internal"}},
+            {"type":"ai","data":{"content":"done"}}]})
+        .to_string();
+        let mut rows = vec![
+            json!({"attributes":{"openinference.span.kind":"CHAIN","input.value":history,"output.value":response},
+            "trace_id":"a","span_id":"root","input":history,"output":response}),
+            json!({"attributes":{"openinference.span.kind":"LLM"},"trace_id":"a","parent_span_id":"root",
+                "span_id":"nested","input":"internal","output":"intermediate","usage":{"input":3,"output":5}}),
+        ];
+        for already_parsed in [false, true] {
+            if already_parsed {
+                rows[0]["input"] = json!(prompt);
+                rows[0]["output"] = json!("done");
+            }
+            let e = capture(&rows, "sid");
+            assert_eq!(e["messages"].as_array().unwrap().len(), 1);
+            assert_eq!(e["input"], prompt);
+            assert_eq!(e["reply"], "done");
+            assert_eq!(e["tokens"], 8);
+        }
+    }
+
+    #[test]
+    fn empty_agent_envelopes_use_first_and_last_generation_in_the_same_turn() {
+        let mut rows = vec![
+            json!({"attributes":{"openinference.span.kind":"AGENT"},"trace_id":"a","span_id":"root"}),
+            json!({"attributes":{"openinference.span.kind":"LLM"},"trace_id":"a","span_id":"question","input":"check"}),
+            json!({"attributes":{"openinference.span.kind":"TOOL"},"trace_id":"a","tool":"lookup","output":"private"}),
+            json!({"attributes":{"openinference.span.kind":"LLM"},"trace_id":"a","span_id":"answer","output":"found"}),
+        ];
+        let e = capture(&rows, "sid");
+        assert_eq!(e["input"], "check");
+        assert_eq!(e["reply"], "found");
+        assert_eq!(e["messages"][0]["outputSpan"], "answer");
+        assert_eq!(e["tools"].as_array().unwrap().len(), 1);
+        rows.push(json!({"attributes":{"openinference.span.kind":"AGENT"},"trace_id":"b","span_id":"empty"}));
+        assert!(capture(&rows, "sid")["reply"].is_null());
     }
 }

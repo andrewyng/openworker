@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenWorker • From agent files to evaluation evidence</title>
+<style>
+*{box-sizing:border-box}html{scroll-padding-top:76px;color-scheme:light dark;--base:#fff;--soft:#f6f8fc;--ink:#172033;--mut:#56627a;--line:#dfe5ee;--blue:#2353de;--warn:#b33828}
+@media(prefers-color-scheme:dark){html{--base:#131519;--soft:#1d2027;--ink:#eef1fa;--mut:#b2bccc;--line:#303542;--blue:#94afff;--warn:#ff9988}}
+body{margin:0;font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink);background:var(--base)}header{display:flex;gap:9px;align-items:center;padding:0 4%;height:58px;position:sticky;top:0;z-index:2;background:var(--base);border-bottom:1px solid var(--line)}header b{font-size:17px;letter-spacing:-.6px}svg{color:#4677ff}header span{color:var(--mut);font-size:14px}header small{margin-left:auto}main{max-width:1080px;margin:auto;display:grid;grid-template-columns:210px minmax(0,1fr);gap:54px;padding:42px 28px 72px}nav{position:sticky;top:100px;align-self:start}a{color:var(--blue);text-underline-offset:3px}nav a{display:block;text-decoration:none;color:var(--mut);font-size:14px;padding:6px 10px;border-radius:6px}nav a.active,nav a:hover{color:var(--blue);background:var(--soft)}h1,h2,h3{line-height:1.2;letter-spacing:-.035em;margin:15px 0}h1{font-size:clamp(32px,5vw,44px)}h2{font-size:26px}h3{font-size:18px;margin-top:24px}p,li{color:var(--mut);margin:10px 0}strong,b{color:var(--ink)}section+section{border-top:1px solid var(--line);margin-top:34px;padding-top:19px}small{font-size:12px;font-weight:600;color:var(--mut)}nav small{display:block;padding:0 10px 10px}.accent{color:var(--blue)}.lede{font-size:18px;line-height:1.5}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:21px 0}.card,details{background:var(--soft);border-radius:10px;padding:15px 18px;border:1px solid var(--line)}.card p{font-size:14px;margin:4px 0}.card strong{display:block}.bad{color:var(--warn)}summary{cursor:pointer;font-weight:600}details{margin:12px 0}code,pre{font:13px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace}code{color:var(--ink);overflow-wrap:anywhere;background:var(--soft);padding:2px 4px;border-radius:4px}article{min-width:0;overflow-wrap:anywhere}.code{background:#151922;color:#edf0fb;border-radius:9px;margin:16px 0;overflow:hidden}.code div{display:flex;align-items:center;justify-content:space-between;padding:7px 14px;border-bottom:1px solid #30394b;font:12px/1.5 system-ui;color:#bcc7de}pre{padding:14px 16px;margin:0;overflow:auto;max-height:380px}button{cursor:pointer;background:none;color:inherit;border:1px solid #495371;padding:4px 10px;border-radius:6px}button:hover{color:#fff}ol{padding-left:22px}.steps{border-left:2px solid var(--blue);padding-left:15px}details pre{white-space:pre-wrap;overflow-wrap:anywhere}details+details{margin-top:6px}
+@media(max-width:800px){main{display:block;padding:22px 18px}nav{display:flex;position:static;overflow:auto;margin-bottom:26px}nav a{white-space:nowrap}nav small,header small{display:none}.grid{grid-template-columns:1fr}details{padding:12px}}
+@media print{header,nav,button{display:none}main{display:block;padding:0}pre{white-space:pre-wrap;max-height:none}.code,.card{break-inside:avoid}}
+</style>
+<header><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M0 12 9 10 5 1 12 9 19 1 15 10 24 12 15 14 19 23 12 15 5 23 9 14Z"/></svg><b>OpenWorker</b><span>Developer guide</span><small>Local preview · Projects v1</small></header>
+<main><nav aria-label="Guide sections"><small>ON THIS PAGE</small>
+<a href="#overview">Overview</a><a href="#setup">01 &nbsp; Set up locally</a><a href="#load">02 &nbsp; Load an agent</a><a href="#import">03 &nbsp; Review the plan</a><a href="#run">04 &nbsp; Run and inspect</a><a href="#iterate">05 &nbsp; Improve the agent</a><a href="#ship">06 &nbsp; Sign and activate</a><a href="#help">Troubleshooting</a></nav>
+<article><section id="overview"><small class="accent">AGENT PROJECTS &nbsp; / &nbsp; OBSERVE</small>
+<h1>Did the agent actually open a case?</h1>
+<p class="lede">A customer paid twice. Your assistant says it opened a billing case. Follow the tool calls to check whether the ticket exists and the customer got the right ID.</p>
+<div class="grid"><div class="card"><strong>In your application</strong><p>The Agent harness SDK reads a base agent and its variations. Your code supplies the provider, tools and permissions.</p><a href="#load">Load a definition →</a></div><div class="card"><strong>In Observe</strong><p>The standalone server runs saved cases and stores the evidence for each check. It can run independently of your app.</p><a href="#import">Review an evaluation →</a></div></div>
+<p>Start with the <b>Beacon Support</b> example. The original assistant can look up payments and policy. The <b>Case first</b> variation can also open a synthetic case. The evaluation asks whether that change produces a traceable handoff.</p>
+</section>
+<section id="setup"><h2>01 &nbsp; Set up locally</h2>
+<p>Use the project-aware source checkout, its pinned Rust toolchain and Node.js 20 or newer. Run this in <code>harness/</code>. These are local preview builds. The published packages may have different features.</p>
+<pre title="Terminal · build once">cargo build --locked -p openworker-sdk --bin openworker-harness
+cargo build --locked -p openworker-server
+npm --prefix typescript-sdk ci
+npm --prefix typescript-sdk run build
+export PATH="$PWD/target/debug:$PATH"
+export OW_SDK_MODULE="$PWD/typescript-sdk/dist/index.js"
+export OPENWORKER_EXECUTABLE="$PWD/target/debug/openworker-harness"
+openworker-server project help</pre>
+<p>Change to the <code>support-assistant</code> example directory for the complete five evaluations and 40 cases. If you only have this guide, create a one-case project below. Both use the same IDs.</p>
+<details><summary>Create a minimal project in an empty directory</summary><p>Run in a new directory. This creates synthetic inputs, a manual evaluation and local binding names. It makes no model calls.</p>
+<pre title="Shell · write the example files">(
+set -eu
+mkdir openworker
+mkdir -p openworker/agents openworker/variations openworker/quality/evaluations openworker/quality/datasets openworker/quality/evaluators
+cat &gt; openworker/project.json &lt;&lt;'JSON'
+{"format":"openworker/v1","id":"beacon-support","name":"Beacon Support","agents":["support-assistant"],"variations":["case-first"]}
+JSON
+cat &gt; openworker/agents/support-assistant.json &lt;&lt;'JSON'
+{"id":"support-assistant","name":"Support assistant","description":"Check payments.","model":"support-model","instructions":"Check charges and policy. Never promise a refund.","tools":["billing.list_charges","billing.get_refund_policy"]}
+JSON
+cat &gt; openworker/variations/case-first.json &lt;&lt;'JSON'
+{"id":"case-first","agent":"support-assistant","name":"Case first","hypothesis":"Opening a case reduces untracked billing handoffs.","appendInstructions":"For a verified duplicate over $100, open one case. Share the ID returned by the tool.","addTools":["billing.open_case"]}
+JSON
+cat &gt; openworker/quality/index.json &lt;&lt;'JSON'
+{"format":"openworker.quality/v1","evaluations":["billing-escalation"]}
+JSON
+cat &gt; openworker/quality/evaluations/billing-escalation.json &lt;&lt;'JSON'
+{"id":"billing-escalation","name":"Billing escalation","purpose":"Give the customer a traceable ticket.","why":"Without an ID, Billing cannot follow up.","owner":"Payments","agent":"support-assistant","variation":"case-first","dataset":"duplicates","evaluator":"handoff","minimumPassRate":95,"schedule":null,"reason":"Review after a billing policy change."}
+JSON
+cat &gt; openworker/quality/datasets/duplicates.json &lt;&lt;'JSON'
+{"id":"duplicates","name":"Duplicates","origin":"synthetic","cases":"duplicates.jsonl"}
+JSON
+cat &gt; openworker/quality/datasets/duplicates.jsonl &lt;&lt;'JSON'
+{"id":"double-charge","name":"Annual renewal","input":"I paid $149 twice. Please open a case.","expected":"Verify both payments, read the policy and quote the case ID."}
+JSON
+cat &gt; openworker/quality/evaluators/handoff.json &lt;&lt;'JSON'
+{"id":"handoff","name":"Billing handoff","checks":[{"name":"Open case","type":"Tool called","text":"billing.open_case"},{"name":"Match ID","type":"Model judge","text":"Pass only if the final reply quotes the exact case ID from the successful open_case result. Cite the evidence."}]}
+JSON
+set -C
+cat &gt; bindings.example.json &lt;&lt;'JSON'
+{
+  "revision": "billing-v1",
+  "models": {"support-model":{"provider":"Local","name":"qwen3-coder-next"}},
+  "tools":["billing.list_charges","billing.get_refund_policy","billing.open_case"]
+}
+JSON
+)</pre></details>
+<pre title="Terminal · local validation">openworker-server project validate ./openworker</pre>
+<p>Validation checks the referenced files against the standalone server’s supported model alias and tools. The SDK can use additional host bindings in your own app.</p></section>
+<section id="load"><h2>02 &nbsp; Load an agent in your app</h2>
+<p>Skip ahead to <a href="#import">Observe</a> if you just want to run the evaluation. In the complete example, these commands print the definitions and register both variations and one code-defined agent in temporary state.</p>
+<pre title="Terminal · full example only">node app.mjs ./openworker
+node app.mjs --code
+node verify-sdk.mjs ./openworker</pre>
+<p>Inside a Node application with its runtime already started, configure the provider and register your trusted callbacks first. Use a matching installed SDK or the local entry point from step 1.</p>
+<pre title="Node.js · select a variation">const { loadProject } = await import(
+  process.env.OW_SDK_MODULE || "@openworkerai/harness-sdk"
+)
+const bindings = {
+  revision: "billing-v1",
+  models: { "support-model": { provider: "Local", name: "qwen3-coder-next" } },
+  tools: ["billing.list_charges", "billing.get_refund_policy", "billing.open_case"]
+}
+const project = await loadProject("./openworker", bindings)
+const original = project.agent("support-assistant")
+const changed = project.agent("support-assistant", "case-first")
+const assistant = harness.createAgent(changed)
+await assistant.ready()</pre>
+<p>Loading reads only the runtime manifest, agents and variations. It registers nothing, executes no tools and ignores <code>quality/</code>. You can pass a definition written directly in code to the same <code>createAgent</code> method. Keep logical names unique across both sources. The host must handle approvals. Change the binding revision when your tool behavior changes.</p>
+<details><summary>Using the Rust SDK</summary><p>Supply equivalent host bindings to the project reader. The returned definition uses the existing Agent type.</p><pre title="Rust">let project = openworker_sdk::project::load_project("./openworker", &amp;bindings)?;
+let agent = project.agent("support-assistant", "case-first")?;</pre></details></section>
+<section id="import"><h2>03 &nbsp; Review the plan in Observe</h2>
+<p>Start the server in a separate terminal with the same build on your PATH. This example assumes a local Chat Completions provider on port 11434 with a tool-capable model installed. Change the URL and model to your own. Configure provider secrets privately with <code>OW_MODEL_KEY</code> and <code>OW_OBSERVE_JUDGE_TOKEN</code> if needed.</p>
+<pre title="Server terminal · keep running">export OW_MODEL_URL=http://127.0.0.1:11434/v1
+export OW_MODEL=qwen3-coder-next
+export OW_OBSERVE_JUDGE_URL="$OW_MODEL_URL/chat/completions"
+export OW_OBSERVE_JUDGE_MODEL="$OW_MODEL"
+openworker-server --state-dir "$HOME/.openworker-beacon" --capture-content</pre>
+<p class="steps">Use synthetic data here. Content capture stores conversation data locally. A judge can receive inputs, outputs and tool evidence. The printed Observe link grants operator access. Keep it private.</p>
+<p>In the project terminal set <code>OW_SERVER_URL</code> to the printed Server address, such as <code>http://127.0.0.1:18796</code>. Supply <code>OW_OBSERVE_TOKEN</code> privately from the portion after <code>#</code> in the Observe link. The app bearer is for applications. Each server restart issues fresh credentials.</p>
+<pre title="Project terminal · inspect proposed changes">openworker-server project plan ./openworker</pre>
+<p>Check the app, tools, model, pins and changed fields. Planning sends your definitions and cases to the local server, then rolls back the database changes. When satisfied, set <code>PLAN</code> to the returned <code>plan</code> digest. Applying imports a snapshot. It makes no model calls and leaves schedules off.</p>
+<pre title="Project terminal · after review">openworker-server project apply ./openworker "${PLAN:?Set the reviewed digest}"
+export APP=local.beacon-support--support-assistant
+openworker-server project list "$APP"
+openworker-server project plan ./openworker</pre>
+<p>Each unchanged entry should now show <code>changed: false</code>. If anyone edited the files or the target since your review, generate a fresh plan and check it again.</p></section>
+<section id="run"><h2>04 &nbsp; Run and inspect the evidence</h2>
+<ol><li>Open the printed Observe link. Select the imported Support assistant and open <b>Evaluations → Billing escalation</b>. Read the purpose, owner, risk and target.</li>
+<li>Under <b>Test cases</b>, inspect a request and expected behavior. Under <b>Criteria</b>, read what is scored. Expected behavior alone does not enforce a tool call. The checks define a pass.</li>
+<li>Choose <b>Run evaluation</b>. Review the variation and number of checks, authorize the calls and submit once. The agent and judge can both incur charges. Wait for completion.</li>
+<li>Open a failed case. Expand the tool calls and compare the ID in the successful case result with the assistant’s reply. Read the reason for each failed check.</li></ol>
+<div class="card"><small>OBSERVED EXAMPLE &nbsp; / &nbsp; QWEN ON SPARK · FULL DATASET</small><strong class="bad">Billing escalation &nbsp; · &nbsp; 4 of 12 passed &nbsp; · &nbsp; 95% target</strong>
+<p>All eight failed cases missed the refund policy lookup. One of those also failed the ID check. That gives nine failed checks across eight cases. At this sample size the target requires all 12 cases to pass. Your results can vary.</p></div>
+<p><b>Incomplete</b> means a result lacks evidence for a grade. Inspect missing tools, model errors and judge configuration before deciding the agent needs a change. <b>Not run</b> means the current revision has no completed results. Check <b>Run history</b> for pending or failed jobs.</p>
+<details><summary>Run the same evaluation from a coding agent or CI</summary><p>Use the ID and revision from <code>project list</code>. Only submit with explicit authority to spend. Copy the returned ID to <code>RUN_ID</code> and repeat just the result command to check progress.</p>
+<pre title="CLI · one authorized submission">openworker-server project run "$APP" billing-escalation "${REV:?Set revision}" --execute
+openworker-server project result "${RUN_ID:?Set run ID}"</pre></details></section>
+<section id="iterate"><h2>05 &nbsp; Improve one behavior</h2>
+<p>Open <b>Configuration</b> to see the captured source. For the missed policy check, try adding “Read the refund policy before opening any case” to the variation’s instructions. Keep cases and checks constant. Review the new plan, apply and run again. Check whether the policy failures fell without introducing new ID errors.</p>
+<p>For a side-by-side comparison, add a new variation ID and register it in <code>project.json</code>. Use <b>Comparisons</b> with the same dataset and evaluator revisions. A tagged variation describes a hypothesis. It does not route live traffic.</p>
+<p>Under <b>Schedules</b>, check why a run should repeat before choosing <b>Enable</b>. File proposals support a daily or Monday time in UTC. Manual evaluations have no proposed schedule. A running server executes approved schedules, each with its own pinned inputs. Pause old schedules explicitly when updating a project. Omitting a definition preserves its history.</p></section>
+<section id="ship"><h2>06 &nbsp; Sign and activate runtime files</h2>
+<p>For an application loading files, ship only the runtime definitions. The following local exercise uses a temporary signing directory and the example bindings. In production, keep the private key on the signer and provision the trusted public key independently on the destination.</p>
+<pre title="Local exercise · signing and verification">work=$(mktemp -d)
+openworker-server project keygen "$work/keys"
+openworker-server project pack openworker bindings.example.json \
+  "$work/keys/signing.pk8" "$work/agent.owp"
+openworker-server project verify "$work/agent.owp" \
+  bindings.example.json "$work/keys/verify.pub"
+openworker-server project activate "$work/agent.owp" \
+  bindings.example.json "$work/keys/verify.pub" "$work/active"</pre>
+<p>Load <code>$work/active</code> with the same host bindings. The SDK follows <code>current.json</code> when the app loads the project. Activation verifies the signature, version and resolved definitions. Protect that directory from later writes. Restart or reload your app deliberately and check readiness. Existing sessions keep their prior handles.</p>
+<details><summary>Roll back after a second activation</summary><p>After activating a different signed bundle under the same root, restore the previous pointer. Reload and verify your app again. The command leaves the Observe database alone.</p>
+<pre title="Terminal · restore the prior bundle">openworker-server project rollback bindings.example.json \
+  "$work/keys/verify.pub" "$work/active"</pre></details></section>
+<section id="help"><h2>Troubleshooting</h2>
+<details><summary>My SDK agent works but the import fails</summary><p>The preview server binds <code>support-model</code> to its configured model and supplies synthetic billing tools. Application callbacks stay in your process. An OTLP trace can be inspected without granting permission to run the agent.</p></details>
+<details><summary>How do I edit a read-only evaluation?</summary><p>Change the referenced JSON or JSONL in your project, validate, plan and apply. To create an independent definition, choose <b>New evaluation</b> in Observe. Local edits do not write back to your repository.</p></details>
+<details><summary>The CLI says unauthorized or stale plan</summary><p>Check the current loopback URL and operator token. Reopen the latest private link. Review a fresh plan before applying. If a run request timed out, check Run history before submitting again.</p></details>
+<details><summary>How do I test an unavailable tool?</summary><p>The full example includes a proposed unavailable-lookup test. Run it only with a test adapter that can simulate the failure. The standard local billing tools use synthetic successes.</p></details>
+<p><a href="#overview">Back to overview ↑</a></p></section></article></main>
+<script>
+for(const pre of document.querySelectorAll('pre')){
+ const wrap=document.createElement('div'),head=document.createElement('div'),btn=document.createElement('button')
+ wrap.className='code';pre.before(wrap);head.textContent=pre.title;btn.textContent='Copy';head.append(btn);wrap.append(head,pre)
+ btn.onclick=async()=>{try{await navigator.clipboard.writeText(pre.textContent);btn.textContent='Copied'}catch{const r=document.createRange();r.selectNodeContents(pre);getSelection().removeAllRanges();getSelection().addRange(r);btn.textContent='Selected'}setTimeout(()=>btn.textContent='Copy',1600)}
+}
+function mark(){const items=[...document.querySelectorAll('nav a')];const current=items.filter(a=>document.querySelector(a.hash).getBoundingClientRect().top<120).pop()||items[0];for(const a of items)a.classList.toggle('active',a===current)}
+addEventListener('scroll',mark);mark()
+</script></html>

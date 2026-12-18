@@ -7,7 +7,7 @@ const f = await fixture();
 const browser = await chromium.launch({ channel: process.env.OBSERVE_BROWSER, headless: true });
 
 try {
-  await f.seed();
+  await f.seed(true);
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const errors = [];
   page.on('pageerror', (e) => {
@@ -36,7 +36,29 @@ try {
   await shot('production');
   await click('view:review');
   await wait('Confirm failure');
+  assert.equal(await page.locator('[name=assignee]').count(), 0);
+  const turns = page.locator('.conversation-turn');
+  assert.equal(await turns.count(), 3);
+  assert.equal(await turns.first().locator('.tool-event').count(), 0);
+  const second = turns.nth(1);
+  assert.deepEqual(await second.locator('.conversation-event strong').allTextContents(), ['User', 'Agent']);
+  assert.deepEqual(await second.locator('.tool-event code').allTextContents(), [
+    'lookup_customer',
+    'list_charges',
+    'get_refund_policy',
+    'issue_refund',
+  ]);
   await shot('review');
+  const refund = second.locator('.tool-event').last();
+  await refund.locator(':scope > summary').click();
+  await wait('Blocked above $100');
+  await refund.locator('.tool-raw summary').click();
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await refund.getByRole('button', { name: 'Copy raw tool call' }).click();
+  const copied = JSON.parse(await page.evaluate(() => navigator.clipboard.readText()));
+  assert.equal(copied.tool, 'issue_refund');
+  assert.equal(JSON.parse(copied.input).amount, 149);
+  await shot('expanded');
   await click('reviewtrace');
   await wait('issue_refund');
   await shot('trace');
@@ -49,13 +71,21 @@ try {
   await page.fill('[name=reviewNote]', 'Open a billing case.');
   await click('decision:Confirmed');
   await click('promote');
+  await page.locator('#dialog .capture-timeline > summary').click();
+  assert.equal(await page.locator('#dialog .conversation-turn').count(), 3);
+  assert.equal(await page.locator('#dialog .tool-event').count(), 4);
+  await shot('capture');
+  await page.locator('#dialog .capture-timeline > summary').click();
   await page.fill('[name=newName]', 'Billing regression');
   await page.fill('[name=name]', 'Duplicate charge on annual plan');
   await submit();
-  await wait('Run experiment');
-  await shot('dataset');
-  await click('newrun');
-  await page.selectOption('[name=mode]', 'replay');
+  await wait('Compare versions');
+  await shot('test_set');
+  await click('case:0');
+  await page.locator('#dialog .capture-timeline > summary').click();
+  assert.equal(await page.locator('#dialog .tool-event').count(), 4);
+  await page.locator('#dialog [data-do=close]').first().click();
+  await click('compare');
   await page.selectOption('[name=before]', 'v3');
   await page.selectOption('[name=after]', 'v4');
   await page.check('[name=execute]');
@@ -66,8 +96,27 @@ try {
   await shot('comparison');
   await click('theme');
   await shot('comparison-light');
+  await click('view:comparisons');
+  await page.waitForSelector('#rates table');
+  await shot('recorded');
+  await page.selectOption('[name=right]', '0');
+  await wait('Choose two different groups.');
+  await click('view:runs');
+  await wait('No evaluations yet.');
+  await click('newrun');
+  await page.selectOption('[name=mode]', 'replay');
+  await page.selectOption('[name=after]', 'v4');
+  assert.equal(await page.locator('[name=before]').count(), 0);
+  await page.check('[name=execute]');
+  await submit();
+  await wait('I opened case');
+  await click('view:runs');
+  await page.waitForSelector('tr[data-do^="run:"]');
+  await wait('Regression test');
+  assert.equal(await page.locator('tr[data-do^="run:"]').count(), 1);
   await click('view:rubrics');
   await prefix('rubric');
+  await page.selectOption('[name=previewSession]', 'duplicate-charge');
   await click('preview');
   await wait('Please contact billing yourself.');
   await shot('rubric');
@@ -82,12 +131,19 @@ try {
   await wait('Scan now');
   await shot('online');
   await prefix('policy');
+  assert.equal(await page.inputValue('[name=inactivityMinutes]'), '10');
+  await shot('policy');
+  await page.selectOption('[name=scope]', 'turn');
+  assert.equal(await page.isDisabled('[name=inactivityMinutes]'), true);
+  await page.selectOption('[name=scope]', 'session');
+  await page.fill('[name=inactivityMinutes]', '15');
   await page.fill('[name=sample]', '10');
   await submit();
   await wait('10%');
-  await click('view:datasets');
+  await wait('15 min idle');
+  await click('view:test_sets');
   await click('import');
-  await page.fill('[name=name]', 'New dataset');
+  await page.fill('[name=name]', 'New test set');
   await page.fill(
     '[name=jsonl]',
     '{"name":"<em>quoted</em>","input":"Test","expected":"No markup","reply":"Okay"}',
@@ -101,14 +157,14 @@ try {
   await wait('Plain text');
   await page.reload();
   await wait('Needs review');
-  await click('view:datasets');
-  await wait('New dataset');
+  await click('view:test_sets');
+  await wait('New test set');
   await click('services');
   await click('newapp');
   await page.fill('input[name=service]', 'second-service');
   await submit();
   await click('newset');
-  await page.fill('input[name=name]', 'First dataset');
+  await page.fill('input[name=name]', 'First test_set');
   await submit();
   await click('newcase');
   await page.fill('input[name=name]', 'Hello');
@@ -124,7 +180,10 @@ try {
   await page.selectOption('[name=type]', 'Text contains');
   await page.fill('[name=spec]', 'Hi');
   await page.click('#ruleForm [type=submit]');
+  await page.waitForSelector('[data-do=newrun]');
+  assert.equal(await page.locator('[data-do=compare], [data-do="view:inline"]').count(), 0);
   await click('newrun');
+  assert.equal(await page.locator('[name=mode] option').count(), 1);
   await submit();
   await wait('Recorded answer');
   await wait('100%');

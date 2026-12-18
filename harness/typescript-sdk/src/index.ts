@@ -18,6 +18,7 @@ import { normalizeSafety, type SafetyOptions, type SafetyHandler, type SafetyCon
 export * from "./safety.js";
 import { Service, type ServiceOptions } from "./service.js";
 export * from "./service.js";
+export * from "./variations.js";
 export * from "./coding.js";
 export * from "./attempt-output.js";
 import { randomUUID } from "node:crypto";
@@ -1681,3 +1682,4 @@ export type {
 } from "./mailroom.js";
 export { SDK_VERSION } from "./version.js";
 export * from "./observe.js";
+export { loadProject, type ProjectBindings, type LoadedProject } from "./project.js";

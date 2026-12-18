@@ -10,6 +10,8 @@ Preserve their chosen UI framework, model and deployment target.
 
 ## Choose the track
 
+- For project files, variations and named Observe evaluations in a project-aware build, read [Projects](references/projects.md).
+
 - Read [SDK integration](references/sdk.md) for the shared lifecycle and package contract.
 - For custom tools, directory scope and tool-activity display, read [Tools](references/tools.md).
 - For approval modes and the complete streaming/approval/resume loop, read [Approvals](references/approvals.md).

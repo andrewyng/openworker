@@ -1945,7 +1945,7 @@ dialog .panelhead {
   width: 14px;
   transition: transform 0.12s;
 }
-.ruleblock[open] summary > .icon {
+.ruleblock[open] > summary > .icon {
   transform: rotate(90deg);
 }
 .ruleblock .formbox {
@@ -2441,5 +2441,196 @@ form .validation {
   }
   .brand span {
     display: none;
+  }
+}
+.review-grid {
+  grid-template-columns: minmax(0, 1fr) minmax(262px, 35%);
+  gap: 22px;
+}
+.review-grid h2 {
+  font-size: 14px;
+}
+.review-grid .reviewer {
+  gap: 12px;
+}
+.reviewer > p {
+  margin: 0;
+  font-size: 12.5px;
+}
+.conversation-turn {
+  padding: 14px 0 4px;
+}
+.conversation-turn + .conversation-turn {
+  margin-top: 11px;
+  border-top: 1px solid var(--line);
+}
+.conversation-turn h3 {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-weight: 500;
+  margin: 0 0 10px;
+}
+.conversation-turn ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.conversation-event {
+  position: relative;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  line-height: 24px;
+  font-size: 13px;
+}
+.conversation-event:not(:last-child) {
+  padding-bottom: 14px;
+}
+.conversation-event:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  top: 25px;
+  bottom: 1px;
+  width: 1px;
+  left: 11.5px;
+  background: var(--edge);
+}
+.conversation-event .event-icon {
+  display: grid;
+  place-items: center;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--plate);
+}
+.conversation-event .event-icon.blue {
+  background: var(--tint);
+}
+.conversation-event .event-icon .icon {
+  height: 14px;
+  width: 14px;
+}
+.conversation-event .wraptext {
+  margin: 2px 0 0;
+  line-height: 1.6;
+}
+.tool-event summary,
+.review-reasons summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  list-style: none;
+  cursor: pointer;
+  line-height: 1.5;
+}
+.tool-event summary::-webkit-details-marker,
+.review-reasons summary::-webkit-details-marker {
+  display: none;
+}
+.tool-event summary > .icon,
+.review-reasons summary > .icon {
+  width: 14px;
+  color: var(--muted);
+}
+.tool-event[open] > summary > .icon,
+.tool-raw[open] > summary > .icon,
+.review-reasons[open] > summary > .icon {
+  transform: rotate(90deg);
+}
+.tool-event > summary {
+  min-height: 25px;
+  padding: 2px 0;
+}
+.tool-event code {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: var(--ink);
+  font-weight: 500;
+}
+.tool-event summary:hover,
+.tool-event summary:hover code {
+  color: var(--blue);
+}
+.tool-event .pill {
+  margin-left: auto;
+}
+.tool-payload h4,
+.tool-raw > summary {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 8px 0 3px;
+  font-weight: 500;
+}
+.tool-raw > summary {
+  color: var(--blue);
+  margin: 12px 0 7px;
+}
+.raw-block {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--plate);
+  margin: 6px 0;
+  position: relative;
+  min-width: 0;
+}
+.raw-block pre,
+.payload .raw-block pre {
+  font:
+    400 12px/1.6 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  max-height: 260px;
+  padding: 9px 35px 9px 11px;
+  margin: 0;
+  border: 0;
+  min-height: 38px;
+}
+.raw-block .iconbutton {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  color: var(--muted);
+}
+.raw-block .iconbutton:hover {
+  color: var(--blue);
+}
+.review-reasons {
+  background: var(--plate);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--second);
+}
+.review-reasons > summary {
+  padding: 11px 13px;
+  gap: 10px;
+}
+.review-reasons > div {
+  border-top: 1px solid var(--line);
+  padding: 12px 15px;
+}
+.capture-timeline > .conversation {
+  max-height: 42vh;
+  margin-top: 10px;
+  overflow: auto;
+  padding: 0 5px 4px 0;
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 1100px) {
+  .review-grid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 660px) {
+  .review-reasons > summary {
+    flex-wrap: wrap;
+  }
+  .review-reasons > summary > span:last-child {
+    width: 100%;
   }
 }

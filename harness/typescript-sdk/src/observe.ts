@@ -102,6 +102,14 @@ export interface ObserveExport {
   token: string;
   service: string;
   version?: string;
+  /** Online policies need project and agent. Add the full run identity for paired comparisons. */
+  correlation?: {
+    project: string;
+    agent: string;
+  } & (
+    | { variation?: string; run?: never; testSet?: never; revision?: never; caseId?: never }
+    | { variation: string; run: string; testSet: string; revision: string; caseId: string }
+  );
   tag?: string;
   /** Mark the final turn of a completed session. */
   complete?: boolean;
@@ -148,7 +156,19 @@ export async function exportObserveTurn(record: RunRecord, options: ObserveExpor
   const end = options.endedMs ?? Date.now(),
     start = end - (record.wallMs ?? 0);
   const nanos = (ms: number) => String(BigInt(Math.trunc(ms)) * 1000000n);
-  const shared = { 'gen_ai.conversation.id': session, 'gen_ai.turn.id': turn, 'observe.tag': options.tag };
+  const ids = options.correlation;
+  const shared = {
+    'gen_ai.conversation.id': session,
+    'gen_ai.turn.id': turn,
+    'observe.tag': options.tag,
+    'openworker.project.id': ids?.project,
+    'openworker.agent.id': ids?.agent,
+    'openworker.variation.id': ids?.variation,
+    'openworker.run.id': ids?.run,
+    'openworker.test_set.id': ids?.testSet,
+    'openworker.test_set.revision': ids?.revision,
+    'openworker.case.id': ids?.caseId,
+  };
   const content = options.includeContent;
   const root = {
     traceId,
@@ -183,6 +203,7 @@ export async function exportObserveTurn(record: RunRecord, options: ObserveExpor
     attributes: attrs({
       ...shared,
       'gen_ai.tool.name': step.tool ?? step.qualifiedTool ?? 'unknown',
+      'openworker.tool.qualified_name': step.qualifiedTool,
       'openworker.outcome': step.outcome,
       'gen_ai.tool.call.arguments': content ? step.arguments : null,
       'gen_ai.tool.call.result': content ? step.result : null,
@@ -195,7 +216,7 @@ export async function exportObserveTurn(record: RunRecord, options: ObserveExpor
         resource: {
           attributes: attrs({ 'service.name': options.service, 'service.version': options.version }),
         },
-        scopeSpans: [{ spans: [root, ...tools] }],
+        scopeSpans: [{ scope: { name: 'openworker.sdk' }, spans: [root, ...tools] }],
       },
     ],
   });

@@ -93,6 +93,7 @@ try {
     await exportObserveTurn(record, {
       endpoint: new URL(full).origin + '/v1/traces',
       service: 'support-agent',
+      correlation: { project: 'demo', agent: 'support', variation: 'original', run: 'sdk-test', test_set: 'billing', revision: '1', caseId: 'duplicate' },
       version: 'v3',
       token,
       tag: 'billing',
@@ -101,7 +102,10 @@ try {
     });
   const exported = await get(full, 'sessions?app=support-agent');
   assert.equal(exported.sessions.length, 1);
+  assert.equal(exported.sdk, true);
   const saved = await get(full, 'session?app=support-agent&sid=' + exported.sessions[0].id);
+  assert.equal(saved.steps[0].attributes['openworker.case.id'], 'duplicate');
+  assert.equal(saved.steps[0].attributes['openworker.run.id'], 'sdk-test');
   assert.equal(saved.case.reply, record.finalOutput);
   assert.equal(saved.case.messages.length, 1);
   assert.equal(saved.steps[0].closed, true);

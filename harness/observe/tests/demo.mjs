@@ -3,10 +3,10 @@
 import { fixture } from './workflow.mjs';
 const f = await fixture();
 try {
-  await f.seed();
+  await f.seed(true);
   console.log('Local test only. The temporary database is discarded on exit.');
-  console.log('Review queue → Confirm failure → Add to dataset → Run experiment.');
-  console.log('Choose Run the agent again, compare v3 with v4 and enable execution.');
+  console.log('Review queue → Confirm failure → Add to test set → Compare versions.');
+  console.log('Compare v3 with v4 and enable execution.');
   console.log(f.url());
   await new Promise((resolve) => {
     process.once('SIGINT', resolve);

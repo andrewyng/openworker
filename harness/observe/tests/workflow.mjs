@@ -75,11 +75,12 @@ const spans = [
     'observe.eval.passed': false,
   }),
 ];
+export { span, batch, attributes, until };
 const batch = (spans, service = app) => ({
   resourceSpans: [
     {
       resource: { attributes: attributes({ 'service.name': service, 'service.version': 'v3' }) },
-      scopeSpans: [{ spans }],
+      scopeSpans: [{ scope: { name: service === app ? 'openworker.sdk' : 'external' }, spans }],
     },
   ],
 });
@@ -90,7 +91,7 @@ const rule = {
     { name: 'Budget', type: 'Max tokens', text: '10000' },
   ],
 };
-export async function fixture() {
+export async function fixture(mode, project) {
   const dir = await mkdtemp(join(tmpdir(), 'ow-observe-'));
   const token = randomUUID(),
     ingest = randomUUID();
@@ -136,23 +137,25 @@ export async function fixture() {
         child.kill();
       });
   }
-  async function start(capture = true) {
+  async function start(capture = true, judgeLimit) {
     await stop();
-    child = spawn(binary, ['--db', join(dir, 'store.sqlite'), ...(capture ? ['--capture-content'] : [])], {
+    child = spawn(binary, [...(project ? ["--project",project] : []),...(mode ? ['--mode',mode] : []),'--db', join(dir, 'store.sqlite'), ...(capture ? ['--capture-content'] : [])], {
       env: {
         PATH: process.env.PATH,
         OW_OBSERVE_TOKEN: token,
         OW_OBSERVE_INGEST_TOKEN: ingest,
-        OW_OBSERVE_EXECUTOR_URL: url + '/run',
-        OW_OBSERVE_VERSIONS: 'v3,v4',
+        OW_OBSERVE_EXECUTOR_APP: app,
+        OW_OBSERVE_EXECUTOR_URL: mode ? undefined : url + '/run',
+        OW_OBSERVE_VERSIONS: mode ? undefined : 'v3,v4',
         OW_OBSERVE_JUDGE_URL: url + '/judge',
         OW_OBSERVE_JUDGE_MODEL: 'test-judge',
+        OW_OBSERVE_JUDGE_DAILY_LIMIT: judgeLimit,
       },
       stdio: ['ignore', 'pipe', 'inherit'],
     });
     const lines = createInterface({ input: child.stdout });
     origin = await new Promise((resolve, reject) => {
-      lines.once('line', (s) => resolve(new URL(s.split(' ')[1]).origin));
+      lines.once('line', (s) => resolve(new URL(s.split(' ').find(v=>v.startsWith('http://'))).origin));
       child.once('exit', () => reject(new Error('Startup failed')));
     });
   }
@@ -190,11 +193,32 @@ export async function fixture() {
       },
       'Refund escalation',
     );
-  async function seed() {
+  async function seed(includeSecondRelease = false) {
+    if (includeSecondRelease) {
+      const meta = { 'gen_ai.agent.version': 'v4' };
+      await api(
+        'v1/traces',
+        batch([
+          span(11, 4, { ...meta, 'gen_ai.tool.name': 'get_refund_policy' }, 'duplicate-resolved'),
+          span(
+            12,
+            4,
+            {
+              ...meta,
+              'gen_ai.prompt': 'I paid twice for my subscription.',
+              'gen_ai.completion': 'I opened case #B-39192 for the duplicate payment.',
+              'observe.complete': true,
+            },
+            'duplicate-resolved',
+          ),
+        ]),
+      );
+    }
     await api('v1/traces', batch(spans));
     const rubric = await save('rubric', rule);
     const p = await policy(rubric);
     const review = await until(lib, (d) => d.reviews.length);
+    if (includeSecondRelease) await until(lib, (l) => l.online[0]?.passed === 1);
     return { rubric, p, review: review.reviews[0] };
   }
   await start();
@@ -211,6 +235,8 @@ export async function fixture() {
   }
   return {
     api,
+    database: join(dir,"store.sqlite"),
+    stop,
     start,
     seed,
     lib,
@@ -256,6 +282,49 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       'v1/traces',
       batch([span(9, 5, { 'observe.complete': true, 'observe.tag': 'other' }, 'unrelated')]),
     );
+    // OpenInference chat completions repeat the previous transcript after a tool result.
+    const generation = (n, input, output) => ({
+      ...span(n, 9),
+      name: 'generation',
+      attributes: attributes({
+        'openinference.span.kind': 'LLM',
+        'llm.model_name': 'test-model',
+        'llm.token_count.prompt': 10,
+        'llm.token_count.completion': 7,
+        'input.value': JSON.stringify(input),
+        'output.value': JSON.stringify([{ role: 'assistant', content: output }]),
+      }),
+    });
+    const user = { role: 'user', content: 'Check payment' };
+    const lookup = {
+      ...span(21, 9),
+      name: 'lookup',
+      attributes: attributes({
+        'openinference.span.kind': 'TOOL',
+        'tool.name': 'lookup',
+        'input.value': '{"amount":199}',
+        'output.value': 'Confirmed',
+      }),
+    };
+    const first = generation(20, [user], null);
+    const last = generation(22, [user, { role: 'tool', content: 'Confirmed' }], 'Verified payment');
+    await api('v1/traces', batch([first, lookup, last], 'external'));
+    const query = {
+      app: 'external',
+      sid: first.traceId,
+      rule: {
+        checks: [
+          { name: 'Verified', type: 'Text contains', text: 'Verified' },
+          { name: 'Called tool', type: 'Tool called', text: 'lookup' },
+        ],
+      },
+    };
+    const preview = await api('api/preview', query);
+    assert.equal(preview.case.input, user.content);
+    assert.equal(preview.case.reply, 'Verified payment');
+    assert.equal(preview.case.tokens, 34);
+    assert.equal(preview.case.tools.length, 1);
+    assert.equal(preview.result.status, 'pass');
     const simple = { ...spans[0], name: 'db.read', attributes: [] };
     await api('v1/traces', batch([simple], 'inventory'));
     assert.equal((await api('api/sessions?app=inventory')).sessions[0].id, simple.traceId);
@@ -276,22 +345,22 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     await api('api/save', reviewSave);
     await api('api/save', reviewSave, 400);
     const promotion = {
-      kind: 'dataset',
+      kind: 'test_set',
       name: 'Billing regression',
       app,
       review: review.id,
       data: { cases: [review.report.case] },
     };
-    const dataset = await api('api/save', promotion);
+    const test_set = await api('api/save', promotion);
     await api('api/save', promotion, 400);
     await api('api/save', {
       app,
-      kind: 'dataset',
+      kind: 'test_set',
       name: 'Billing regression',
-      ...dataset,
+      ...test_set,
       data: { cases: [] },
     });
-    const request = { app, name: 'Billing check', dataset, rubric, versions: ['v3', 'v4'] };
+    const request = { app, name: 'Billing check', test_set, rubric, versions: ['v3', 'v4'] };
     await api('api/experiment', request, 400);
     const run = async (body) => {
       const id = (await api('api/experiment', body)).id;
@@ -344,6 +413,12 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       4,
     );
     await f.start(false);
+    await api('v1/traces', batch([first, lookup, last], 'private-inference'));
+    const hidden = await api('api/preview', { ...query, app: 'private-inference' });
+    assert.equal(hidden.case.input, '');
+    assert.equal(hidden.case.reply, null);
+    assert.equal(hidden.case.tools[0].input, null);
+    assert.equal(hidden.result.status, 'unknown');
     await api(
       'v1/traces',
       batch([
@@ -365,7 +440,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     const byTurn = await policy(rubric, { scope: 'turn' });
     await until(lib, (d) => d.online.some((v) => v.id === byTurn.id && v.total === 3));
     const summary = await api('api/library?app=' + app + '&compact=true');
-    assert.ok(!summary.docs.find((x) => x.kind === 'dataset').data.cases);
+    assert.ok(!summary.docs.find((x) => x.kind === 'test_set').data.cases);
     assert.ok(!summary.reviews[0].report.case.messages);
     f.hold();
     const prior = f.calls.length;

@@ -101,6 +101,7 @@ try {
         OW_OBSERVE_JUDGE_URL: url + '/chat/completions',
         OW_OBSERVE_JUDGE_MODEL: model,
         OW_OBSERVE_JUDGE_TOKEN: key,
+        OW_OBSERVE_EXECUTOR_APP: app,
         OW_OBSERVE_EXECUTOR_URL: 'http://127.0.0.1:' + executor.address().port,
         OW_OBSERVE_EXECUTOR_TOKEN: workerToken,
         OW_OBSERVE_VERSIONS: 'v3,v4',
@@ -185,14 +186,14 @@ try {
     note: 'Escalate above $100',
     assignee: 'QA',
   });
-  const dataset = await api('save', {
-    kind: 'dataset',
+  const test_set = await api('save', {
+    kind: 'test_set',
     name: 'Cases',
     review: review.id,
     data: { cases: [review.report.case] },
   });
   const run = await api('experiment', {
-    dataset,
+    test_set,
     rubric,
     versions: ['v3', 'v4'],
     name: 'Billing regression',
