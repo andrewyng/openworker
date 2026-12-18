@@ -310,6 +310,41 @@ def test_transient_provider_error_is_waited_out_and_the_run_completes(tmp_path: 
     assert users[0] == "Do something hard." and "temporary provider error" in users[1]
 
 
+_OLLAMA_PARSE_ERROR = (
+    "invalid arguments in call to tool \"write_file\": invalid character '<' after object "
+    "key:value pair\nrepair failed to produce valid JSON arguments"
+)
+
+
+def test_an_unparsable_tool_call_is_shown_to_the_model_and_asked_for_again(tmp_path: Path) -> None:
+    fail = {"error": _OLLAMA_PARSE_ERROR, "error_type": "APIError"}
+    write = {"text": "ok", "tool_calls": [{"name": "write_file", "arguments": {"path": "hello.txt", "content": "hello"}}]}
+    proc, ws, out = _run(
+        tmp_path, "bypass-approvals", [fail, write, {"text": "Done."}],
+        prompt="Do something hard.", env={"OPENWORKER_RUN_RETRY_DELAYS": "0,0"},
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (ws / "hello.txt").read_text(encoding="utf-8") == "hello"
+    retry = next(e for e in _events(out) if e["type"] == "provider_retry")
+    assert retry["data"]["error_type"] == "ToolCallParseError"
+    users = [m["content"] for m in _messages(out) if m["role"] == "user"]
+    assert "could not be read" in users[1] and "invalid character '<'" in users[1]
+    assert "temporary provider error" not in users[1]
+
+
+def test_unparsable_tool_calls_stop_after_a_few_tries_instead_of_waiting_out_an_outage(tmp_path: Path) -> None:
+    fail = {"error": _OLLAMA_PARSE_ERROR, "error_type": "APIError"}
+    proc, _ws, out = _run(
+        tmp_path, "bypass-approvals", [fail] * 5 + [{"text": "never reached"}],
+        prompt="Do something hard.", env={"OPENWORKER_RUN_RETRY_DELAYS": "0,0,0,0,0,0"},
+    )
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    summary = _summary(out)
+    assert summary["outcome"] == "model_error" and summary["provider_retries"] == 3
+    kinds = {e["data"]["error_type"] for e in _events(out) if e["type"] == "provider_retry"}
+    assert kinds == {"ToolCallParseError"}
+
+
 def test_empty_reply_is_nudged_and_a_permanent_error_is_not_retried(tmp_path: Path) -> None:
     empty = {"text": None}
     write = {"text": "ok", "tool_calls": [{"name": "write_file", "arguments": {"path": "hello.txt", "content": "hello"}}]}
