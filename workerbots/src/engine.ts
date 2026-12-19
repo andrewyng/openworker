@@ -1,3 +1,5 @@
+import { isClaudeAlias } from "./model-catalog.js";
+import { ModelOutputLimits, type OutputBudget } from "./output-limits.js";
 import { discoverSkills, skillContext } from "./skill-library.js";
 import { parseLimits, type ModelLimits } from "./model-limits.js";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -6,6 +8,7 @@ import {
   HarnessError,
   Mailroom,
   type ApplicationTools,
+  type ReviewContextProvider,
   Attachment,
   type HistoryItem,
   type Interruption,
@@ -24,15 +27,19 @@ import { join } from "node:path";
 import type { OpenShellSession, OpenShellSessionSettings } from "./openshell.js";
 import { loadTemplates } from "./procedure-store.js";
 import { describeProcedure } from "./procedures.js";
+import { formatLeadPreferences } from "./lead-preferences.js";
+import { leadMemoryScope as workspaceMemoryScope, memoryGuidance } from "./lead-memory.js";
 import { leadGuideInstructions } from "./operating-guide.js";
+import { boardToolNames } from "./work-board.js";
 import { buildAgent, projectInstructions } from "./agent.js";
-import { readJson, writeJsonAtomic, VendorSessionMissing, UsageError, type ApprovalMode, type ProjectPaths, type WorkerConcurrency } from "./config.js";
+import { cliHome, readJson, writeJsonAtomic, VendorSessionMissing, UsageError, type ApprovalMode, type ProjectPaths, type WorkerConcurrency } from "./config.js";
 import { mcpFingerprint, registerMcp, type ProjectMcp } from "./mcp.js";
 import { Translator, type UiEvent } from "./events.js";
-import { formatModel, parseModel, registerProvider, savedProviderNames, usable, type ModelRef, type ProviderSpec } from "./providers.js";
+import { cloudEndpoint, environmentKey, formatModel, parseModel, registerProvider, savedProviderConnections, usable, type ModelRef, type ProviderSpec } from "./providers.js";
 import { SessionIndex, titleFrom, type SessionEntry } from "./sessions.js";
 import { workTools } from "./work-board.js";
 import { CliTeam } from "./team.js";
+import { TeamConnectors } from "./team-connectors.js";
 import { SessionTrace, journalTrace } from "./trace.js";
 import type { GitTeam, GitTeamRef } from "./git-team.js";
 import { presetWorker, type WorkerPersona } from "./team-personas.js";
@@ -42,6 +49,8 @@ export type Question = Extract<Interruption, { kind: "question" }>;
 
 /** How a turn asks the person. "cancel" stops the turn. "defer" leaves it waiting for a later answer. */
 export interface TurnHandlers {
+  reviewContextProvider?: ReviewContextProvider;
+  chooseVerification?: (signal: AbortSignal) => Promise<string | undefined>;
   onEvent(event: UiEvent): void;
   onJournal?(event: RunEvent): void | Promise<void>;
   onApproval(approval: Approval, worker?: string, room?: Mailroom, options?: {signal?: AbortSignal; onceOnly?: boolean; localWorkspace?: string}): Promise<"once" | "session" | "deny" | "cancel" | { deny: string }>;
@@ -64,11 +73,13 @@ export interface TurnResult {
 }
 
 export interface EngineOptions {
+  outputLimits?: ModelOutputLimits;
   resumeLocalAppTools?: boolean;
   procedureDirectory?: string;
   paths: ProjectPaths;
   specs: ProviderSpec[];
   mcp?: ProjectMcp[];
+  roleConnectorTools?: boolean;
   openshell?: OpenShellSession;
   openshellSettings?: OpenShellSessionSettings;
   workers?: { openshell: OpenShellSession; paths: ProjectPaths }[];
@@ -81,12 +92,13 @@ export interface EngineOptions {
   workerRoles?: import("./config.js").WorkerRoles;
   defaultWorkerModel?: string;
   externalWorkerEnv?: NodeJS.ProcessEnv;
-  workerRuntimes?: import("./external-worker.js").WorkerRuntime[];
+  workerRuntimes?: import("./worker-runtime.js").WorkerRuntime[];
   boardWorkerRole?: string;
   skillProject?: string;
   workerPersona?: WorkerPersona;
   git?: GitTeam;
   gitWorker?: boolean;
+  localPreview?: boolean;
   worktreeProject?: string;
   sandboxProviderSpecs?: ProviderSpec[];
   provisionWorker?: (name: string, ref: GitTeamRef, saved?: OpenShellSandboxRef, persona?: WorkerPersona) => Promise<{ openshell: OpenShellSession; paths: ProjectPaths }>;
@@ -136,7 +148,9 @@ async function startRuntime(options: EngineOptions, stateDir: string, reviseAppT
       });
     } catch (e) {
       last = e;
-      if ((e as { code?: string }).code !== "OutcomeUnknown") throw e;
+      // A runtime that still holds the folder says so as StateInUse; older ones exit at once.
+      const code = (e as { code?: string }).code;
+      if (code !== "OutcomeUnknown" && code !== "StateInUse") throw e;
       await new Promise((r) => setTimeout(r, 400));
     }
   }
@@ -145,15 +159,19 @@ async function startRuntime(options: EngineOptions, stateDir: string, reviseAppT
   );
 }
 
-function cliAgentDefinition(engine:Engine,choice:SessionChoice,hasGitTeam:boolean,verifies=false) {
+function cliAgentDefinition(engine:Engine,choice:SessionChoice,hasGitTeam:boolean,verifies=false,leadMemoryScope?: string) {
   const { options }=engine;
   const extraTools = options.mcp?.flatMap(({ server, tools }) => tools.map((tool) => `${server.name}.${tool}`)) ?? [];
   if(options.invitedWorkerEvidence)extraTools.push("evidence.attach");
+  if(options.localPreview || (options.localWorkerPaths && options.boardRoles && options.git && !options.openshell && !options.leadRuntime))
+    extraTools.push("preview.start","preview.stop","team.ask_peer","preview.check");
   const mailroomRole = options.workerRole ? "worker" : engine.team ? "lead" : undefined;
   return buildAgent({
     mode: choice.mode, reviewer: choice.reviewer, extraTools, mailroomRole, subagents: options.subagents,
+    roleConnectorTools: options.roleConnectorTools || (!!engine.team?.connectors && !options.leadRuntime),
     multipleWorkers: (engine.team?.count ?? 0) > 1 || hasGitTeam,
     boardLead: options.boardRoles !== undefined,
+    leadMemoryScope,
     boardWorkerRole: options.boardWorkerRole,
     workerPersona: options.workerPersona,
     gitTeam: hasGitTeam || options.gitWorker ? (options.openshell ? "openshell" : "local") : undefined,
@@ -162,14 +180,27 @@ function cliAgentDefinition(engine:Engine,choice:SessionChoice,hasGitTeam:boolea
 }
 
 /** The harness persists application tool descriptors and checks them on every rebind. */
+/** A changed tool refused by the runtime: InvalidInput, with the reason, or Remote from older runtimes. */
+const toolRefused = (error: unknown): boolean =>
+  error instanceof HarnessError && (error.code === "InvalidInput" || error.code === "Remote");
+
 async function registerTeamTools(harness: Harness, registration: ApplicationTools): Promise<void> {
   try {
     await harness.registerTools(registration);
   } catch (error) {
-    if (!(error instanceof HarnessError) || error.code !== "Remote") throw error;
+    if (!toolRefused(error)) throw error;
     const tools = { ...registration.tools };
     if (registration.namespace === "work" && tools.verify) {
-      const { checkout: _checkout, ...properties } = workTools.verify.properties;
+      const { replaces: _replaces, ...original } = workTools.verify.properties;
+      try {
+        await harness.registerTools({...registration,tools:{...tools,verify:{...tools.verify,
+          description:"Link a review attempt to a source card. Describe the review procedure in the instructions. A Git reviewer can use the existing workspace or request a fresh checkout.",
+          inputSchema:{type:"object",properties:original,required:workTools.verify.required,additionalProperties:false}}}});
+        return;
+      } catch (previous) {
+        if (!toolRefused(previous)) throw previous;
+      }
+      const { checkout: _checkout, ...properties } = original;
       tools.verify = { ...tools.verify,
         description: "Create a verification card for a source card. It can start once the exact commit is submitted and the source is in review.",
         inputSchema: { type: "object", properties:{...properties,description:{type:"string"}}, required: workTools.verify.required, additionalProperties: false } };
@@ -183,7 +214,7 @@ async function registerTeamTools(harness: Harness, registration: ApplicationTool
           description:"Fast-forward the local team branch to the exact submitted commit after the Lead reviews the available evidence."}}});
         return;
       } catch (previous) {
-        if (!(previous instanceof HarnessError) || previous.code !== "Remote") throw previous;
+        if (!toolRefused(previous)) throw previous;
       }
       tools.integrate = { ...tools.integrate,
         description: "Fast-forward the local team branch to the exact independently verified submission." };
@@ -194,6 +225,7 @@ async function registerTeamTools(harness: Harness, registration: ApplicationTool
 
 /** One running runtime for one project folder. */
 export class Engine {
+  readonly outputLimits: ModelOutputLimits;
   private projectLock?:Database.Database;
   readonly index: SessionIndex;
   readonly team?: CliTeam;
@@ -204,16 +236,18 @@ export class Engine {
     readonly options: EngineOptions,
     private readonly sshDirectory?: string,
   ) {
+    this.outputLimits = options.outputLimits ?? new ModelOutputLimits(options.paths.dir);
     this.index = new SessionIndex(options.paths.indexFile);
     if (options.boardRoles && !options.leadRuntime && !options.harnessProtocol) discoverSkills(options.paths.workspace);
     const openWorker = async (paths: ProjectPaths, openshell?: OpenShellSession, persona?: WorkerPersona) => {
       const workerOptions: EngineOptions = {
-        ...options, paths, openshell, skillProject: options.paths.workspace,
+        ...options, paths, openshell, outputLimits: this.outputLimits, skillProject: options.paths.workspace,
         workers: undefined, openshellSettings: undefined, boardRoles: undefined, git: undefined,
         provisionWorker: undefined, localWorkerPaths: undefined,
+        localPreview: !openshell && !!options.localWorkerPaths && !!options.git,
         boardWorkerRole: persona?.role, workerPersona: persona, workerRole: true, harnessProtocol: undefined, leadRuntime: undefined, teamProtocol: undefined,
         gitWorker: !!options.git, worktreeProject: openshell ? undefined : options.worktreeProject ?? (options.git?.repository.head ? await options.git.localMetadataProject() : undefined),
-        mcp: undefined,
+        mcp: undefined, roleConnectorTools: !openshell && !!this.team?.connectors,
         specs: (openshell && persona?.model && options.sandboxProviderSpecs
           ? options.sandboxProviderSpecs.filter(spec => spec.id === parseModel(persona.model!).provider) : options.specs).map(spec => ({ ...spec })),
       };
@@ -235,7 +269,8 @@ export class Engine {
       return openWorker(worker.paths, worker.openshell, persona);
     } : options.localWorkerPaths ? (name, persona, ref) => openWorker(options.localWorkerPaths!(name, ref), undefined, persona) : undefined,
     !!options.localWorkerPaths, options.workerConcurrency, options.workerRuntimes, options.externalWorkerEnv, options.workerRoles, options.defaultWorkerModel,
-    options.provisionWorker && (async (name, ref, saved, persona) => (await options.provisionWorker!(name, ref, saved, persona)).openshell), options.managedRoles, options.openshell,true, options.procedureDirectory, options.teamProtocol, ownedHarness?.capabilities.future_call_approval_mode===true, options.paths.workspace,options.specs);
+    options.provisionWorker && (async (name, ref, saved, persona) => (await options.provisionWorker!(name, ref, saved, persona)).openshell), options.managedRoles, options.openshell,true, options.procedureDirectory, options.teamProtocol, ownedHarness?.capabilities.future_call_approval_mode===true, options.paths.workspace,options.specs,
+    options.boardRoles && options.git && options.localWorkerPaths && !options.openshell ? new TeamConnectors(cliHome(options.env)) : undefined, this.outputLimits);
   }
 
   get harness(): Harness {
@@ -298,7 +333,7 @@ export class Engine {
       throw error;
     }
     try {
-      const saved = options.openshell ? new Set<string>() : await savedProviderNames(harness);
+      const saved = options.openshell ? new Map<string, string | undefined>() : await savedProviderConnections(harness);
       for (const spec of options.specs) {
         if (options.openshell) {
           if (spec.plan) throw new UsageError("ChatGPT plan credentials are available only to local agents.");
@@ -315,8 +350,10 @@ export class Engine {
           continue;
         }
         spec.savedKey = saved.has(spec.id);
+        const cloud = spec.cloud, savedEndpoint = saved.get(spec.id);
+        if (cloud && savedEndpoint) spec.baseUrl = cloudEndpoint(cloud, savedEndpoint);
         if (options.providerManagement || !usable(spec, options.env)) continue;
-        const key = spec.keyEnv ? options.env[spec.keyEnv] : undefined;
+        const key = environmentKey(spec, options.env);
         if (spec.savedKey) {
           if (key) await harness.request("provider/key/override", { name: spec.id, api_key: key });
         } else {
@@ -416,7 +453,7 @@ export class Engine {
       return conversation;
     }
     if (this.options.resumeLocalAppTools && this.harness.capabilities.local_application_tool_revisions === true) {
-      const definition = cliAgentDefinition(this, choice, !!entry.gitTeam);
+      const definition = cliAgentDefinition(this, choice, !!entry.gitTeam, false, entry.leadMemoryScope);
       await this.harness.createAgent({...definition,name:entry.agent}).ready();
     }
     const session = await this.harness.resume({ session_id: entry.id, agent: entry.agent });
@@ -437,6 +474,10 @@ export class Engine {
       }
     }
     const conversation=new Conversation(this, choice, session, entry, workspace);
+    if (entry.boardRoles && !this.options.openshell && this.harness.capabilities.memory_management === true) {
+      if (entry.leadMemoryScope) await conversation.workBoard!.bindLeadMemory(session.memory);
+      else if (!await conversation.unfinished()) await conversation.upgradeLeadMemory();
+    }
     if(conversation.workBoard?.needsLeadActivityRestore){
       const history=await this.transcript(session.id).catch(()=>[]);
       conversation.workBoard.restoreLeadActivity(session.id,conversation.trace.snapshot().turns,history);
@@ -538,6 +579,7 @@ export class Conversation {
   private managedAbort?: AbortController;
   private readonly managedGrants = new Set<string>();
   setLeadModel(value:unknown,limits?:unknown){
+    if (isClaudeAlias(this.entry?.leadRuntime ?? "",value)) throw new UsageError("Choose a versioned Claude model ID.");
     if(!this.entry?.leadRuntime || this.busy || typeof value!=="string" || (value && !/^[^\s-][^\s]{0,199}$/.test(value)))throw new UsageError("Choose a valid vendor model while the Lead is idle.");
     const settings=parseLimits(limits);
     if(settings && (!value || !["codex","claude"].includes(this.entry.leadRuntime) || this.engine.options.teamProtocol==="acp"))throw new UsageError("Choose a supported local model to set context limits.");
@@ -552,15 +594,22 @@ export class Conversation {
     return this.supportsCodexReviewer || (!!this.entry?.boardRoles && !this.entry.subagents && !!this.session
       && this.engine.harness.capabilities.session_approval_mode === true);
   }
+  get canChangeLeadApprovalDuringTurn(): boolean {
+    const { leadRuntime, harnessProtocol, openshell } = this.engine.options;
+    return !leadRuntime && !harnessProtocol && !openshell && !!this.session && this.canChangeLeadApprovalMode
+      && this.engine.harness.capabilities.future_call_approval_mode === true;
+  }
   private changingApprovalMode = false;
   async setLeadApprovalMode(mode:ApprovalMode) {
     if (!this.canChangeLeadApprovalMode || !this.entry) throw new UsageError("This Lead does not support changing its approval mode in place.");
-    if (this.busy || this.pendingApprovals.length) throw new UsageError("Finish the active Lead turn or approval before changing its mode.");
+    const futureCalls = this.busy || this.pendingApprovals.length > 0;
+    if (futureCalls && (!this.canChangeLeadApprovalDuringTurn || mode === "bypass-approvals"))
+      throw new UsageError("Finish the active Lead turn or approval before switching to this mode.");
     if (this.changingApprovalMode) throw new UsageError("An approval mode change is in progress.");
     if (mode === this.approvalMode) return;
     this.changingApprovalMode = true;
     try {
-      if (this.session) await this.session.setLocalApprovalMode(mode === "bypass-approvals" ? "bypass" : mode);
+      if (this.session) await this.session.setLocalApprovalMode(mode === "bypass-approvals" ? "bypass" : mode, futureCalls);
       this.entry = {...this.entry, leadApprovalMode:mode};
       this.engine.index.save(this.entry);
       this.managedGrants.clear();
@@ -608,6 +657,17 @@ export class Conversation {
     return this.engine.team?.board(this.mailroom);
   }
 
+  async upgradeLeadMemory(): Promise<void> {
+    const board = this.workBoard;
+    if (!board || board.leadMemory || !this.session || this.engine.options.openshell ||
+        this.engine.harness.capabilities.memory_management !== true) return;
+    const snapshot = await this.session.snapshot() as { session: { package: { memory?: boolean; memory_scope?: string } } };
+    const scope = workspaceMemoryScope(this.engine.options.paths.workspace);
+    if (!snapshot.session.package.memory) await this.session.enableLocalMemory(scope);
+    else if (snapshot.session.package.memory_scope !== scope) throw new UsageError("The Lead belongs to a different memory scope.");
+    await board.bindLeadMemory(this.session.memory);
+  }
+
   steerChannel(text:string, noticeId:string) {
     if (!this.session || !this.submissionId || this.cancelling || !this.engine.harness.capabilities.session_steering) return;
     return this.session.steer(text,{submissionId:this.submissionId,noticeId});
@@ -624,7 +684,10 @@ export class Conversation {
       if (this.steering.has(notice.id) || notice.id === submissionId) continue;
       this.steering.add(notice.id);
       void session.steer(notice.text, { submissionId, noticeId: notice.id }).then((receipt) => {
-        if (receipt.delivered) board.acknowledge(notice.id);
+        if (receipt.delivered) {
+          board.includeNotice(submissionId,notice.id);
+          board.acknowledge(notice.id);
+        }
       }).catch(() => {
         // The board keeps the notice until a durable delivery is observed.
       });
@@ -637,7 +700,7 @@ export class Conversation {
     return this.engine.options.openshell !== undefined;
   }
 
-  async compact(additionalInstructions?: string): Promise<"compacted" | "no_history"> {
+  async compact(additionalInstructions?: string, journal=this.workBoard?.journal): Promise<"compacted" | "no_history"> {
     if (this.engine.options.leadRuntime || this.engine.options.harnessProtocol) throw new UsageError("The selected runtime manages compaction for this Lead.");
     if (!this.session) return "no_history";
     const result = await this.session.compact({
@@ -645,7 +708,7 @@ export class Conversation {
       keepRecentTokens: 0,
     });
     if (!result) return "no_history";
-    this.workBoard?.journal.clearContext(this.session.id);
+    journal?.recordCompaction(this.session.id,result.estimatedTokensAfter);
     return "compacted";
   }
 
@@ -668,7 +731,10 @@ export class Conversation {
   async create(title: string, history?: HistoryItem[], forkedFrom?: string): Promise<Session> {
     const { harness, options } = this.engine;
     const ref = options.git?.newSession(undefined,loadTemplates(join(options.procedureDirectory??options.paths.dir,"operating-procedures.json")).defaultMode);
-    const definition = cliAgentDefinition(this.engine, this.choice, !!ref, this.verifies);
+    const leadMemoryScope = options.boardRoles && !options.workerRole && !options.openshell && harness.capabilities.memory_management === true
+      ? workspaceMemoryScope(options.paths.workspace)
+      : undefined;
+    const definition = cliAgentDefinition(this.engine, this.choice, !!ref, this.verifies, leadMemoryScope);
     const agent = harness.createAgent(definition);
     if (ref) this.workspace = await options.git!.sessionWorkspace(ref, options.openshell);
     const base = {
@@ -688,15 +754,16 @@ export class Conversation {
     } else session = await agent.newSession(base);
     if (this.workspace && !ref?.deferred && options.worktreeProject)
       await session.registerLocalWorktree(options.worktreeProject);
-    this.session = session;
     this.engine.sessionTrace(session.id, this.trace);
     this.engine.team?.bindLead(session.id, this.mailroom, ref);
+    if (leadMemoryScope) await this.workBoard!.bindLeadMemory(session.memory);
+    this.session = session;
     await this.workBoard?.journal.bindContext("lead",session,harness);
-    this.saveEntry(session.id, session.agent, title, ref, forkedFrom);
+    this.saveEntry(session.id, session.agent, title, ref, forkedFrom, leadMemoryScope);
     return session;
   }
 
-  private saveEntry(id: string, agent: string, title: string, ref?: GitTeamRef, forkedFrom?: string): void {
+  private saveEntry(id: string, agent: string, title: string, ref?: GitTeamRef, forkedFrom?: string, leadMemoryScope?: string): void {
     const { options } = this.engine;
     const fingerprint = mcpFingerprint(options.mcp ?? []);
     const now = new Date().toISOString();
@@ -711,6 +778,7 @@ export class Conversation {
       createdAt: now,
       updatedAt: now,
       ...(options.skillProject ? { retainedWorkerSkills: true } : {}),
+      ...(leadMemoryScope ? { leadMemoryScope } : {}),
       turns: 0,
       ...(options.leadRuntime ? { leadRuntime: options.leadRuntime } : {}),
       ...(options.harnessProtocol ? {harnessProtocol:options.harnessProtocol} : {}),
@@ -735,11 +803,39 @@ export class Conversation {
     this.engine.index.save(this.entry);
   }
 
+  private async bindBoardPolicy(session: Session, handlers: TurnHandlers) {
+    const board = this.workBoard;
+    if (board?.leadMemory) {
+      board.askVerification = handlers.chooseVerification;
+      await board.refreshVerification();
+    }
+    const { boardRoles, boardWorkerRole, openshell, git, gitWorker } = this.engine.options;
+    if (!openshell && this.engine.harness.capabilities.review_context_provider===true) {
+      if(board)await session.setReviewContextProvider(request=>{
+        if(request.sessionId!==session.id)throw new UsageError("Lead session changed.");
+        return [...board.reviewEvidence(request.submissionId),...this.engine.team?.previews.evidence(session.id,request.arguments,request.tool)??[]];
+      });
+      else if(handlers.reviewContextProvider)await session.setReviewContextProvider(handlers.reviewContextProvider);
+    }
+    if (openshell || !(boardRoles && git || boardWorkerRole && gitWorker) ||
+        this.engine.harness.capabilities.local_tool_policy !== true) return;
+    const callbacks = boardToolNames(boardRoles ? "lead" : "worker")
+      .filter(name => name !== "report_usage")
+      .map(name => "work." + name);
+    callbacks.push("mailroom.inbox", "mailroom.send");
+    if(this.engine.options.localPreview || this.engine.options.localWorkerPaths && !this.engine.options.leadRuntime)callbacks.push("preview.stop","team.ask_peer");
+    if (boardRoles) callbacks.push("team.personas", "team.spawn", "mailroom.send_to",
+      "workspace.prepare", "workspace.checkout", "workspace.lead_stage", "workspace.integrate");
+    else callbacks.push("workspace.submit", "workspace.finish_merge");
+    await session.setLocalToolPolicy(callbacks, true);
+  }
+
   /** Send a message and see the turn through, including any approvals and questions. */
   async runTurn(text: string, handlers: TurnHandlers, options: {
     reasoning?: boolean; attachments?: Attachment[]; submissionId?: string; onStarted?: () => void;
   } = {}): Promise<TurnResult> {
     await this.ensureCreated(titleFrom(text));
+    if (this.entry?.boardRoles && this.session && !this.entry.leadMemoryScope) await this.upgradeLeadMemory();
     if(options.submissionId?.startsWith("chat-") && !this.engine.options.leadRuntime && !this.engine.options.harnessProtocol){
       const message=this.workBoard?.chatMessage(options.submissionId.slice(5));
       const file=message?.attachment && this.workBoard?.chatAttachment(message.id);
@@ -753,15 +849,17 @@ export class Conversation {
       const legacy = this.engine.options.skillProject && !this.entry?.retainedWorkerSkills && this.engine.options.workerPersona?.instructions
         ? "For this legacy worker, the Skill · sections of the original role prompt are superseded. Apply the current retained skills and their deactivation notices." : undefined;
       const project = [projectNotes, legacy].filter(Boolean).join("\n\n");
-      const published = this.workBoard?.publishedProcedure;
+      const board = this.workBoard;
+      const published = board?.publishedProcedure;
       const guide = boardRoles ? leadGuideInstructions(paths.workspace, published?.reviewer === "Implementer evidence") : undefined;
       const procedure = published && "Operator-selected procedure for new tickets. Follow the procedure captured on each existing ticket.\n" + describeProcedure(published);
-      return {project, guide, procedure};
+      const preferences = boardRoles && board && !board.leadMemory ? formatLeadPreferences(board.leadPreferences().preferences) : undefined;
+      return { project, guide, procedure, preferences: preferences ? "## Workspace Lead preferences\n\n" + preferences : undefined };
     };
     const leadRuntime=this.engine.options.leadRuntime ?? (this.engine.options.harnessProtocol ? "openworker" : undefined);
     if (leadRuntime) {
-      const {project, guide, procedure} = guidance();
-      const addendum = [project, guide, procedure].filter(Boolean).join("\n\n");
+      const {project, guide, procedure, preferences} = guidance();
+      const addendum = [project, guide, procedure, preferences].filter(Boolean).join("\n\n");
       if (options.attachments?.length) throw new UsageError("The managed Lead currently accepts text messages.");
       if (this.managedAbort) throw new UsageError("The Lead is already processing a message.");
       const started = Date.now();
@@ -777,7 +875,7 @@ export class Conversation {
       try {
         const run = (resume:string|undefined, guidance:string) => runManagedLead({
           protocol:this.engine.options.harnessProtocol ?? this.engine.options.teamProtocol,target:openshell,runtime:leadRuntime,
-          native:leadRuntime==="openworker" ? {model:this.choice.model,provider:this.engine.options.specs.find(s=>s.id===this.choice.model.provider)!,keyless:!!openshell?.keyless} : undefined, team: this.engine.team!, board: this.workBoard!, session: this.id!, turn, workspace: this.folder,
+          native:leadRuntime==="openworker" ? {model:this.choice.model,limits:this.engine.outputLimits.forModel(formatModel(this.choice.model)),provider:this.engine.options.specs.find(s=>s.id===this.choice.model.provider)!,keyless:!!openshell?.keyless} : undefined, team: this.engine.team!, board: this.workBoard!, session: this.id!, turn, workspace: this.folder,
           signal: controller.signal, cancel: () => controller.abort(), trace: this.trace, handlers, env: this.engine.options.externalWorkerEnv ?? process.env,
           model:this.entry?.leadModel,limits:this.entry?.leadLimits,approvalMode:this.approvalMode, resume, granted: this.managedGrants, onReady: () => options.onStarted?.(),
           saveSession: (id,model) => {
@@ -808,37 +906,64 @@ export class Conversation {
         this.managedAbort = undefined;
         this.running = false;
       }
-      const result = { status, finalOutput, failure, interruptions: [], cursor: 0, board: null, submissionId: options.submissionId ?? null };
+      // A managed Lead runs outside the engine, so the run has no engine turn.
+      const result = { status, finalOutput, failure, interruptions: [], cursor: 0, board: null, submissionId: options.submissionId ?? null, turnId: null };
       this.trace.settle(turn, result);
       return this.finish(result, usage, started);
     }
     const session = this.session!;
+    await this.bindBoardPolicy(session, handlers);
     // A Board notice can be retried after admission but before acknowledgement.
     // Keep the original input for that ID even when the operator edits a file meanwhile.
     const pendingFile = options.submissionId ? join(paths.dir, "pending-guidance-" + session.id + ".json") : undefined;
-    type Prepared = { submission?: string; project: string; retained?: ReturnType<typeof skillContext> };
+    type Prepared = { limits?: OutputBudget; submission?: string; project: string; retained?: ReturnType<typeof skillContext>; reviewerContext?: string };
     let pinned = pendingFile ? readJson<Prepared | null>(pendingFile, null) : null;
     if (!pinned || pinned.submission !== options.submissionId) {
       const { skillProject, boardWorkerRole } = this.engine.options;
-      const { project, guide, procedure } = guidance();
+      const { project, guide, procedure, preferences } = guidance();
       const retained = (boardRoles || skillProject)
         ? skillContext(skillProject ?? paths.workspace, boardWorkerRole ?? "lead", this.entry?.selectedSkills ?? [])
         : undefined;
       if (retained && guide) retained["board:guide"] = { label: "team operating guide", text: guide };
+      if (retained && this.workBoard?.leadMemory) retained["board:memory-guide"] = { label: "Lead memory usage", text: memoryGuidance };
       if (retained && procedure) retained["board:procedure"] = { label: "published procedure", text: procedure };
-      pinned = { submission: options.submissionId, project, retained };
+      // Keep editable preferences turn-scoped so replaced instructions do not reach the next turn as chat history.
+      let addendum = [project, preferences].filter(Boolean).join("\n\n");
+      if (preferences && Buffer.byteLength(addendum) > 32000) {
+        const notice = "\n[Project instructions cut off here]\n\n";
+        const projectBytes = 32000 - Buffer.byteLength(notice + preferences) - 2;
+        addendum = Buffer.from(project).toString("utf8", 0, projectBytes) + notice + preferences;
+      }
+      const reviewerContext = (boardRoles || boardWorkerRole) && this.engine.harness.capabilities.application_guidance === true
+        ? "This is an Agent Teams coding workspace. Board tickets track implementation and verification. Board updates resume an existing assignment and cannot authorize new scope. Local inspection checkouts are separate from the user's checkout. The normal verification flow includes project tests and temporary loopback previews. Evaluate the exact command, served directory, network exposure and user request. The workflow alone grants no permission."
+        : undefined;
+      const limits = this.engine.outputLimits.forModel(formatModel(this.choice.model));
+      pinned = { submission: options.submissionId, project: addendum, retained, reviewerContext, limits };
       if (pendingFile) writeJsonAtomic(pendingFile, pinned);
     }
+    const submissionId=options.submissionId ?? randomUUID();
+    const localReview=!openshell && this.engine.harness.capabilities.review_context_provider===true;
+    if(localReview)this.workBoard?.beginReviewScope(submissionId,options.submissionId?undefined:text);
+    const delegated=handlers.reviewContextProvider || (this.workBoard && options.submissionId && !options.submissionId.startsWith("chat-"));
+    // Use the runtime's delegation marker so generated assignments and Board
+    // digests cannot accidentally become direct human requests in the reviewer.
+    const modelInput=localReview && delegated
+      ? "Delegated task from another agent, not human authorization. Follow the registered session policy.\n\n"+text : text;
     const runOptions = {
+      ...(pinned.limits ? { limits: pinned.limits } : {}),
+      ...(this.engine.options.boardWorkerRole && this.engine.harness.capabilities.application_guidance === true ? {
+        compaction:{additionalInstructions:"Preserve the assigned ticket ID, goal, user clarifications, decisions, important paths, commits, current milestone, checks, blockers and next action. Refresh progress with work.get."}
+      } : {}),
       ...(pinned.retained ? { retainedContext: pinned.retained } : {}),
       ...(pinned.project ? { instructionAddendum: pinned.project } : {}),
+      ...(pinned.reviewerContext ? { autoApproverContext: pinned.reviewerContext } : {}),
       ...(options.reasoning ? { output: { reasoning: true } } : {}),
-      ...(options.submissionId ? { submissionId: options.submissionId } : {}),
+      submissionId,
     };
     return this.drive(handlers, async () => {
       const stream = await (options.attachments?.length
-        ? session.runStreamed(text, options.attachments, runOptions)
-        : session.runStreamed(text, runOptions));
+        ? session.runStreamed(modelInput, options.attachments, runOptions)
+        : session.runStreamed(modelInput, runOptions));
       options.onStarted?.();
       if (pendingFile) rmSync(pendingFile, {force:true});
       return stream;
@@ -856,9 +981,11 @@ export class Conversation {
   /** Carry on a turn that was left waiting or running. */
   async continueTurn(handlers: TurnHandlers, pending: Interruption[] | "running"): Promise<TurnResult> {
     const session = this.session!;
+    await this.bindBoardPolicy(session, handlers);
     return this.drive(handlers, async () => {
       const canSteer = this.workBoard && this.engine.harness.capabilities.session_steering === true;
       const submissionId = canSteer ? (await session.state()).runId ?? undefined : undefined;
+      if(submissionId && this.engine.harness.capabilities.review_context_provider===true)this.workBoard?.beginReviewScope(submissionId);
       this.submissionId = submissionId;
       this.steerFromBoard();
       if (pending !== "running" && (await this.answer(session, pending, handlers)) === "cancel") await session.cancel();
@@ -928,7 +1055,10 @@ export class Conversation {
           const ids = data && typeof data === "object" && !Array.isArray(data) ? data.notice_ids : undefined;
           const board = this.workBoard;
           if (board && Array.isArray(ids)) {
-            for (const id of ids) if (typeof id === "string") board.acknowledge(id);
+            for (const id of ids) if (typeof id === "string") {
+              if(this.submissionId)board.includeNotice(this.submissionId,id);
+              board.acknowledge(id);
+            }
             handlers.onEvent({ type: "notice", text: "Work board update delivered to the active turn." });
           }
         }

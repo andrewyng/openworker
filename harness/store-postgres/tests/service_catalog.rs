@@ -910,3 +910,329 @@ fn scoped_apps_share_runs_pin_model_defaults_and_rotate_without_losing_ownership
     assert!(store.model_key_ciphertext("qwen").is_err());
     assert!(request(&renewed, "disabled", &second).is_err());
 }
+
+#[test]
+#[ignore = "requires disposable OW_PG_TEST_URL"]
+fn managed_versions_pin_assets_and_move_channels_without_rebinding_sessions() {
+    use openworker_store_postgres::{managed_agents::Change, SubmissionError};
+
+    let (_config, _, admin, app) = setup();
+    catalog(&admin);
+    let command = |key: &str, body: Value, validated: Option<String>| {
+        admin.change_managed_agent(
+            "support".into(),
+            "install".into(),
+            key.into(),
+            serde_json::from_value::<Change>(body).unwrap(),
+            validated,
+        )
+    };
+    command("create", json!({"action":"create","name":"Support"}), None).unwrap();
+    let definition = release();
+    let draft = |label: &str,
+                 expected_revision: Option<&str>,
+                 base: Option<&str>,
+                 revision: i32| {
+        json!({"action":"saveDraft","label":label,"expectedRevision":expected_revision,"base":base,
+               "definition":definition,"pins":[{"id":"refund-policy","revision":revision}]})
+    };
+    let upload = |revision: i32, text: &str| {
+        let body = json!({"action":"uploadAsset","assetId":"refund-policy","name":"Refund policy",
+                         "kind":"document","content":text});
+        assert_eq!(
+            command(&format!("asset-{revision}"), body.clone(), None).unwrap()["revision"],
+            revision
+        );
+        assert_eq!(
+            command(&format!("asset-{revision}"), body, None).unwrap()["revision"],
+            revision
+        );
+    };
+    let publish = |key: &str, revision: &Value| {
+        let body = json!({"action":"publish","draftRevision":revision});
+        let first = command(key, body.clone(), revision.as_str().map(str::to_owned)).unwrap();
+        assert_eq!(command(key, body, None).unwrap(), first);
+        first
+    };
+    upload(1, "Ask a supervisor.");
+    let first = command("draft-1", draft("First policy", None, None, 1), None).unwrap();
+    assert!(app.catalog_get("release", "support").is_err());
+    assert!(app.managed_agent("support".into()).is_err());
+    assert!(app
+        .change_managed_agent(
+            "support".into(),
+            "install".into(),
+            "foreign".into(),
+            serde_json::from_value(json!({"action":"publish","draftRevision":first["revision"]}))
+                .unwrap(),
+            None,
+        )
+        .is_err());
+    assert_eq!(
+        publish("publish-1", &first["revision"])["release"],
+        "support@1"
+    );
+    let channel = |key: &str, channel: &str, release: &str, expected: Option<&str>| {
+        command(
+            key,
+            json!({"action":"setChannel","channel":channel,"release":release,"expectedRelease":expected}),
+            None,
+        )
+    };
+    channel("first-production", "production", "support@1", None).unwrap();
+    let profile = app.catalog_get("profile", "shared@1").unwrap();
+    let input: Admission =
+        serde_json::from_value(json!({"agent":"support","project":"support"})).unwrap();
+    let pinned = app.admission_release("first-admission", "support").unwrap();
+    let operation = app
+        .service_admit(
+            "first-admission",
+            input.clone(),
+            pinned,
+            profile.clone(),
+            spec(),
+        )
+        .unwrap();
+    upload(2, "Open a ticket first.");
+    let second = command(
+        "draft-2",
+        draft("Escalate refund", None, Some("support@1"), 2),
+        None,
+    )
+    .unwrap();
+    let invalid = command(
+        "stale-draft",
+        draft("Stale", Some("unknown"), Some("support@1"), 2),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(
+        invalid.downcast_ref::<SubmissionError>(),
+        Some(&SubmissionError::Conflict)
+    );
+    assert_eq!(
+        publish("publish-2", &second["revision"])["release"],
+        "support@2"
+    );
+    assert_eq!(
+        app.catalog_get("release", "support@1").unwrap().assets[0].content,
+        "Ask a supervisor."
+    );
+    assert_eq!(
+        app.catalog_get("release", "support@2").unwrap().assets[0].content,
+        "Open a ticket first."
+    );
+    channel("staging", "staging", "support@2", None).unwrap();
+    channel("promote", "production", "support@2", Some("support@1")).unwrap();
+    assert!(channel("stale-channel", "production", "support@1", None).is_err());
+    assert!(admin
+        .catalog_activate(
+            "legacy-override",
+            "release",
+            "coder@1",
+            Some("support".into())
+        )
+        .is_err());
+    assert_eq!(
+        app.catalog_get("release", "support@production").unwrap().id,
+        "support@2"
+    );
+    assert_eq!(
+        app.catalog_get("release", "support@staging").unwrap().id,
+        "support@2"
+    );
+    let cached = app.admission_release("first-admission", "support").unwrap();
+    assert_eq!(cached.id, "support@1");
+    assert_eq!(
+        app.service_admit(
+            "first-admission",
+            input.clone(),
+            cached,
+            profile.clone(),
+            spec()
+        )
+        .unwrap()
+        .id,
+        operation.id
+    );
+    let new_release = app
+        .admission_release("second-admission", "support")
+        .unwrap();
+    let new_session = app
+        .service_admit("second-admission", input, new_release, profile, spec())
+        .unwrap();
+    assert_eq!(new_session.release_id, "support@2");
+    channel("rollback", "production", "support@1", Some("support@2")).unwrap();
+    assert_eq!(
+        app.catalog_get("release", "support").unwrap().id,
+        "support@1"
+    );
+    assert_eq!(
+        app.service_operation(&new_session.id).unwrap().release_id,
+        "support@2"
+    );
+    let view = admin.managed_agent("support".into()).unwrap();
+    assert_eq!(view["previousProduction"], "support@2");
+    assert_eq!(view["versions"].as_array().unwrap().len(), 2);
+    assert!(view["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|event| event["action"] == "Set production to support@1"));
+}
+
+#[test]
+#[ignore = "requires disposable OW_PG_TEST_URL"]
+fn studio_resumes_private_draft_and_freezes_authorized_trial() {
+    use openworker_store_postgres::managed_agents::Change;
+    let (_, store, admin, _) = setup();
+    let publisher_key = "studio-publisher-key".repeat(4);
+    admin
+        .auth_issue(
+            "second-author",
+            serde_json::from_value(
+                json!({"principal":"second","role":"publisher","scope":{"kind":"all"}}),
+            )
+            .unwrap(),
+            &publisher_key,
+        )
+        .unwrap();
+    let publisher = store.authorized(&publisher_key).unwrap();
+    let begin = |db: &PostgresStore, id: &str| {
+        db.change_managed_agent(
+            id.into(),
+            "install".into(),
+            format!("start-{id}"),
+            Change::BeginDraft { app: None },
+            None,
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let (a, b) = std::thread::scope(|scope| {
+        let task = scope.spawn(|| begin(&admin, "agent-first"));
+        (begin(&admin, "agent-second"), task.join().unwrap())
+    });
+    assert_eq!(a, b);
+    assert!(publisher.managed_agent(a.clone()).is_err());
+    assert!(publisher.managed_agents().unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_ne!(begin(&publisher, "agent-third"), a);
+    catalog(&admin);
+    let command = |key: &str, body: Value, validated: Option<String>| {
+        admin.change_managed_agent(
+            a.clone(),
+            "install".into(),
+            key.into(),
+            serde_json::from_value(body).unwrap(),
+            validated,
+        )
+    };
+    let mut def = release();
+    def["modelProfile"] = json!("spark");
+    def["redactKnownSecrets"] = json!(cfg!(feature = "guardrails"));
+    let save = |rev: Option<&str>, def: &Value| json!({"action":"saveDraft","label":"Trial","definition":def,"expectedRevision":rev,"pins":[],"base":null});
+    let draft = command("edit-1", save(None, &def), None).unwrap();
+    let rev = draft["revision"].as_str().unwrap();
+    let prepare = json!({"action":"prepareTrial","draftRevision":rev});
+    let snapshot = command("snapshot-1", prepare.clone(), Some(rev.into())).unwrap();
+    let trial = snapshot["release"].as_str().unwrap();
+    assert_eq!(
+        command("snapshot-retry", prepare.clone(), Some(rev.into())).unwrap(),
+        snapshot
+    );
+    assert!(publisher.catalog_get("release", trial).is_err());
+    assert!(admin
+        .catalog_visible("release")
+        .unwrap()
+        .iter()
+        .all(|e| e.id != trial));
+    def["redactKnownSecrets"] = json!(false);
+    let updated = command("edit-2", save(Some(rev), &def), None).unwrap();
+    assert!(command("stale-try", prepare, Some(rev.into())).is_err());
+    assert_eq!(
+        admin.catalog_get("release", trial).unwrap().definition["redactKnownSecrets"]
+            .as_bool()
+            .unwrap_or_default(),
+        cfg!(feature = "guardrails")
+    );
+    assert!(admin.managed_agent(a.clone()).unwrap()["production"].is_null());
+    let rev2 = updated["revision"].as_str().unwrap();
+    command(
+        "publish",
+        json!({"action":"publish","draftRevision":rev2}),
+        Some(rev2.into()),
+    )
+    .unwrap();
+    assert_ne!(begin(&admin, "agent-next"), a);
+}
+
+#[test]
+#[ignore = "requires disposable OW_PG_TEST_URL"]
+fn studio_rechecks_app_model_and_tool_grants_for_trials() {
+    use openworker_store_postgres::managed_agents::Change;
+    let (_, _, admin, _) = setup();
+    catalog(&admin);
+    let key = "studio-app-key-".repeat(5);
+    let spec = serde_json::from_value(
+        json!({"principal":"app_studio","role":"app","scope":{"kind":"owned"},"expires_at":openworker_runtime::store::now_ms()/1000+3600}),
+    )
+    .unwrap();
+    let grants =
+        serde_json::from_value(json!({"tools":["read_file"],"modelProfiles":["allowed"]})).unwrap();
+    admin.issue_app_token("scoped", spec, &key, grants).unwrap();
+    let change = |name: &str, key: &str, body: Value, revision: Option<String>| {
+        admin.change_managed_agent(
+            name.into(),
+            "install".into(),
+            key.into(),
+            serde_json::from_value::<Change>(body).unwrap(),
+            revision,
+        )
+    };
+    let agent = "agent-scope";
+    change(
+        agent,
+        "begin-app",
+        json!({"action":"beginDraft","app":"app_studio"}),
+        None,
+    )
+    .unwrap();
+    let global = change(
+        "agent-global",
+        "begin-global",
+        json!({"action":"beginDraft"}),
+        None,
+    )
+    .unwrap();
+    assert_ne!(global["id"], agent);
+    let mut def = release();
+    let mut rev = None;
+    for (index, (profile, tools, allowed)) in [
+        ("ungranted", vec!["read_file"], false),
+        ("allowed", vec!["read_file", "write_file"], false),
+        ("allowed", vec!["read_file"], true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        def["modelProfile"] = json!(profile);
+        def["tools"] = json!(tools);
+        let draft=change(agent,&format!("save-{index}"),json!({"action":"saveDraft","expectedRevision":rev,"label":"scope","definition":def,"pins":[]}),None).unwrap();
+        rev = draft["revision"].as_str().map(String::from);
+        assert_eq!(
+            change(
+                agent,
+                &format!("try-{index}"),
+                json!({"action":"prepareTrial","draftRevision":rev}),
+                rev.clone()
+            )
+            .is_ok(),
+            allowed
+        );
+    }
+}

@@ -3,6 +3,18 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { start, allowed } from "../server.mjs";
 const token = "test-only-token-".repeat(4);
+test("managed agent proxy admits the collection read and exact resource mutations", () => {
+  assert(allowed("GET", "/v1/managed-agents"));
+  assert(allowed("GET", "/v1/managed-agents/support"));
+  assert(allowed("POST", "/v1/managed-agents/support"));
+  assert(!allowed("POST", "/v1/managed-agents"));
+  assert(allowed("GET", "/v1/managed-agents/support/assets/policy/2"));
+  assert(!allowed("POST", "/v1/managed-agents/support/assets/policy/2"));
+  assert(!allowed("GET", "/v1/managed-agents/support/assets/policy/0"));
+  assert(!allowed("DELETE", "/v1/managed-agents/support"));
+  assert(!allowed("POST", "/v1/managed-agents/support?agent=other"));
+  assert(!allowed("POST", "/v1/managed-agents/../settings"));
+});
 test("strict route and query boundary", () => {
   for (const p of [
     "/v1/sessions?limit=50",
@@ -286,4 +298,16 @@ test("eval catalog proxy bounds searches, cursors and filters to their list rout
     "/v1/evals/batches/job_abc?raw=true",
     "/v1/evals/tags/session_abc/..",
   ]) assert.equal(allowed("GET", path), false, path);
+});
+
+test("studio preview routes accept only the designated method and path", () => {
+  assert.equal(allowed("GET","/v1/studio/options"),true);
+  assert.equal(allowed("POST","/v1/studio/test-secrets"),true);
+  assert.equal(allowed("POST","/v1/studio/options"),false);
+  assert.equal(allowed("GET","/v1/studio/test-secrets?text=private"),false);
+});
+
+test("profile discovery accepts a scoped managed-agent ID",()=>{
+  assert.ok(allowed("GET","/v1/studio/options?agent=agent-scope"));
+  assert.equal(allowed("GET","/v1/studio/options?agent=../other"),false);
 });

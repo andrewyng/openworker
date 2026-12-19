@@ -77,7 +77,11 @@ test("local Git preparation recovers its unclaimed branch in a deep workspace", 
   const branch = team.branch({ ...ref, base: repository.head });
   execFileSync("git", ["-C", repo, "branch", branch, repository.head]);
 
-  const lead = await team.prepareProject(ref);
+  const shellCwd = await team.sessionWorkspace(ref);
+  const { path: lead, shellCwd: preparedCwd } = await team.prepareLocalLead(ref);
+  assert.equal(preparedCwd, shellCwd);
+  assert.notEqual(lead, shellCwd);
+  assert.deepEqual(await team.prepareLocalLead(ref), { path:lead, shellCwd });
   assert.equal(ref.base, repository.head);
   assert.equal(await team.prepareProject(ref), lead);
   assert.equal(execFileSync("git", ["-c", "core.longpaths=true", "-C", lead, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), repository.head);
@@ -110,6 +114,7 @@ test("Git teams verify the submitted commit in a separate worktree and integrate
   assert.equal(await linkedTeam.localMetadataProject(), undefined);
   const ref = team.newSession();
   const lead = await team.lead(ref);
+  assert.deepEqual(await team.prepareLocalLead(ref), { path:lead, shellCwd:lead });
   const worker = await team.prepare(ref, "implementation");
   await writeFile(join(worker.path, ".openworker-coding.lock"), "");
   if (process.platform === "win32") {
@@ -591,7 +596,7 @@ test("choosing a model: flag, then environment, then config, then the only sensi
   assert.equal(resolveModel(undefined, { model: "anthropic/b" }, specs, env).name, "b");
   assert.equal(resolveModel(undefined, {}, specs, env).name, "claude-sonnet-5-5");
   assert.throws(() => resolveModel(undefined, {}, specs, {}), /No model key found/);
-  assert.throws(() => resolveModel(undefined, {}, specs, { OPENAI_API_KEY: "k" }), /Choose a model with -m/);
+  assert.equal(resolveModel(undefined, {}, specs, { OPENAI_API_KEY: "k" }).name, "gpt-6.3-astra");
   assert.throws(() => resolveModel("openai/gpt-x", {}, specs, env), /No key for OpenAI/);
   assert.throws(() => resolveModel("nope/x", {}, specs, env), /Unknown provider/);
 });
@@ -719,6 +724,29 @@ test("whole-file and targeted edits compare against the specified working copy",
   assert.match((await fileApprovalPreview("write_file", replace)).title,/comparison unavailable/);
   assert.equal((await fileApprovalPreview("write_file",{path:"absent.txt",content:"new"},root)).title,"Create file");
   assert.equal((await fileApprovalPreview("write_file",{path:"../levels.txt",content:"new"},root)).diff,undefined);
+});
+
+test("the question panel hides the draft, separates option descriptions and accepts custom text", () => {
+  const render = (columns, rows, selected, answer = "", page = 0) => {
+    const out = memory();
+    Object.assign(out.stream, {columns, rows});
+    const dock = new TerminalDock(out.stream, makeStyle(true));
+    dock.draw("› ", "saved draft", 11, "approval footer", [], true, {
+      title:"Lead · Verification", path:"", details:["Which checks should run before integration?"],
+      choices:["Let the Lead decide — Choose based on risk.", "Always verify", "Type something else"],
+      question:{custom:true, recommended:0}, selected, answer, cursor:answer.length, page,
+    });
+    return out.text;
+  };
+  const panel = render(100,32,0);
+  assert.match(panel,/Ask · Lead · Verification/);
+  assert.match(panel,/\x1b\[1mWhich checks should run before integration/);
+  assert.match(panel,/\x1b\[36m +› 1\. Let the Lead decide \(Recommended\)/);
+  assert.match(panel,/\x1b\[2m +Choose based on risk/);
+  assert.doesNotMatch(panel,/saved draft|approval footer/);
+  const narrow = render(33,12,2,"Test it locally");
+  assert.match(narrow,/Test it locally/);
+  assert.doesNotMatch(narrow,/saved draft|approval footer/);
 });
 
 test("only generated line numbers are dimmed, including when numeric file text wraps", () => {
@@ -897,6 +925,23 @@ test("interactive activity folds successful calls and retains failures and revie
   assert.match(screen.details.join("\n"), /project file[\s\S]+Read rules.txt/);
 });
 
+test("Working leaves one temporary gap after replies and plans without padding the transcript", () => {
+  const out = memory();
+  const screen = new Screen(out.stream, {style: plain, spinner: true, conversation: true, reasoning: false});
+  screen.line();
+  screen.startWork();
+  assert.match(out.text, /^\n\r\x1b\[2K\S Working/);
+  screen.event({type:"text",text:"Checking the layout."});
+  screen.event({type:"text_end"});
+  assert.match(out.text, /Checking the layout\.\n\r\x1b\[2K\n\r\x1b\[2K\S Working/);
+  screen.event({type:"plan",plan:["Review the changes"]});
+  assert.match(out.text, /Review the changes\n\r\x1b\[2K\n\r\x1b\[2K\S Working/);
+  screen.pauseWork();
+  screen.resumeWork();
+  screen.stopWork();
+  assert.equal(out.text.match(/\x1b\[A/g)?.length, 3);
+});
+
 test("activity, mid-turn commentary, and the final reply each get their own paragraph", () => {
   const out = memory();
   const screen = new Screen(out.stream, { style: plain, spinner: false, conversation: true, reasoning: false });
@@ -922,6 +967,53 @@ test("one-shot output: the agent's words go to one stream and activity to the ot
   screen.settle();
   assert.equal(words.text, "All good.\n");
   assert.equal(side.text, "thinking\n\n● $ ls\n");
+});
+
+test("hidden prompts keep secrets out of terminal output, recall and saved history", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "ow-hidden-prompt-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const historyFile = join(dir, "history.json");
+  const previous = Array.from({ length: 200 }, (_, index) => "command " + index);
+  await writeFile(historyFile, JSON.stringify(previous));
+  const input = new PassThrough(), out = memory();
+  const term = process.env.TERM;
+  process.env.TERM = "xterm-256color";
+  const prompt = new Prompter({ input, output: out.stream, isTTY: true, color: false, interactiveChoices: true }, historyFile);
+  t.after(() => {
+    prompt.close();
+    if (term === undefined) delete process.env.TERM;
+    else process.env.TERM = term;
+  });
+  const hidden = () => prompt.ask("Key: ", { secret: true });
+  const typed = hidden();
+  input.write("fixture-secret\r");
+  assert.equal(await typed, "fixture-secret");
+  const skipped = hidden();
+  input.write("\r");
+  assert.equal(await skipped, "");
+  const cancelled = hidden();
+  input.write("discarded-key\x03\x03");
+  assert.equal(await cancelled, INTERRUPTED);
+  assert.deepEqual(JSON.parse(await readFile(historyFile, "utf8")), previous);
+  const recalled = prompt.ask("> ");
+  input.write("\x1b[A\r");
+  assert.equal(await recalled, previous[0]);
+  const next = prompt.ask("> ");
+  // Ctrl+Y must not recover text cleared with Ctrl+C from the previous editor.
+  input.write("\x19ordinary command\r");
+  assert.equal(await next, "ordinary command");
+  assert.deepEqual(JSON.parse(await readFile(historyFile, "utf8")), ["ordinary command", ...previous.slice(0, 199)]);
+  assert.doesNotMatch(out.text, /fixture-secret|discarded-key/);
+});
+
+test("a hidden prompt works with history disabled during onboarding", async t => {
+  const input = new PassThrough(), out = memory();
+  const prompt = new Prompter({ input, output: out.stream, isTTY: true, color: false });
+  t.after(() => prompt.close());
+  const answer = prompt.ask("Key: ", { secret: true });
+  input.write("fixture-key\r");
+  assert.equal(await answer, "fixture-key");
+  assert.doesNotMatch(out.text, /fixture-key/);
 });
 
 test("the prompt reader: lines, a trailing backslash, end of input and Ctrl-C", async () => {

@@ -59,7 +59,7 @@ test("a session: /help, /status, /new and /sessions", opts, async (t) => {
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /\/sessions\s+List this project's sessions/);
   assert.match(r.stdout, /Session   not started yet/);
-  assert.match(r.stdout, /Approvals bypass-approvals/);
+  assert.match(r.stdout, /Approvals Bypass approvals/);
   assert.match(r.stdout, /Started a new session\./);
   assert.match(r.stdout, / 1\. [0-9a-f]{8}  TEST_RESOURCE_GRANTS .*just now, 1 turn, current/);
   assert.match(r.stdout, / 2\. [0-9a-f]{8}  TEST_RESOURCE_GRANTS .*just now, 1 turn\n/);
@@ -101,10 +101,13 @@ test("a session: /model and /approvals continue in a copy and keep the original"
   ]);
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /Now using anthropic\/claude-haiku-5-5\./);
-  assert.match(r.stdout, /Continuing in a copy of this session with approval mode bypass-approvals\. The original is kept\./);
+  assert.match(r.stdout, /Continuing in a copy of this session with approval mode Bypass approvals\. The original is kept\./);
   assert.equal((r.stdout.match(/Allow this\?/g) ?? []).length, 1);
   assert.match(r.stdout, /Model: anthropic\/claude-haiku-5-5/);
-  assert.match(r.stdout, /Approval mode: bypass-approvals/);
+  assert.match(r.stdout, /Approval mode: Bypass approvals/);
+  assert.match(r.stdout, /\/approvals ask · Ask me/);
+  assert.match(r.stdout, /\/approvals auto-approve · Approve for me/);
+  assert.match(r.stdout, /AI reviews the agent’s tool calls/);
   assert.match(r.stdout, /Unknown provider "nope"/);
   assert.match(r.stdout, /Unknown mode "yolo"/);
   assert.ok(existsSync(join(s.work, "b.txt")));
@@ -130,7 +133,7 @@ test("-c brings a session back with a short recap", opts, async (t) => {
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /Session [0-9a-f]{8} · .* · last used just now/);
   assert.match(r.stdout, /Agent: Resource fixture finished/);
-  assert.match(r.stdout, /Approvals bypass-approvals/, "the session kept its mode");
+  assert.match(r.stdout, /Approvals Bypass approvals/, "the session kept its mode");
   assert.ok(existsSync(join(s.work, "b.txt")), r.stdout + r.stderr);
   const [entry] = JSON.parse((await cli(["session", "list", "--format", "json"], { cwd: s.work, env: s.env })).stdout);
   assert.equal(entry.turns, 2);
@@ -539,8 +542,9 @@ test("managed Lead ignores a replayed delivery and recovers a missing vendor ses
   assert.ok(turns[1].messages.some(message=>message.text.includes("saved vendor session was unavailable")));
 });
 
-test("native Board changes Lead policy in place and times a ticket approval", opts, async t => {
+test("a legacy runtime without local tool policy still supports timed ticket approvals", opts, async t => {
   const s = await sandbox(t);
+  s.env.NODE_OPTIONS = "--import=" + new URL("./fixtures/previous-policy.mjs", import.meta.url).href;
   const git = (...args) => execFileSync("git", ["-C", s.work, ...args]);
   git("init","-q");
   git("-c","user.name=Fixture","-c","user.email=fixture@localhost","commit","--allow-empty","-qm","seed");
@@ -568,6 +572,8 @@ test("native Board changes Lead policy in place and times a ticket approval", op
   lead.child.stdin.write(plan([read("work-1"),read("work-1"),read("work-2"),read("work-2"),read("work-1")])+"\n");
   const first=await until(async()=>(await snapshot()).approvals[0]);
   assert.equal(first.timedScope,"Read ticket · work-1");
+  assert.equal((await snapshot()).approvalSettings.duringTurn,false);
+  assert.equal((await post("board-settings",{approvalMode:"ask"})).status,409);
   assert.equal((await post("board-settings",{approvalMode:"bypass-approvals"})).status,409);
   assert.equal((await post("approval-decisions",{key:first.requestKey,decision:"once",minutes:31})).status,400);
   assert.equal((await post("approval-decisions",{key:first.requestKey,decision:"once",minutes:30})).status,200);
@@ -604,7 +610,7 @@ test("native Board changes Lead policy in place and times a ticket approval", op
   assert.equal((await lead).code,0);
   const resumed=await session(s,["/status","/exit"],["-c"]);
   assert.equal(resumed.code,0,resumed.stderr);
-  assert.match(resumed.stdout,/Approvals\s+auto-approve/);
+  assert.match(resumed.stdout,/Approvals\s+Approve for me/);
 });
 
 test("a local Lead resumes its conversation and asks again for a changed Board tool",opts,async t=>{
@@ -627,7 +633,8 @@ test("a local Lead resumes its conversation and asks again for a changed Board t
   }
   const create=title=>call("work__create",{title,criteria:"Check once"});
   const first=await launch(["--board","--approval-mode","auto-approve"],{
-    ...s.env,NODE_OPTIONS:"--import="+new URL("./fixtures/previous-create-tool.mjs",import.meta.url).href,
+    ...s.env,NODE_OPTIONS:["previous-policy","previous-create-tool"].map(name=>
+      "--import="+new URL("./fixtures/"+name+".mjs",import.meta.url).href).join(" "),
   });
   first.send(plan([create("First ticket"),call("work__list",{})]));
   const granted=await first.pending();
@@ -686,12 +693,13 @@ test("native Lead retains role and personal skills across CLI resume and refresh
     assert.equal(r.code, 0, r.stderr + r.stdout);
     return r;
   };
-  await run(["mode=team", "-m", "openai/fixture"], ["Hello", "/skill load review", "Second", "Third", "/exit"]);
+  await run(["mode=team", "-m", "openai/fixture"], ["Hello", "/output-limit 32768", "/skill load review", "Second", "/output-limit openai/other 4096", "Third", "/exit"]);
   const sessions = JSON.parse((await run(["session","list","--format","json"], [])).stdout);
   assert.equal(sessions.length, 1);
   await install(s.work,"game","GAME-SECOND");
-  await run(["mode=team","-s",sessions[0].id], ["Fourth","/team-operating-model set Use the edited guide.", "Fifth", "/compact", "Sixth", "/exit"]);
+  await run(["mode=team","-s",sessions[0].id], ["Fourth","/output-limit default","/team-operating-model set Use the edited guide.", "Fifth", "/compact", "Sixth", "/exit"]);
   assert.equal(requests.length, 6);
+  assert.deepEqual(requests.map(r => r.max_output_tokens), [16384, 32768, 32768, 32768, 16384, 16384]);
   for (const [i, request] of requests.entries()) {
     const texts = request.input.map(x => JSON.stringify(x.content));
     for (const [marker, n] of [["GAME-FIRST",Number(i<5)],["PERSONAL-REVIEW",Number(i>0)],["GAME-SECOND",Number(i>=3)],["UNASSIGNED-FILE",0]]) {
@@ -704,4 +712,140 @@ test("native Lead retains role and personal skills across CLI resume and refresh
   }
   assert.ok(requests.at(-1).input.some(row => String(row.content).includes("<compacted-history>")));
   assert.equal(existsSync(join(s.work,".git")),false);
+});
+
+test("the reviewer receives operator fields on idle and mid-turn Board triage",opts,async t=>{
+  const f=await sandbox(t);
+  const reviews=[];
+  let step=0,waiting=false,release,triageStep;
+  const gate=new Promise(r=>{release=r;});
+  const server=createServer(async(req,res)=>{
+    const chunks=[];for await(const part of req)chunks.push(part);
+    const body=JSON.parse(Buffer.concat(chunks));
+    let output;
+    const say=text=>({type:"message",role:"assistant",content:[{type:"output_text",text}]});
+    const tool=(name,args)=>({type:"function_call",name,call_id:randomUUID(),arguments:JSON.stringify(args)});
+    if(body.text?.format?.name==="action_verdict"){
+      reviews.push(JSON.stringify(body.input));
+      output=say(JSON.stringify({verdict:"allow",reason:"Synthetic path check."}));
+    }else{
+      step++;
+      if(step===4){waiting=true;await gate;}
+      // Creating a card queues a notice. The in-flight model request cannot
+      // know its ID until the runtime delivers that notice on a later step.
+      if(step===1){
+        output=tool("work__get",{id:"work-1"});
+      }else if(step>=4 && !triageStep){
+        const delivered=body.input.some(row=>row.role==="user" &&
+          JSON.stringify(row.content).includes("User requested triage for work-2"));
+        if(delivered)triageStep=step;
+        output=delivered?tool("work__get",{id:"work-2"}):tool("work__list",{});
+      }else if(step===2 || (triageStep && step===triageStep+1)){
+        output=tool("coding__run_shell",{command:process.platform==="win32"?"Get-Location":"pwd"});
+      }else{
+        output=say("Scope checked.");
+      }
+    }
+    res.writeHead(200,{"content-type":"text/event-stream"});
+    res.end("data: "+JSON.stringify({type:"response.completed",response:{status:"completed",output:[output]}})+"\n\n");
+  });
+  server.listen(0,"127.0.0.1");await once(server,"listening");
+  let output="";
+  await writeFile(join(f.home,"config.json"),JSON.stringify({providers:[{id:"fixture",api:"responses",
+    baseUrl:"http://127.0.0.1:"+server.address().port+"/v1",apiKeyEnv:"FIXTURE_API_KEY"}]}));
+  delete f.env.ANTHROPIC_API_KEY;
+  delete f.env.OPENWORKER_CLI_SCRIPTED;
+  const lead=cli(["-m","fixture/model","--approval-mode","auto-approve"],{
+    cwd:f.work,env:{...f.env,OW_HOME:f.home,FIXTURE_API_KEY:"fixture-only"},onStdout:s=>{output=s;}});
+  t.after(()=>{release();lead.child.kill();server.closeAllConnections();server.close();});
+  lead.child.stdin.write("/board-links\n");
+  const board=await until(async()=>{
+    if(lead.child.exitCode!==null)throw Error((await lead).stderr);
+    return privateBoard(output);
+  },40000);
+  async function create(n){
+    const response=await fetch(new URL("api/cards",board.url),{method:"POST",
+      headers:{Origin:new URL(board.url).origin,"Content-Type":"application/json","X-OpenWorker-Write":board.key},
+      body:JSON.stringify({requestId:randomUUID(),route:"lead",title:"Title"+n,description:"Details"+n,criteria:"Criteria"+n,note:"Note"+n})});
+    assert.equal(response.status,201);
+  }
+  await create(1);
+  await until(()=>output.includes("Scope checked."));
+  lead.child.stdin.write("Check the path.\n");
+  await until(()=>waiting);
+  await create(2);
+  release();
+  await until(()=>triageStep && step>=triageStep+2,40000);
+  assert.match(output,/Work board update delivered to the active turn/);
+  assert.equal(reviews.length,2);
+  reviews.forEach((input,i)=>{
+    assert.match(input,/operator_request/);
+    for(const field of ["Title","Details","Criteria","Note"])assert.ok(input.includes(field+(i+1)),`Missing ${field} for work-${i+1}`);
+  });
+  assert.doesNotMatch(reviews[0],/direct_user/);
+  assert.doesNotMatch(reviews[1],/Criteria1|Details1/);
+  lead.child.stdin.end("/exit\n");
+  assert.equal((await lead).code,0);
+});
+
+test("serve validates the requested Board port before starting",async t=>{
+  const s=await sandbox(t);
+  for (const argv of [["serve","--port","65536"],["serve","--port","1e3"],["team","--port","7450"]]) {
+    const result=await cli(argv,{cwd:s.work,env:s.env,input:""});
+    assert.notEqual(result.code,0);
+    assert.match(result.stderr,/--port.*serve/);
+  }
+});
+
+test("serve handles decisions without stdin and restores the Board on a fixed port",{
+  ...opts,skip:skipWithoutHost || process.platform==="win32",
+},async t=>{
+  const s=await sandbox(t);
+  const launch=async args=>{
+    let output="";
+    const proc=cli(["serve",...args],{cwd:s.work,env:s.env,input:"",onStdout:value=>{output=value;}});
+    t.after(()=>{if(proc.child.exitCode===null)proc.child.kill();});
+    const board=await until(async()=>{
+      if (proc.child.exitCode!==null) throw Error((await proc).stderr);
+      return privateBoard(output);
+    },40000);
+    const origin=new URL(board.base).origin;
+    assert.equal(new URL(origin).hostname,"127.0.0.1");
+    const links=output.match(/^Private operator link saved in (.+)$/m)[1];
+    const state=async()=> (await fetch(board.base+"snapshot.json")).json();
+    const post=(api,body,key=board.key)=>fetch(board.base+"api/"+api,{method:"POST",headers:{
+      Origin:origin,"X-OpenWorker-Write":key,"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const stop=async()=>{
+      proc.child.kill("SIGTERM");
+      const result=await proc;
+      assert.equal(result.code,0,result.stderr);
+      assert.equal(existsSync(links),false);
+      assert.equal((result.stdout+result.stderr).includes(board.key),false);
+      assert.equal((result.stdout+result.stderr).includes(board.base),false);
+    };
+    return {board,state,post,stop};
+  };
+  const first=await launch([]);
+  const port=new URL(first.board.base).port;
+  const task={requestId:randomUUID(),title:"Verify the Spark build",route:"none"};
+  assert.equal((await first.post("cards",task,"viewer")).status,403);
+  assert.equal((await first.post("cards",task)).status,201);
+  const message={requestId:randomUUID(),text:plan([ask,write("headless.txt","verified")])};
+  assert.equal((await first.post("agents/lead/messages",message)).status,201);
+  const question=await until(async()=>(await first.state()).question);
+  assert.equal((await first.post("question-answer",{id:question.id,text:"red"})).status,200);
+  const pending=await until(async()=>(await first.state()).approvals[0]);
+  assert.match(pending.tool,/write_file/);
+  assert.equal((await first.post("approval-decisions",{key:pending.requestKey,decision:"once"})).status,200);
+  await until(async()=>(await first.state()).sessionTrace.turns.at(-1)?.status==="completed");
+  await first.stop();
+
+  const second=await launch(["--port",port]);
+  assert.equal(new URL(second.board.base).port,port);
+  assert.equal(first.board.key===second.board.key,false);
+  assert.equal((await second.post("cards",task,first.board.key)).status,403);
+  const restored=await second.state();
+  assert.deepEqual(restored.workBoard.items.map(c=>c.title),[task.title]);
+  assert.equal(restored.approvals.length,0);
+  await second.stop();
 });

@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import {
   Agent,
+  EvidenceOptions,
   HarnessError,
   HarnessOptions,
   ResolvedHarnessOptions,
@@ -14,6 +15,9 @@ import {
 export function resolveOptions(
   options: HarnessOptions = {},
 ): ResolvedHarnessOptions {
+  if (options.evals?.evidence && options.recording?.evidence) {
+    throw new HarnessError("InvalidInput","Give the evidence policy once: in evals or in recording, not both");
+  }
   if (options.insideOpenShell && (process.platform !== "linux" || !process.env.OPENSHELL_SANDBOX ||
       options.openshellSsh || options.sandbox !== "off" || !options.executable || !isAbsolute(options.executable) ||
       !options.stateDir || !isAbsolute(options.stateDir))) {
@@ -94,6 +98,25 @@ export function resolveOptions(
   };
 }
 
+export function dataOptions(o: import("./types.js").MemoryAndCaptureOptions, agent = false) {
+  const memory = agent && o.memory === true && o.memoryScope === undefined ? undefined : o.memory;
+  const memoryScope = agent ? undefined : o.memoryScope;
+  const conversationSinks = o.conversationSinks;
+  if (memory === undefined && memoryScope === undefined && conversationSinks === undefined) return undefined;
+  if (memory !== undefined && typeof memory !== "boolean" &&
+    (!memory || typeof memory.provider !== "string"))
+    throw new HarnessError("InvalidInput", "Specify a memory provider");
+  const ids = new Set<string>();
+  for (const sink of conversationSinks ?? []) {
+    const id = sink.id ?? sink.provider;
+    if (!id || ids.has(id) || (sink.samplingRate !== undefined &&
+      (!Number.isFinite(sink.samplingRate) || sink.samplingRate < 0 || sink.samplingRate > 1)))
+      throw new HarnessError("InvalidInput", "Invalid sink ID or sampling rate");
+    ids.add(id);
+  }
+  return { memory, memoryScope, conversationSinks };
+}
+
 export function hostConfig(options: ResolvedHarnessOptions): object {
   for (const p of [
     options.executable,
@@ -122,6 +145,7 @@ export function hostConfig(options: ResolvedHarnessOptions): object {
   return {
     state_dir: options.stateDir,
     desktop: {
+      data_options: dataOptions(options),
       integrations: options.integrations,
       integration_policies: options.integrationPolicies,
       compliance: options.compliance ?? (options.complianceSinks?.length ? {} : undefined),
@@ -167,12 +191,21 @@ export function hostConfig(options: ResolvedHarnessOptions): object {
         : (options.sandbox ?? "openshell"),
     scripted: options.scripted ?? false,
     telemetry: options.telemetry ?? null,
+    ...(options.sessionRetentionDays !== undefined ? { session_retention_days: options.sessionRetentionDays } : {}),
+    ...(options.evals?.evidence || options.evals?.judge ? { evals: {
+      ...(options.evals.evidence ? { evidence: evidenceWire(options.evals.evidence) } : {}),
+      ...(options.evals.judge ? { judge: given({
+        model: options.evals.judge.model ? { connection: options.evals.judge.model.connection, model: options.evals.judge.model.model } : undefined,
+        calls_per_day: options.evals.judge.callsPerDay, tokens_per_day: options.evals.judge.tokensPerDay,
+        max_input_bytes: options.evals.judge.maxInputBytes, max_output_tokens: options.evals.judge.maxOutputTokens,
+      }) } : {}),
+    } } : {}),
     ...(options.recording ? { recording: {
       evaluations: options.recording.evaluations ?? false,
       max_pending_evaluations:options.recording.maxPendingEvaluations??10000,
       evaluation_retention_days:options.recording.evaluationRetentionDays??30,
       evaluation_sinks:(options.recording.evaluationSinks??[]).map(s=>({name:s.name,url:s.url,authorization_env:s.authorizationEnv,include_explanation:s.includeExplanation??false})),
-      evidence: options.recording.evidence ? {user_input:options.recording.evidence.userInput??false,assistant_output:options.recording.evidence.assistantOutput??false,tool_arguments:options.recording.evidence.toolArguments??false,tool_results:options.recording.evidence.toolResults??false,max_bytes:options.recording.evidence.maxBytes}:null,
+      evidence: options.recording.evidence ? evidenceWire(options.recording.evidence) : null,
       database: options.recording.database.type === "sqlite"
         ? {kind:"sqlite",path:resolve(options.recording.database.path)}
         : {kind:"postgres",connection_env:options.recording.database.connectionEnv,schema:options.recording.database.schema,ca_file:options.recording.database.caFile ?? null,loopback_plaintext:options.recording.database.loopbackPlaintext ?? false},
@@ -181,6 +214,13 @@ export function hostConfig(options: ResolvedHarnessOptions): object {
       queue_capacity:options.recording.queueCapacity ?? 1024,
     }} : {}),
   };
+}
+/** The fields that are set. */
+function given(fields: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+}
+function evidenceWire(e: EvidenceOptions) {
+  return {user_input:e.userInput??false,assistant_output:e.assistantOutput??false,tool_arguments:e.toolArguments??false,tool_results:e.toolResults??false,max_bytes:e.maxBytes};
 }
 export function validateCompactionTokenCount(name: string, value: number | undefined, minimum: number): void {
   if (value !== undefined && (!Number.isInteger(value) || value < minimum || value > 1_000_000)) {
@@ -223,8 +263,9 @@ export function agentWire(a: Agent, depth = 0): object {
     provider: a.provider,
     fallback_model: a.fallbackModel,
     planning: a.planning,
-    memory: a.memory ?? (a.memoryScope !== undefined ? true : undefined),
-    memory_scope: a.memoryScope,
+    memory: typeof a.memory === "object" ? true : a.memory ?? (a.memoryScope !== undefined ? true : undefined),
+    memory_scope: a.memory === false ? undefined : a.memoryScope,
+    data_options: dataOptions(a, true),
     scheduling: a.scheduling,
     auto_skip_questions: a.autoSkipQuestions,
     never_allow_read_write_outside_workspace: a.neverAllowReadWriteOutsideWorkspace,

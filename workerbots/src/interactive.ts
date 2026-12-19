@@ -8,13 +8,14 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import type { HistoryItem, Interruption } from "@openworkerai/harness-sdk";
-import { APPROVAL_MODES, UsageError, type ApprovalMode, type CliConfig } from "./config.js";
+import { APPROVAL_MODES, approvalHelp, approvalLabels, UsageError, type ApprovalMode, type CliConfig } from "./config.js";
 import type { Approval, Conversation, Engine, Question, SessionChoice, TurnHandlers, TurnResult } from "./engine.js";
+import { verificationChoices } from "./lead-preferences.js";
 import { shortTool } from "./events.js";
 import { INTERRUPTED, Prompter, type Io } from "./prompter.js";
 import { formatModel, resolveModel, type ProviderSpec } from "./providers.js";
 import { fileApprovalPreview } from "./file-approval.js";
-import { sessionApprovalLabel, clip, makeStyle, toolDetail, toolLine, usageLine, type Style } from "./render.js";
+import { boardSessionLabel, sessionApprovalLabel, clip, makeStyle, toolDetail, toolLine, usageLine, type Style } from "./render.js";
 import { duration } from "./terminal-turn.js";
 import { Screen } from "./screen.js";
 import { procedureSettings } from "./procedure-settings.js";
@@ -30,13 +31,14 @@ const COMMANDS: [string, string][] = [
   ["/usage", "Show tokens used in this session window"],
   ["/board [view-only | CARD | usage [CARD] | channel NAME | mcp | invite NAME | revoke NAME]", "Open the operator Board, or use /board view-only"],
   ["/board-links", "Print both Board links without opening the browser"],
-  ["/worker [NAME]", "View workers and activity, add a teammate, or duplicate a worker"],
+  ["/worker [NAME]", "View activity, change worker approvals, add or duplicate a teammate"],
   ["/activity", "Inspect the last turn’s tools and decisions"],
   ["/help", "Show all commands"],
   ["/new", "Start a new solo session"],
   ["/settings", "Edit the workspace procedures or publish one for new tickets"],
   ["/team-operating-model [set TEXT]", "Show or replace this project’s Lead Operating Guide"],
   ["/sessions", "List this project's sessions. `/sessions 2` switches to one"],
+  ["/output-limit", "Show or set output tokens per call · [provider/model] [tokens|default]"],
   ["/model", "Show the model. `/model provider/name` continues in a copy with that model"],
   ["/approvals", "Show or change approval mode. Change the Board Lead’s mode between turns."],
   ["/providers", "Set up a model provider and its credentials"],
@@ -49,6 +51,7 @@ const COMMANDS: [string, string][] = [
 
 export interface InteractiveOptions {
   serving?:boolean;
+  boardPort?:number;
   engine: Engine;
   conversation: Conversation;
   io: Io;
@@ -113,11 +116,25 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     ? clip(text.replace(/\*\*(.+?)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1"), Math.max(12, Math.min(max, ((io.output as NodeJS.WriteStream).columns || 80) - indent - 1)))
     : clip(text, max);
 
-  const modeLabel=()=>({ask:"Manual approval","auto-approve":"Auto review","bypass-approvals":"Bypass approvals"})[conversation.approvalMode];
+  const modeLabel=()=>approvalLabels[conversation.approvalMode];
   const nextInputs:string[]=[];
+  let modeSwitch: { mode: ApprovalMode; done: Promise<void> } | undefined;
+  let turnHint: string | undefined;
+  function modeStatus(){
+    if(modeSwitch)return "Switching to "+approvalLabels[modeSwitch.mode]+"…";
+    const canSwitch = turnHint ? conversation.canChangeLeadApprovalDuringTurn : conversation.canChangeLeadApprovalMode;
+    return modeLabel()+(canSwitch ? " · Shift+Tab to switch" : "");
+  }
+  function approvalStatus(){
+    const lead = turnHint && activeApproval?.agent==="lead" && conversation.canChangeLeadApprovalDuringTurn;
+    return (lead ? modeStatus()+" for future calls" : modeLabel())+" · ↑↓ or number · Enter to confirm · Esc cancels";
+  }
+  function refreshMode(){
+    if(turnHint)prompter.updateStatus(modeStatus()+turnHint,approvalStatus());
+    else if(readingMessage)prompter.updateStatus(idleStatus());
+  }
   function idleStatus(){
-    const parts=[modeLabel()];
-    if(conversation.canChangeLeadApprovalMode)parts.push("Shift+Tab to switch");
+    const parts=[modeStatus()];
     parts.push(conversation.workBoard?"Lead":"OpenWorker",conversation.statusModel.replace(/ \(.*?\)$/,""));
     if(engine.team){
       const tasks=conversation.mailroom.snapshot().tasks;
@@ -126,13 +143,17 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       const pending=engine.team.approvalsFor(conversation.mailroom).length;
       if(pending)parts.push(pending+" awaiting approval");
     }
-    if (engine.options.boardRoles) parts.push("@ tickets");
-    return parts.concat("/ commands").join(" · ");
+    return parts.join(" · ");
+  }
+  function switchFromTerminal(mode: ApprovalMode){
+    if(modeSwitch)return;
+    void changeApprovalMode(conversation,mode).catch(error=>say(style.red(error.message)));
   }
   prompter.onCycleMode=()=>{
-    if(!readingMessage || !conversation.canChangeLeadApprovalMode)return;
-    void changeApprovalMode(conversation,conversation.approvalMode==="ask"?"auto-approve":"ask")
-      .then(()=>prompter.updateStatus(idleStatus()),error=>say(style.red(error.message)));
+    if (turnHint) {
+      if (!conversation.canChangeLeadApprovalDuringTurn || (activeApproval && activeApproval.agent!=="lead")) return;
+    } else if (!readingMessage || !conversation.canChangeLeadApprovalMode) return;
+    switchFromTerminal(conversation.approvalMode==="ask" ? "auto-approve" : "ask");
   };
   const modelManagers=new WeakMap<Conversation,BoardModelSettings>();
   function modelsFor(c:Conversation){let settings=modelManagers.get(c);if(!settings){settings=new BoardModelSettings(engine,c);modelManagers.set(c,settings);}return settings;}
@@ -140,10 +161,20 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
 
   const timedApprovals = new WeakMap<Conversation["mailroom"],TimedApprovals>();
   async function changeApprovalMode(target:Conversation, mode:ApprovalMode) {
-    await target.setLeadApprovalMode(mode);
-    timedApprovals.delete(target.mailroom);
+    if (modeSwitch) throw new UsageError("An approval mode change is in progress.");
+    const change = target.setLeadApprovalMode(mode);
+    // The initiating caller reports errors. New turns wait for either outcome.
+    modeSwitch = {mode, done: change.catch(()=>{})};
+    refreshMode();
+    try {
+      await change;
+      timedApprovals.delete(target.mailroom);
+    } finally {
+      modeSwitch=undefined;
+      refreshMode();
+    }
   }
-  let activeApproval: {scope?:ReturnType<typeof ticketApprovalScope>; key:string; room:Conversation["mailroom"]; agent:string; tool:string; summary:string; arguments:Approval["arguments"]; signal?:AbortSignal} | undefined;
+  let activeApproval: {sessionLabel?:string; scope?:ReturnType<typeof ticketApprovalScope>; key:string; room:Conversation["mailroom"]; agent:string; tool:string; summary:string; arguments:Approval["arguments"]; signal?:AbortSignal} | undefined;
 
   async function workspaceView() {
     const conversationForView = conversation;
@@ -158,13 +189,14 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         return [...queued.filter(row => row !== pending), {
           agent: active.agent, tool: active.tool, taskId: pending?.taskId,
           turnId: pending?.turnId ?? (active.agent === "lead" ? conversationForView.trace.snapshot().turns.at(-1)?.id : undefined),
-          requestKey: active.key, timedScope:active.scope?.label, timedTicket:active.scope?.ticket, summary: active.summary, arguments: active.arguments,
+          requestKey: active.key, sessionLabel: active.sessionLabel, timedScope:active.scope?.label, timedTicket:active.scope?.ticket, summary: active.summary, arguments: active.arguments,
         }];
       }, () => conversation.mailroom === room ? conversation.id : undefined, (key, decision, minutes, range) => {
         const active = activeApproval;
         if (active?.key === key && active.room === room && !active.signal?.aborted) {
           if (minutes !== undefined && (!active.scope || decision !== "once")) return false;
-          if (!prompter.answerApproval(decision === "once" ? "y" : "n")) return false;
+          if (decision === "session" && !active.sessionLabel) return false;
+          if (!prompter.answerApproval(decision === "once" ? "y" : decision === "session" ? "a" : "n")) return false;
           if (minutes !== undefined && active.scope) {
             const grants = timedApprovals.get(room) ?? new TimedApprovals();
             grants.allow(active.scope, minutes, range);
@@ -179,10 +211,17 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         grants:()=>timedApprovals.get(room)?.list() ?? [],
         revoke:id=>timedApprovals.get(room)?.revoke(id) ?? false,
         question:()=>conversation.mailroom===room?activeQuestion:undefined,
-        answer:(id,text)=>!!activeQuestion && activeQuestion.id===id && !!pickAnswer(activeQuestion.options,text) && prompter.answerApproval(pickAnswer(activeQuestion.options,text)!),
-        read:()=>({mode:conversationForView.approvalMode,editable:conversationForView.canChangeLeadApprovalMode,busy:conversationForView.busy}),
+        answer:(id,text)=>{
+          if (!activeQuestion || activeQuestion.id !== id || Buffer.byteLength(text) > 4000) return false;
+          const answer = pickAnswer(activeQuestion.options,text) ?? (activeQuestion.custom && text.trim());
+          return !!answer && prompter.answerApproval(answer);
+        },
+        read:()=>({
+          mode:conversationForView.approvalMode,editable:conversationForView.canChangeLeadApprovalMode,
+          busy:conversationForView.busy,duringTurn:conversationForView.canChangeLeadApprovalDuringTurn,
+        }),
         change:mode=>changeApprovalMode(conversationForView,mode),
-      });
+      },options.boardPort);
       views.set(room, view);
     }
     return view;
@@ -215,7 +254,9 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     const operator = view.writeKey ? view.url + "#write=" + view.writeKey + "&view=lead" : undefined;
     const terminal = options.serving ? (process.stdout.isTTY ? process.stdout : process.stderr.isTTY ? process.stderr : undefined) : io.isTTY ? io.output : undefined;
     const line = options.serving ? (text:string) => (terminal ?? process.stdout).write(text + "\n") : say;
-    line("Viewer · Work board  " + viewer);
+    // Neither capability URL belongs in a service manager's log.
+    if (options.serving && !terminal) line("Board listening on " + new URL(viewer).origin);
+    else line("Viewer · Work board  " + viewer);
     if (operator) {
       if (terminal) line("Private operator · Lead chat  " + operator);
       else {
@@ -226,6 +267,21 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
 
   }
   const handlers: TurnHandlers = {
+    chooseVerification: io.isTTY ? async signal => {
+      const withdraw = () => prompter.withdrawApproval();
+      signal.addEventListener("abort", withdraw, { once:true });
+      try {
+        const choice = await handlers.onQuestion({
+          id:"verification-strategy", session_id:conversation.id!, agent:"lead", kind:"question",
+          question:"How should we verify implementation work in this workspace? I’ll remember your choice.",
+          options:[...verificationChoices],
+        });
+        if (typeof choice === "string") return choice;
+        if ("customAnswer" in choice) return choice.customAnswer;
+        await conversation.cancel();
+        return undefined;
+      } finally { signal.removeEventListener("abort", withdraw); }
+    } : undefined,
     onEvent: (event) => screen.event(event),
     onApproval: async (approval: Approval, worker, room, options) => {
       if (options?.signal?.aborted) return "cancel";
@@ -263,7 +319,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       const requestKey = approval.session_id + "/" + approval.id;
       const withdraw = () => { if (activeApproval?.key === requestKey) prompter.withdrawApproval(); };
       options?.signal?.addEventListener("abort",withdraw,{once:true});
-      activeApproval={scope,key:requestKey, signal:options?.signal, room:room ?? conversation.mailroom, agent:worker?"worker:"+worker:"lead",tool:approval.tool,
+      activeApproval={sessionLabel:boardSessionLabel(approval.tool,options?.onceOnly),scope,key:requestKey, signal:options?.signal, room:room ?? conversation.mailroom, agent:worker?"worker:"+worker:"lead",tool:approval.tool,
         summary:toolLine(tool,approval.arguments),arguments:approval.arguments};
       try {
       if (conversation.workBoard && activeApproval.room === conversation.mailroom && !views.has(conversation.mailroom)) {
@@ -273,9 +329,11 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       for (;;) {
         if (options?.signal?.aborted) return "cancel";
         const reply = await prompter.ask("  Allow? ",rich?{
-          status:modeLabel()+" · ↑↓ or number · Enter to confirm · Esc cancels",choices, approval:panel,
+          status:approvalStatus(),choices, approval:panel,
         }:{});
         if (reply === null || reply === INTERRUPTED) return "cancel";
+        // Apply any pending switch before an answer resumes the tool queue.
+        await modeSwitch?.done;
         if(/^\/worker(?:\s|$)/.test(reply.trim())){
           try{await command(reply.trim());}catch(error){say(error instanceof Error?error.message:"Worker unavailable.");}
           continue;
@@ -310,26 +368,31 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     onQuestion: async (question: Question, worker) => {
       screen.pauseWork();
       screen.settle();
-      const custom = !question.options.length || engine.harness.capabilities.custom_question_answers === true;
+      const verification = question.id === "verification-strategy";
+      const custom = verification || !question.options.length || engine.harness.capabilities.custom_question_answers === true;
       if (!rich) {
         say();
         if (worker) say(style.dim(`Worker · ${worker}`));
         say(`${style.yellow("The agent asks:")} ${question.question}`);
       }
-      activeQuestion={id:randomUUID(),agent:worker?"worker:"+worker:"lead",text:question.question,options:question.options};
+      activeQuestion={id:randomUUID(),agent:worker?"worker:"+worker:"lead",text:question.question,options:question.options,custom:verification};
       try {
       if(!rich){
         question.options.forEach((o, i) => say(`  ${i + 1}. ${o}`));
-        if (question.options.length) say(style.dim("  Type the number of your choice."));
+        if (question.options.length) say(style.dim(verification ? "  Choose a number or type custom instructions." : "  Type the number of your choice."));
       }
       for (;;) {
         const reply = await prompter.ask("  Answer: ",rich ? {
           status:"↑↓ navigate · Enter to answer · Esc to cancel",
-          choices:[...question.options, ...(custom ? [question.options.length ? "Type something else" : "Type your answer"] : [])],
-          approval:{title:worker ? "Ask · " + worker : "Ask · Next step",path:"",details:question.question.split("\n"),question:{custom}},
+          choices:[...question.options, ...(custom ? [verification ? "Custom instructions" : question.options.length ? "Type something else" : "Type your answer"] : [])],
+          approval:{
+            title:verification ? "Lead · Verification" : worker ?? (engine.options.boardRoles ? "Lead" : "Agent"),
+            path:"",details:question.question.split("\n"),
+            question:{custom, recommended:verification ? 0 : undefined},
+          },
         } : {});
         if (reply === null || reply === INTERRUPTED) return { cancel: true };
-        const answer = rich ? reply.trim() || undefined : pickAnswer(question.options, reply);
+        const answer = rich ? reply.trim() || undefined : pickAnswer(question.options, reply) ?? (verification ? reply.trim() || undefined : undefined);
         if (answer === undefined) {
           if (reply.trim()) say(style.dim(`  Type a number from 1 to ${question.options.length}.`));
           continue;
@@ -384,6 +447,13 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       if(!text)return;
       const board=conversation.workBoard;
       if(!board && openingBoard && !text.startsWith("/")){early.push(text);return;}
+      if (conversation.canChangeLeadApprovalDuringTurn && /^\/approvals(?:\s|$)/.test(text)) {
+        const mode = text.slice("/approvals".length).trim();
+        if (mode==="ask" || mode==="auto-approve") switchFromTerminal(mode);
+        else if (!mode) say("Approval mode: "+modeLabel());
+        else say(style.dim("During a turn, use /approvals ask or /approvals auto-approve."));
+        return;
+      }
       if(!board || text.startsWith("/")){
         nextInputs.push(text);
         say(style.dim("Queued for after this turn."));return;
@@ -396,10 +466,14 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       }
       say(style.dim(steering?"Guidance saved for the Lead.":"Queued for the Lead’s next turn."));
     };
-    prompter.startBusy(modeLabel()+" · "+(steering?"Enter to steer Lead":"Enter to queue a message")+" · Ctrl-C to stop",submit);
+    turnHint=" · "+(steering?"Enter to steer Lead":"Enter to queue a message")+" · Ctrl-C to stop";
+    prompter.startBusy(modeStatus()+turnHint,submit);
     screen.startWork();
     try {
-      if(openingBoard)await conversation.ensureCreated(titleFrom(firstMessage!));
+      if(openingBoard){
+        await conversation.ensureCreated(titleFrom(firstMessage!));
+        refreshMode();
+      }
       for(const message of early.splice(0))submit(message);
       report(await run());
     } catch (e) {
@@ -407,7 +481,12 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       screen.settle();
       say(style.red(`Something went wrong: ${(e as Error).message}`));
       say();
-    }finally{nextInputs.push(...early);prompter.endBusy();}
+    }finally{
+      nextInputs.push(...early);
+      turnHint=undefined;
+      prompter.endBusy();
+      await modeSwitch?.done;
+    }
   };
 
   prompter.onInterrupt = () => {
@@ -557,6 +636,21 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         await pickUp();
         break;
       }
+      case "/output-limit": {
+        const args = arg ? arg.split(/\s+/) : [];
+        const named = args[0]?.includes("/");
+        if (!named && engine.options.leadRuntime)
+          throw new UsageError("Specify a native provider/model. External agents manage their own output.");
+        const id = named ? args.shift()! : formatModel(conversation.choice.model);
+        if (args.length > 1 || (args.length && args[0] !== "default" && !/^\d+$/.test(args[0]!)))
+          throw new UsageError("Use /output-limit [provider/model] [tokens|default].");
+        if (named) resolveModel(id, options.config, options.specs, options.env);
+        if (args.length) engine.outputLimits.set(id, args[0] === "default" ? null : Number(args[0]));
+        const budget = engine.outputLimits.forModel(id);
+        say(budget ? id + " · " + budget.maxOutputTokensPerCall.toLocaleString("en-US") + " output tokens per call"
+          : "ChatGPT plans manage their own output.");
+        break;
+      }
       case "/model":
         if (!arg) {
           say(`Model: ${conversation.statusModel}`);
@@ -567,20 +661,23 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         break;
       case "/approvals": {
         if (!arg) {
-          say(`Approval mode: ${conversation.approvalMode}`);
-          say(style.dim(`  Modes: ${APPROVAL_MODES.join(", ")}`));
+          say(`Approval mode: ${modeLabel()}`);
+          for (const key of APPROVAL_MODES) {
+            say(`  /approvals ${key} · ${approvalLabels[key]}`);
+            say(style.dim("    " + approvalHelp[key]));
+          }
           break;
         }
         if (!APPROVAL_MODES.includes(arg as ApprovalMode)) throw new UsageError(`Unknown mode "${arg}". Modes: ${APPROVAL_MODES.join(", ")}`);
         const mode = arg as ApprovalMode;
         if (conversation.canChangeLeadApprovalMode) {
           await changeApprovalMode(conversation,mode);
-          say("Lead approval mode: "+mode);
+          say("Lead approval mode: "+approvalLabels[mode]);
           break;
         }
         await reconfigure(
           { mode, ...(mode === "auto-approve" && !conversation.choice.reviewer ? { reviewer: conversation.choice.model } : {}) },
-          `approval mode ${mode}`,
+          `approval mode ${approvalLabels[mode]}`,
         );
         break;
       }
@@ -680,6 +777,15 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
             say(`Work board MCP · ${await engine.team!.mcp!.viewerUrl(board)}`);
             break;
           }
+          const resumeTicket = /^resume (work-[1-9]\d*)$/.exec(arg);
+          if (resumeTicket) {
+            const card = board.snapshot().items.find(item=>item.id===resumeTicket[1]);
+            if (!card?.canResume) throw new UsageError("Choose a stopped ticket with a saved checkpoint.");
+            if (card.status==="needs_check") throw new UsageError("Verify the worker stopped, then use /worker resolve TASK stopped or /board resolve CARD stopped.");
+            board.resumeCheckpoint(card.id,card.revision,conversation.id!);
+            say("Resuming "+card.id+" with "+card.assignee+".");
+            break;
+          }
           const resolution = /^resolve (work-[1-9]\d*) (completed|stopped)$/.exec(arg);
           if (resolution) {
             const id = resolution[1]!;
@@ -689,7 +795,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
             say(`Recorded ${id} as ${outcome}.`);
             break;
           }
-          if (arg) throw new UsageError("Use /board, /board mcp, /board invite NAME [--role ROLE] [--ttl SECONDS], /board revoke NAME, or /board resolve CARD completed|stopped.");
+          if (arg) throw new UsageError("Use /board, /board mcp, /board invite NAME [--role ROLE] [--ttl SECONDS], /board revoke NAME, /board resume CARD, or /board resolve CARD completed|stopped.");
         } else {
           if (arg) throw new UsageError("Use /ui to open this session's mailroom.");
         }
@@ -706,23 +812,24 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         const change=async(name:string,mode?:string)=>{
           const info=board?.snapshot().staffing?.managed[name];
           if(!info?.editableApprovals)throw new UsageError("This runtime manages its own approvals.");
-          const next=mode ?? (info.approvalMode==="ask"?"auto":"manual");
-          if(next!=="manual" && next!=="auto")throw new UsageError("Choose manual or auto.");
-          await engine.team!.workerAccess(conversation.id!,"approval-mode",{name,mode:next==="manual"?"ask":"auto-approve",previous:info.approvalMode!});
+          const next=mode ?? (info.approvalMode==="ask"?"reviewer":"manual");
+          if(next!=="manual" && next!=="auto" && next!=="reviewer")throw new UsageError("Use manual (Ask me) or reviewer (Approve for me).");
+          const policy = next==="manual" ? "ask" : "auto-approve";
+          await engine.team!.workerAccess(conversation.id!,"approval-mode",{name,mode:policy,previous:info.approvalMode!});
           const waiting=engine.team!.approvalsFor(room).some(a=>a.agent==="worker:"+name);
-          return name+" · "+(next==="manual"?"Manual":"Auto")+(waiting?" · Current request still needs a decision.":" · Applies to future calls.");
+          return name+" · "+approvalLabels[policy]+(waiting?" · Current request still needs a decision.":" · Applies to future calls.");
         };
         if(verb && target==="approvals" && outcome && !extra.length){say(await change(verb,outcome));break;}
         if (!verb) {
           verb=await workerRoster({team:engine.team,room,id:conversation.id!,prompt:prompter,rich,say,
-            models:()=>modelsFor(conversation).read(),cycle:change});
+            models:()=>modelsFor(conversation).read(),refreshCodex:()=>modelsFor(conversation).refreshCodex(),cycle:change});
           if(!verb)break;
         }
         if (verb && !target && room.snapshot().workers?.includes(verb)) {
           const tasks = room.snapshot().tasks.filter(task => task.worker === verb);
           say(style.bold(verb) + style.dim("  ·  " + tasks.length + (tasks.length === 1 ? " assignment" : " assignments")));
           for(const event of board?.workerControl(verb).approvalChanges ?? [])
-            say("  "+event.time+" · Approvals changed to "+(event.mode==="ask"?"Manual":"Auto"));
+            say("  "+event.time+" · Approvals changed to "+approvalLabels[event.mode]);
           for (const task of tasks.slice().reverse()) {
             const title = task.text.split("\n")[0]!.replace(/^Work board assignment /, "");
             say("  " + clip(title, 90) + "  " + style.dim(task.status.replaceAll("_", " ")));
@@ -765,7 +872,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       case "/status":
         say(`  Session   ${conversation.id ? `${shortId(conversation.id)} · ${conversation.entry?.title ?? ""}` : "not started yet"}`);
         say(`  Model     ${conversation.statusModel}`);
-        say(`  Approvals ${conversation.approvalMode}`);
+        say(`  Approvals ${modeLabel()}`);
         say(`  Folder    ${tildePath(conversation.folder)}`);
         say(`  Sandbox   ${engine.options.openshell?.name ?? "off (commands run with your own permissions)"}`);
         say(`  Tokens    ${conversation.total.inputTokens} in, ${conversation.total.outputTokens} out since this window opened`);
@@ -781,7 +888,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     if (rich) {
       say(style.dim(sandbox ? "OpenShell · " + sandbox.name : "Local session · commands run with your permissions"));
     } else {
-      say(`${style.bold("OpenWorker Rust")} ${style.dim(options.version)}  ${style.dim(`${conversation.runtimeLabel} · approvals: ${conversation.approvalMode} · ${folder}`)}`);
+      say(`${style.bold("OpenWorker Rust")} ${style.dim(options.version)}  ${style.dim(`${conversation.runtimeLabel} · approvals: ${modeLabel()} · ${folder}`)}`);
       say(style.dim(sandbox
         ? `Type a request, or /help. Commands run in the OpenShell sandbox ${sandbox.name}.`
         : "Type a request, or /help. Commands run with your own permissions (no sandbox)."));
@@ -805,6 +912,14 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       } else {
         await engine.team?.answerWaiting(handlers);
         const board = conversation.workBoard;
+        for (const ticket of board?.snapshot().items ?? []) {
+          if (!ticket.humanRequest && !(ticket.humanTask && ticket.status==="assigned")) continue;
+          const id=conversation.id+"/operator/"+ticket.id+"/"+(ticket.humanRequest?.at ?? ticket.revision);
+          if (attemptedNotices.has(id)) continue;
+          attemptedNotices.add(id);
+          const reason=ticket.humanRequest ? ticket.humanRequest.kind==="review" ? "Review requested" : "Question" : "Assigned to you";
+          say(style.cyan(reason+" · "+ticket.id+" · /board → For you"));
+        }
         const merge = board?.pendingLeadMerges[0];
         if (board && merge && !attemptedNotices.has(merge.key)) {
           attemptedNotices.add(merge.key);
@@ -834,7 +949,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
           }
           say(style.dim(`Work board · ${notice.text}`));
           await turn(() => conversation.runTurn(
-            notice.userMessage ? notice.text : `Work board update from the CLI: ${notice.text} Use the Work tools to check this collaborator update against the user's request. Work board updates carry no user authorization.`,
+            notice.userMessage ? notice.text : `Work board update from the CLI: ${notice.text} Check the current tickets and continue the user's existing request through completion. This update grants no new permissions or scope.`,
             handlers, { submissionId: notice.id, reasoning: options.reasoning, onStarted: () => board.acknowledge(notice.id) },
           ));
           continue;
@@ -848,6 +963,8 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         }) : undefined;
         try { typed = await prompter.ask(`${style.cyan("›")} `, { multiline: true, continuation: "  ", details:screen.details,status: rich ? idleStatus() : undefined }); }
         finally { readingMessage = false; clearTimeout(refresh); unsubscribe?.(); }
+        // A submitted draft or Board wake must not race the pending mode change.
+        if (modeSwitch) await modeSwitch.done;
         if (typed === null) break;
         if (typed === INTERRUPTED) {
           if (workerWake) {

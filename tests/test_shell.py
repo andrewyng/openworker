@@ -331,13 +331,18 @@ DELAYED_ECHO = (
 def test_background_wait_returns_as_soon_as_the_task_exits(executor):
     reg = ToolRegistry()
     reg.register_all(shell_tools(executor))
-    started = reg.execute("run_shell", {"command": QUICK_ECHO, "run_in_background": True})
+    # A printing command can wake the wait before the process has exited.
+    command = "Start-Sleep -Seconds 1" if _WIN else "sleep 1"
+    started = reg.execute(
+        "run_shell", {"command": command, "run_in_background": True}
+    )
     t0 = time.monotonic()
-    res = reg.execute("shell_task_output", {"task_id": started["task_id"], "wait_seconds": 10})
+    res = reg.execute(
+        "shell_task_output", {"task_id": started["task_id"], "wait_seconds": 10}
+    )
     elapsed = time.monotonic() - t0
-    # Asked for up to 10 s; got the exit (and its last line) well before that.
     assert res["status"] == "exited" and res["exit_code"] == 0, res
-    assert "quick_done" in res["output"], res
+    assert res["output"] == "", res
     assert elapsed < 5, elapsed
     assert res["waited_seconds"] <= 5
 

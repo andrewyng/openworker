@@ -37,6 +37,11 @@ async fn invoke(h: &Harness, s: &Session, name: &str, args: Value) -> Value {
         RunStatus::Completed,
         "{name}: {r:?}; recent events: {diagnostic:?}"
     );
+    let value = last_tool_result(h, s).await;
+    assert_ne!(value["isError"], true, "{value}");
+    value
+}
+async fn last_tool_result(h: &Harness, s: &Session) -> Value {
     let hist = history(h, s).await;
     let item = hist["items"]
         .as_array()
@@ -46,9 +51,7 @@ async fn invoke(h: &Harness, s: &Session, name: &str, args: Value) -> Value {
         .map(|v| &v["item"])
         .find(|v| v["type"] == "function_call_output")
         .unwrap();
-    let value: Value = serde_json::from_str(item["output"].as_str().unwrap()).unwrap();
-    assert_ne!(value["isError"], true, "{value}");
-    value
+    serde_json::from_str(item["output"].as_str().unwrap()).unwrap()
 }
 async fn host(root: &Path, storage: Storage, managed: bool) -> Harness {
     let exe = PathBuf::from(env!("CARGO_BIN_EXE_sdk-test-host"));
@@ -200,4 +203,377 @@ async fn postgres_embedded_memory_and_schedules() {
 #[ignore = "requires isolated OW_PG_TEST_URL"]
 async fn postgres_managed_memory_and_schedules() {
     exercise(true, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sqlite_external_memory_uses_approved_tools_and_resumes_the_same_scope() {
+    exercise_external_memory(Storage::Sqlite).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires isolated OW_PG_TEST_URL"]
+async fn postgres_external_memory_uses_approved_tools_and_resumes_the_same_scope() {
+    exercise_external_memory(Storage::Postgres {
+        connection_env: "OW_PG_TEST_URL".into(),
+        schema: openworker_runtime::id("ow_ext_mem"),
+        ca_file: None,
+        loopback_plaintext: true,
+    })
+    .await;
+}
+
+async fn exercise_external_memory(storage: Storage) {
+    use memory::{
+        Call, Error, Memory, MemoryProvider, Operation, Request, Response as MemoryResponse,
+    };
+    use std::collections::BTreeMap;
+
+    // Isolated deterministic fixture. The file belongs to the provider, separate
+    // from the harness database and reopened on each call.
+    struct FileFixture(PathBuf);
+    impl MemoryProvider for FileFixture {
+        fn manage(&self, scope: String, command: memory::MemoryCommand) -> memory::Management<'_> {
+            Box::pin(async move {
+                let path = self.0.join(scope);
+                let bytes = tokio::fs::read(&path)
+                    .await
+                    .map_err(|_| Error::Unavailable)?;
+                let mut bank = memory::MemoryBank {
+                    entries: serde_json::from_slice(&bytes).unwrap(),
+                    ..Default::default()
+                };
+                bank.revision = bank
+                    .entries
+                    .values()
+                    .map(|m| m.revision)
+                    .max()
+                    .unwrap_or_default();
+                if bank.manage(command).map_err(|_| Error::StaleRevision)? {
+                    tokio::fs::write(path, serde_json::to_vec(&bank.entries).unwrap())
+                        .await
+                        .map_err(|_| Error::OutcomeUnknown)?;
+                }
+                Ok(bank)
+            })
+        }
+        fn call(&self, request: Request) -> Call<'_> {
+            Box::pin(async move {
+                let path = self.0.join(request.scope);
+                let notes: BTreeMap<String, Memory> = match tokio::fs::read(&path).await {
+                    Ok(bytes) => serde_json::from_slice(&bytes).unwrap(),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+                    Err(_) => return Err(Error::Unavailable),
+                };
+                async fn persist(
+                    path: &Path,
+                    notes: &BTreeMap<String, Memory>,
+                ) -> std::result::Result<(), Error> {
+                    tokio::fs::write(path, serde_json::to_vec(notes).unwrap())
+                        .await
+                        .map_err(|_| Error::OutcomeUnknown)
+                }
+                match request.operation {
+                    Operation::Remember {
+                        id,
+                        summary,
+                        content,
+                    } => {
+                        assert!(request.operation_id.starts_with("memory_call_"));
+                        let report_unknown = summary == "Lost acknowledgment";
+                        let mut notes = notes;
+                        let entry = Memory {
+                            key: None,
+                            always_include: false,
+                            id: id.clone(),
+                            revision: 1,
+                            summary,
+                            content,
+                            updated_at: 10,
+                        };
+                        notes.insert(id, entry.clone());
+                        persist(&path, &notes).await?;
+                        if report_unknown {
+                            return Err(Error::OutcomeUnknown);
+                        }
+                        Ok(MemoryResponse::Entry(entry))
+                    }
+                    Operation::Read { id } => notes
+                        .get(&id)
+                        .cloned()
+                        .map(MemoryResponse::Entry)
+                        .ok_or(Error::NotFound),
+                    Operation::Search { query, limit } => Ok(MemoryResponse::Matches(
+                        notes
+                            .into_values()
+                            .filter(|entry| entry.summary.to_lowercase().contains(&query))
+                            .take(limit)
+                            .collect(),
+                    )),
+                    Operation::Update {
+                        id,
+                        expected_revision,
+                        summary,
+                        content,
+                    } => {
+                        let mut notes = notes;
+                        let entry = notes.get_mut(&id).ok_or(Error::NotFound)?;
+                        if entry.revision != expected_revision {
+                            return Err(Error::StaleRevision);
+                        }
+                        entry.revision += 1;
+                        entry.summary = summary;
+                        entry.content = content;
+                        let entry = entry.clone();
+                        persist(&path, &notes).await?;
+                        Ok(MemoryResponse::Entry(entry))
+                    }
+                    Operation::Forget {
+                        id,
+                        expected_revision,
+                    } => {
+                        let mut notes = notes;
+                        let entry = notes.get(&id).ok_or(Error::NotFound)?;
+                        if entry.revision != expected_revision {
+                            return Err(Error::StaleRevision);
+                        }
+                        notes.remove(&id);
+                        persist(&path, &notes).await?;
+                        Ok(MemoryResponse::Forgotten)
+                    }
+                }
+            })
+        }
+    }
+
+    async fn start(root: &Path, storage: Storage) -> Harness {
+        let mut registry = integrations::Registry::default();
+        registry
+            .register(
+                "fixture-memory",
+                integrations::Registration {
+                    version: "1",
+                    capability: integrations::Capability::MemoryProvider,
+                    configure: |options, _| {
+                        let directory = PathBuf::from(options["directory"].as_str().unwrap());
+                        Ok(integrations::Instance::MemoryProvider(
+                            integrations::MemoryBackend {
+                                namespace: "assistant-fixture".into(),
+                                provider: std::sync::Arc::new(FileFixture(directory)),
+                            },
+                        ))
+                    },
+                },
+            )
+            .unwrap();
+        Harness::builder()
+            .state_dir(root.join("state"))
+            .storage(storage)
+            .sandbox(Sandbox::Off)
+            .scripted(true)
+            .integration_registry(registry)
+            .integration(
+                "fixture-memory",
+                json!({"directory": root.join("provider"), "enabled": false}),
+            )
+            .start()
+            .await
+            .unwrap()
+    }
+
+    async fn approved(harness: &Harness, session: &Session, tool: &str, args: Value) -> Value {
+        let pending = session.run(&plan(tool, args)).await.unwrap();
+        assert_eq!(pending.status, RunStatus::Interrupted);
+        session
+            .respond(
+                &pending.interruptions[0],
+                Response::Approve(ApprovalDecision::Once),
+            )
+            .await
+            .unwrap();
+        assert_eq!(session.resume().await.unwrap().status, RunStatus::Completed);
+        last_tool_result(harness, session).await
+    }
+
+    storage.migrate().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join("provider")).unwrap();
+    let work = root.join("workspace");
+    std::fs::create_dir(&work).unwrap();
+    let definition = Agent::new("memory-fixture")
+        .instructions("Save preferences when requested.")
+        .memory_scope("project/a")
+        .memory_provider(openworker_sdk::MemoryConfig::new("fixture-memory"))
+        .approvals(Approvals::Always);
+    let harness = start(&root, storage.clone()).await;
+    let agent = harness.create_agent(definition.clone()).await.unwrap();
+    let session = agent.new_session_in(&work).await.unwrap();
+    let pending = session
+        .run(&plan(
+            "memory_remember",
+            json!({"summary": "Accent", "content": "Ocean blue"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(pending.status, RunStatus::Interrupted);
+    assert_eq!(std::fs::read_dir(root.join("provider")).unwrap().count(), 0);
+    session
+        .respond(&pending.interruptions[0], Response::Deny)
+        .await
+        .unwrap();
+    assert_eq!(session.resume().await.unwrap().status, RunStatus::Completed);
+    assert_eq!(std::fs::read_dir(root.join("provider")).unwrap().count(), 0);
+
+    let pending = session
+        .run(&plan(
+            "memory_remember",
+            json!({"summary": "Accent", "content": "Ocean blue"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(pending.status, RunStatus::Interrupted);
+    session
+        .respond(
+            &pending.interruptions[0],
+            Response::Approve(ApprovalDecision::Once),
+        )
+        .await
+        .unwrap();
+    assert_eq!(session.resume().await.unwrap().status, RunStatus::Completed);
+    assert_eq!(std::fs::read_dir(root.join("provider")).unwrap().count(), 1);
+    let found = approved(
+        &harness,
+        &session,
+        "memory_search",
+        json!({"query": "accent"}),
+    )
+    .await;
+    assert_eq!(found["memories"][0]["excerpt"], "Ocean blue");
+    let snapshot = harness
+        .client()
+        .request(
+            "session/memory",
+            json!({"session_id":session.id(),"command":{"action":"list"}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(snapshot["entries"][0]["content"], "Ocean blue");
+    assert!(harness.client().request("session/memory",json!({"session_id":session.id(),"command":{"action":"update","id":snapshot["entries"][0]["id"],"expectedRevision":1,"alwaysInclude":true}})).await.is_err());
+    let reference = session.reference().clone();
+    harness.shutdown().await.unwrap();
+
+    let harness = start(&root, storage).await;
+    let agent = harness.create_agent(definition).await.unwrap();
+    let session = agent.resume_session(reference).await.unwrap();
+    let entry = approved(
+        &harness,
+        &session,
+        "memory_read",
+        json!({"id": found["memories"][0]["id"]}),
+    )
+    .await;
+    assert_eq!(entry["memory"]["content"], "Ocean blue");
+    let shared = agent.new_session_in(&work).await.unwrap();
+    assert_eq!(
+        approved(&harness, &shared, "memory_search", json!({"query": ""})).await["memories"],
+        found["memories"]
+    );
+
+    let isolated = harness
+        .create_agent(
+            Agent::new("isolated-memory")
+                .instructions("Read memories in your own project.")
+                .memory_scope("project/b")
+                .memory_provider(openworker_sdk::MemoryConfig::new("fixture-memory")),
+        )
+        .await
+        .unwrap()
+        .new_session_in(&work)
+        .await
+        .unwrap();
+    assert_eq!(
+        approved(&harness, &isolated, "memory_search", json!({"query": ""})).await["memories"],
+        json!([])
+    );
+
+    let builtin = harness
+        .create_agent(
+            Agent::new("builtin-memory")
+                .instructions("Read project memories.")
+                .memory_scope("project/a"),
+        )
+        .await
+        .unwrap()
+        .new_session_in(&work)
+        .await
+        .unwrap();
+    assert_eq!(
+        approved(&harness, &builtin, "memory_search", json!({"query": ""})).await["memories"],
+        json!([])
+    );
+    let id = &entry["memory"]["id"];
+    let updated = approved(
+        &harness,
+        &shared,
+        "memory_update",
+        json!({"id": id, "expected_revision": 1, "summary": "Accent", "content": "Forest green"}),
+    )
+    .await;
+    assert_eq!(updated["memory"]["revision"], 2);
+    assert_eq!(updated["memory"]["content"], "Forest green");
+    let stale = approved(
+        &harness,
+        &session,
+        "memory_forget",
+        json!({"id": id, "expected_revision": 1}),
+    )
+    .await;
+    assert_eq!(stale["isError"], true);
+    let removed = approved(
+        &harness,
+        &session,
+        "memory_forget",
+        json!({"id": id, "expected_revision": 2}),
+    )
+    .await;
+    assert_eq!(removed["deleted"], *id);
+    assert_eq!(
+        approved(&harness, &shared, "memory_search", json!({"query": ""})).await["memories"],
+        json!([])
+    );
+    let pending = shared
+        .run(&plan(
+            "memory_remember",
+            json!({
+                "summary": "Lost acknowledgment", "content": "Saved before disconnect"
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(pending.status, RunStatus::Interrupted);
+    shared
+        .respond(
+            &pending.interruptions[0],
+            Response::Approve(ApprovalDecision::Once),
+        )
+        .await
+        .unwrap();
+    let interrupted = shared.resume().await.unwrap();
+    assert_eq!(interrupted.status, RunStatus::Failed("interrupted".into()));
+    assert!(interrupted.interruptions.is_empty());
+    assert_eq!(
+        last_tool_result(&harness, &shared).await["type"],
+        "tool_outcome_unknown"
+    );
+
+    let found = approved(
+        &harness,
+        &shared,
+        "memory_search",
+        json!({"query": "acknowledgment"}),
+    )
+    .await;
+    assert_eq!(found["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(found["memories"][0]["excerpt"], "Saved before disconnect");
+    harness.shutdown().await.unwrap();
 }

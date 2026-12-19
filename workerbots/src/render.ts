@@ -192,6 +192,13 @@ export function approvalPreview(tool: string, args: Json) {
   return {title: "Allow this action?", path: "", details: [toolLine(tool, args), ...toolDetail(tool, args, makeStyle(false))]};
 }
 
+// Owner decisions and one-off runtime prompts must never mint reusable Board grants.
+export function boardSessionLabel(tool:string, onceOnly=false):string|undefined {
+  const qualified=tool.replace("__",".");
+  if(onceOnly || qualified==="workspace.integrate" || qualified==="workspace.finish_merge")return;
+  return sessionApprovalLabel(qualified.replace(/^coding\./,""));
+}
+
 export function sessionApprovalLabel(tool: string): string {
   const actions: Record<string,string> = {
     write_file: "file writes", edit_file: "file edits", apply_patch: "patches",

@@ -1,9 +1,14 @@
+import { approvalHelp, approvalLabels } from "./approval-modes.js";
+import type { ApprovalMode } from "./config.js";
+import { modelName } from "./model-catalog.js";
 import { workshopRoles, machineRoles, avatarShade, portraitRole } from "./avatar-themes.js";
+import { leadMemoryPanel } from "./lead-memory-client.js";
 import type { TicketArtifact } from "./ticket-artifacts.js";
-import { modes,choices,stageOwners,stages,stepDescriptions,type Procedure } from "./procedures.js";
+import { compactPolicies, strategies, type Strategy, modes,choices,stageOwners,stages,stepDescriptions,type Procedure } from "./procedures.js";
+import { leadPreferenceChoices, leadPreferenceFields, leadPreferenceMaxLength, leadPreferenceSections, type LeadPreferences, type SavedLeadPreferences } from "./lead-preferences.js";
 import type { Attempt, ChannelPost, ConversationRoom, VideoAttachment } from "./attempt-journal.js";
-import type { Json, MailroomMessage, MailroomTask, MailroomTraceEvent } from "@openworkerai/harness-sdk";
-import type { SessionViewSnapshot, TraceEvent, TraceStatus, TraceTurn } from "./trace.js";
+import type { Json, MailroomTask, MailroomTraceEvent } from "@openworkerai/harness-sdk";
+import type { BoardDecision, ActivityDetails, ActivityEdit, SessionViewSnapshot, TraceEvent, TraceStatus, TraceTurn } from "./trace.js";
 import type { LeadBoardChange, WorkerAssignment, WorkItem, WorkStatus } from "./work-board.js";
 
 const taskLabels = {
@@ -52,28 +57,23 @@ function bindAppearance(id: string, key: string, attribute: string): void {
 }
 
 bindAppearance("appearance", "openworker.appearance", "theme");
-bindAppearance("avatar-style", "openworker.avatarStyle", "avatars");
+
 
 const connection = find<HTMLSpanElement>("connection");
-const feed = find<HTMLOListElement>("messages");
-const thread = feed.parentElement!;
 const title = find<HTMLSpanElement>("thread-title");
 const titleIcon = find<HTMLSpanElement>("thread-icon");
 const workerViews = find<HTMLDivElement>("worker-views");
 const nav = workerViews.closest("nav")!;
 const storageNotice = find<HTMLParagraphElement>("storage-notice");
-const traceView = find<HTMLElement>("session-trace");
-const traceNotice = find<HTMLParagraphElement>("trace-notice");
-const turnPicker = find<HTMLLabelElement>("turn-picker");
-const turnSelect = find<HTMLSelectElement>("trace-turn");
-const turnDetail = find<HTMLDivElement>("turn-detail");
 const workLink = find<HTMLButtonElement>("work-link");
 const workView = find<HTMLElement>("work-board");
 const workColumns = find<HTMLDivElement>("work-columns");
 const workDetail = find<HTMLElement>("work-detail");
 const workNotice = find<HTMLParagraphElement>("work-notice");
 
-let selected = "all";
+let selected = "lead";
+let requestedSettingsPane: string | undefined;
+let activeSettingsPane: string | undefined;
 let fullTask=false;
 let historyMode=false;
 let chatScroll=0;
@@ -82,9 +82,6 @@ let chatTaskId: string | undefined;
 let data: SessionViewSnapshot = { tasks: [], messages: [], sessionTrace: { turns: [] } };
 let revision = "";
 let rosterRevision = "";
-let threadRevision = "";
-let turnOptionsRevision = "";
-let timelineRevision = "";
 let selectedWork: string | undefined;
 let workRevision = "";
 let chooseInitialView = true;
@@ -98,10 +95,6 @@ function agentCountLabel(count: number): string {
   return count === 1 ? "1 agent" : count + " agents";
 }
 
-function workerLabel(name: string): string {
-  return workerNames().length > 1 ? name : "Worker";
-}
-
 function setAgentPortrait(avatar:HTMLElement,name:string,role:string,index:number,category?:string){
   const staff=data.workBoard?.staffing;
   avatar.dataset.portrait=String(index);
@@ -109,8 +102,7 @@ function setAgentPortrait(avatar:HTMLElement,name:string,role:string,index:numbe
   avatar.dataset.shade=String(avatarShade(name));
 }
 
-function previewAvatars(){
-  const theme=find<HTMLSelectElement>("avatar-style").value;
+function previewAvatars(theme: string){
   const illustrated=theme==="workshop" || theme==="animal-machines";
   const roles=theme==="animal-machines"?[...machineRoles,["robot","Other roles"]]:theme==="workshop"?workshopRoles:
     [["lead","Lead"],["worker-1","Worker 1"],["worker-2","Worker 2"],["worker-3","Worker 3"],["worker-4","Worker 4"]];
@@ -130,8 +122,41 @@ function previewAvatars(){
     }
   }
 }
-find("avatar-style").addEventListener("change",previewAvatars);
-previewAvatars();
+function avatarPicker() {
+  const key = "openworker.avatarStyle";
+  const choices = [["robots","Robots"], ["animals","Woodland Crew"], ["workshop","Workshop tools"], ["animal-machines","Mecha Squad"]] as const;
+  let saved: string | null = null;
+  try { saved = localStorage.getItem(key); } catch { /* Session only. */ }
+  const active = choices.find(([value]) => value === saved)?.[0] ?? "robots";
+  function select(theme: string) {
+    document.documentElement.dataset.avatars = theme;
+    previewAvatars(theme);
+  }
+  for (const [theme, name] of choices) {
+    const row = element("label");
+    const radio = element("input");
+    radio.type = "radio";
+    radio.name = "avatar-style";
+    radio.value = theme;
+    radio.checked = theme === active;
+    radio.onchange = () => {
+      select(theme);
+      try { localStorage.setItem(key, theme); } catch { /* Session only. */ }
+    };
+    const sample = element("span", undefined, "avatar-samples");
+    sample.dataset.avatars = theme;
+    sample.setAttribute("aria-hidden", "true");
+    for (const [index,[role]] of machineRoles.entries()) {
+      const avatar = element("span", undefined, "avatar agent-portrait");
+      setAgentPortrait(avatar, role, role, index);
+      sample.append(avatar);
+    }
+    row.append(radio, element("span", name), sample);
+    find("avatar-options").append(row);
+  }
+  select(active);
+}
+avatarPicker();
 
 function workerEntry(name: string,index:number): HTMLButtonElement {
   const button = element("button", undefined, "nav-item");
@@ -190,7 +215,6 @@ function showTask(event: MouseEvent): void {
   const entry=data.tasks.find(t=>t.id===task);
   if (entry) go(attemptRoute(entry));
 }
-turnDetail.addEventListener("click", showTask);
 workDetail.addEventListener("click", showTask);
 type TimelineEvent = Omit<MailroomTraceEvent, "kind"> & {
   kind: MailroomTraceEvent["kind"] | "handoff" | "result";
@@ -244,91 +268,6 @@ function timelineRow(event: TimelineEvent): HTMLLIElement {
   return node;
 }
 
-function renderSessionTrace(): void {
-  const { turns, error } = data.sessionTrace;
-  traceNotice.textContent = [error, data.error].filter(Boolean).join(" ");
-  traceNotice.hidden = !traceNotice.textContent;
-  turnPicker.hidden = turns.length === 0;
-  const optionsKey = JSON.stringify(turns.map(({ id, time, request }) => [id, time, request]));
-  if (turnOptionsRevision !== optionsKey) {
-    const chosen = turnSelect.value;
-    const options = [new Option("Latest turn", ""), ...turns.slice().reverse().map((turn) => {
-      const request = turn.request?.replace(/\s+/g, " ").slice(0, 72) || "Lead turn";
-      return new Option(formatTurnDate.format(new Date(turn.time)) + " · " + request, turn.id);
-    })];
-    turnSelect.replaceChildren(...options);
-    if (turns.some(({ id }) => id === chosen)) turnSelect.value = chosen;
-    turnOptionsRevision = optionsKey;
-  }
-  const turn = turns.find(({ id }) => id === turnSelect.value) ?? turns.at(-1);
-  const related = turn ? data.tasks.filter((task) => task.leadTurnId === turn.id) : [];
-  const events = turn ? timeline(turn, related) : [];
-  const key = JSON.stringify([turn, events, data.tasks.length > 0]);
-  if (timelineRevision === key) return;
-  timelineRevision = key;
-  if (!turn) {
-    turnDetail.replaceChildren(element("p", data.tasks.length
-      ? "New lead turns will appear here. Earlier worker traces are available in Tasks."
-      : "Send a message in the terminal to start the trace.", "empty"));
-    return;
-  }
-  const summary = element("section", undefined, "turn-summary");
-  summary.setAttribute("aria-label", "Lead request");
-  const meta = element("div", undefined, "message-meta");
-  meta.append(element("strong", "Lead request"), element("span", turnLabels[turn.status], "status " + turn.status));
-  summary.append(meta, element("div", turn.model + " · " + formatTurnDate.format(new Date(turn.time)), "trace-meta"));
-  if (turn.request) summary.append(element("p", turn.request));
-  const list = element("ol", undefined, "trace session-timeline");
-  list.append(...events.map(timelineRow));
-  turnDetail.replaceChildren(summary, list);
-}
-
-turnSelect.addEventListener("change", renderSessionTrace);
-
-function messageEntry(message: MailroomMessage, time: Date): HTMLLIElement {
-  const node = element("li", undefined, "message");
-  node.dataset.kind = message.kind;
-  const avatar = element("span", message.from === "lead" ? "L" : "W", "avatar " + message.from);
-  avatar.setAttribute("aria-hidden", "true");
-  const meta = element("div", undefined, "message-meta");
-  const clock = element("time", formatTime.format(time));
-  clock.dateTime = message.time;
-  const worker = workerLabel(message.worker);
-  meta.append(element("strong", message.from === "lead" ? "Lead" : worker),
-    element("span", "→ " + (message.to === "lead" ? "Lead" : worker), "recipient"), clock);
-  if (message.kind !== "message") meta.append(element("span", topicLabels[message.kind], "tag " + message.kind));
-  const body = element("div");
-  body.append(meta, element("p", message.text));
-  node.append(avatar, body);
-  return node;
-}
-
-function renderThread(): void {
-  const visible = data.messages;
-  const current = [selected, visible[0]?.id, visible.at(-1)?.id].join(":");
-  if (threadRevision === current) return;
-  const shouldFollow = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 56;
-  const rows = document.createDocumentFragment();
-  let day = "";
-  for (const message of visible) {
-    const time = new Date(message.time);
-    const messageDay = time.toDateString();
-    if (messageDay !== day) {
-      const divider = element("li", undefined, "day");
-      const date = element("time", formatDate.format(time));
-      date.dateTime = message.time;
-      divider.append(date);
-      rows.append(divider);
-      day = messageDay;
-    }
-    rows.append(messageEntry(message, time));
-  }
-  if (!visible.length) rows.append(element("li", "No messages yet.", "empty"));
-  feed.replaceChildren(rows);
-  if (shouldFollow) thread.scrollTop = thread.scrollHeight;
-  threadRevision = current;
-}
-
 function routeLink(label: string, route: string, cls = "page-link"): HTMLAnchorElement {
   const link = element("a", label, cls);
   link.href = "#" + route;
@@ -353,6 +292,10 @@ function clearWorkReceipt():void {
 }
 
 function applyRoute(): void {
+  // Keep old Mailroom and session trace bookmarks useful after retiring Diagnostics.
+  if (["#all","#mailroom","#trace"].includes(location.hash)) {
+    history.replaceState(null,"",location.hash==="#trace" ? "#lead/activity" : "#lead/messages");
+  }
   let [page, id, kind, attempt] = location.hash.slice(1).split("/");
   if (page === "lead" && id === "history" && kind) {
     id = "chat";
@@ -372,17 +315,22 @@ function applyRoute(): void {
   chatTaskId = page === "worker" && kind === "chat" && /^task-[1-9]\d*$/.test(attempt ?? "") ? attempt : undefined;
   const target = page === "team" && (id === "lead" || (id?.startsWith("worker:") && workerNames().includes(id.slice(7)))) ? id : undefined;
   if (target !== inspected) { inspected = target; chosenTab = undefined; }
+  if (page === "settings") requestedSettingsPane = id;
   const view = page === "worker" && id && workerNames().includes(id) ? "worker:" + id
     : page==="room" && data.workBoard?.rooms?.some(r=>r.id===id) ? "room/"+id
     : data.workBoard && (page==="team" || page==="approvals") ? page
-    : ["all","mailroom","trace","lead","settings"].includes(page ?? "") ? (page === "mailroom" ? "all" : page!)
-    : data.workBoard ? "work" : "all";
+    : page==="lead" || page==="settings" ? page
+    : data.workBoard ? "work" : "lead";
   hideTeamPeek();
   if (!editor.hidden) closeEditor();
   clearBacklogDrag();
   backlogOpen = page === "team" && id === "backlog";
   workRevision = "";
   selectView(view);
+  if (view==="lead" && id==="messages") {
+    setInspect(true);
+    find<HTMLDetailsElement>("agent-messages").open=true;
+  }
   if (view === "lead" && id === "chat" && kind) {
     const turn = data.sessionTrace.turns.find(t => encodeURIComponent(t.id) === kind);
     const row = turn && find("agent-feed").querySelector<HTMLElement>(`[data-chat-row="work-${CSS.escape(turn.id)}"]`);
@@ -479,6 +427,8 @@ const messageResize = new ResizeObserver(queueMessageLayout);
 for (const id of ["agent-feed","agent-history","room-messages"]) messageResize.observe(find(id));
 
 function replaceChatChildren(root: HTMLElement, ...children: (Node | string)[]) {
+  const focusedMessage = document.activeElement?.matches(".user[data-message]") ?
+    (document.activeElement as HTMLElement).dataset.message : undefined;
   const opened = new Map<string,number>();
   let focused: string | undefined;
   for (const row of root.querySelectorAll<HTMLElement>("[data-message]")) {
@@ -490,6 +440,8 @@ function replaceChatChildren(root: HTMLElement, ...children: (Node | string)[]) 
   const failureKey=(d:HTMLDetailsElement)=>d.closest<HTMLElement>("[data-chat-row]")?.dataset.chatRow+"/"+d.dataset.failure;
   const failures=new Set([...root.querySelectorAll<HTMLDetailsElement>("details.activity-failure[open]")].map(failureKey));
   root.replaceChildren(...children);
+  if(focusedMessage) [...root.querySelectorAll<HTMLElement>(".user[data-message]")]
+    .find(row=>row.dataset.message===focusedMessage)?.focus({preventScroll:true});
   for(const d of root.querySelectorAll<HTMLDetailsElement>("details.activity-failure"))d.open=failures.has(failureKey(d));
   for (const row of root.querySelectorAll<HTMLElement>("[data-message]")) {
     const toggle = row.querySelector<HTMLButtonElement>(".chat-more");
@@ -511,10 +463,71 @@ function replaceChatChildren(root: HTMLElement, ...children: (Node | string)[]) 
 
 const agentTasks=find("agent-tasks");
 const inspectButton=find<HTMLButtonElement>("agent-inspect");
-inspectButton.onclick=()=>{
-  agentTasks.hidden=!agentTasks.hidden;
-  inspectButton.setAttribute("aria-expanded",String(!agentTasks.hidden));
+function setInspect(open:boolean) {
+  agentTasks.hidden=!open;
+  inspectButton.setAttribute("aria-expanded",String(open));
+  if(open) {
+    renderInspectorTools(agentInfo(selected));
+    if(messagePanel.open)renderAgentMessages();
+    void inspectConnections();
+  } else {
+    clearConnections();
+    const inventory=find("inspect-tools");
+    inventory.replaceChildren();
+    delete inventory.dataset.key;
+    find("tool-count").textContent="";
+  }
+}
+inspectButton.onclick=()=>setInspect(agentTasks.hidden);
+inspectButton.onkeydown=event=>{
+  if(event.key==="Escape" && !agentTasks.hidden){event.preventDefault();setInspect(false);}
 };
+agentTasks.onkeydown=event=>{
+  if(event.key==="Escape"){event.preventDefault();setInspect(false);inspectButton.focus();}
+};
+
+const messagePanel=find<HTMLDetailsElement>("agent-messages");
+messagePanel.ontoggle=renderAgentMessages;
+function renderAgentMessages() {
+  const lead=selected==="lead", name=selected.slice(7);
+  const messages=data.messages.filter(m=>lead || m.worker===name);
+  const peer=lead ? "lead" : name==="lead" ? "worker:lead" : name;
+  const rooms=data.workBoard?.rooms?.filter(r=>r.kind!=="channel" && r.members.includes(peer)) ?? [];
+  find("agent-message-count").textContent=messages.length ? String(messages.length) : "";
+  if (!messagePanel.open || agentTasks.hidden) {
+    find("agent-mail").replaceChildren();
+    find("agent-rooms").replaceChildren();
+    return;
+  }
+  const conversations=find("agent-rooms");
+  conversations.replaceChildren(...rooms.map(room=>routeLink(
+    (room.kind==="dm" ? "DM · " : "Group · ")+room.title,"room/"+room.id)));
+  const list=find("agent-mail");
+  const open=new Set([...list.querySelectorAll<HTMLDetailsElement>("details[open]")].map(d=>d.dataset.mail));
+  const tasks=new Map(data.tasks.map(t=>[t.id,t]));
+  const workers=new Set(workerNames());
+  const rows=messages.reverse().map(message=>{
+    const entry=element("details");
+    entry.dataset.mail=String(message.id);
+    entry.open=open.has(entry.dataset.mail);
+    const summary=element("summary");
+    const sender=message.from==="lead" ? "Lead" : message.worker;
+    const recipient=message.to==="lead" ? "Lead" : message.worker;
+    const label=message.kind==="message" ? "Message" : topicLabels[message.kind];
+    const task=message.taskId && tasks.get(message.taskId);
+    const card=task ? cardForAttempt(task) : undefined;
+    summary.append(element("small",[card?.id,label,formatTurnDate.format(new Date(message.time))].filter(Boolean).join(" · ")),
+      document.createTextNode(sender+" → "+recipient),element("span",message.text));
+    entry.append(summary);
+    if(task) {
+      if(card)entry.append(routeLink(card.id,"task/"+card.id));
+      if(workers.has(task.worker))entry.append(routeLink("Open assignment",attemptRoute(task)));
+    }
+    return entry;
+  });
+  list.replaceChildren(...rows);
+  if(!messages.length && !rooms.length)list.append(element("p","No messages yet.","rail-empty"));
+}
 const recentWindow = find<HTMLSelectElement>("recent-window");
 function renderAgentTasks(cards: WorkItem[]): void {
   const cutoff = Date.now() - Number(recentWindow.value) * 86400000;
@@ -528,16 +541,26 @@ function renderAgentTasks(cards: WorkItem[]): void {
     const links = items.map(card=>{
       const link=routeLink("", "task/"+card.id, "assignment-link");
       link.append(element("small",[card.id,workLabels[card.status],selected==="lead" && card.assignee].filter(Boolean).join(" · ")),element("span",card.title));
+      if(card.milestones?.length){
+        const next=card.milestones.findIndex(m=>!m.completedAt);
+        const label=next<0 ? "All milestones complete" : "Milestone "+(next+1)+" of "+card.milestones.length+" · "+card.milestones[next]!.title;
+        link.append(element("small",label));
+      }
+      if(card.humanRequest)link.append(element("small","Waiting for your input"));
       return link;
     });
     find(id).replaceChildren(...(links.length ? links : [element("p",empty,"rail-empty")]));
   }
-  const current=cards.filter(c=>!["backlog","assigned","done","cancelled"].includes(c.status) || (selected==="lead" && c.triage && c.status==="backlog"));
+  const pending=new Set(data.tasks.filter(t=>t.status==="queued").map(t=>t.id));
+  const isQueued=(card:WorkItem)=>card.status==="assigned" || (card.status==="running" && !!card.taskId && pending.has(card.taskId));
+  const queued=cards.filter(isQueued);
+  const current=cards.filter(c=>!isQueued(c) && (!["backlog","done","cancelled"].includes(c.status)
+    || (selected==="lead" && c.triage && c.status==="backlog")));
   list("agent-ongoing",current,"No current tasks");
-  find("ongoing-heading").textContent=selected==="lead"?"Current team work":"Current";
-  const queued=cards.filter(c=>c.status==="assigned");
-  find("queued-heading").hidden=find("agent-queued").hidden=!queued.length;
-  list("agent-queued",queued,"");
+  find("ongoing-heading").textContent=selected==="lead"?"Current team work":"Current task"+(current.length===1?"":"s");
+  find("current-count").textContent=String(current.length);
+  find("queue-count").textContent=String(queued.length);
+  list("agent-queued",queued,"No queued tasks");
   find("recent-count").textContent=String(recent.length);
   list("agent-recent", recent, "No completions in this period");
 }
@@ -646,7 +669,7 @@ function renderWorkerBoardHistory(name: string) {
   let restoreFocus: HTMLElement | undefined;
   const body = element("div",undefined,"board-activity worker-board-history");
   for(const change of (data.workBoard?.workerControls?.[name]?.approvalChanges ?? []).slice().reverse()){
-    body.append(element("p",formatTime.format(new Date(change.time))+" · Changed approvals to "+(change.mode==="ask"?"Manual":"Auto"),"chat-note"));
+    body.append(element("p",formatTime.format(new Date(change.time))+" · Changed approvals to "+approvalLabels[change.mode],"chat-note"));
   }
   const timeline = workerAssignmentTimeline(name);
   const seen = new Set<string>();
@@ -819,17 +842,32 @@ function messageReceipt(m:NonNullable<NonNullable<SessionViewSnapshot["workBoard
   return m.assignment ? "Assignment delivery unconfirmed" : "Queued for next assignment";
 }
 
-function renderSessionFacts(context:ReturnType<typeof agentInfo>["context"]) {
+type InspectorInfo = ReturnType<typeof agentInfo>;
+
+function renderSessionFacts(info:InspectorInfo, model:string|null|undefined) {
+  const {context,status,runtime,measured,tokens,partial}=info;
+  find("inspect-status").replaceChildren(teamState(status),document.createTextNode(status));
+  find("inspect-model").textContent=[runtime!=="Unreported" && runtime,model && modelName(model)].filter(Boolean).join(" · ");
   const box=find("agent-context-body");
   const used=context?.used, capacity=context?.capacity;
-  const line=used!=null && capacity ? Math.max(0,capacity-used).toLocaleString()+" of "+capacity.toLocaleString()+" tokens remaining"
-    : capacity ? capacity.toLocaleString()+" tokens configured · usage unreported"
-    : used!=null ? used.toLocaleString()+" tokens used · capacity unreported" : "Context window unreported.";
-  box.replaceChildren(element("p",line));
+  box.replaceChildren();
+  const percent=used!=null && capacity ? used*100/capacity : undefined;
+  find("context-percent").textContent=percent===undefined ? "" : percent>0 && percent<1 ? "<1%" : Math.round(percent)+"%";
   if(used!=null && capacity) {
-    const meter=element("meter");meter.max=capacity;meter.value=Math.min(used,capacity);meter.setAttribute("aria-label","Context tokens used");
-    box.append(meter,element("small","Estimated at last model call · configured window"));
+    const meter=element("meter");
+    meter.max=capacity;
+    meter.value=Math.min(used,capacity);
+    meter.setAttribute("aria-label","Estimated context tokens used");
+    box.append(meter);
   }
+  const line=used!=null && capacity ? used.toLocaleString()+" / "+capacity.toLocaleString()+" context tokens"
+    : capacity ? capacity.toLocaleString()+" token window"
+    : used!=null ? used.toLocaleString()+" context tokens" : undefined;
+  if(line)box.append(element("p",line+(used!=null?" · estimated":"")));
+  if(context?.compactions)box.append(element("p",context.compactions+" compaction"+(context.compactions===1?"":"s")+" recorded"));
+  if(measured)box.append(element("p",tokens.toLocaleString()+(info.lead?" coordination":" worker")+" tokens on this Board"+(partial?" · partial":"")));
+  if(!box.childElementCount)box.append(element("p","No usage reported yet.","inspect-note"));
+  find("skill-count").textContent=context?.skills ? String(context.skills.length) : "";
   const list=find("agent-skill-list");
   const expanded=new Set([...list.querySelectorAll("details[open]")].map(d=>d.getAttribute("data-skill")));
   list.replaceChildren(...(context?.skills ?? []).map(skill=>{
@@ -839,6 +877,106 @@ function renderSessionFacts(context:ReturnType<typeof agentInfo>["context"]) {
     return item;
   }));
   if(!list.childElementCount)list.append(element("p",context?.skills ? "No skills attached." : "This runtime has not reported attached skills."));
+}
+
+const toolsPanel=find<HTMLDetailsElement>("agent-tools");
+const connectionsBox=find("inspect-connections");
+let connectorRequest=0;
+function clearConnections() {
+  connectorRequest++;
+  connectionsBox.replaceChildren();
+}
+
+// Load only on demand using the same operator-only route as role configuration.
+async function inspectConnections() {
+  clearConnections();
+  if(agentTasks.hidden || !toolsPanel.open || !data.modelSettings?.roleConnectors)return;
+  const info=agentInfo(selected);
+  if(info.lead ? info.runtime!=="OpenWorker" : info.managed?.runtime!=="openworker")return;
+  connectionsBox.append(element("h3","Role MCP connections"));
+  if(!writeKey) {
+    connectionsBox.append(element("p","Connection details are available in Operator mode.","inspect-note"));
+    return;
+  }
+  const request=connectorRequest;
+  const note=element("p","Loading connections…","inspect-note");
+  connectionsBox.append(note);
+  try {
+    const {assigned,connections}=await accessRequest("role-tools",{role:info.lead?"lead":info.role}) as RoleToolSettings;
+    if(request!==connectorRequest)return;
+    if(!assigned.length){note.textContent="No MCP tools assigned to this role.";return;}
+    note.remove();
+    for(const id of new Set(assigned.map(grant=>grant.connection))) {
+      const connection=connections.find(c=>c.id===id);
+      const state=connection?.status==="connected"?"Connected":connection?.status==="needs-sign-in"?"Sign in required":"Disconnected";
+      const section=element("details");
+      section.append(element("summary",(connection?.label ?? "Unavailable connection")+" · "+state));
+      const list=element("ul");
+      for(const grant of assigned.filter(g=>g.connection===id)){
+        const available=connection?.status==="connected" && connection.tools.some(t=>t.name===grant.tool);
+        list.append(element("li",grant.tool+(available?"":" · unavailable")));
+      }
+      section.append(list);
+      connectionsBox.append(section);
+    }
+  } catch {
+    if(request===connectorRequest)note.textContent="Couldn’t load connections. Reopen this section to retry.";
+  }
+}
+toolsPanel.ontoggle=()=>void inspectConnections();
+
+function renderInspectorTools(info:InspectorInfo) {
+  const tools=find("inspect-tools");
+  const registered=writeKey ? info.context?.tools : undefined;
+  // External agents expose events, not a complete tool inventory.
+  const events=registered ? [] : info.lead ? data.sessionTrace.turns.flatMap(t=>t.events)
+    : data.tasks.filter(t=>t.worker===info.name).flatMap(t=>t.trace ?? []);
+  const observed=new Set(events.filter(e=>e.kind==="tool").map(e=>e.label.replace("__",".")));
+  const names=registered?.map(t=>t.replace("__",".")) ?? [...observed].sort();
+  find("tool-count").textContent=names.length ? String(names.length) : "";
+  const key=JSON.stringify([selected,!!registered,names]);
+  if(tools.dataset.key===key && tools.childElementCount)return;
+  tools.dataset.key=key;
+  const expanded=new Set([...tools.querySelectorAll("details[open]")].map(d=>d.getAttribute("data-group")));
+  tools.replaceChildren(element("h3",registered?"Registered session tools":"Tools seen in activity"));
+  const groups=new Map<string,string[]>();
+  for(const name of names){
+    const split=name.indexOf(".");
+    const group=split>0 ? name.slice(0,split) : "Other";
+    const list=groups.get(group) ?? [];
+    list.push(name);
+    groups.set(group,list);
+  }
+  for(const [group,entries] of groups) {
+    const section=element("details");
+    section.dataset.group=group;
+    section.open=expanded.has(group);
+    const list=element("ul");
+    for(const name of entries)list.append(element("li",name));
+    section.append(element("summary",fieldLabel(group)+" · "+entries.length),list);
+    tools.append(section);
+  }
+  if(!names.length)tools.append(element("p",registered?"No tools registered.":"No tool calls recorded yet.","inspect-note"));
+}
+
+function renderInspectorPermissions(info:InspectorInfo) {
+  const box=find("inspect-permissions");
+  const mode=info.lead ? data.approvalSettings?.mode : info.managed?.approvalMode;
+  const label=[...find<HTMLSelectElement>("compose-mode").options].find(o=>o.value===(mode ?? "runtime"))?.textContent;
+  box.replaceChildren(element("p",label ?? "Managed by runtime"));
+  const count=info.approvals.length;
+  find("pending-count").textContent=count ? String(count) : "";
+  if(count){
+    const pending=element("ul");
+    for(const request of info.approvals)pending.append(element("li",request.tool.replace("__",".")));
+    box.append(element("h3","Pending approvals"),pending);
+    if(data.workBoard)box.append(routeLink("Open approvals","approvals"));
+  } else box.append(element("p","No pending approvals.","inspect-note"));
+  if(info.lead){
+    const grants=(data.approvalGrants ?? []).filter(g=>g.expiresAt>Date.now());
+    if(grants.length)box.append(element("h3","Timed permissions"));
+    for(const grant of grants)box.append(element("p",grant.action+" · "+grantScope(grant)),element("small",grantExpiry(grant),"inspect-note"));
+  }
 }
 
 const toolLabels: Record<string, [active: string, complete: string, failed: string]> = {
@@ -858,6 +996,7 @@ const toolLabels: Record<string, [active: string, complete: string, failed: stri
   "work.resume_updates": ["Resuming Board updates", "Resumed Board updates", "Couldn’t resume Board updates"],
   "work.cancel": ["Cancelling ticket", "Cancelled ticket", "Couldn’t cancel ticket"],
   "workspace.read_file": ["Reading a file","Read a file","Couldn’t read the file"],
+  "workspace.submitted_diff": ["Reading the submitted changes", "Submitted diff", "Couldn’t read the submitted diff"],
   "workspace.git_diff": ["Checking the commit diff","Checked the commit diff","Couldn’t read the diff"],
   "workspace.integrate": ["Integrating the reviewed commit", "Integrated the reviewed commit", "Couldn’t integrate the reviewed commit"],
   "workspace.prepare": ["Preparing Git workspace", "Prepared Git workspace", "Couldn’t prepare Git workspace"],
@@ -901,6 +1040,7 @@ type ToolCall = {
   request?: string;
   decision?: string;
   outcome?: string;
+  toolDetails?: ActivityDetails;
 };
 
 function turnCalls(events: TraceEvent[], waiting = false): ToolCall[] {
@@ -920,6 +1060,7 @@ function turnCalls(events: TraceEvent[], waiting = false): ToolCall[] {
       if (event.callId) byId.set(event.callId, call);
       calls.push(call);
     }
+    if (event.toolDetails) call.toolDetails = {...call.toolDetails, ...event.toolDetails};
     call.compoundCommand ??= event.compoundCommand;
     call.commandName ??= event.commandName;
     call.failureReason ??= event.failureReason;
@@ -956,7 +1097,7 @@ function toolAction(call: ToolCall, live: boolean, pending = false) {
   if (denied || call.outcome === "Did not run") return {label: label(0), state: denied ? "Denied" : "Skipped"};
   if (call.outcome === "Finished") return {label: label(1), state: undefined};
   if (call.outcome === "Failed") return {label: label(2), state: "Error"};
-  if (!call.outcome && !call.decision && call.request && pending) {
+  if ((!call.outcome || call.outcome === "Started") && !call.decision && call.request && pending) {
     return {label: call.tool === "workspace.integrate" ? "Approve reviewed commit" : label(0), state: "Waiting for your approval"};
   }
   if (call.outcome === "Started" && live) return {label: label(0)+"…", state: "Running"};
@@ -964,22 +1105,39 @@ function toolAction(call: ToolCall, live: boolean, pending = false) {
   if (call.outcome === "Started") return {label: label(0), state: "No result recorded"};
 }
 
-function elapsedText(start: string, finish: string): string {
-  const seconds = Math.max(0, Math.round((Date.parse(finish) - Date.parse(start)) / 1000));
-  return seconds >= 60 ? Math.floor(seconds / 60) + "m " + seconds % 60 + "s" : seconds + "s";
+function elapsedText(start: number, finish: number) {
+  const seconds = Math.max(0, Math.round((finish-start)/1000));
+  return seconds >= 60 ? Math.floor(seconds/60)+"m "+seconds%60+"s" : seconds+"s";
 }
 
-function leadTurnLabel(turn: TraceTurn, calls: ToolCall[], pending: boolean) {
-  if (turn.finishedAt) {
-    const duration = elapsedText(turn.time,turn.finishedAt);
-    return turn.status === "completed" ? "Worked for " + duration : turnLabels[turn.status] + " after " + duration;
+function activityStatus(status: TraceStatus | MailroomTask["status"], start: number, finish: number | undefined, pending: boolean) {
+  const label=element("span",undefined,"work-status");
+  const live=status==="running" || status==="waiting";
+  if (live && pending) label.textContent="Waiting for your approval";
+  else if (status==="running") {
+    const dots=element("span",undefined,"working-dots");
+    dots.setAttribute("aria-hidden","true");
+    dots.append(element("span"),element("span"),element("span"));
+    label.append("Working ",dots);
+    if (Number.isFinite(start)) {
+      const time=element("span",elapsedText(start,Date.now()));
+      time.dataset.workingSince=String(start);
+      label.append(" ",time);
+    }
+  } else {
+    const duration=finish!==undefined && Number.isFinite(finish-start) ? elapsedText(start,finish) : undefined;
+    const state=status==="needs_check" || status==="queued" ? taskLabels[status] : turnLabels[status];
+    label.textContent=!duration ? state : status==="completed" ? "Worked for "+duration : state+" after "+duration;
   }
-  if (pending) return "Waiting for your approval";
-  if (turn.status === "waiting") return "Waiting for input";
-  if (turn.status !== "running") return turnLabels[turn.status];
-  const running = [...calls].reverse().find(call => call.outcome === "Started");
-  return running ? toolAction(running,true)!.label : "Working…";
+  return label;
 }
+
+// Only update the clock, keeping the disclosure, its focus and any open tools intact.
+window.setInterval(()=>{
+  for(const time of document.querySelectorAll<HTMLElement>("#agent-feed [data-working-since]")){
+    time.textContent=elapsedText(Number(time.dataset.workingSince),Date.now());
+  }
+},1000);
 
 function leadChanges(changes: LeadBoardChange[]) {
   const list = element("ol",undefined,"board-activity-rail");
@@ -1189,11 +1347,53 @@ function activityIcon(tool: string) {
   return icon;
 }
 
-type TurnStep = {time:string; order?:number; node:HTMLElement; scope:TurnScope; call?:ToolCall; summary?:string};
+function editPatch(edit: ActivityEdit): string {
+  const lines = (text: string) => text ? text.replace(/\n$/, "").split("\n") : [];
+  const before = lines(edit.before), after = lines(edit.after);
+  // Claude's Edit events contain only the replaced text. Their original line numbers are unknown.
+  return ["--- " + edit.path, "+++ " + edit.path, ...before.map(line => "-" + line), ...after.map(line => "+" + line)].join("\n");
+}
+
+function activityPatch(patch: string): HTMLElement {
+  const view = element("div",undefined,"activity-patch");
+  view.setAttribute("aria-label","Diff");
+  let oldLine: number | undefined, newLine: number | undefined;
+  for (const line of patch.split("\n")) {
+    const range = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (range) { oldLine = Number(range[1]); newLine = Number(range[2]); }
+    if (line.startsWith("diff --git ")) { oldLine = undefined; newLine = undefined; }
+    const changed = !line.startsWith("+++ ") && !line.startsWith("--- ") && /^[+\- ]/.test(line);
+    const addition = changed && line.startsWith("+"), removal = changed && line.startsWith("-");
+    const old = changed && !addition && oldLine !== undefined ? String(oldLine++) : "";
+    const next = changed && !removal && newLine !== undefined ? String(newLine++) : "";
+    const row = element("div",undefined,"patch-line" + (addition ? " patch-add" : removal ? " patch-remove" : ""));
+    const gutter = element("span",[old.padStart(4),next.padStart(4)].join(" "),"patch-gutter");
+    gutter.setAttribute("aria-hidden","true");
+    row.append(gutter,element("code",line || " "));
+    view.append(row);
+  }
+  return view;
+}
+
+function activityToolDetails(content: ActivityDetails): HTMLElement {
+  const panel = element("div",undefined,"activity-tool-details");
+  if (content.command) panel.append(element("pre",content.command,"activity-command"));
+  if (content.exitCode !== undefined) panel.append(element("p","Exit code " + content.exitCode));
+  if (content.output) {
+    const output = element("pre",content.output,"activity-output");
+    output.setAttribute("aria-label","Command output");
+    panel.append(output);
+  }
+  if (content.patch) panel.append(activityPatch(content.patch));
+  for (const edit of content.edits ?? []) panel.append(activityPatch(editPatch(edit)));
+  return panel;
+}
+
+type TurnStep = {time:string; order?:number; node:HTMLElement; scope:TurnScope; call?:ToolCall};
 function turnSteps(calls: ToolCall[], updates: {time:string; text:string; order?:number}[], live: boolean, pendingTools: Set<string>) {
   const steps: TurnStep[] = [];
   for (const call of calls) {
-    const action = toolAction(call,live,pendingTools.has(call.tool));
+    const action = toolAction(call,live,pendingTools.has(call.tool) || (live && !!call.request && !call.decision));
     if (!action) continue;
     const row = element("li",undefined,"turn-tool");
     const line = element("span",action.label,"turn-tool-label");
@@ -1204,17 +1404,21 @@ function turnSteps(calls: ToolCall[], updates: {time:string; text:string; order?
     row.append(activityIcon(iconTool),line);
     const approved = call.decision === "Allowed · human" && call.outcome && call.outcome !== "Did not run";
     const state = action.state ?? (call.decision==="Allowed · Codex reviewer" ? "Codex reviewer" : undefined) ?? (approved ? "Approved by you" : undefined);
-    if(call.outcome==="Failed"){
-      const failure=element("details",undefined,"activity-failure");
-      failure.dataset.failure=call.tool+"/"+(call.id ?? call.time);
-      const summary=element("summary");
+    if (state) row.append(element("small",state));
+    const hasDetails = call.toolDetails && Object.values(call.toolDetails).some(value => value !== undefined);
+    if (call.outcome === "Failed" || hasDetails) {
+      const details = element("details",undefined,"activity-failure");
+      details.dataset.failure = call.tool + "/" + (call.id ?? call.time);
+      const summary = element("summary");
       summary.append(...row.childNodes);
-      failure.append(summary,element("p",call.failureReason ?? "No further failure details were recorded."));
-      row.append(failure);
-    }else if (state) row.append(element("small",state));
+      details.append(summary);
+      if (call.outcome === "Failed") details.append(element("p",call.failureReason ?? "No further failure details were recorded."));
+      if (hasDetails) details.append(activityToolDetails(call.toolDetails!));
+      row.append(details);
+    }
     const time = approved || !call.outcome ? call.request ?? call.time : call.time;
     row.title = formatTraceTime.format(new Date(time));
-    steps.push({time:call.started ?? time,order:call.order,node:row,call,scope:call.tool.startsWith("work.") ? "board" : "all",summary:action.label});
+    steps.push({time:call.started ?? time,order:call.order,node:row,call,scope:call.tool.startsWith("work.") || call.tool === "workspace.submit" ? "board" : "all"});
   }
   for (const update of updates) {
     const node = element("li",undefined,"turn-commentary");
@@ -1258,30 +1462,34 @@ function leadDisclosure(turn: TraceTurn, changes: LeadBoardChange[], pendingTool
     if(change.card)label.append(routeLink(change.card,"task/"+change.card));
     row.append(activityIcon(tool ?? "work.assign"),label);
     if(match?.call?.decision==="Allowed · Codex reviewer") row.append(element("small","Codex reviewer"));
-    const receipt:TurnStep = {time:change.time,node:row,scope:"changes",summary:change.action+" "+change.card};
+    const receipt:TurnStep = {time:change.time,node:row,scope:"changes"};
     if (match) Object.assign(match,receipt);
     else steps.push(receipt);
   }
   steps.sort((a,b)=>a.time.localeCompare(b.time));
-  const status = leadTurnLabel(turn,calls,pendingTools.size > 0);
   if (!steps.length && turn.status === "completed") return;
-  if (!steps.length) return element("p",status,"lead-work");
-  const details = element("details",undefined,"lead-work");
-  for (const step of steps) {
-    const clock = element("time",formatTraceTime.format(new Date(step.time)),"turn-event-time");
-    clock.dateTime = step.time;
+  const status=activityStatus(turn.status,Date.parse(turn.time),turn.finishedAt ? Date.parse(turn.finishedAt) : undefined,pendingTools.size>0);
+  return activityDisclosure(turn.id,status,steps);
+}
+
+function activityDisclosure(key:string, status:HTMLElement, steps:TurnStep[], worker=false) {
+  const block=element(steps.length ? "details" : "div",undefined,worker ? "lead-work worker-work" : "lead-work");
+  if (!(block instanceof HTMLDetailsElement)) {
+    block.append(status);
+    return block;
+  }
+  for(const step of steps){
+    const clock=element("time",formatTraceTime.format(new Date(step.time)),"turn-event-time");
+    clock.dateTime=step.time;
     step.node.append(clock);
   }
-  const changed = steps.filter(step=>step.scope==="changes").at(-1);
-  const last = steps.filter(step=>step.summary).at(-1);
-  const first = steps.find(step=>step.call && step.scope==="all" && step.call.outcome==="Finished");
-  const headline = [first !== (changed ?? last) && first?.summary, (changed ?? last)?.summary].filter(Boolean).join(" · ");
-  const summary = element("summary",turn.status === "completed" ? (headline || "Lead update") : status);
-  if (turn.status === "completed" && turn.finishedAt) summary.append(element("small","· "+elapsedText(turn.time,turn.finishedAt)));
-  details.append(summary);
-  appendActivityFilter(details,turn.id,steps);
-  return details;
+  const summary=element("summary");
+  summary.append(status);
+  block.append(summary);
+  appendActivityFilter(block,key,steps);
+  return block;
 }
+
 function appendActivityFilter(details:HTMLDetailsElement,key:string,steps:TurnStep[]) {
   const body = element("div",undefined,"lead-work-body");
   const controls = element("div",undefined,"turn-filter-row");
@@ -1316,9 +1524,11 @@ function workerTurn(task:MailroomTask, entry:AssignmentTimelineEntry|undefined, 
   avatar.classList.add("agent-portrait");setAgentPortrait(avatar,task.worker,board?.roles[task.worker] ?? "implementer",1+Math.max(0,workerNames().indexOf(task.worker))%4);avatar.textContent="";
   const body=row.querySelector(".chat-body")!;
   body.lastElementChild!.remove();
-  body.querySelector("header")!.append(element("small","Attempt "+number+" · "+status,"chat-note"));
+  body.querySelector("header")!.append(element("small","Attempt "+number,"chat-note"));
   const events:TraceEvent[]=task.trace ?? [];
-  const updates=events.flatMap((e,order)=>e.commentary && e.commentary!==task.result ? [{time:e.time,text:e.commentary,order}]:[]);
+  const reply = events.filter(e => e.finalReply).at(-1)?.commentary;
+  const updates=events.flatMap((e,order)=>e.commentary && !e.finalReply && e.commentary.trim()!==reply?.trim()
+    && e.commentary!==task.result ? [{time:e.time,text:e.commentary,order}]:[]);
 
   const pending=new Set(approvals.filter(a=>a.taskId===task.id).map(a=>a.tool.replace("__",".")));
   const steps=turnSteps(turnCalls(events,task.status==="waiting"),updates,live,pending);
@@ -1335,16 +1545,21 @@ function workerTurn(task:MailroomTask, entry:AssignmentTimelineEntry|undefined, 
     else {
       const label=update.kind==="report"?"Posted a report":"Submitted "+update.text.slice(0,8);
       const node=element("li",undefined,"turn-tool");node.append(activityIcon(tool),element("span",label));
-      steps.push({time:update.time,node,scope:"changes",summary:label});
+      steps.push({time:update.time,node,scope:"changes"});
     }
   }
-  if(steps.length){
+  if (steps.length || live || task.status==="queued") {
     steps.sort((a,b)=>a.time.localeCompare(b.time) || (a.order ?? events.length) - (b.order ?? events.length));
-    const disclosure=element("details",undefined,"lead-work worker-work");
-    disclosure.append(element("summary",steps.filter(s=>s.summary).at(-1)?.summary ?? "Worker activity"));
-    appendActivityFilter(disclosure,"worker-"+task.id,steps);body.append(disclosure);
+    // A task has no finishedAt. Prefer its recorded attempt or result receipt over the last tool call.
+    const attempt=board?.telemetry?.attempts.find(a=>a.ref===task.assignmentRef);
+    const receipt=data.messages.find(m=>m.kind==="result" && m.taskId===task.id && m.worker===task.worker);
+    const finish=live ? undefined : attempt?.ended ?? (receipt ? Date.parse(receipt.time) : undefined);
+    const label=activityStatus(task.status,attempt?.started ?? Date.parse(task.createdAt),finish,pending.size>0);
+    body.append(activityDisclosure("worker-"+task.id,label,steps,true));
   }
   const report=entry?.updates?.filter(u=>u.report).at(-1)?.report ?? (card?.taskId===task.id ? card.report : undefined);
+  if (reply && reply.trim() !== task.result?.trim() && reply.trim() !== report?.evidence?.trim())
+    body.append(chatMessageContent(publicMessageText(reply)));
   if(report && card && board)body.append(ticketReport(report,card.id,board));
   else if(task.result)body.append(chatMessageContent(publicMessageText(task.result)));
   else if(!live)body.append(element("p",status+" · No final report recorded.","chat-note"));
@@ -1376,7 +1591,11 @@ function publicMessageText(text:string) {
       message.append(element("pre",block.slice(3,-3).replace(/^[\w+-]*\n/,"")));continue;
     }
     for(const part of block.split(/(\*\*[^*]+\*\*|`[^`\n]+`)/g)){
-      if(part.startsWith("**") && part.endsWith("**") && part.length>4)message.append(element("strong",part.slice(2,-2)));
+      if(part.startsWith("**") && part.endsWith("**") && part.length>4){
+        const strong=element("strong");
+        appendChatLinks(strong,part.slice(2,-2));
+        message.append(strong);
+      }
       else if(part.startsWith("`") && part.endsWith("`") && part.length>2){
         const code=element("code");appendChatLinks(code,part.slice(1,-1));message.append(code);
       } else appendChatLinks(message,part);
@@ -1388,6 +1607,13 @@ function publicMessageText(text:string) {
 function leadMessage(author:string,text:string,time:string,kind:string,note?:string) {
   const row=conversationRow(author,"",time,kind);
   row.classList.add("lead-thread-message");
+  if (kind==="user") {
+    row.tabIndex=0;
+    row.onclick=event=>{
+      if(!(event.target as Element).closest("a,button,[tabindex]:not(article)") && !window.getSelection()?.toString())
+        row.focus({preventScroll:true});
+    };
+  }
   if (kind==="agent") {
     const avatar=row.querySelector<HTMLElement>(".chat-avatar")!;
     avatar.classList.add("agent-portrait");
@@ -1414,7 +1640,7 @@ function renderAgent(): void {
   const chatTab=find<HTMLAnchorElement>("agent-chat-link");
   const historyTab=find<HTMLAnchorElement>("agent-history-link");
   chatTab.href="#"+base;
-  historyTab.textContent=lead ? "Board activity" : board ? "Board history" : "Run history";
+  historyTab.textContent=!board ? "Run history" : lead ? "Board activity" : "Board history";
   historyTab.href="#"+base+(lead ? "/activity" : board ? "/board-history" : "/history");
   find("agent-history").setAttribute("aria-label",historyTab.textContent);
   chatTab.setAttribute("aria-current",historyMode?"false":"page");
@@ -1425,16 +1651,17 @@ function renderAgent(): void {
   const questionForm=find<HTMLFormElement>("board-question");questionForm.hidden=!question;
   if(question && questionForm.dataset.id!==question.id){
     questionForm.dataset.id=question.id;find("board-question-label").textContent=question.text;
-    const field=find<HTMLInputElement>("board-answer");field.value="";field.hidden=question.options.length>0;
+    const field=find<HTMLInputElement>("board-answer");field.value="";field.hidden=question.options.length>0 && !question.custom;
+    field.placeholder = question.custom ? "Custom instructions" : "";
     const choices=find("board-answer-options");choices.replaceChildren();
     for(const option of question.options){const button=element("button",option);button.type="button";button.onclick=()=>{field.value=option;questionForm.requestSubmit();};choices.append(button);}
-    questionForm.querySelector<HTMLButtonElement>("button[type=submit]")!.hidden=question.options.length>0;
+    questionForm.querySelector<HTMLButtonElement>("button[type=submit]")!.hidden=field.hidden;
     questionForm.querySelector("small")!.textContent="";
   }
   for(const control of questionForm.querySelectorAll<HTMLInputElement|HTMLButtonElement>("input,button"))control.disabled=!writeKey;
   const chat = (board?.agentMessages ?? []).filter(m=>m.agent===selected);
   const usageHour = lead && historyMode && !runId ? Math.floor(Date.now() / activityHourMs) : undefined;
-  const key = JSON.stringify([selected,historyMode,runId,chatTaskId,board,approvals,data.approvalSettings,data.modelSettings?.lead,!!writeKey,data.sessionTrace,data.messages,data.tasks,usageHour]);
+  const key = JSON.stringify([selected,historyMode,runId,chatTaskId,board,approvals,data.approvalSettings,data.approvalGrants,data.modelSettings?.roleConnectors,data.modelSettings?.lead,data.modelSettings?.nativeDefault,!!writeKey,data.sessionTrace,data.messages,data.tasks,usageHour]);
   if (key === agentRevision) return;
   agentRevision = key;
   const feed = find("agent-feed");
@@ -1453,7 +1680,7 @@ function renderAgent(): void {
   feed.dataset.thread=selected;
   const changes=board?.leadActivity ?? [];
   if(historyMode){
-    if(lead && !runId)renderLeadActivity(changes);
+    if(board && lead && !runId)renderLeadActivity(changes);
     else if(board && !lead && !runId)renderWorkerBoardHistory(name);
     else renderRunHistory(name,lead,base);
   }
@@ -1515,7 +1742,9 @@ function renderAgent(): void {
   }
   for (const m of chat) {
     if(!lead && chatTaskId && m.task!==chatTaskId && m.receipt!==chatTaskId)continue;
-    const row=lead ? leadMessage("You",m.text,m.time,"user",(m.source ?? "Browser")+" · "+messageReceipt(m)) : conversationRow("You",m.text,m.time,"user",messageReceipt(m));
+    const row=leadMessage("You",m.text,m.time,"user",(m.source ?? "Browser")+" · "+messageReceipt(m));
+    // Acknowledged messages can tuck away the receipt. Unconfirmed delivery stays visible.
+    row.classList.toggle("delivery-pending",!m.delivery || m.delivery==="steering");
     if(m.attachment){
       const link=element("a",undefined,"sent-file");link.href="chat-files/"+encodeURIComponent(m.id);
       if(m.attachment.mediaType.startsWith("image/")){
@@ -1546,20 +1775,28 @@ function renderAgent(): void {
   feed.dataset.lastView=historyMode?"history":"chat";
   const subtitle = find("agent-subtitle");
   const lastTurn = data.sessionTrace.turns.at(-1);
-  const status = agentInfo(selected).status;
+  const info = agentInfo(selected);
+  const status = info.status;
   const dot = find("thread-icon");
   dot.dataset.status = status;
   dot.title = status;
   dot.setAttribute("aria-label", status);
   dot.setAttribute("role","img");
   dot.removeAttribute("aria-hidden");
-  const model = lead ? lastTurn?.model ?? (data.sessionTrace.runtime ? agentInfo(selected).runtime : undefined) : (active?.execution?.model ?? attempts.at(-1)?.model ?? board?.members?.[name]?.model);
+  const historicalRef = chatTaskId && data.tasks.find(t=>t.id===chatTaskId)?.assignmentRef;
+  const historical = historicalRef ? attempts.find(a=>a.ref===historicalRef)?.model : undefined;
+  const model = historical ?? active?.execution?.model ?? info.model;
   const context = journal?.contexts.find(c=>c.agent === (lead ? "lead" : name));
   const fmt = (n:number) => new Intl.NumberFormat(undefined,{notation:"compact",maximumFractionDigits:1}).format(n);
   const size = context?.capacity ? (context.used == null ? "" : fmt(context.used)+" / ")+fmt(context.capacity)+" context"
-    : context?.used != null ? fmt(context.used)+" used" : "Context unreported";
-  subtitle.replaceChildren(element("span",model ?? "Model unreported"),element("span",size));
-  renderSessionFacts(context);
+    : context?.used != null ? fmt(context.used)+" used" : undefined;
+  subtitle.replaceChildren();
+  if (model) subtitle.append(element("span",modelName(model)));
+  if (size) subtitle.append(element("span",size));
+  renderSessionFacts(info,model);
+  if(!agentTasks.hidden)renderInspectorTools(info);
+  renderInspectorPermissions(info);
+  renderAgentMessages();
   const list=find("agent-approvals");
   list.hidden=!approvals.length;
   const approvalKey=JSON.stringify([selected,approvals,!!writeKey]);
@@ -1571,7 +1808,7 @@ function renderAgent(): void {
   const muted=attempts.some(a=>!a.ended && a.muted.length);
   if (muted) subtitle.append(element("span","Channel updates muted","tag"));
   const input=find<HTMLTextAreaElement>("agent-text");
-  if (changed) {input.value=readDraft(selected);resizeComposer();find("agent-send-status").textContent="";}
+  if (changed) {input.value=readDraft(selected);find("agent-send-status").textContent="";}
   input.disabled=!writeKey || !board || historyMode || !!chatTaskId && chatTaskId !== active?.taskId;
   compose.dataset.access=writeKey ? "operator" : "viewer";
   find("agent-send").setAttribute("aria-label",lead ? (lastTurn?.status==="running"?(data.sessionTrace.runtime?"Queue message":"Steer current turn"):"Send") : active?.execution?.runtime==="openworker"?"Steer current turn":"Queue message");
@@ -1585,18 +1822,30 @@ function renderAgent(): void {
   mode.value=lead ? settings?.mode ?? "ask" : worker?.approvalMode ?? "runtime";
   const bypass=mode.querySelector<HTMLOptionElement>('[value="bypass-approvals"]')!;
   bypass.hidden=!lead && mode.value!=="bypass-approvals";
-  bypass.disabled=!lead;
-  mode.disabled=input.disabled || savingApproval || (lead ? !settings?.editable || !!settings.busy : !worker?.editableApprovals);
+  bypass.disabled=!lead || !!settings?.busy;
+  mode.disabled=input.disabled || savingApproval || (lead ? !settings?.editable || (!!settings.busy && !settings.duringTurn) : !worker?.editableApprovals);
   find("compose-auth").tabIndex=mode.disabled ? 0 : -1;
   renderScopeTooltip();
   const picker=find<HTMLButtonElement>("compose-model"), leadModel=data.modelSettings?.lead;
-  picker.textContent=(lead ? leadModel?.model || model : model) || "Model unreported";
-  picker.disabled=!(writeKey && lead && leadModel?.editable && !settings?.busy && !input.disabled);
-  if (!picker.disabled && leadModel) {
-    picker.textContent+=" ⌄";
-    picker.onclick=()=>defaultPicker("Lead",leadModel.runtime,leadModel.model);
+  const configurable = !!writeKey && !historyMode && !chatTaskId && !input.disabled;
+  picker.textContent = model ? modelName(model) : writeKey ? "Click to configure model" : "No model configured";
+  picker.title = model ?? "";
+  picker.dataset.unset = String(!model);
+  picker.disabled = !configurable;
+  picker.onclick = null;
+  if (configurable) {
+    if (!model && !data.modelSettings?.providers.some(p=>p.configured) && (lead ? !leadModel?.editable : info.managed?.runtime==="openworker")) {
+      picker.onclick=()=>go("settings/models");
+    } else if (lead && leadModel?.editable && !settings?.busy) {
+      picker.onclick=()=>defaultPicker("Lead",leadModel.runtime,leadModel.model);
+    } else if (!lead && info.managed && !active) {
+      picker.onclick=()=>defaultPicker(name,info.managed!.runtime,info.controls?.model ?? "",String(info.controls?.revision ?? 0));
+    } else if (!model) picker.onclick=()=>go("settings/models");
+    else picker.disabled=true;
   }
+  if (!picker.disabled && model) picker.textContent+=" ⌄";
   input.dataset.task=active?.taskId ?? "";
+  resizeComposer();
   if (!historyMode) {
     layoutMessages(feed);
     const replacement = anchor && [...feed.querySelectorAll<HTMLElement>(":scope > [data-chat-row]")].find(row=>row.dataset.chatRow===anchor.dataset.chatRow);
@@ -1617,7 +1866,22 @@ function saveDraft(agent:string,text:string){
   drafts.set(agent,text);
   try{if(text) sessionStorage.setItem(draftKey(agent),text);else sessionStorage.removeItem(draftKey(agent));}catch{}
 }
-function resizeComposer(){chatInput.style.height="auto";chatInput.style.height=Math.min(140,chatInput.scrollHeight)+"px";}
+function resizeComposer(){
+  if(!compose.offsetWidth)return;
+  const feed=find("agent-feed");
+  const following=feed.scrollHeight-feed.scrollTop-feed.clientHeight<24;
+  const previousScroll=chatInput.scrollTop;
+  const single=compose.dataset.access==="operator" && !composeFiles.has(selected) && !chatInput.value.includes("\n");
+  // Measure at the compact width even when expanded. Otherwise one long line
+  // can alternate between wrapping and fitting on successive Board refreshes.
+  compose.classList.toggle("compact",single);
+  chatInput.style.height="auto";
+  if(single && (chatInput.clientWidth<160 || chatInput.scrollHeight>chatInput.clientHeight+1))
+    compose.classList.remove("compact");
+  chatInput.style.height=Math.min(140,chatInput.scrollHeight)+"px";
+  if(previousScroll)chatInput.scrollTop=previousScroll;
+  if(following)feed.scrollTop=feed.scrollHeight;
+}
 function updateSend(){find<HTMLButtonElement>("agent-send").disabled=chatInput.disabled || chatPosting || (!chatInput.value.trim() && !composeFiles.has(selected));}
 
 let chatPosting=false;
@@ -1639,7 +1903,7 @@ function renderComposeFile(){
   if(!item)return;
   if(item.url){const img=element("img");img.alt="Attachment preview";img.src=item.url;fileBox.append(img);}
   const remove=element("button","×","remove-file");remove.type="button";remove.setAttribute("aria-label","Remove attachment");
-  remove.disabled=chatPosting;remove.onclick=()=>{clearComposeFile(selected);renderComposeFile();updateSend();};
+  remove.disabled=chatPosting;remove.onclick=()=>{clearComposeFile(selected);renderComposeFile();resizeComposer();updateSend();chatInput.focus();};
   fileBox.append(document.createTextNode(item.file.name),remove);
 }
 addFile.onclick=()=>{filePicker.accept=allowsImage()?".txt,.md,.json,.csv,.log,.js,.ts,.html,.css,.py,.yaml,.yml,text/*,image/png,image/jpeg,image/webp":".txt,.md,.json,.csv,.log,.js,.ts,.html,.css,.py,.yaml,.yml,text/*";filePicker.click();};
@@ -1649,7 +1913,7 @@ filePicker.onchange=()=>{
   const status=find("agent-send-status");
   if(file.type.startsWith("image/") && (!img || !allowsImage())){status.textContent="This agent or image format does not support image delivery.";return;}
   if(!file.size || file.size>(img?1048576:65536)){status.textContent="Choose text up to 64 KiB or an image up to 1 MiB.";return;}
-  clearComposeFile(selected);composeFiles.set(selected,{file,url:img?URL.createObjectURL(file):""});status.textContent="";renderComposeFile();updateSend();
+  clearComposeFile(selected);composeFiles.set(selected,{file,url:img?URL.createObjectURL(file):""});status.textContent="";renderComposeFile();resizeComposer();updateSend();
 };
 async function messagePost(agent:string,id:string,task:string,text:string,file?:File){
   let attachment:{filename:string;data:string}|undefined;
@@ -1676,6 +1940,14 @@ find<HTMLFormElement>("board-question").onsubmit=async event=>{
 };
 const compose=find<HTMLFormElement>("agent-compose");
 const chatInput=find<HTMLTextAreaElement>("agent-text");
+// Inspect and the sidebar can resize the chat without resizing the window.
+let composerWidth=0;
+new ResizeObserver(()=>{
+  if(compose.offsetWidth!==composerWidth){
+    composerWidth=compose.offsetWidth;
+    resizeComposer();
+  }
+}).observe(compose);
 chatInput.oninput=()=>{saveDraft(selected,chatInput.value);resizeComposer();updateSend();};
 chatInput.onkeydown=e=>{if(e.key==="Enter" && !e.shiftKey && !e.isComposing){e.preventDefault();compose.requestSubmit();}};
 compose.onsubmit=async e=>{
@@ -1701,11 +1973,12 @@ compose.onsubmit=async e=>{
 type InspectorTab = "Approvals" | "Usage" | "Tasks";
 let inspected: string | undefined;
 let chosenTab: InspectorTab | undefined;
-type TeamLayout = "tiles" | "list" | "canvas" | "readiness";
+type TeamLayout = "tiles" | "list" | "canvas";
 let teamLayout: TeamLayout = "canvas";
 try {
   const saved=localStorage.getItem("openworker.team.layout");
-  if (saved==="tiles" || saved==="list" || saved==="readiness") teamLayout=saved;
+  if (saved==="tiles" || saved==="list") teamLayout=saved;
+  if (saved==="readiness") teamLayout="list";
 } catch { /* Local storage may be disabled. */ }
 const collapsedLanes=new Set<string>();
 const expandedLanes=new Set<string>();
@@ -1819,14 +2092,23 @@ function agentInfo(agent: string) {
   const status = controls?.availability==="paused" ? "Paused" : controls?.availability==="draining" ? "Draining" : approvals.length ? "Awaiting approval" : member && !member.online ? member.membership ?? "Offline" : running ? "Working" : "Idle";
   const measured = lead ? Boolean(journal?.totals.coordinationObservations) : attempts.some(a=>a.observations>0);
   const tokens = lead ? journal?.totals.coordination ?? 0 : attempts.reduce((sum,a)=>sum+a.input+a.output,0);
-  const runtime = lead ? data.sessionTrace.runtime ?? "OpenWorker" : (member && member.runtime) || managed?.runtime || latest?.runtime || tasks.at(-1)?.execution?.runtime;
-  const model = lead ? data.sessionTrace.turns.at(-1)?.model
-    : controls?.model ?? member?.model ?? managed?.model ?? latest?.model ?? tasks.at(-1)?.execution?.model;
-  return {agent,name,lead,controls,managed,approvals,tasks,current,waiting,context,status,measured,tokens,model,
+  const runtime = lead ? data.modelSettings?.lead.runtime ?? data.sessionTrace.runtime ?? "OpenWorker" : (member && member.runtime) || managed?.runtime || latest?.runtime || tasks.at(-1)?.execution?.runtime;
+  const configured = controls?.model ?? member?.model ?? managed?.model;
+  const native = managed?.runtime==="openworker";
+  const defaultAvailable = !native || !data.modelSettings || data.modelSettings.providers.some(p=>p.configured && configured?.startsWith(p.id+"/"));
+  const model = lead ? data.modelSettings?.lead.model || data.sessionTrace.turns.at(-1)?.model || (data.modelSettings?.lead.runtime==="openworker" ? data.modelSettings.nativeDefault : undefined)
+    : configured ? (defaultAvailable ? configured : undefined) : native ? data.modelSettings?.nativeDefault : latest?.model;
+  const lastTurn = lead ? data.sessionTrace.turns.at(-1) : undefined;
+  const recent = attempts.filter(a=>(!model || a.model===model) && (!managed || a.runtime===managed.runtime)).at(-1);
+  const connection = member ? member.online ? "Online" : member.membership === "Invited" ? "Waiting to join" : member.membership || "Offline" : undefined;
+  const lastRun = lastTurn ? fieldLabel(lastTurn.status) : !recent ? "Awaiting first run" :
+    recent.outcome==="review" ? "Report received" : recent.ended ? fieldLabel(recent.outcome ?? "Ended") :
+    recent.observations ? "Activity observed" : "Starting";
+  return {agent,name,lead,controls,managed,approvals,tasks,current,waiting,context,status,measured,tokens,model,connection,lastRun,
     partial: attempts.some(a=>!a.observations || a.gaps || a.outcome==="needs_check"),
     hasUsage: measured || context?.used != null, muted: attempts.some(a=>!a.ended && a.muted.length),
     role: lead ? "Team lead" : board?.roles[name] ?? "Worker",
-    runtime: runtime === "openworker" ? "OpenWorker" : runtime === "claude" ? "Claude Code" : runtime === "codex" ? "Codex" : runtime ?? "Unreported",
+    runtime: runtime ? runtimeNames[runtime] ?? runtime : "Unreported",
     membership: member ? "Joined" : "Managed"};
 }
 
@@ -1855,7 +2137,7 @@ function showTeamPeek(card:HTMLElement, info:ReturnType<typeof agentInfo>) {
   peek.dataset.agent=info.agent;
   card.setAttribute("aria-describedby","team-peek");
   const role=data.workBoard?.staffing?.types[info.role];
-  peek.replaceChildren(element("strong",info.name),element("span",[role?.label ?? info.role,info.runtime,info.model].filter(Boolean).join(" · ")));
+  peek.replaceChildren(element("strong",info.name),element("span",[role?.label ?? info.role,info.runtime,info.model && modelName(info.model)].filter(Boolean).join(" · ")));
   if(role) peek.append(element("span",role.summary));
   for(const item of info.current) peek.append(element("span","Current · "+item.id+" · "+item.title));
   peek.append(element("span",String(info.waiting.length)+" queued"));
@@ -1890,7 +2172,12 @@ function teamCard(agent: string, workerIndex = -1): HTMLAnchorElement {
   const foot = element("span",undefined,"team-card-foot");
   foot.append(element("span",info.runtime),element("span",info.waiting.length+" queued","team-queue"));
   const current=element("span",info.current.map(c=>c.id+" · "+c.title).join(", ") || "—","team-list-current");
-  card.append(teamIdentity(info,workerIndex),status,current,foot);
+  const config=element("span",undefined,"team-config");
+  config.append(element("span",info.runtime));
+  if (info.model) config.append(element("small",modelName(info.model)));
+  if (info.lastRun==="Failed" || info.lastRun==="Needs check")
+    status.append(element("small",info.lastRun==="Failed" ? "Last run failed" : "Needs check","team-warning"));
+  card.append(teamIdentity(info,workerIndex),config,status,current,foot);
   card.onpointerenter=e=>{if(e.pointerType!=="touch")showTeamPeek(card,info);};
   card.onfocus=()=>showTeamPeek(card,info);
   card.onpointerleave=card.onblur=hideTeamPeek;
@@ -1946,15 +2233,20 @@ function grantExpiry(grant:NonNullable<SessionViewSnapshot["approvalGrants"]>[nu
   const duration=remaining>=60 && remaining%60===0 ? (remaining/60)+"h" : remaining+"m";
   return "Expires "+new Date(grant.expiresAt).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+" · "+duration+" left";
 }
+const liveApprovalHelp="Changes apply to future tool calls. Pending requests still need an answer.";
 function renderScopeTooltip(){
+  const mode=find<HTMLSelectElement>("compose-mode").value as ApprovalMode | "runtime";
+  const help=mode==="runtime" ? "This runtime manages its own approval mode." : approvalHelp[mode];
+  const lines=[help];
+  if(selected==="lead" && data.approvalSettings?.busy && data.approvalSettings.duringTurn)lines.push(liveApprovalHelp);
   if(selected.startsWith("worker:")){
-    find("auth-tooltip").textContent=data.workBoard?.staffing?.managed[selected.slice(7)]?.editableApprovals
-      ? "Applies to future calls by this worker on this Board." : "This runtime manages its own approval mode.";
-    return;
+    if(data.workBoard?.staffing?.managed[selected.slice(7)]?.editableApprovals)
+      lines.push("Changes apply to future actions by this worker on this Board.");
+  } else {
+    const grants=(data.approvalGrants ?? []).filter(g=>g.expiresAt>Date.now());
+    for(const grant of grants)lines.push(grantScope(grant)+" · "+grant.action+"\n"+grantExpiry(grant));
   }
-  const grants=(data.approvalGrants ?? []).filter(g=>g.expiresAt>Date.now());
-  const lines=grants.map(g=>grantScope(g)+" · "+g.action+"\n"+grantExpiry(g));
-  find("auth-tooltip").textContent=lines.length ? lines.join("\n\n") : "No timed permissions active.";
+  find("auth-tooltip").textContent=lines.join("\n\n");
 }
 const scopeControl=find("compose-auth");
 scopeControl.onmouseenter=renderScopeTooltip;
@@ -1992,6 +2284,43 @@ function renderApprovalInbox():void {
   list.replaceChildren(...approvalRows(requests));
 }
 
+function approvalBody(row:HTMLElement,tool:string,args:Record<string,Json>,heading:string,ticketAction:boolean,reason?:string){
+  const shell=tool==="coding.run_shell" || tool==="run_shell";
+  const edit=tool==="coding.edit_file" || tool==="edit_file";
+  const patch=tool==="coding.apply_patch" || tool==="apply_patch";
+  const command=shell && typeof args.command==="string" ? args.command : undefined;
+  if(command===undefined)row.append(element("strong",heading));
+  const justification=reason ?? (typeof args.justification==="string" ? args.justification : undefined);
+  if(justification?.trim())row.append(element("div",justification,"approval-purpose"));
+  const fields={...args};
+  if(justification===args.justification)delete fields.justification;
+  if(command!==undefined){
+    const block=element("pre",undefined,"approval-command");
+    block.tabIndex=0;
+    block.setAttribute("aria-label","Shell command");
+    block.append(element("code",command));
+    row.append(block);
+    delete fields.command;
+    delete fields.timeout_seconds;
+    delete fields.yield_ms;
+    if(!fields.log_file)delete fields.log_file;
+  }else if(edit && typeof args.path==="string" && typeof args.old_text==="string" && typeof args.new_text==="string"){
+    row.append(activityPatch(editPatch({path:args.path,before:args.old_text,after:args.new_text})));
+    delete fields.old_text;
+    delete fields.new_text;
+  }else if(patch && typeof args.patch==="string"){
+    row.append(activityPatch(args.patch));
+    delete fields.patch;
+  }
+  if(!Object.keys(fields).length)return;
+  if(ticketAction || command!==undefined)row.append(approvalFields(fields));
+  else{
+    const details=element("details");
+    details.append(element("summary","Request details"),approvalFields(fields));
+    row.append(details);
+  }
+}
+
 function approvalRows(requests: NonNullable<SessionViewSnapshot["approvals"]>, inChat=false): HTMLElement[] {
   if (!requests.length) return [element("p","No pending approvals.","team-empty")];
   return requests.map(request=>{
@@ -2007,16 +2336,8 @@ function approvalRows(requests: NonNullable<SessionViewSnapshot["approvals"]>, i
     if (!heading || heading === request.tool || heading.includes(" {") || heading.includes(" ["))
       heading = fieldLabel(tool);
     if (ticketAction) heading = tool === "workspace.integrate" ? "Merge the reviewed change?" : "Cancel this ticket?";
-    row.append(element("small",(inChat?"Approval needed · ":"")+name+(task?" · "+task.id:"")),element("strong",heading));
-    if (Object.keys(args).length) {
-      const fields = approvalFields(args);
-      if (ticketAction) row.append(fields);
-      else {
-        const details = element("details");
-        details.append(element("summary","Request details"),fields);
-        row.append(details);
-      }
-    }
+    row.append(element("small",(inChat?"Approval needed · ":"")+name+(task?" · "+task.id:"")));
+    approvalBody(row,tool,args,heading,ticketAction,request.justification);
     if (!inChat) {
       const target = request.agent === "lead" && request.turnId
         ? "lead/chat/"+encodeURIComponent(request.turnId) : chatRoute(request.agent);
@@ -2040,7 +2361,7 @@ function approvalRows(requests: NonNullable<SessionViewSnapshot["approvals"]>, i
       panel.append(confirm);
       more.setAttribute("aria-expanded","false");
       more.onclick=()=>{panel.hidden=!panel.hidden;more.setAttribute("aria-expanded",String(!panel.hidden));if(!panel.hidden)duration.focus();};
-      async function decide(decision:"deny"|"once",timed=false){
+      async function decide(decision:BoardDecision,timed=false){
         const controls=row.querySelectorAll<HTMLButtonElement|HTMLSelectElement>("button,select");
         controls.forEach(c=>c.disabled=true);
         try{
@@ -2051,7 +2372,16 @@ function approvalRows(requests: NonNullable<SessionViewSnapshot["approvals"]>, i
         }catch{actions.append(element("small","Delivery unconfirmed. Check the current request."));controls.forEach(c=>c.disabled=false);}
       }
       deny.onclick=()=>void decide("deny");once.onclick=()=>void decide("once");confirm.onclick=()=>void decide("once",true);
-      actions.append(deny,once);if(request.timedScope)actions.append(more);
+      actions.append(deny);
+      if(request.sessionLabel){
+        const session=element("button",request.sessionLabel,"toggle");
+        session.type="button";
+        session.title="Applies to future calls of this tool by "+name+" in this session, even with different arguments.";
+        session.onclick=()=>void decide("session");
+        actions.append(session);
+      }
+      if(request.timedScope)actions.append(more);
+      actions.append(once);
       row.append(actions,panel);
     }
     if(!writeKey && key)row.append(element("small","Read-only view. Open the operator link from /board in this browser to allow or deny."));
@@ -2103,9 +2433,9 @@ function renderTeamInspector() {
   actions.append(teamState(info.status),chat);
   identity.append(actions);
   const facts = element("dl",undefined,"team-facts");
-  for (const [label,value] of [["Status",info.status],["Runtime",info.runtime],[info.managed?"Assignment model":"Model",info.model],["Running model",info.current.find(c=>c.execution?.model && c.execution.model!==info.model)?.execution?.model],["Membership",info.membership],["Reports to",info.lead?"Workspace owner":"Lead"]]) {
-    if (!value) continue;
-    facts.append(element("dt",label),element("dd",value));
+  for (const [label,value] of [["Status",info.status],["Runtime",info.runtime],[info.managed?"Assignment model":"Model",info.model],["Running model",info.current.find(c=>c.execution?.model && c.execution.model!==info.model)?.execution?.model],["Membership",info.membership],["Connection",info.connection],["Last run",info.lastRun],["Assignments",info.lead ? undefined : fieldLabel(info.controls?.availability ?? "active")],["Reports to",info.lead?"Workspace owner":"Lead"]]) {
+    if (!label || !value) continue;
+    facts.append(element("dt",label),element("dd",label.toLowerCase().includes("model") ? modelName(value) : value));
   }
   const tabs = element("div",undefined,"inspector-tabs");
   tabs.setAttribute("role","tablist");tabs.setAttribute("aria-label","Agent details");
@@ -2177,6 +2507,123 @@ async function accessRequest(action:string, args:Record<string,unknown>={}) {
   const result = await response.json();
   if (!response.ok) throw new Error(result.error ?? "Worker access unavailable.");
   return result;
+}
+type RoleToolChoice = { connection: string; tool: string };
+type ConnectorView = {
+  id: string; label: string; endpoint: string; status: "connected" | "disconnected" | "needs-sign-in";
+  tools: { name: string; description?: string }[];
+};
+type RoleToolSettings = { connections: ConnectorView[]; assigned: RoleToolChoice[] };
+
+function connectorSetup(parent: HTMLElement, onConnected: () => Promise<void>, existing?: ConnectorView, onCancel?: () => void) {
+  const box = element("div", undefined, "connector-setup"), feedback = element("p");
+  feedback.setAttribute("role", "status");
+  const name = element("input"), endpoint = element("input");
+  name.maxLength = 80; endpoint.maxLength = 2048;
+  endpoint.placeholder = "https://example.com/mcp";
+  if (!existing) {
+    for (const [label, input] of [["Connection name", name], ["MCP endpoint", endpoint]] as const) {
+      const field = element("label", label); field.append(input); box.append(field);
+    }
+  }
+  let attempt: string | undefined;
+  let cancelled = false;
+  const cancel = modelButton("Cancel", () => {
+    cancelled = true;
+    if (attempt) void accessRequest("connector-cancel", { attempt }).catch(() => {});
+    box.remove();
+    onCancel?.();
+  });
+  const button = modelButton(existing ? "Reconnect" : "Connect", async () => {
+    button.disabled = true;
+    feedback.textContent = "Checking the connection…";
+    try {
+      const result = existing
+        ? await accessRequest("connector-reconnect", { connection: existing.id })
+        : await accessRequest("connector-connect", { label: name.value.trim(), endpoint: endpoint.value.trim() });
+      if (result.status === "sign-in") {
+        const id = String(result.attempt);
+        attempt = id;
+        if (cancelled || !box.isConnected) {
+          await accessRequest("connector-cancel", { attempt: id }).catch(() => {});
+          return;
+        }
+        const link = element("a", "Sign in in your browser");
+        link.href = result.url;
+        link.target = "_blank"; link.rel = "noopener noreferrer";
+        feedback.replaceChildren(link);
+        for (;;) {
+          await new Promise(resolve => setTimeout(resolve, 1200));
+          const dialog = box.closest("dialog");
+          if (cancelled || !box.isConnected || (dialog && !dialog.open)) {
+            await accessRequest("connector-cancel", { attempt: id }).catch(() => {});
+            return;
+          }
+          const state = await accessRequest("connector-status", { attempt: id });
+          if (state.status === "connected") break;
+          if (state.status === "failed") throw new Error(state.error ?? "Sign-in could not complete.");
+          if (state.status === "connecting") feedback.textContent = "Finishing sign-in…";
+        }
+      }
+      if (!cancelled && box.isConnected) await onConnected();
+      box.remove();
+    } catch (error) {
+      feedback.textContent = error instanceof Error ? error.message : "Could not connect to the MCP server.";
+    } finally {
+      button.disabled = false;
+    }
+  }, "work-primary");
+  box.addEventListener("keydown", event => {
+    if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+      event.preventDefault();
+      button.click();
+    }
+  });
+  box.append(button, cancel, feedback);
+  parent.replaceChildren(box);
+  (existing ? button : name).focus();
+}
+
+function mountConnectorChoices(
+  parent: HTMLElement,
+  settings: RoleToolSettings,
+  refreshChoices: () => Promise<ConnectorView[]>,
+): () => RoleToolChoice[] {
+  const selected = new Map(settings.assigned.map(grant => [grant.connection + "/" + grant.tool, grant]));
+  const list = element("div"), editor = element("div");
+  let connections = settings.connections;
+  const render = () => {
+    list.replaceChildren();
+    if (!connections.length) list.append(element("p", "Connect an MCP server to choose tools."));
+    for (const connection of connections) {
+      const group = element("details");
+      group.open = connections.length === 1 || [...selected.values()].some(grant => grant.connection === connection.id);
+      group.append(element("summary", connection.label + (connection.status === "connected" ? "" : " · " + fieldLabel(connection.status))));
+      const available = new Map(connection.tools.map(tool => [tool.name, tool.description]));
+      for (const grant of selected.values()) {
+        if (grant.connection === connection.id && !available.has(grant.tool)) available.set(grant.tool, "Unavailable");
+      }
+      for (const [tool, description] of available) {
+        const key = connection.id + "/" + tool, label = element("label"), input = element("input");
+        input.type = "checkbox"; input.checked = selected.has(key);
+        input.disabled = !input.checked && (connection.status !== "connected" || !connection.tools.some(item => item.name === tool));
+        input.onchange = () => {
+          if (input.checked) selected.set(key, { connection: connection.id, tool });
+          else {
+            selected.delete(key);
+            if (connection.status !== "connected" || !connection.tools.some(item => item.name === tool)) input.disabled = true;
+          }
+        };
+        label.append(input, element("span", tool), ...(description ? [element("small", description)] : []));
+        group.append(label);
+      }
+      list.append(group);
+    }
+  };
+  parent.replaceChildren(element("small", "Applies to all native OpenWorker agents in this role."), list,
+    modelButton("＋ Add connection", () => connectorSetup(editor, async () => { connections = await refreshChoices(); render(); })), editor);
+  render();
+  return () => [...selected.values()];
 }
 function invitationAction(id:string, action:()=>Promise<void>) {
   const button = find<HTMLButtonElement>(id);
@@ -2254,6 +2701,69 @@ const addAgentDialog=find<HTMLDialogElement>("add-agent-dialog");
 const addAgentForm=find<HTMLFormElement>("add-agent-form");
 const agentRole=addAgentForm.elements.namedItem("role") as HTMLInputElement;
 const agentRuntime=addAgentForm.elements.namedItem("runtime") as HTMLSelectElement;
+const localRuntimeChoices = find("local-runtime-choices");
+const runtimeNames: Record<string, string> = {
+  openworker: "OpenWorker", claude: "Claude Code", codex: "Codex", opencode: "OpenCode", agy: "Antigravity (agy)",
+};
+const runtimeGuides: Record<string, string> = {
+  claude: "https://code.claude.com/docs/en/overview",
+  codex: "https://developers.openai.com/codex/cli/",
+  opencode: "https://opencode.ai/docs/",
+  agy: "https://antigravity.google/docs/cli/getting-started/",
+};
+let runtimeRefresh = 0;
+function syncLocalRuntimeChoice() {
+  for (const radio of localRuntimeChoices.querySelectorAll<HTMLInputElement>("input")) {
+    radio.checked = radio.value === agentRuntime.value;
+    radio.disabled = agentRuntime.disabled || radio.dataset.installed !== "true";
+  }
+}
+function renderAgentRuntimes(staffing: NonNullable<NonNullable<typeof data.workBoard>["staffing"]>, runtimes = staffing.runtimes) {
+  const previous = agentRuntime.value;
+  const roleRuntime = staffing.routes[agentRole.value]?.runtime;
+  const options = roleRuntime && !runtimes.includes(roleRuntime) ? [...runtimes, roleRuntime] : runtimes;
+  agentRuntime.replaceChildren(...options.map(id => new Option(runtimeNames[id] ?? fieldLabel(id), id)));
+  agentRuntime.value = options.includes(previous) ? previous : roleRuntime ?? "openworker";
+  find("configured-runtime").hidden = !!staffing.localRuntimes;
+  find("local-runtime-picker").hidden = !staffing.localRuntimes;
+  localRuntimeChoices.replaceChildren(...(staffing.localRuntimes ? ["openworker", ...staffing.localRuntimes].map(id => {
+    const installed = runtimes.includes(id);
+    const row = element("div", undefined, "runtime-choice");
+    const label = element("label");
+    const radio = element("input");
+    radio.type = "radio";
+    radio.name = "local-runtime";
+    radio.value = id;
+    radio.dataset.installed = String(installed);
+    radio.onchange = () => {
+      agentRuntime.value = id;
+      selectAgentRuntime();
+    };
+    label.append(radio, document.createTextNode(runtimeNames[id]!));
+    const login = data.modelSettings?.vendorLogins[id];
+    const status = id === "openworker" ? "Built in"
+      : !installed ? "Not installed"
+      : login?.startsWith("Signed in") ? "Signed in"
+      : login === "Sign-in required" ? login : "Installed";
+    row.append(label, element("span", status, "runtime-status"));
+    if (!installed && runtimeGuides[id]) {
+      const guide = element("a", "Setup guide");
+      guide.href = runtimeGuides[id]!;
+      guide.target = "_blank";
+      guide.rel = "noopener noreferrer";
+      guide.setAttribute("aria-label", "Setup guide for " + runtimeNames[id]);
+      row.append(guide);
+    }
+    return row;
+  }) : []));
+  syncLocalRuntimeChoice();
+  if (previous && agentRuntime.value !== previous && !find("agent-configure").hidden) selectAgentRuntime();
+}
+let agentTools: { previous: RoleToolChoice[]; read: () => RoleToolChoice[] } | undefined;
+function showNativeRoleTools() {
+  const fields = find<HTMLFieldSetElement>("agent-connector-tools");
+  fields.hidden = fields.disabled = !data.modelSettings?.roleConnectors || agentRuntime.value !== "openworker";
+}
 function toggleCustomRole() {
   const fields=find<HTMLFieldSetElement>("custom-role-fields");
   fields.hidden=fields.disabled=agentRole.value!=="__custom";
@@ -2265,15 +2775,19 @@ function applyRoleSettings(){
   agentRuntime.disabled=!!route;
   model.readOnly=!!route;
   agentRuntime.value=route?.runtime ?? "openworker";
+  syncLocalRuntimeChoice();
   model.value=route?.model ?? "";
   model.placeholder="Custom model";
   mountModelPicker(model,agentRuntime.value,"Use role default");
+  showNativeRoleTools();
 }
 
-agentRuntime.onchange=()=>{
+function selectAgentRuntime() {
   const model=addAgentForm.elements.namedItem("model") as HTMLInputElement;
   model.value="";mountModelPicker(model,agentRuntime.value,"Use role default");
-};
+  showNativeRoleTools();
+}
+agentRuntime.onchange=selectAgentRuntime;
 type PickerRole={id:string;label:string;summary:string;category:string;tags:string[]};
 let pickerRoles:PickerRole[]=[];
 let category="All", selection=0;
@@ -2302,6 +2816,9 @@ async function selectRole(role:PickerRole,blank=false){
   const seq=++selection;
   find("role-library").hidden=true;find("agent-configure").hidden=false;
   find("add-agent-error").textContent="";
+  agentTools = undefined;
+  const toolOptions = find("agent-connector-options");
+  toolOptions.replaceChildren();
   const name=addAgentForm.elements.namedItem("name") as HTMLInputElement;
   const typeName=addAgentForm.elements.namedItem("typeName") as HTMLInputElement;
   const prompt=addAgentForm.elements.namedItem("system_prompt") as HTMLTextAreaElement;
@@ -2333,9 +2850,22 @@ async function selectRole(role:PickerRole,blank=false){
     customize.onclick=()=>{
       agentRole.value="__custom";toggleCustomRole();customize.hidden=true;
       agentRuntime.disabled=false;(addAgentForm.elements.namedItem("model") as HTMLInputElement).readOnly=false;
+      syncLocalRuntimeChoice();
       mountModelPicker(addAgentForm.elements.namedItem("model") as HTMLInputElement,agentRuntime.value,"Use role default");typeName.focus();
     };
   }catch(error){if(seq===selection)find("add-agent-error").textContent=error instanceof Error?error.message:"Could not load role.";}
+  if (data.modelSettings?.roleConnectors && seq === selection) {
+    try {
+      const settings = await accessRequest("role-tools", { role: blank ? "implementer" : role.id }) as RoleToolSettings;
+      if (seq !== selection || !addAgentDialog.open) return;
+      const previous = blank ? [] : settings.assigned;
+      const read = mountConnectorChoices(toolOptions, { ...settings, assigned: previous },
+        async () => (await accessRequest("connector-list")).connections as ConnectorView[]);
+      agentTools = { previous, read };
+    } catch (error) {
+      if (seq === selection) toolOptions.textContent = error instanceof Error ? error.message : "Could not load MCP tools.";
+    }
+  }
 }
 roleSearch.oninput=renderRoles;
 roleSearch.onkeydown=event=>{if(event.key==="Enter"){event.preventDefault();find("role-results").querySelector("button")?.focus();}};
@@ -2352,14 +2882,20 @@ find("add-agent-open").onclick=()=>{
   for(const c of ["All",...new Set(pickerRoles.map(r=>r.category))]){
     const btn=element("button",c);btn.type="button";btn.onclick=()=>{category=c;renderRoles();};filters.append(btn);
   }
-  const runtimeNames:Record<string,string>={openworker:"OpenWorker",claude:"Claude Code",codex:"Codex",antigravity:"Antigravity",opencode:"OpenCode"};
-  agentRuntime.replaceChildren(...staffing.runtimes.map(id=>new Option(runtimeNames[id] ?? fieldLabel(id),id)));
+  renderAgentRuntimes(staffing);
   const tags=find("role-tags"); tags.replaceChildren();
   for(const tag of staffing.tags){
     const label=element("label"), input=element("input");input.type="checkbox";input.name="tags";input.value=tag;
     label.append(input,document.createTextNode(tag));tags.append(label);
   }
   find("add-agent-error").textContent=""; addAgentDialog.showModal();showRoleLibrary();
+  const refreshId = ++runtimeRefresh;
+  if (staffing.localRuntimes) {
+    void accessRequest("runtimes").then(result => {
+      if (refreshId === runtimeRefresh && addAgentDialog.open)
+        renderAgentRuntimes(staffing, result.runtimes as string[]);
+    }).catch(() => { /* Keep the last detected runtime options. */ });
+  }
 };
 find("add-agent-close").onclick=()=>addAgentDialog.close();
 find("add-external").onclick=()=>find("invite-open").click();
@@ -2371,15 +2907,18 @@ addAgentForm.onsubmit=async event=>{
   const submit=addAgentForm.querySelector<HTMLButtonElement>('button[type=submit]')!;
   if(submit.disabled || !find("role-library").hidden)return;
   const fields=new FormData(addAgentForm);
+  fields.delete("local-runtime");
   const args=Object.fromEntries([...fields].map(([key,value])=>[key,String(value).trim()]));
+  delete args["local-runtime"];
   if(agentRole.value==="__custom"){
     args.role=(args.typeName ?? "").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"");
     args.tags=fields.getAll("tags").join(",");
     args.skills=fields.getAll("skills").join(",");
   }
+  const tools = agentTools && agentRuntime.value === "openworker" ? agentTools.read() : undefined;
   submit.disabled=true;
   try {
-    await accessRequest("add",args);
+    await accessRequest("add",tools ? { ...args, connectorTools: tools, previousTools: agentRole.value === "__custom" ? [] : agentTools!.previous } : args);
     await refresh(false);
     addAgentDialog.close();go("team/worker:"+args.name);
   } catch(error){find("add-agent-error").textContent=error instanceof Error?error.message:"Could not add agent.";}
@@ -2412,36 +2951,6 @@ function teamLane(label:string,names:string[],workers:string[]) {
   }
   return branch;
 }
-function teamReadiness(workers:string[]) {
-  const table=element("table",undefined,"team-readiness-table");
-  table.createCaption().textContent="Team readiness";
-  const header=table.createTHead().insertRow();
-  for(const label of ["Agent","Runtime","Configured model","Connection evidence","Assignments"])
-    header.append(element("th",label));
-  const body=table.createTBody();
-  for(const agent of ["lead",...workers.map(name=>"worker:"+name)]){
-    const info=agentInfo(agent), board=data.workBoard;
-    const member=board?.members?.[info.name];
-    const leadSettings=data.modelSettings?.lead;
-    const model=info.lead?leadSettings?.model:member?.model ?? info.managed?.model;
-    const runtime=info.lead?leadSettings?.runtime ?? info.runtime:info.runtime;
-    let evidence="Awaiting first run";
-    if(member)evidence=member.online?"Online":member.membership==="Invited"?"Waiting to join":member.membership ?? "Offline";
-    else if(info.lead){
-      const last=data.sessionTrace.turns.at(-1);
-      if(last)evidence=last.status==="completed"?"Turn completed":last.status==="failed"?"Last turn failed":fieldLabel(last.status);
-    }else{
-      const latest=board?.telemetry?.attempts.filter(a=>a.agent===info.name && (!model || model===a.model) && (!info.managed || a.runtime===info.managed.runtime)).at(-1);
-      if(latest)evidence=latest.outcome==="review"?"Report received":latest.ended?fieldLabel(latest.outcome ?? "ended"):latest.observations?"Activity observed":"Starting";
-    }
-    const row=body.insertRow(),link=element("a",info.name);
-    link.href="#team/"+agent;
-    row.insertCell().append(link);
-    for(const label of [runtime,model || (member?"Unreported":"Runtime default"),evidence,fieldLabel(info.controls?.availability ?? "active")])
-      row.insertCell().textContent=label;
-  }
-  return table;
-}
 function renderTeam() {
   find("add-agent-open").hidden=!writeKey || !data.workBoard?.staffing?.canAdd;
   find("invite-open").hidden=!writeKey || !find("add-agent-open").hidden;
@@ -2449,23 +2958,17 @@ function renderTeam() {
   renderBacklog();
   if(backlogOpen){restorePendingCommand();refreshRouting();}
   const workers=workerNames();
-  find("team-count").textContent=agentCountLabel(workers.length+1);
+  find("team-count").textContent=(writeKey ? "You" : "Local operator")+" · "+agentCountLabel(workers.length+1);
   const roster=find("team-roster");
   roster.dataset.mode=teamLayout;
   roster.classList.toggle("directory",teamLayout!=="canvas");
-  for(const [id,layout] of [["team-directory","tiles"],["team-list","list"],["team-hierarchy","canvas"],["team-readiness","readiness"]])
+  for(const [id,layout] of [["team-directory","tiles"],["team-list","list"],["team-hierarchy","canvas"]])
     find(id!).setAttribute("aria-pressed",String(teamLayout===layout));
-  if(teamLayout==="readiness"){
-    const focused=roster.contains(document.activeElement)?document.activeElement?.getAttribute("href"):undefined;
-    hideTeamPeek();roster.replaceChildren(teamReadiness(workers));
-    if(focused)[...roster.querySelectorAll("a")].find(a=>a.getAttribute("href")===focused)?.focus({preventScroll:true});
-    renderTeamInspector();return;
-  }
   const focused=roster.contains(document.activeElement) ? document.activeElement?.getAttribute("href") : undefined;
   const children:HTMLElement[]=[];
   if(teamLayout==="list"){
     const header=element("div",undefined,"team-list-head");
-    for(const title of ["Agent / role","Status","Current ticket","Queue"])header.append(element("span",title));
+    for(const title of ["Agent / role","Runtime / model","Status","Current ticket","Queue"])header.append(element("span",title));
     children.push(header);
   }
   children.push(teamCard("lead"));
@@ -2500,7 +3003,6 @@ function changeTeamLayout(layout:TeamLayout) {
 find("team-hierarchy").onclick=()=>changeTeamLayout("canvas");
 find("team-directory").onclick=()=>changeTeamLayout("tiles");
 find("team-list").onclick=()=>changeTeamLayout("list");
-find("team-readiness").onclick=()=>changeTeamLayout("readiness");
 
 let roomNavKey="";
 function renderRoomNav() {
@@ -2619,16 +3121,17 @@ find("room-older").onclick=()=>{
   if(room)void showRoom(room,true);
 };
 function selectView(view: string): void {
+  const keepInspector=selected!==view && !agentTasks.hidden && (view==="lead" || view.startsWith("worker:"));
   if (selected!==view) {
-    agentTasks.hidden=true;inspectButton.setAttribute("aria-expanded","false");
-    for(const id of ["agent-completions","agent-context","agent-skills"])find<HTMLDetailsElement>(id).open=false;
+    setInspect(false);
+    agentTasks.scrollTop=0;
+    for(const section of agentTasks.querySelectorAll("details"))section.open=section.id==="agent-current" || section.id==="agent-context";
   }
   selected = view;
   for (const button of nav.querySelectorAll<HTMLButtonElement>("[data-view]"))
     button.setAttribute("aria-pressed", String(button.dataset.view === view));
   const room=data.workBoard?.rooms?.find(r=>view==="room/"+r.id);
   find("room-page").hidden=!room;
-  const tracing = view === "trace";
   const working = view === "work";
   const settings = view === "settings";
   const agent = view === "lead" || view.startsWith("worker:");
@@ -2636,6 +3139,7 @@ function selectView(view: string): void {
   find("approvals-page").hidden = view !== "approvals";
   find("settings-page").hidden = !settings;
   if (settings) renderBoardUpdateSettings();
+  else activeSettingsPane = undefined;
   find("settings-link").setAttribute("aria-current", settings ? "page" : "false");
   find("agent-view").hidden = !agent;
   find("back-board").hidden = !(working && fullTask);
@@ -2643,20 +3147,19 @@ function selectView(view: string): void {
   find("new-work").hidden = !working || fullTask;
   find<HTMLButtonElement>("new-work").disabled=!writeKey;
   find("new-work").title=writeKey?"":"Viewer access";
-  title.textContent = room ? room.title : view==="team"?"Team":view==="approvals"?"Approvals":settings?"Settings":working ? (fullTask?selectedWork!:"Work board") : tracing ? "Session trace" : view === "all" ? "Mailroom" : (view === "lead" ? "Lead" : view.slice(7));
+  title.textContent = room ? room.title : view==="team"?"Team":view==="approvals"?"Approvals":settings?"Settings":working ? (fullTask?selectedWork!:"Work board") : (view === "lead" ? "Lead" : view.slice(7));
   titleIcon.hidden = !agent;
-  titleIcon.textContent = agent ? "" : working ? "▥" : tracing ? "↳" : view === "all" ? "#" : view === "lead" ? "L" : "W";
+  titleIcon.textContent = "";
   titleIcon.className = agent ? "agent-dot" : "header-hash";
-  thread.hidden = view !== "all";
-  traceView.hidden = !tracing;
   workView.hidden = !working;
   if (room) void showRoom(room);
   else if (view==="team") renderTeam();
   else if(view==="approvals") renderApprovalInbox();
   else if (working) renderWork();
-  else if (tracing) renderSessionTrace();
-  else if (selected === "all") renderThread();
-  else if (agent) renderAgent();
+  else if (agent) {
+    renderAgent();
+    if(keepInspector)setInspect(true);
+  }
 }
 
 nav.addEventListener("click", (event) => {
@@ -2674,7 +3177,7 @@ const workStages: { title: string; name: string; statuses: WorkStatus[] }[] = [
 ];
 
 const workLabels: Record<WorkStatus, string> = {
-  backlog: "Backlog", assigned: "Queued", running: "Running", blocked: "Blocked",
+  backlog: "Backlog", assigned: "Queued", running: "In progress", blocked: "Blocked",
   needs_check: "Needs check", review: "In review", done: "Done", cancelled: "Cancelled",
 };
 
@@ -2705,7 +3208,8 @@ async function checkBrowserAccess(){
   const candidate=link?.get("write") ?? storedBrowserKey();
   const route=link?.get("view") ?? "";
   if(link){
-    const destination=["lead","work","approvals","settings","team"].includes(route) || /^task\/work-[1-9]\d*$/.test(route) ? route : "work";
+    const destination=["lead","work","approvals","settings","team"].includes(route) ||
+      /^(task\/work-[1-9]\d*|settings\/(procedure|lead|memory|models|connections|approvals|appearance))$/.test(route) ? route : "work";
     history.replaceState(null,"",location.pathname+"?operator#"+destination);
   }
   let valid=false;
@@ -2744,96 +3248,242 @@ function invalidateWriteViews(): void {
   agentRevision = "";
   workRevision = "";
   backlogRevision = "";
+  void inspectConnections();
+  if (!writeKey) resetLeadPreferences();
+  if (!writeKey) memoryPanel.reset();
 }
 
 let editorMode: number | undefined;
-let editorKey="";
-let questionKey="";
-let choiceMode=0;
-function procedureDiagram(profile:Procedure) {
-  const diagram=element("div",undefined,"procedure-diagram");
-  const owners=stageOwners(profile);
-  for(const owner of new Set(owners)){
-    const indices=owners.flatMap((who,i)=>who===owner?[i]:[]);
-    const lane=element("div",undefined,"procedure-lane"+(indices.length>1?" shared":""));
-    const actor=element("strong",owner);
-    if(indices.length>1)actor.append(element("small","same agent"));
-    lane.append(actor);
-    for(const i of indices){
-      const stage=element("span",(i+1)+". "+stages[i]);
-      stage.append(element("small",stepDescriptions[profile.mode]![i]));lane.append(stage);
-    }
-    diagram.append(lane);
-  }
-  return diagram;
+let editorKey = "";
+let editorFeedback = "";
+let savingProcedure = false;
+const procedureDrafts = new Map<number, { profile: Procedure; revision: number }>();
+let questionKey = "";
+let choiceMode: number | undefined;
+const procedureModeHelp = [
+  "Agents work in separate checkouts on this machine.",
+  "Agents work in sandboxes and return commits to the host.",
+  "Agents hand off code through branches on GitHub.",
+] as const;
+const ownerFields = ["builder", "reviewer", "closer"] as const;
+const ownerLabels: Record<string, string> = {
+  "Fresh agent": "A separate agent",
+  "Implementer evidence": "Use the implementer’s checks",
+};
+
+function sameProcedure(a: Procedure, b: Procedure): boolean {
+  return (a.planMilestones ?? true)===(b.planMilestones ?? true) && !!a.reviewPlan===!!b.reviewPlan &&
+    !!a.requireCommit===!!b.requireCommit && (a.compactPolicy ?? "auto")===(b.compactPolicy ?? "auto") &&
+    (a.strategy ?? "auto") === (b.strategy ?? "auto") && a.mode === b.mode && a.builder === b.builder && a.reviewer === b.reviewer &&
+    a.closer === b.closer && a.size === b.size && a.guidance === b.guidance && a.extra === b.extra;
 }
-function publishedProcedureDetails(profile:Procedure){
-  const details=element("details");
-  details.append(element("summary","Published procedure · Mode "+(profile.mode+1)+" · "+modes[profile.mode]));
-  details.append(procedureDiagram(profile),element("p","Task sizing · "+(profile.size==="Lead decides"?profile.size:profile.guidance)));
-  if(profile.extra)details.append(element("p",profile.extra));
-  return details;
+
+function procedureSteps(profile: Procedure, onEdit?: () => void) {
+  const list = element("ol", undefined, "procedure-steps");
+  const owners = stageOwners(profile);
+  for (const [index, stage] of stages.entries()) {
+    const row = element("li", undefined, "procedure-step");
+    const number = element("span", String(index + 1), "step-number");
+    number.setAttribute("aria-hidden", "true");
+    const label = element("div", undefined, "step-label");
+    label.append(element("strong", stage), element("small", stepDescriptions[profile.mode]![index]));
+    row.append(number, label);
+    const field = ownerFields[index - 1];
+    if (field && onEdit) {
+      const select = element("select");
+      select.setAttribute("aria-label", stage);
+      for (const owner of choices[field]) select.add(new Option(ownerLabels[owner] ?? owner, owner));
+      select.value = profile[field];
+      select.onchange = () => { profile[field] = select.value; onEdit(); };
+      row.append(select);
+    } else {
+      const owner = profile.reviewer === "Implementer evidence" && index === 2 ? "Implementer’s checks" : owners[index];
+      row.append(element("span", owner, "step-owner"));
+    }
+    list.append(row);
+  }
+  return list;
 }
 async function saveProcedureChange(path:string,payload:unknown){
   const response=await fetch("api/procedures"+path,{method:"POST",headers:{"content-type":"application/json","x-openworker-write":writeKey??""},body:JSON.stringify(payload)});
   if(!response.ok)throw Error((await response.json()).error??"Could not save procedure.");
   await refresh();
 }
-function procedureModes(current:number,select:(i:number)=>void){
-  const list=element("div",undefined,"procedure-modes");
-  modes.forEach((name,i)=>{
-    const button=element("button");button.type="button";button.setAttribute("aria-pressed",String(current===i));
-    button.append(element("small","Mode "+(i+1)),name);button.onclick=()=>select(i);list.append(button);
+function procedureModes(current: number, defaultMode: number, select: (i: number) => void) {
+  const list = element("div", undefined, "procedure-modes");
+  list.setAttribute("role", "group");
+  list.setAttribute("aria-label", "Procedure templates");
+  modes.forEach((name, i) => {
+    const button = modelButton("", () => select(i));
+    button.dataset.mode = String(i);
+    button.disabled = savingProcedure;
+    button.setAttribute("aria-pressed", String(current === i));
+    button.append(element("strong", name), element("small", procedureModeHelp[i]));
+    if (i === defaultMode) button.append(element("small", "Workspace default", "procedure-default"));
+    list.append(button);
   });
   return list;
 }
-function renderProcedures(){
-  const store=data.workBoard?.templates,host=find("procedure-editor");
-  if(!store){host.hidden=true;return}host.hidden=false;
-  editorMode??=store.defaultMode;
-  const key=JSON.stringify([store.revision,editorMode,!!writeKey,data.workBoard?.published]);
-  if(key===editorKey)return;
-  editorKey=key;
-  const profile={...store.profiles[editorMode]!};
-  const published=data.workBoard?.published;
-  const hint=element("small","Workspace default · "+modes[store.defaultMode]+(published?"  ·  Published · "+modes[published.mode]:""));
-  const form=element("form"),fields=element("fieldset");fields.disabled=!writeKey;
-  const diagram=element("div");diagram.append(procedureDiagram(profile));
-  const grid=element("div",undefined,"procedure-owners");
-  const guidance=element("label","Task sizing guidance","procedure-note");
-  for(const [field,label] of [["builder","Implement"],["reviewer","Review"],["closer","Merge and close"],["size","Task sizing"]] as const){
-    const wrap=element("label",label),select=element("select");
-    select.setAttribute("aria-label",label);
-    choices[field].forEach(v=>select.add(new Option(v,v)));select.value=profile[field];
-    select.onchange=()=>{profile[field]=select.value;diagram.replaceChildren(procedureDiagram(profile));guidance.hidden=profile.size==="Lead decides"};
-    wrap.append(select);grid.append(wrap);
+function renderProcedures() {
+  const host = find("procedure-editor");
+  const store = data.workBoard?.templates;
+  if (!store) return;
+  const published = data.workBoard?.published;
+  const mode = editorMode ?? published?.mode ?? store.defaultMode;
+  const key = JSON.stringify([store.revision, mode, !!writeKey, published, savingProcedure]);
+  if (key === editorKey) return;
+  editorKey = key;
+
+  const current = element("div", undefined, "procedure-current");
+  current.append(element("small", "Active on this Board"), element("strong", published ? modes[published.mode] : "No procedure in use"));
+  const details = element("details");
+  if (published) {
+    details.append(element("summary", "View procedure in use"), procedureSteps(published),
+      element("p", published.size === "Lead decides" ? "The Lead decides how to split work." : published.guidance));
+    if (published.extra) details.append(element("p", published.extra));
+    current.append(details);
   }
-  const input=element("textarea");input.value=profile.guidance;input.maxLength=2000;guidance.append(input);guidance.hidden=profile.size==="Lead decides";
-  const extra=element("label","Additional instructions","procedure-note"),notes=element("textarea");notes.value=profile.extra;notes.maxLength=2000;extra.append(notes);
-  const actions=element("div",undefined,"procedure-actions"),setDefault=element("input");setDefault.type="checkbox";setDefault.checked=profile.mode===store.defaultMode;setDefault.disabled=setDefault.checked;
-  const label=element("label");label.append(setDefault," Workspace default");
-  const save=element("button","Save procedure");save.type="submit";actions.append(save,label);
-  const status=element("small");status.setAttribute("role","status");
-  fields.append(grid,diagram,guidance,extra,actions,status);form.append(fields);
-  form.onsubmit=async event=>{event.preventDefault();fields.disabled=true;profile.guidance=input.value;profile.extra=notes.value;
-    try{await saveProcedureChange("",{profile,makeDefault:setDefault.checked,revision:store.revision});find("procedure-editor").querySelector('[role=status]')!.textContent="Saved."}
-    catch(error){status.textContent=String(error);fields.disabled=!writeKey}};
-  host.replaceChildren(element("h2","Operating procedures"),hint,...(published?[publishedProcedureDetails(published)]:[]),procedureModes(profile.mode,i=>{editorMode=i;renderProcedures()}),form);
+
+  const saved = store.profiles[mode]!;
+  const draft = writeKey ? procedureDrafts.get(mode) : undefined;
+  const profile = { ...(draft?.profile ?? saved) };
+  const draftRevision = draft?.revision ?? store.revision;
+  const stale = draftRevision !== store.revision;
+  const form = element("form", undefined, "procedure-form");
+  const fields = element("fieldset");
+  fields.disabled = !writeKey || savingProcedure;
+  const sizing = element("label", "Task sizing", "procedure-field");
+  const size = element("select");
+  for (const value of choices.size) size.add(new Option(value, value));
+  size.value = profile.size;
+  sizing.append(size);
+  const guidance = element("label", "How should the Lead split work?", "procedure-note");
+  const input = element("textarea");
+  input.maxLength = 2000;
+  input.required = true;
+  input.value = profile.guidance;
+  guidance.append(input);
+  const extra = element("label", "Additional instructions", "procedure-note");
+  const notes = element("textarea");
+  notes.maxLength = 2000;
+  notes.value = profile.extra;
+  extra.append(notes);
+
+  const actions = element("div", undefined, "procedure-actions");
+  const status = element("p", editorFeedback, "procedure-feedback");
+  status.setAttribute("role", "status");
+  const save = element("button", "Save template", "settings-button");
+  save.type = "submit";
+  const publish = modelButton("Use for new tickets", () => void submit("/publish", { mode, revision: store.revision },
+    "This Board will use the selected template for new tickets."), "settings-button");
+  const setDefault = modelButton("Make workspace default", () => void submit("", { profile: saved, makeDefault: true, revision: store.revision },
+    "Workspace default saved."), "settings-button");
+  setDefault.hidden = mode === store.defaultMode;
+  const discard = modelButton("Discard edits", () => {
+    procedureDrafts.delete(mode);
+    editorFeedback = "";
+    editorKey = "";
+    renderProcedures();
+    host.querySelector<HTMLElement>(".procedure-step select")?.focus();
+  }, "settings-button");
+  actions.append(save, publish, setDefault, discard, element("p", "Use for new tickets applies to this Board. The workspace default applies when starting a new Board here."));
+
+  function updateControls(editing = false) {
+    const dirty = !sameProcedure(profile, saved);
+    if (editing) {
+      if (dirty) procedureDrafts.set(mode, { profile, revision: draftRevision });
+      else procedureDrafts.delete(mode);
+      editorFeedback = "";
+    }
+    guidance.hidden = profile.size === "Lead decides";
+    details.hidden = !published || (!dirty && sameProcedure(published, saved));
+    input.disabled = guidance.hidden;
+    save.disabled = !dirty || stale;
+    save.classList.toggle("primary", dirty);
+    publish.disabled = dirty || (!!published && sameProcedure(published, saved));
+    publish.classList.toggle("primary", !dirty);
+    setDefault.disabled = dirty;
+    discard.hidden = !dirty;
+    status.textContent = editorFeedback || (dirty && stale ? "This template changed elsewhere. Discard edits to load the saved version."
+      : dirty ? "Unsaved template edits." : "");
+  }
+  size.onchange = () => { profile.size = size.value; updateControls(true); };
+  input.oninput = () => { profile.guidance = input.value; updateControls(true); };
+  notes.oninput = () => { profile.extra = notes.value; updateControls(true); };
+  const steps = procedureSteps(profile, () => updateControls(true));
+  updateControls();
+  const strategy = element("label","Execution strategy","procedure-field");
+  const selector = element("select");
+  for (const [value,label] of Object.entries(strategies)) selector.add(new Option(label,value));
+  selector.value = profile.strategy ?? "auto";
+  selector.onchange = () => { profile.strategy = selector.value as Strategy; updateControls(true); };
+  strategy.append(selector);
+  const planning = element("div",undefined,"milestone-options");
+  for (const [key,label] of [["planMilestones","Plan milestones for substantial tasks"],
+    ["reviewPlan","Review plans in chat before Lead dispatch"],
+    ["requireCommit","Require a commit for coding milestones"]] as const) {
+    const field = element("label");
+    const box = element("input");
+    box.type = "checkbox";
+    box.checked = profile[key] ?? (key==="planMilestones");
+    box.onchange = () => { profile[key]=box.checked; updateControls(true); };
+    field.append(box,document.createTextNode(label));
+    planning.append(field);
+  }
+  const context = element("label","Native worker compaction","procedure-field");
+  const policy = element("select");
+  for (const [id,label] of Object.entries(compactPolicies)) policy.add(new Option(label,id));
+  policy.value = profile.compactPolicy ?? "auto";
+  policy.onchange = () => { profile.compactPolicy=policy.value as Procedure["compactPolicy"]; updateControls(true); };
+  context.append(policy);
+  fields.append(steps, strategy, planning, context, sizing, guidance, extra, actions, status);
+  form.append(fields);
+  async function submit(path: string, payload: unknown, success: string, clearDraft = false) {
+    if (savingProcedure || !writeKey) return;
+    savingProcedure = true;
+    editorFeedback = "Saving…";
+    renderProcedures();
+    try {
+      await saveProcedureChange(path, payload);
+      if (clearDraft) procedureDrafts.delete(mode);
+      editorFeedback = success;
+    } catch (error) {
+      editorFeedback = error instanceof Error ? error.message : "The procedure could not be saved.";
+    } finally {
+      savingProcedure = false;
+      renderProcedures();
+    }
+  }
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!fields.disabled && !save.disabled) void submit("", { profile, makeDefault: false, revision: draftRevision }, "Template saved.", true);
+  };
+  const templates = procedureModes(mode, store.defaultMode, next => {
+    editorMode = next;
+    editorFeedback = "";
+    renderProcedures();
+    host.querySelector<HTMLElement>('[data-mode="' + next + '"]')?.focus();
+  });
+  host.replaceChildren(element("h2", "Operating procedure"),
+    element("p", "Choose how agents hand off work from assignment through review and merge.", "procedure-intro"),
+    current, element("h3", "Procedure templates", "procedure-templates-title"), templates, form);
 }
 function renderProcedureQuestion(){
   const box=find("procedure-question"),board=data.workBoard;
   box.hidden=!(selected==="lead" && board?.procedureRequested && board.templates);
-  if(box.hidden){questionKey="";return}
-  const store=board!.templates!,key=JSON.stringify([store.revision,choiceMode,!!writeKey,board?.procedureRequested]);
+  if(box.hidden){questionKey="";choiceMode=undefined;return}
+  const store=board!.templates!,mode=choiceMode ?? store.defaultMode,key=JSON.stringify([store.revision,mode,!!writeKey,board?.procedureRequested]);
   if(key===questionKey)return;questionKey=key;
-  const publish=element("button","Publish for new tickets");publish.disabled=!writeKey;
-  const message=element("small");publish.onclick=async()=>{publish.disabled=true;try{await saveProcedureChange("/publish",{mode:choiceMode,revision:store.revision,request:board?.procedureRequested})}catch(error){message.textContent=String(error);publish.disabled=!writeKey}};
-  const cancel=element("button","Keep current procedure");cancel.disabled=!writeKey;cancel.onclick=async()=>{
+  const publish=element("button","Use for new tickets","settings-button primary");publish.disabled=!writeKey;
+  const message=element("small");publish.onclick=async()=>{publish.disabled=true;try{await saveProcedureChange("/publish",{mode,revision:store.revision,request:board?.procedureRequested})}catch(error){message.textContent=String(error);publish.disabled=!writeKey}};
+  const cancel=element("button","Keep current procedure","settings-button");cancel.disabled=!writeKey;cancel.onclick=async()=>{
     try{await saveProcedureChange("/dismiss",{request:board?.procedureRequested})}catch(error){message.textContent=String(error)}
   };
-  const profile=store.profiles[choiceMode]!;
+  const profile=store.profiles[mode]!;
   const instructions=element("p","Task sizing · "+(profile.size==="Lead decides"?profile.size:profile.guidance)+(profile.extra?" · "+profile.extra:""));
-  box.replaceChildren(element("h2","Which operating procedure should we use?"),procedureModes(choiceMode,i=>{choiceMode=i;renderProcedureQuestion()}),procedureDiagram(profile),instructions,publish,cancel,message);
+  const actions=element("div",undefined,"procedure-actions");
+  actions.append(publish,cancel,message);
+  box.replaceChildren(element("h2","Which operating procedure should we use?"),procedureModes(mode,store.defaultMode,i=>{choiceMode=i;renderProcedureQuestion()}),procedureSteps(profile),instructions,actions);
 }
 const updateSettings = find<HTMLFormElement>("board-update-settings");
 const updateWindow = find<HTMLInputElement>("board-update-window");
@@ -2843,25 +3493,112 @@ let savingUpdateSettings = false;
 const approvalForm=find<HTMLFormElement>("lead-approval-settings");
 const approvalSelect=find<HTMLSelectElement>("lead-approval-mode");
 let savingApproval=false;
+const workerDefault=find<HTMLSelectElement>("worker-default-mode");
+const workerDefaultForm=find<HTMLFormElement>("worker-default-form");
+const applyDefault=find<HTMLButtonElement>("apply-worker-default");
+const confirmDefault=find("confirm-worker-default");
+const workerFeedback=find("worker-approval-status");
+let updatingWorkers=false;
+function renderWorkerApprovals(){
+  const staff=data.workBoard?.staffing,mode=staff?.defaultWorkerApproval;
+  find("worker-approval-settings").hidden=!mode;
+  if(!mode || !staff)return;
+  const disabled=!writeKey || updatingWorkers;
+  if(!writeKey || workerDefault.dataset.saved!==mode)workerDefault.value=mode;
+  workerDefault.dataset.saved=mode;
+  workerDefault.disabled=disabled;
+  const dirty=workerDefault.value!==mode;
+  workerDefaultForm.querySelector("button")!.disabled=disabled || !dirty;
+  const workers=Object.entries(staff.managed).filter(([,info])=>info.editableApprovals);
+  const targets=workers.filter(([,info])=>info.approvalMode!==mode);
+  applyDefault.disabled=disabled || dirty || targets.length===0;
+  const list=find("worker-approval-list");
+  const signature=JSON.stringify([mode,disabled,workers.map(([name,info])=>[name,info.approvalMode])]);
+  if(dirty || signature!==list.dataset.signature)confirmDefault.hidden=true;
+  if(signature===list.dataset.signature)return;
+  list.dataset.signature=signature;
+  list.replaceChildren();
+  for(const [name,info] of workers){
+    const row=element("div",undefined,"setting-row");
+    const portrait=element("span",undefined,"avatar worker agent-portrait");
+    setAgentPortrait(portrait,name,data.workBoard?.roles[name]??"implementer",1+Math.max(0,workerNames().indexOf(name))%4);
+    portrait.setAttribute("aria-hidden","true");
+    const label=element("label",name);
+    label.prepend(portrait);
+    const select=element("select");
+    select.id="worker-mode-"+name;
+    label.htmlFor=select.id;
+    select.add(new Option(approvalLabels["ask"],"ask"));
+    select.add(new Option(approvalLabels["auto-approve"],"auto-approve"));
+    if(info.approvalMode==="bypass-approvals"){
+      const inherited=new Option(approvalLabels["bypass-approvals"],"bypass-approvals");
+      inherited.disabled=true;
+      select.add(inherited);
+    }
+    select.value=info.approvalMode??"ask";
+    select.disabled=disabled;
+    select.onchange=()=>void updateWorkerSettings(async()=>{
+      await accessRequest("approval-mode",{name,mode:select.value,previous:info.approvalMode});
+      return name+" updated for future calls.";
+    });
+    row.append(label,select);
+    list.append(row);
+  }
+  if(!workers.length)list.append(element("p","No local workers with editable approvals.","worker-approval-note"));
+  applyDefault.onclick=()=>{
+    const count=targets.length;
+    confirmDefault.querySelector("span")!.textContent="Switch "+count+" native worker"+(count===1?"":"s")+" to "+approvalLabels[mode]+"?";
+    confirmDefault.hidden=false;
+    find("cancel-worker-default").focus();
+  };
+  find("confirm-worker-apply").onclick=()=>void updateWorkerSettings(async()=>{
+    const changes=await Promise.allSettled(targets.map(([name,info])=>accessRequest("approval-mode",
+      {name,mode,previous:info.approvalMode,applyDefault:true})));
+    const failed=targets.filter((_,i)=>changes[i]?.status==="rejected").map(([name])=>name);
+    return failed.length?"Could not update "+failed.join(", ")+". Check their current modes.":"Default applied to all local native workers.";
+  });
+}
+async function updateWorkerSettings(change:()=>Promise<string>){
+  if(!writeKey || updatingWorkers)return;
+  updatingWorkers=true;
+  renderWorkerApprovals();
+  workerFeedback.textContent="Saving…";
+  try{workerFeedback.textContent=await change();}
+  catch(error){workerFeedback.textContent=error instanceof Error?error.message:"Could not save worker approvals.";}
+  finally{
+    await refresh(false);
+    updatingWorkers=false;
+    renderWorkerApprovals();
+  }
+}
+find("cancel-worker-default").onclick=()=>{confirmDefault.hidden=true;applyDefault.focus();};
+workerDefault.onchange=()=>{workerFeedback.textContent="";renderWorkerApprovals();};
+workerDefaultForm.onsubmit=event=>{
+  event.preventDefault();
+  const mode=workerDefault.value,previous=workerDefault.dataset.saved;
+  void updateWorkerSettings(async()=>{
+    await accessRequest("approval-default",{mode,previous});
+    return "Default saved. Existing workers keep their current modes.";
+  });
+};
 function renderApprovalSettings(){
+  renderWorkerApprovals();
   const setting=data.approvalSettings;
   approvalForm.hidden=!setting;
   if(!setting)return;
   if(approvalSelect.dataset.saved!==setting.mode) approvalSelect.value=setting.mode;
   approvalSelect.dataset.saved=setting.mode;
-  approvalSelect.disabled=!setting.editable || !!setting.busy || !writeKey || savingApproval;
+  const bypass=approvalSelect.querySelector<HTMLOptionElement>('[value="bypass-approvals"]')!;
+  bypass.disabled=!!setting.busy;
+  if(setting.busy && approvalSelect.value===bypass.value)approvalSelect.value=setting.mode;
+  approvalSelect.disabled=!setting.editable || (!!setting.busy && !setting.duringTurn) || !writeKey || savingApproval;
   const save=approvalForm.querySelector("button")!;
   save.disabled=approvalSelect.disabled || approvalSelect.value===setting.mode;
   save.textContent=savingApproval ? "Saving…" : "Save";
-  const help: Record<string,string> = {
-    ask:"Ask you when a tool needs approval.",
-    "auto-approve":"The reviewer checks Lead actions. If it is unsure, the Lead asks you.",
-    "bypass-approvals":"Run Lead tools without routine prompts. Owner merge approvals still apply.",
-  };
-  let description = help[approvalSelect.value] ?? "";
+  let description = approvalHelp[approvalSelect.value as ApprovalMode] ?? "";
   if (!writeKey) description = "Open the operator link to change Lead approvals.";
   else if (!setting.editable) description = "This runtime’s approval mode is fixed for this session.";
-  else if (setting.busy) description += " You can change the mode when the Lead finishes this turn.";
+  else if (setting.busy) description += setting.duringTurn ? " "+liveApprovalHelp : " You can change the mode when the Lead finishes this turn.";
   find("lead-approval-help").textContent = description;
 }
 approvalSelect.onchange=()=>{find("lead-approval-status").textContent="";renderApprovalSettings();};
@@ -2888,22 +3625,67 @@ async function saveApprovalMode(mode:string){
     const result=await response.json();
     if(!response.ok)throw Error(result.error || "Could not save approval mode.");
     data.approvalSettings=result;
-    status.textContent="Saved for the next turn.";
+    status.textContent=result.busy ? "Saved for future tool calls." : "Saved for the next turn.";
   }catch(error){status.textContent=error instanceof Error?error.message:"Could not save approval mode.";}
   finally{savingApproval=false;renderApprovalSettings();if(selected==="lead"){agentRevision="";renderAgent();}}
 }
 function mountModelPicker(input:HTMLInputElement,runtime:string,inherited:string){
   if(input.previousElementSibling?.classList.contains("model-list"))input.previousElementSibling.remove();
-  const box=element("span",undefined,"model-list"), filter=element("input"),list=element("select");
-  const settings=data.modelSettings;
-  const candidates=runtime==="openworker" ? settings?.providers.filter(p=>p.configured).flatMap(p=>p.models.map(m=>p.id+"/"+m)) : settings?.vendors[runtime];
-  const known=[...new Set([...(candidates ?? []),...(input.value?[input.value]:[])])].sort();
-  filter.type="search";filter.placeholder="Search compatible models";filter.setAttribute("aria-label",filter.placeholder);filter.hidden=known.length<=10;
+  const box=element("span",undefined,"model-list"), filter=element("input"), list=element("select");
+  const note=element("small");
+  note.setAttribute("role","status");
+  const board=data.workBoard;
+  const roleDefault=board?.roleModels?.[runtime+"/"+agentRole.value] ?? board?.roleModels?.[runtime+"/*"];
+  let touched=!!input.value;
+  filter.type="search";filter.placeholder="Search compatible models";filter.setAttribute("aria-label",filter.placeholder);
   list.setAttribute("aria-label","Choose model");list.disabled=input.readOnly || input.disabled;filter.disabled=list.disabled;
-  function draw(){list.replaceChildren(new Option(inherited,""));for(const model of known.filter(m=>m.toLowerCase().includes(filter.value.toLowerCase())))list.add(new Option(model,model));
-    list.add(new Option("Enter custom model…","__manual"));list.value=[...list.options].some(o=>o.value===input.value)?input.value:"__manual";}
-  filter.oninput=draw;list.onchange=()=>{input.hidden=list.value!=="__manual";input.value=input.hidden?list.value:"";if(!input.hidden)input.focus();};
-  draw();input.hidden=true;box.append(filter,list);input.before(box);
+  function draw(){
+    const settings=data.modelSettings;
+    const candidates=runtime==="openworker" ? settings?.providers.filter(p=>p.configured).flatMap(p=>p.models.map(m=>p.id+"/"+m)) : settings?.vendors[runtime];
+    const preferred=roleDefault ?? (runtime==="openworker" ? settings?.nativeDefault : settings?.vendorDefaults?.[runtime]);
+    // Keep native/role inheritance live. Pin vendor choices to the exact ID shown.
+    if (!touched && !input.readOnly && runtime!=="openworker" && !roleDefault) input.value=preferred ?? "";
+    const known=[...new Set([...(candidates ?? []),...(input.value?[input.value]:[])])];
+    const fallback=roleDefault ?? (runtime==="openworker" ? preferred : undefined);
+    const query=filter.value.toLowerCase().trim();
+    filter.hidden=known.length<=10 && !query;
+    list.replaceChildren();
+    if (fallback || !preferred || !input.value) list.add(new Option(fallback ? inherited+" · "+modelName(fallback) : inherited,""));
+    for(const model of known) {
+      const label=runtime==="openworker" ? model.split("/")[0]+" · "+modelName(model.slice(model.indexOf("/")+1)) : modelName(model);
+      if(!query || (model+" "+label).toLowerCase().includes(query) || model===input.value)
+        list.add(new Option(label,model));
+    }
+    list.add(new Option("Enter custom model…","__manual"));
+    list.value=input.hidden?input.value:"__manual";
+  }
+  filter.oninput=draw;
+  list.onchange=()=>{
+    touched=true;
+    input.hidden=list.value!=="__manual";
+    input.value=input.hidden?list.value:"";
+    if(!input.hidden)input.focus();
+  };
+  input.hidden=true;
+  box.append(filter,list);
+  input.before(box);
+  draw();
+  if(runtime==="codex" && !list.disabled && writeKey && !board?.sandboxTeam){
+    const refresh=modelButton("Refresh models",reload,"refresh-models");
+    async function reload(){
+      refresh.disabled=true;
+      note.textContent="Checking Codex…";
+      try {
+        await updateModels({action:"codex-models"});
+        if (!box.isConnected || !input.hidden) return;
+        draw();
+        note.textContent=list.options.length<=2 ? "No models returned. Enter a model ID." : "";
+      } catch(error) { note.textContent=(error as Error).message; }
+      finally {refresh.disabled=false;}
+    }
+    box.append(refresh,note);
+    void reload();
+  }
 }
 async function updateModels(args:Record<string,unknown>){
   const res=await fetch("api/model-settings",{method:"POST",headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},body:JSON.stringify(args)});
@@ -2940,6 +3722,42 @@ function commitButton(label:string,work:()=>Promise<void>){
     finally{button.disabled=false;}
   },"work-primary");providerActions.append(button);return button;
 }
+function llamaSetup() {
+  dialogStep("llama.cpp","Local models");
+  const endpoint=element("input"),key=element("input"),model=element("select");
+  const previous=data.modelSettings?.providers.find(p=>p.id==="llamacpp");
+  endpoint.placeholder="http://127.0.0.1:8080/v1";
+  endpoint.value=previous?.address ?? "";
+  key.type="password";
+  key.autocomplete="off";
+  providerField("Server base URL",endpoint);
+  providerField("API key (optional)",key);
+  const address=()=>endpoint.value.trim() || endpoint.placeholder;
+  const hint=element("small","Connect to llama-server on the Board host. You can also use an SSH tunnel.");
+  providerBody.append(hint);
+  const discover=commitButton("Find models",async()=>{
+    const request={action:"llama-models",endpoint:address(),key:key.value.trim()};
+    const response=await fetch("api/model-settings",{method:"POST",headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},body:JSON.stringify(request)});
+    const body=await response.json();
+    if (!endpoint.isConnected) return;
+    if (!response.ok) throw Error(body.error || "Could not load models.");
+    if (request.endpoint!==address() || request.key!==key.value.trim()) throw Error("Server details changed. Try again.");
+    model.replaceChildren(...body.models.map((m:string)=>new Option(m,m)));
+    if(previous?.defaultModel && body.models.includes(previous.defaultModel))model.value=previous.defaultModel;
+    providerField("Model",model);
+    hint.textContent="Test sends a short chat request. The selected model becomes the llama.cpp default.";
+    providerMessage.textContent="";
+    discover.remove();
+    endpoint.readOnly=key.readOnly=true;
+    providerActions.append(modelButton("Back",llamaSetup));
+    commitButton("Test & connect",async()=>{
+      await updateModels({action:"local",provider:"llamacpp",endpoint:address(),key:key.value.trim(),model:model.value});
+      key.value="";
+      providerDialog.close();
+      renderModelSettings();
+    });
+  });
+}
 function localProviderSetup(id:"vllm"|"ollama"){
   dialogStep(id==="ollama"?"Ollama":"vLLM","Local models");
   const endpoint=element("input");
@@ -2952,8 +3770,60 @@ function localProviderSetup(id:"vllm"|"ollama"){
   });
 }
 function providerSetup(p?:ProviderRow){
-  dialogStep(p?.label ?? "Add provider","API keys");
+  const bedrock = p?.cloud === "bedrock", azure = p?.cloud === "azure";
+  dialogStep(azure ? "Azure / Microsoft Foundry" : p?.label ?? "Add provider","API keys");
   const name=element("input"),address=element("input"),key=element("input"),protocol=element("select");
+  if (p && (bedrock || azure)) {
+    let connection = p;
+    address.value = connection.address ?? "";
+    address.placeholder = bedrock ? "us-west-2" : "https://my-resource.openai.azure.com";
+    const model = element("input");
+    model.value = bedrock ? "" : connection.models[0] ?? "";
+    model.placeholder = bedrock ? "us.amazon.ergo-1.0" : "Your deployment name in Foundry";
+    if (azure) {
+      const choices = data.modelSettings!.providers.filter(row => row.cloud === "azure" && row.canSave);
+      if (choices.length > 1) {
+        protocol.replaceChildren(...choices.map(row => new Option(
+          row.protocol === "responses" ? "Responses API" : "Chat Completions", row.id)));
+        protocol.value = connection.id;
+        protocol.onchange = () => {
+          const selected = choices.find(row => row.id === protocol.value);
+          if (!selected) return;
+          if (address.value === (connection.address ?? "") && address.value !== (selected.address ?? "")) {
+            address.value = selected.address ?? "";
+            key.value = "";
+          }
+          if (model.value === (connection.models[0] ?? "")) model.value = selected.models[0] ?? "";
+          connection = selected;
+        };
+        providerField("Azure API", protocol);
+      }
+    }
+    providerField(bedrock ? "AWS region" : "Azure resource URL", address);
+    if (bedrock) {
+      const profiles = element("datalist");
+      profiles.id = "bedrock-inference-profiles";
+      profiles.append(...p.models.map(id => new Option(id)));
+      model.setAttribute("list", profiles.id);
+      providerBody.append(profiles);
+    }
+    providerField(bedrock ? "Inference profile ID" : "Deployment name", model);
+    key.type = "password";
+    key.autocomplete = "new-password";
+    providerField(bedrock ? "Bedrock API key" : "Azure API key", key);
+    providerBody.append(element("small","Credential storage · " + data.modelSettings!.storage));
+    commitButton("Test & save", async () => {
+      if (!key.value.trim()) throw Error("Enter an API key.");
+      await updateModels({
+        action: "configure", provider: connection.id, endpoint: address.value.trim() || (bedrock ? address.placeholder : ""),
+        model: model.value.trim(), key: key.value.trim(),
+      });
+      key.value = "";
+      providerDialog.close();
+      renderModelSettings();
+    });
+    return;
+  }
   if(!p){providerField("Provider ID",name);name.placeholder="my-provider";providerField("API base URL",address);address.placeholder="https://provider.example/v1";}
   else providerBody.append(element("p",p.endpoint));
   for(const [id,title] of [["chat-completions","Chat Completions"],["responses","Responses API"],["anthropic","Anthropic Messages"],["gemini","Gemini · generateContent API"]])protocol.add(new Option(title,id));
@@ -2961,10 +3831,10 @@ function providerSetup(p?:ProviderRow){
   if(!p?.fixedProtocol)providerField("API protocol",protocol);
   key.type="password";key.autocomplete="new-password";providerField("API key",key);
   providerBody.append(element("small","Credential storage · "+data.modelSettings!.storage));
-  if(p?.configured)providerActions.append(modelButton("Test connection",async()=>{
+  if(p?.configured && !p.publicCatalog)providerActions.append(modelButton("Test connection",async()=>{
     try{await updateModels({action:"test",provider:p.id});providerMessage.textContent="Connection verified.";}catch(e){providerMessage.textContent=e instanceof Error?e.message:"Connection failed.";}
   }));
-  commitButton("Test & save",async()=>{
+  commitButton(p?.publicCatalog ? "Save key" : "Test & save",async()=>{
     if(!key.value.trim())throw Error("Enter an API key.");
     const endpoint=address.value.trim() || (!p?.fixedProtocol && protocol.value==="gemini" && p?.protocol!=="gemini"?"https://generativelanguage.googleapis.com/v1beta":"");
     const credential=key.value;key.value="";
@@ -3007,15 +3877,38 @@ function defaultPicker(role:string,runtime:string,previous:string,workerRevision
     dialogStep("Choose a model",caption+" · "+chosen.name+" · 2 of 3");
     const search=element("input");search.type="search";providerField("Search or enter a model ID",search);const list=element("div");providerBody.append(list);
     const prefix=runtime==="openworker"?chosen.id+"/":"";
-    const next=modelButton("Continue",()=>{if(search.value.trim())model=prefix+search.value.trim();if(!model)return;review();},"work-primary");
+    if (!model || !model.startsWith(prefix)) {
+      const preferred = runtime==="openworker" ? settings.providers.find(p=>p.id===chosen!.id)?.defaultModel : settings.vendorDefaults?.[runtime];
+      model = preferred ? prefix+preferred : "";
+    }
+    const next=modelButton("Continue",()=>{
+      const typed=search.value.trim();
+      if(typed)model=prefix+(chosen?.models.find(m=>modelName(m).toLowerCase()===typed.toLowerCase()) ?? typed);
+      if(!model)return;
+      review();
+    },"work-primary");
     const paint=()=>{list.replaceChildren();const available=new Set([...chosen!.models,...(model && model.startsWith(prefix)?[model.slice(prefix.length)]:[])]);
-      for(const m of available)if(m.toLowerCase().includes(search.value.toLowerCase())){
-        const b=modelButton(m,()=>{model=prefix+m;search.value="";paint();},"picker-choice");b.setAttribute("aria-pressed",String(model===prefix+m));list.append(b);}
+      for(const m of available)if((m+" "+modelName(m)).toLowerCase().includes(search.value.toLowerCase())){
+        const b=modelButton(modelName(m),()=>{model=prefix+m;search.value="";paint();},"picker-choice");b.setAttribute("aria-pressed",String(model===prefix+m));list.append(b);}
       next.disabled=!model && !search.value.trim();};
     search.oninput=paint;paint();providerActions.append(modelButton("Back",pickProvider),next);
+    if (runtime==="codex" && !board.sandboxTeam) {
+      const reload=modelButton("Refresh models",async()=>{
+        reload.disabled=true;
+        try {
+          await updateModels({action:"codex-models"});
+          if (!list.isConnected) return;
+          chosen!.models=data.modelSettings?.vendors.codex ?? [];
+          paint();
+          providerMessage.textContent="Models refreshed.";
+        } catch(error){if(list.isConnected)providerMessage.textContent=(error as Error).message;}
+        finally {reload.disabled=false;}
+      });
+      providerBody.insertBefore(reload,list);
+    }
   }
   function review(){
-    dialogStep("Context & compaction",caption+" · 3 of 3");providerBody.append(element("strong",model || "Runtime default"));
+    dialogStep("Context & compaction",caption+" · 3 of 3");providerBody.append(element("strong",model ? modelName(model) : "Runtime default"));
     const window=element("input"),threshold=element("input"),trigger=element("small");
     const editable=supports && !!model;
     if(editable){
@@ -3059,45 +3952,336 @@ async function editRoleSkills(role: string) {
     find("default-feedback").textContent = "Skills saved for the role’s next turn.";
   });
 }
+async function editRoleTools(role: string) {
+  const settings = await accessRequest("role-tools", { role }) as RoleToolSettings;
+  dialogStep("Tools for " + fieldLabel(role), "Agent defaults");
+  const read = mountConnectorChoices(providerBody, settings, async () => {
+    const { connections } = await accessRequest("connector-list") as { connections: ConnectorView[] };
+    void refreshConnectorSettings();
+    return connections;
+  });
+  commitButton("Save role tools", async () => {
+    await accessRequest("set-role-tools", { role, connectorTools: read(), previousTools: settings.assigned });
+    providerDialog.close();
+    find("default-feedback").textContent = "Role tools saved.";
+  });
+}
+
+async function refreshConnectorSettings() {
+  const list = find("connector-list"), status = find("connector-settings-status");
+  status.textContent = "";
+  try {
+    const { connections } = await accessRequest("connector-list") as { connections: ConnectorView[] };
+    if (!writeKey || find("connector-settings").hidden) return;
+    list.replaceChildren();
+    if (!connections.length) list.append(element("p", "No MCP connections yet."));
+    for (const connection of connections) {
+      const row = element("div", undefined, "setting-row"), description = element("div");
+      const title = element("strong", connection.label);
+      const count = connection.tools.length;
+      const detail = element("small", connection.status === "connected" ? "Connected · " + count + (count === 1 ? " tool" : " tools") : fieldLabel(connection.status));
+      description.append(title, detail, element("small", connection.endpoint, "connector-address"));
+      const actions = element("div", undefined, "provider-toolbar");
+      actions.append(modelButton("Reconnect", () => editConnection(connection)));
+      if (connection.status !== "disconnected") actions.append(modelButton("Disconnect", async () => {
+        try {
+          await accessRequest("connector-disconnect", { connection: connection.id });
+          await refreshConnectorSettings();
+        } catch (error) {
+          status.textContent = error instanceof Error ? error.message : "Could not disconnect.";
+        }
+      }));
+      row.append(description, actions);
+      list.append(row);
+    }
+  } catch (error) {
+    status.textContent = error instanceof Error ? error.message : "Could not load MCP connections.";
+  }
+}
+function editConnection(connection?: ConnectorView) {
+  dialogStep(connection?.label ?? "Add MCP connection", "MCP connections");
+  connectorSetup(providerBody, async () => { providerDialog.close(); await refreshConnectorSettings(); }, connection, () => providerDialog.close());
+}
 let providerRevision="";
+function renderOutputLimits(settings: PublicModels, board: NonNullable<typeof data.workBoard>) {
+  const form = find<HTMLFormElement>("output-limits");
+  const limits = settings.outputLimits;
+  form.hidden = !limits;
+  if (!limits) return;
+  const id = find<HTMLInputElement>("output-model"), tokens = find<HTMLInputElement>("output-tokens");
+  const save = find<HTMLButtonElement>("output-save"), reset = find<HTMLButtonElement>("output-reset");
+  const status = find("output-status");
+  const native = (row: {runtime:string}) => row.runtime === "openworker";
+  const models = new Set([
+    ...(native(settings.lead) ? [settings.lead.model] : []),
+    ...Object.values(board.staffing?.managed ?? {}).filter(native).map(row => row.model ?? row.defaultModel),
+    ...Object.values(board.staffing?.routes ?? {}).filter(native).map(row => row.model),
+    ...Object.entries(board.roleModels ?? {}).filter(([key]) => key.startsWith("openworker/")).map(([,model]) => model),
+    ...Object.keys(limits.overrides), ...Object.keys(limits.profile),
+    ...settings.providers.filter(p => p.configured).flatMap(p => p.models.map(m => p.id + "/" + m)),
+  ].filter((m): m is string => !!m && m.includes("/") && !m.startsWith("chatgpt/")));
+  find("output-models").replaceChildren(...Array.from(models, m => new Option(m,m)));
+  if (!id.value) id.value = models.values().next().value ?? "";
+  id.disabled = !writeKey;
+  tokens.max = String(limits.maximum);
+  const display = () => {
+    const model = id.value.trim(), inherited = limits.profile[model] ?? limits.defaultTokens;
+    const valid = model.includes("/") && !model.startsWith("chatgpt/");
+    tokens.value = String(limits.overrides[model] ?? inherited);
+    tokens.disabled = save.disabled = !writeKey || !valid;
+    reset.disabled = !writeKey || limits.overrides[model] === undefined;
+    status.textContent = model.startsWith("chatgpt/") ? "ChatGPT plans manage their own output." :
+      "Default for this model · " + inherited.toLocaleString() + " tokens";
+  };
+  id.oninput = display;
+  display();
+  const change = async (value: number | null) => {
+    save.disabled = reset.disabled = true;
+    try {
+      await updateModels({ action:"output-limit", model:id.value.trim(), tokens:value });
+      renderModelSettings();
+      status.textContent = value === null ? "Restored default." : "Saved for the next turn.";
+    } catch (error) {
+      status.textContent = (error as Error).message;
+    } finally {
+      save.disabled = !writeKey;
+      reset.disabled = !writeKey || data.modelSettings?.outputLimits?.overrides[id.value.trim()] === undefined;
+    }
+  };
+  form.onsubmit = event => { event.preventDefault(); void change(tokens.valueAsNumber); };
+  reset.onclick = () => { void change(null); };
+}
+
 function renderModelSettings(){
-  const settings=data.modelSettings,section=find("provider-settings");section.hidden=!settings || !data.workBoard;if(section.hidden || !settings)return;
-  const board=data.workBoard!,staff=board.staffing,signature=JSON.stringify([settings,board.roleModels,board.roleLimits,staff?.routes,staff?.types,!!writeKey]);
+  const settings=data.modelSettings;
+  if (!settings || !data.workBoard) return;
+  const board=data.workBoard;
+  const staff=board.staffing,signature=JSON.stringify([settings,board.roleModels,board.roleLimits,staff?.managed,staff?.routes,staff?.types,!!writeKey]);
   if(signature===providerRevision)return;providerRevision=signature;
+  renderOutputLimits(settings, board);
   function tab(defaults:boolean){find("connections-pane").hidden=defaults;find("defaults-pane").hidden=!defaults;find("connections-tab").setAttribute("aria-pressed",String(!defaults));find("defaults-tab").setAttribute("aria-pressed",String(defaults));}
   find("connections-tab").onclick=()=>tab(false);find("defaults-tab").onclick=()=>tab(true);
   const search=find<HTMLInputElement>("provider-search"),box=find("provider-connections"),add=find<HTMLButtonElement>("provider-add");
   add.disabled=!writeKey || !!board.sandboxTeam;add.onclick=()=>providerSetup();
-  function draw(){
+  const draw = () => {
     box.replaceChildren();
     function group(title:string,rows:{id:string;name:string;state:string;click?:()=>void}[]){
       rows=rows.filter(r=>r.name.toLowerCase().includes(search.value.trim().toLowerCase()));if(!rows.length)return;
       const grid=element("div",undefined,"provider-cards");box.append(element("h3",title),grid);
-      for(const r of rows){const btn=modelButton("",()=>r.click?.(),"provider-card"),copy=element("span");
-        copy.append(element("strong",r.name),element("small",r.state));btn.append(providerMark(r.id),copy);btn.disabled=!r.click||!writeKey||!!board.sandboxTeam;grid.append(btn);}
+      for (const r of rows) {
+        const connected = r.state === "Connected" || r.state.startsWith("Signed in") || r.state==="CLI uses API key";
+        const interactive = r.click && writeKey && !board.sandboxTeam;
+        const card = connected && !interactive ? element("div",undefined,"provider-card") :
+          modelButton("",()=>r.click?.(),"provider-card");
+        if (card instanceof HTMLButtonElement) card.disabled = !interactive;
+        const copy = element("span");
+        copy.append(element("strong",r.name),element("small",r.state));
+        card.append(providerMark(r.id),copy);
+        if (connected) {
+          const tick = element("span","✓","account-check");
+          tick.setAttribute("aria-hidden","true");
+          card.append(tick);
+        }
+        grid.append(card);
+      }
     }
-    group("API keys",settings!.providers.filter(p=>!["openrouter-account","chatgpt","ollama","vllm"].includes(p.id)).map(p=>({id:p.id,name:p.label,state:p.configured?"Configured · "+p.models.length+" listed":"Add key",click:p.canSave?()=>providerSetup(p):undefined})));
+    const azureChoices=settings!.providers.filter(p=>p.cloud==="azure");
+    const azure=azureChoices.find(p=>p.configured) ?? azureChoices[0];
+    const apiKeys=settings!.providers.filter(p=>!["openrouter-account","chatgpt","ollama","llamacpp","vllm"].includes(p.id)
+      && (p.cloud!=="azure" || p===azure));
+    group("API keys",apiKeys.map(p=>({
+      id:p.id,
+      name:p.cloud==="azure"?"Azure / Microsoft Foundry":p.label,
+      state:p.configured && p.defaultModel ? "Default · "+modelName(p.defaultModel) : p.configured?"Configured · "+(p.cloud==="azure"
+        ? new Set(azureChoices.flatMap(choice=>choice.models)).size : p.models.length)+" listed":"Add key",
+      click:p.canSave?()=>providerSetup(p):undefined,
+    })));
     group("Accounts & subscriptions",[...(settings!.providers.some(p=>p.id==="chatgpt") ? [{id:"chatgpt",name:"ChatGPT plan · native agents"}] : []),{id:"codex",name:"ChatGPT · Codex"},{id:"claude",name:"Claude Code"},{id:"openrouter-account",name:"OpenRouter account"}].map(a=>({...a,state:a.id==="chatgpt"?"Connected":a.id==="openrouter-account"?(settings!.providers.find(p=>p.id===a.id)?.configured?"Connected":"Sign in with credits"):settings!.vendorLogins[a.id]!,click:a.id==="chatgpt"?undefined:()=>accountSetup(a.id,a.name)})));
-    group("Local hardware",[{id:"ollama",name:"Ollama"},{id:"llamacpp",name:"llama.cpp"},{id:"vllm",name:"vLLM"}].map(p=>({...p,state:p.id==="llamacpp"?"Planned":settings!.providers.some(s=>s.id===p.id && s.configured)?"Connected":"Connect",click:p.id==="ollama" || p.id==="vllm"?()=>localProviderSetup(p.id as "ollama"|"vllm"):undefined})));
+    group("Local hardware",(["ollama","llamacpp","vllm"] as const).map(id=>{
+      const provider=settings!.providers.find(p=>p.id===id);
+      const state = !provider?.configured ? "Connect" : id==="llamacpp" && !provider.verified ? "Configured" : "Connected";
+      return {id,name:id==="llamacpp"?"llama.cpp":id==="vllm"?"vLLM":"Ollama",state,
+        click:id==="llamacpp"?llamaSetup:()=>localProviderSetup(id)};
+    }));
     if(!box.childElementCount)box.append(element("p","No matching providers."));
-  }
+  };
   search.oninput=draw;draw();
   const role=find<HTMLSelectElement>("default-role"),runtime=find<HTMLSelectElement>("default-runtime"),button=find<HTMLButtonElement>("choose-role-model");
   const selected=role.value,priorRuntime=runtime.value;role.replaceChildren(...["Lead","*",...new Set([...Object.keys(staff?.catalog??{}),...Object.keys(staff?.types??{}),...Object.values(board.roles)])].map(r=>new Option(r==="*"?"Workspace":fieldLabel(r),r)));
   if([...role.options].some(o=>o.value===selected))role.value=selected;
-  function selectModel(){const lead=role.value==="Lead",previous=lead?settings!.lead.model:board.roleModels?.[runtime.value+"/"+role.value] ?? "";
-    find("role-model-current").textContent=previous || (!lead && role.value!=="*" && board.roleModels?.[runtime.value+"/*"]?"Workspace · "+board.roleModels[runtime.value+"/*"]:"Runtime default");button.disabled=!writeKey || (lead&&!settings!.lead.editable);
+  const selectModel = () => {const lead=role.value==="Lead",previous=lead?settings.lead.model:board.roleModels?.[runtime.value+"/"+role.value] ?? "";
+    find("role-model-current").textContent=modelName(previous) || (!lead && role.value!=="*" && board.roleModels?.[runtime.value+"/*"]?"Workspace · "+board.roleModels[runtime.value+"/*"]:"Runtime default");button.disabled=!writeKey || (lead&&!settings!.lead.editable);
     const skills = find<HTMLButtonElement>("choose-role-skills");
     skills.disabled = !writeKey || role.value === "*" || runtime.value !== "openworker";
     skills.onclick = () => { void editRoleSkills(lead ? "lead" : role.value).catch(e => { find("default-feedback").textContent = e.message; }); };
-    button.onclick=()=>defaultPicker(role.value,runtime.value,previous);}
+    const tools = find<HTMLButtonElement>("choose-role-tools");
+    tools.hidden = !settings!.roleConnectors;
+    tools.disabled = skills.disabled;
+    tools.onclick = () => { void editRoleTools(lead ? "lead" : role.value).catch(e => { find("default-feedback").textContent = e.message; }); };
+    button.onclick=()=>defaultPicker(role.value,runtime.value,previous);};
   function selectRuntime(){const route=staff?.routes[role.value],choices=role.value==="Lead"?[settings!.lead.runtime]:route?[route.runtime]:staff?.runtimes ?? ["openworker"];runtime.replaceChildren(...choices.map(r=>new Option(r,r)));if(choices.includes(priorRuntime))runtime.value=priorRuntime;runtime.disabled=choices.length===1;selectModel();}
   role.onchange=selectRuntime;runtime.onchange=selectModel;selectRuntime();
 }
+find("add-connector").onclick = () => editConnection();
+find("refresh-connectors").onclick = () => void refreshConnectorSettings();
+
+const memoryPanel = leadMemoryPanel(() => writeKey);
+const leadPreferenceForm = find<HTMLFormElement>("lead-preferences-form");
+const leadPreferenceControls = find<HTMLFieldSetElement>("lead-preferences-fields");
+const leadPreferenceOptions = find("lead-preference-options");
+const leadPreferencePreview = find("lead-preferences-preview");
+const leadPreferenceStatus = find("lead-preferences-status");
+const leadPreferenceReload = find<HTMLButtonElement>("lead-preferences-reload");
+const leadPreferenceSave = leadPreferenceForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+let leadPreferenceRequest: AbortController | undefined;
+let savedLeadPreferences: SavedLeadPreferences | undefined;
+let leadPreferenceDraft: LeadPreferences | undefined;
+
+function resetLeadPreferences(): void {
+  leadPreferenceRequest?.abort();
+  leadPreferenceRequest = undefined;
+  savedLeadPreferences = leadPreferenceDraft = undefined;
+  leadPreferenceForm.hidden = leadPreferenceReload.hidden = true;
+  leadPreferenceStatus.textContent = "";
+  leadPreferenceOptions.replaceChildren();
+  leadPreferencePreview.replaceChildren();
+}
+
+function updateLeadPreferenceSave(): void {
+  leadPreferenceControls.disabled = !!leadPreferenceRequest;
+  leadPreferenceSave.disabled = !!leadPreferenceRequest || !leadPreferenceReload.hidden ||
+    JSON.stringify(savedLeadPreferences?.preferences) === JSON.stringify(leadPreferenceDraft);
+}
+
+function renderLeadPreferencePreview(preferences: LeadPreferences): void {
+  const sections = leadPreferenceSections(preferences).map(({ heading, body }) => {
+    const section = element("section");
+    section.append(element("h4", heading), element("p", body));
+    return section;
+  });
+  leadPreferencePreview.replaceChildren(...(sections.length ? sections : [element("p", "No preferences selected.")]));
+}
+
+function renderLeadPreferenceOptions(preferences: LeadPreferences): void {
+  leadPreferenceOptions.replaceChildren(...leadPreferenceFields.map(({ id, label, presets, example }) => {
+    const preference = preferences[id];
+    const row = element("div", undefined, "lead-preference-row");
+    const include = element("label", undefined, "lead-preference-include");
+    const checkbox = element("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = preference.enabled;
+    checkbox.setAttribute("aria-label", "Include " + label);
+    include.append(checkbox, element("span", label));
+
+    const choices = element("fieldset");
+    choices.append(element("legend", label + " instructions", "lead-preference-legend"));
+    const custom = element("div", undefined, "lead-preference-custom");
+    const textarea = element("textarea");
+    textarea.setAttribute("aria-label", label + " custom instruction");
+    textarea.placeholder = example;
+    textarea.maxLength = leadPreferenceMaxLength;
+    textarea.required = true;
+    textarea.value = preference.custom;
+    custom.append(textarea);
+
+    const update = () => {
+      choices.disabled = !preference.enabled;
+      custom.hidden = textarea.disabled = !preference.enabled || preference.choice !== "custom";
+      if (leadPreferenceReload.hidden) leadPreferenceStatus.textContent = "";
+      renderLeadPreferencePreview(preferences);
+      updateLeadPreferenceSave();
+    };
+    for (const [index, choice] of leadPreferenceChoices.entries()) {
+      const option = element("label", undefined, "lead-preference-choice");
+      const radio = element("input");
+      radio.type = "radio";
+      radio.name = "lead-preference-" + id;
+      radio.checked = preference.choice === choice;
+      radio.onchange = () => { preference.choice = choice; update(); };
+      option.append(radio, element("span", presets[index] ?? "Custom instruction"));
+      choices.append(option);
+    }
+    checkbox.onchange = () => { preference.enabled = checkbox.checked; update(); };
+    textarea.oninput = () => { preference.custom = textarea.value; update(); };
+    choices.disabled = !preference.enabled;
+    custom.hidden = textarea.disabled = !preference.enabled || preference.choice !== "custom";
+    choices.append(custom);
+    row.append(include, choices);
+    return row;
+  }));
+  renderLeadPreferencePreview(preferences);
+}
+
+async function requestLeadPreferences(save = false): Promise<void> {
+  if (!writeKey || leadPreferenceRequest) return;
+  const controller = new AbortController();
+  leadPreferenceRequest = controller;
+  leadPreferenceReload.hidden = true;
+  leadPreferenceStatus.textContent = save ? "Saving…" : "Loading preferences…";
+  updateLeadPreferenceSave();
+  try {
+    const headers = { "X-OpenWorker-Write": writeKey, "Content-Type": "application/json" };
+    const response = await fetch("api/lead-preferences", {
+      headers, cache: "no-store", signal: controller.signal,
+      ...(save && { method: "POST", body: JSON.stringify({ revision: savedLeadPreferences!.revision, preferences: leadPreferenceDraft }) }),
+    });
+    const result = await response.json();
+    if (controller.signal.aborted) return;
+    if (!response.ok) {
+      leadPreferenceReload.hidden = save && response.status !== 409;
+      throw Error(result.error ?? "Could not load Lead preferences.");
+    }
+    savedLeadPreferences = result as SavedLeadPreferences;
+    if (!save) {
+      leadPreferenceDraft = structuredClone(savedLeadPreferences.preferences);
+      renderLeadPreferenceOptions(leadPreferenceDraft);
+    }
+    leadPreferenceForm.hidden = false;
+    leadPreferenceStatus.textContent = save ? "Saved for the Lead’s next turn." : "";
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    if (!save) leadPreferenceReload.hidden = false;
+    leadPreferenceStatus.textContent = error instanceof Error ? error.message : "Could not load Lead preferences.";
+  } finally {
+    if (!controller.signal.aborted) {
+      leadPreferenceRequest = undefined;
+      updateLeadPreferenceSave();
+    }
+  }
+}
+
+leadPreferenceForm.onsubmit = event => {
+  event.preventDefault();
+  if (!leadPreferenceSave.disabled) void requestLeadPreferences(true);
+};
+leadPreferenceReload.onclick = () => void requestLeadPreferences();
+
 function renderBoardUpdateSettings(): void {
-  renderModelSettings();
+  const available = new Set<string>();
+  if (data.workBoard?.templates) available.add("procedure");
+  if (data.workBoard && writeKey) available.add(data.leadMemoryAvailable ? "memory" : "lead");
+  if (requestedSettingsPane === "lead" && data.leadMemoryAvailable) requestedSettingsPane = "memory";
+  if (data.workBoard && data.modelSettings) available.add("models");
+  if (data.workBoard && data.modelSettings?.roleConnectors && writeKey) available.add("connections");
+  if (data.approvalSettings || data.workBoard?.staffing?.defaultWorkerApproval || data.workBoard?.updateBatchSeconds !== undefined) available.add("approvals");
+  available.add("appearance");
+  const pane = requestedSettingsPane && available.has(requestedSettingsPane) ? requestedSettingsPane : [...available][0]!;
+  const changed = activeSettingsPane !== pane;
+  activeSettingsPane = pane;
+  const settings = find("settings-page");
+  for (const link of settings.querySelectorAll<HTMLElement>("[data-settings-link]")) {
+    link.hidden = !available.has(link.dataset.settingsLink!);
+    link.setAttribute("aria-current", link.dataset.settingsLink === pane ? "page" : "false");
+  }
+  for (const section of settings.querySelectorAll<HTMLElement>("[data-settings-pane]")) section.hidden = section.dataset.settingsPane !== pane;
+  if (changed) settings.scrollTop = 0;
+  if (!available.has("connections")) find("connector-list").replaceChildren();
+  if (pane === "connections" && changed) void refreshConnectorSettings();
+  if (pane === "memory" && changed) void memoryPanel.refresh();
+  if (pane === "lead" && !savedLeadPreferences && leadPreferenceStatus.textContent === "") void requestLeadPreferences();
+  if (pane === "models") renderModelSettings();
+  if (pane === "procedure") renderProcedures();
   renderApprovalSettings();
-  renderProcedures();
   const current = data.workBoard?.updateBatchSeconds;
   updateSettings.hidden = current === undefined;
   if (current === undefined) return;
@@ -3212,9 +4396,12 @@ function refreshRouting(): void {
     targetSelect.dataset.options = key;
   }
   find("target-field").hidden = !needsTarget;
-  find("note-field").hidden = route === "none";
+  const human=route==="human";
+  find("note-field").hidden = human || route === "none";
+  for (const id of ["work-strategy","mute-channels","work-auto-complete"]) find(id).closest("label")!.hidden=human;
   const busy = data.sessionTrace.turns.some(turn => turn.status === "running" || turn.status === "waiting");
   let message = "Save in Backlog. Nobody is notified.";
+  if (human) message="This is your task. Mark it done on the Board when you finish. No agent will start.";
   if (route === "lead") message = busy ? "The Lead is working. Send this card and note at the next steering point, or queue them for its next turn."
     : "Wake the Lead with this card and your note so it can choose a worker.";
   if (route === "role") message = names.length ? "The CLI dispatches to an eligible worker as capacity becomes available." : "This Board has no configured worker roles.";
@@ -3225,10 +4412,20 @@ function refreshRouting(): void {
   saveWork.disabled = sending || (!pendingCommand && needsTarget && !targetSelect.value);
 }
 
-function openEditor(card?: WorkItem): void {
+function canParent(card:WorkItem) {
+  return !card.humanTask && !card.humanRequest && !card.milestones?.length && card.strategy!=="single" && !card.verifies && !card.closes && card.status!=="done" && card.status!=="cancelled";
+}
+function openEditor(card?: WorkItem, parentId?:string): void {
   if (!writeKey) return;
   if (!editor.hidden) { (editor.querySelector("input:enabled") as HTMLInputElement | null)?.focus(); return; }
   editor.reset();
+  const parents = find<HTMLSelectElement>("work-parent");
+  parents.replaceChildren(new Option("None",""), ...(data.workBoard?.items ?? []).filter(canParent)
+    .map(item=>new Option(item.id+" · "+item.title,item.id)));
+  parents.value=parentId ?? "";
+  const strategy = find<HTMLSelectElement>("work-strategy");
+  strategy.replaceChildren(...Object.entries(strategies).map(([value,label])=>new Option(label,value)));
+  strategy.value = card ? card.strategy ?? "auto" : data.workBoard?.published?.strategy ?? "auto";
   find<HTMLInputElement>("mute-channels").checked=card?.muteChannels ?? false;
   for (const control of editor.querySelectorAll<HTMLInputElement>("input,textarea,select,button")) control.disabled = false;
   pendingCommand = undefined;
@@ -3266,12 +4463,14 @@ editor.addEventListener("submit", async event => {
   if (!pendingCommand) {
     const route = routeInputs.find(input => input.checked)!.value;
     const args = {
-      requestId: crypto.randomUUID(), muteChannels:find<HTMLInputElement>("mute-channels").checked, revision: editing?.revision, route,
+      requestId: crypto.randomUUID(), strategy:route==="human" ? undefined : find<HTMLSelectElement>("work-strategy").value, muteChannels:route!=="human" && find<HTMLInputElement>("mute-channels").checked, revision: editing?.revision, route,
       target: route === "role" || route === "person" ? targetSelect.value : undefined,
       title: editing ? undefined : workTitle.value.trim(),
+      parentId: editing ? undefined : find<HTMLSelectElement>("work-parent").value || undefined,
+      autoCompleteOnSubtasksDone: editing || route==="human" ? undefined : find<HTMLInputElement>("work-auto-complete").checked,
       criteria: editing ? undefined : find<HTMLTextAreaElement>("work-criteria").value.trim(),
       description: editing ? undefined : find<HTMLTextAreaElement>("work-description").value.trim(),
-      note: route === "none" ? undefined : find<HTMLTextAreaElement>("work-note").value.trim(),
+      note: route === "none" || route==="human" ? undefined : find<HTMLTextAreaElement>("work-note").value.trim(),
     };
     rememberCommand({ url: editing ? "api/cards/" + editing.id + "/assign" : "api/cards", body: JSON.stringify(args) });
   }
@@ -3298,6 +4497,7 @@ editor.addEventListener("submit", async event => {
       const submitted = JSON.parse(command.body);
       closeEditor();
       backlogFeedback(submitted.route==="lead" ? receipt.id+" sent to Lead for triage." :
+        submitted.route==="human" ? receipt.id+" assigned to you." :
         submitted.route==="person" ? receipt.id+" assigned to "+submitted.target+"." :
         submitted.route==="role" ? receipt.id+" routed to "+submitted.target+"." : receipt.id+" saved in backlog.");
       find("backlog-create").focus();
@@ -3344,11 +4544,14 @@ function restorePendingCommand(): void {
     find("editor-title").textContent = id ? "Recover routing for " + id : "Recover task creation";
     find<HTMLInputElement>("mute-channels").checked=args.muteChannels===true;
     workTitle.value = args.title ?? "";
+    find<HTMLSelectElement>("work-parent").value=args.parentId ?? "";
+    find<HTMLInputElement>("work-auto-complete").checked=!!args.autoCompleteOnSubtasksDone;
     workTitle.required = !id;
     find("create-fields").hidden = !!id;
     find<HTMLTextAreaElement>("work-description").value = args.description ?? "";
     find<HTMLTextAreaElement>("work-criteria").value = args.criteria ?? "";
     find<HTMLTextAreaElement>("work-note").value = args.note ?? "";
+    if (args.strategy) find<HTMLSelectElement>("work-strategy").value=String(args.strategy);
     const route = routeInputs.find(input => input.value === args.route);
     if (route) route.checked = true;
     refreshRouting();
@@ -3362,10 +4565,112 @@ function restorePendingCommand(): void {
   } catch { /* Ignore an unreadable tab-local draft. */ }
 }
 
+function forOperator(item:WorkItem) {
+  return item.humanTask && item.status==="assigned" || !!item.humanRequest;
+}
+let operatorOnly=false;
+const operatorFilter=find<HTMLButtonElement>("for-operator");
+operatorFilter.onclick=()=>{operatorOnly=!operatorOnly;workRevision="";renderWork();};
+
 function assignmentLabel(item: WorkItem): string {
+  if (item.humanTask) return writeKey ? "You" : "Local operator";
+  return item.assignee ?? "Unassigned";
+}
+
+function operatorLabel(item:WorkItem) {
+  if (item.humanRequest?.kind==="review") return writeKey ? "Waiting for your review" : "Waiting for operator review";
+  if (item.humanRequest) return writeKey ? "Waiting for your answer" : "Waiting for operator input";
+  if (item.humanTask && item.status==="assigned") return writeKey ? "Your task" : "Operator task";
   if (item.triage) return "Awaiting Lead assignment";
-  if (item.assignee && item.status === "assigned") return "Waiting for " + item.assignee;
-  return item.assignee ?? item.role ?? "Unassigned";
+  return undefined;
+}
+
+function subtaskProgress(card: WorkItem) {
+  const children=card.subtasks ?? [];
+  const done=children.filter(child=>child.status==="done").length;
+  const indicator=element("span",undefined,"subtask-progress");
+  const bar=element("progress");
+  bar.max=children.length;
+  bar.value=done;
+  bar.setAttribute("aria-label","Completed subtasks");
+  indicator.append(bar, done+"/"+children.length);
+  return indicator;
+}
+
+// Preserve the user's choice across Board refreshes until the group changes completion state.
+const subtaskViews=new Map<string,{complete:boolean; expanded:boolean; all:boolean}>();
+function taskRelationships(card:WorkItem, items:WorkItem[]) {
+  const section=element("section",undefined,"subtasks");
+  const heading=element("header");
+  const children=items.filter(item=>item.parentId===card.id);
+  const panel=element("div");
+  panel.id="subtasks-"+card.id;
+  if (children.length) {
+    const complete=children.every(child=>child.status==="done");
+    const saved=subtaskViews.get(card.id);
+    const state=saved?.complete===complete ? saved : {complete,expanded:!complete,all:false};
+    subtaskViews.set(card.id,state);
+    const title=element("h3");
+    const toggle=element("button","Subtasks","subtask-toggle");
+    toggle.id="toggle-"+panel.id;
+    toggle.setAttribute("aria-controls",panel.id);
+    toggle.append(subtaskProgress(card));
+    title.append(toggle);
+    heading.append(title);
+    const rows=children.map(child=>{
+      const row=routeLink("","task/"+child.id,"subtask-row");
+      row.append(element("small",child.id),element("span",child.title),element("small",workLabels[child.status]));
+      return row;
+    });
+    panel.append(...rows);
+    const more=element("button",undefined,"subtask-more");
+    more.id="more-"+panel.id;
+    const limit=3;
+    if(rows.length>limit)panel.append(more);
+    const update=()=>{
+      panel.hidden=!state.expanded;
+      toggle.setAttribute("aria-expanded",String(state.expanded));
+      rows.forEach((row,index)=>{row.hidden=!state.all && index>=limit;});
+      more.textContent=state.all ? "Show fewer" : "Show all "+rows.length+" subtasks";
+      more.setAttribute("aria-expanded",String(state.all));
+    };
+    toggle.onclick=()=>{state.expanded=!state.expanded;update();};
+    more.onclick=()=>{state.all=!state.all;update();};
+    update();
+  }
+  if (writeKey && canParent(card)) {
+    const add=element("button","＋ Add subtask","task-action");
+    add.onclick=()=>openEditor(undefined,card.id);
+    heading.append(add);
+  }
+  section.append(heading,panel);
+  if (card.status!=="done" && card.status!=="cancelled" && (children.length || card.autoCompleteOnSubtasksDone)) {
+    const label=element("label"), toggle=element("input");
+    toggle.type="checkbox";
+    toggle.checked=!!card.autoCompleteOnSubtasksDone;
+    toggle.disabled=!writeKey || !canParent(card);
+    label.append(toggle,"Mark Done once all subtasks are Done");
+    const hint=element("small",card.subtaskGroup || !children.length
+      ? "Leave unchecked for the Lead to review the combined result." : "This task also needs its own review and integration.");
+    panel.append(label,hint);
+    toggle.onchange=async()=>{
+      if (!writeKey) return;
+      toggle.disabled=true;
+      try {
+        const response=await fetch("api/cards/"+card.id+"/completion",{method:"POST",
+          headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey},
+          body:JSON.stringify({revision:card.revision,requestId:crypto.randomUUID(),autoCompleteOnSubtasksDone:toggle.checked})});
+        if (!response.ok) throw Error((await response.json()).error);
+        await refresh(false);
+      } catch(error) {
+        toggle.checked=!!card.autoCompleteOnSubtasksDone;
+        toggle.disabled=!writeKey;
+        hint.setAttribute("role","alert");
+        hint.textContent=(error as Error).message || "Could not save completion settings.";
+      }
+    };
+  }
+  return section;
 }
 
 function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
@@ -3387,11 +4692,16 @@ function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
     badge.title="Includes video";badge.setAttribute("aria-label","Includes video");title.append(badge);
   }
   button.append(title);
+  const attention=operatorLabel(item);
+  if (item.subtasks?.length) button.append(subtaskProgress(item));
+  if (item.milestones?.length) button.append(element("small",milestoneCount(item),"task-id"));
+  if (item.parentId && !list) button.append(element("span","↳ "+item.parentId,"task-id"));
   const meta = element("span", undefined, "card-meta");
   const agentRole = !list && item.assignee ? data.workBoard?.roles[item.assignee] : undefined;
   const role = showField("role") ? item.role ?? agentRole : undefined;
   if (list) {
-    if (showField("owner")) {
+    if (attention) button.append(element("span",attention,"operator-label"));
+    if (showField("owner") && !item.subtaskGroup) {
       const owner = element("span",assignmentLabel(item),"owner-pill");
       owner.dataset.initial = (item.assignee ?? "–").charAt(0).toUpperCase();
       owner.title = assignmentLabel(item);
@@ -3399,13 +4709,15 @@ function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
     }
     if (role) meta.append(element("span",role,"role-pill"));
   } else {
-    const owner = showField("owner") ? item.assignee ?? (item.triage ? "Awaiting Lead assignment" : "Unassigned") : undefined;
+    const owner = showField("owner") && !item.subtaskGroup ? assignmentLabel(item) : undefined;
     if (role || owner) {
       const pill = element("span", undefined, "agent-pill");
       if (item.assignee || role) {
         const icon = element("span", undefined, "robot-icon");
         icon.setAttribute("aria-hidden","true");
-        icon.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><path d="M8 2v2M2 8H1m14 0h-1"/><rect x="2.5" y="4.5" width="11" height="8.5" rx="2.4"/><path d="M5.7 8v1m4.6-1v1"/></svg>';
+        icon.innerHTML = item.humanTask
+          ? '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="5" r="3"/><path d="M2 15a6 5 0 0 1 12 0"/></svg>'
+          : '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><path d="M8 2v2M2 8H1m14 0h-1"/><rect x="2.5" y="4.5" width="11" height="8.5" rx="2.4"/><path d="M5.7 8v1m4.6-1v1"/></svg>';
         pill.append(icon);
       }
       if (role) pill.append(element("span",role,"agent-role"));
@@ -3416,6 +4728,7 @@ function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
     }
   }
   if (meta.childElementCount) button.append(meta);
+  if (!list && attention) button.append(element("span",attention,"operator-label"));
   const usage=data.workBoard?.telemetry?.byCard[item.id];
   const exact=usage?.measured ? (usage.implementation+usage.review).toLocaleString()+" tokens"+(usage.partial?" · partial":"") : "";
   if (showField("usage") && exact && usage) {
@@ -3427,15 +4740,11 @@ function workCard(item: WorkItem, list: boolean): HTMLButtonElement {
     value.setAttribute("aria-label",exact);
     button.append(value);
   }
-  button.title=[item.title,workLabels[item.status],showField("owner") && assignmentLabel(item),showField("role") && item.role,button.dataset.usage].filter(Boolean).join(" · ");
+  button.title=[item.title,workLabels[item.status],showField("owner") && !item.subtaskGroup && assignmentLabel(item),attention,showField("role") && item.role,button.dataset.usage].filter(Boolean).join(" · ");
   return button;
 }
 
 
-
-function issueText(label: string, text: string): HTMLElement[] {
-  return [element("h3", label), ticketMarkdown(text)];
-}
 
 const expandedDescriptions = new Set<string>();
 let descriptionObserver: ResizeObserver | undefined;
@@ -3453,8 +4762,8 @@ function ticketDescription(card: WorkItem, board: TicketBoard): HTMLElement {
     body.classList.toggle("description-preview", !expanded);
     button.setAttribute("aria-expanded", String(expanded));
     button.textContent = expanded ? "Less" : "More…";
-    const tenLines = 10 * parseFloat(getComputedStyle(body).lineHeight);
-    button.hidden = body.scrollHeight <= tenLines + 1;
+    const previewHeight = 6 * parseFloat(getComputedStyle(body).lineHeight);
+    button.hidden = body.scrollHeight <= previewHeight + 1;
     const bottom = body.getBoundingClientRect().bottom;
     for (const link of body.querySelectorAll("a")) {
       link.tabIndex = !expanded && link.getBoundingClientRect().bottom > bottom + 1 ? -1 : 0;
@@ -3483,7 +4792,7 @@ function renderWorkGroups(items: WorkItem[], list: boolean): HTMLElement[] {
     const statuses = list ? stage.statuses.map(status => [status]) : [stage.statuses];
     for (const group of statuses) {
       const cards = items.filter(item => group.includes(item.status));
-      if (list && !cards.length) continue;
+      if ((list || operatorOnly) && !cards.length) continue;
       const column = element(list ? "details" : "section",undefined,"work-column");
       column.dataset.stage = stage.name;
       const key = group[0]!;
@@ -3749,6 +5058,100 @@ function ticketReport(report: NonNullable<WorkItem["report"]>, card: string, boa
   }
   return body;
 }
+function deliveryReference(value: string, label: string, sha = false) {
+  const group = element("div", undefined, "delivery-ref");
+  const code = element("code", sha ? value.slice(0, 8) : value);
+  code.title = value;
+  const button = element("button", undefined, "delivery-copy");
+  button.type = "button";
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.innerHTML = '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><g><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M4 14H3a1 1 0 0 1-1-1V4a2 2 0 0 1 2-2h8a1 1 0 0 1 1 1v2"/></g><path d="m3 10 5 5 9-10"/></svg>';
+  const message = element("span", undefined, "delivery-feedback");
+  message.setAttribute("role", "status");
+  let timer: number;
+  button.onclick = async () => {
+    clearTimeout(timer);
+    try {
+      await navigator.clipboard.writeText(value);
+      button.classList.add("copied");
+      button.title = message.textContent = "Copied";
+      timer = window.setTimeout(() => {
+        button.title = label;
+        button.classList.remove("copied");
+        message.textContent = "";
+      }, 1500);
+    } catch {
+      // Clipboard access can be unavailable on a self-hosted HTTP Board.
+      button.classList.remove("copied");
+      button.title = label;
+      code.textContent = value;
+      message.textContent = "Select the full value to copy it manually.";
+    }
+  };
+  group.append(code, button, message);
+  return group;
+}
+
+function ticketDelivery(card: WorkItem, board: TicketBoard): HTMLElement[] {
+  const list = element("dl", undefined, "ticket-delivery");
+  function row(label: string, value: string | HTMLElement) {
+    const line = element("div"), body = element("dd");
+    body.append(value);
+    line.append(element("dt", label), body);
+    list.append(line);
+    return body;
+  }
+  const submitted = card.submission?.commit ?? card.pushed?.commit;
+  if (submitted) row("Submitted commit", deliveryReference(submitted, "Copy commit SHA", true));
+  if (card.verification?.commit)
+    row("Review target commit", deliveryReference(card.verification.commit, "Copy review target SHA", true));
+  const checkout = (observed: { head: string; dirty: boolean }) =>
+    "Observed HEAD " + observed.head + " · " + (observed.dirty ? "Working changes present" : "Clean checkout");
+  if (card.verification?.observed) row("Workspace at review completion", checkout(card.verification.observed));
+  if (card.integrated) {
+    row("Integrated into", deliveryReference(card.integrated.branch, "Copy branch name"));
+    if (card.integrated.commit !== submitted)
+      row("Integrated commit", deliveryReference(card.integrated.commit, "Copy integrated SHA", true));
+  }
+
+  const report = card.report;
+  const current = card.reviews?.filter(review => review.current) ?? [];
+  const evidence = card.procedure?.reviewer === "Implementer evidence" && submitted &&
+    report?.commit === submitted && report.verdict === "ready_for_review" &&
+    (report.details || (card.assignmentRef && card.discussion?.some(c => c.actor === card.assignee && c.assignmentRef === card.assignmentRef)));
+  if (report || submitted || current.length) {
+    const label = current.length ? "Accepted review" : evidence ? "Implementer evidence" :
+      report?.verdict && report.verdict !== "ready_for_review" ? reportLabels[report.verdict] :
+      submitted ? "No accepted review for this commit." : "Worker report";
+    const value = row(submitted || card.verifies || current.length ? "Verification" : "Worker result", element("span", label));
+    if (report) {
+      const panel = ticketReport(report, card.id, board);
+      panel.id = "delivery-report-" + card.id;
+      const button = element("button", undefined, "delivery-toggle");
+      button.type = "button";
+      button.setAttribute("aria-controls", panel.id);
+      const show = (open: boolean) => {
+        panel.hidden = !open;
+        button.setAttribute("aria-expanded", String(open));
+        button.textContent = open ? "Hide report" : "View report";
+      };
+      show(workDetail.querySelector("#" + CSS.escape(panel.id) + ":not([hidden])") !== null);
+      button.onclick = () => show(panel.hidden);
+      value.append(button, panel);
+    }
+  }
+  if (!report && card.result) row(card.humanTask ? "Completion note" : "Result", ticketMarkdown(card.result, {card:card.id, board}));
+  for (const review of card.reviews ?? []) {
+    const kind = !review.builder ? "Reviewed" : review.builder === review.reviewer ? "Self-reviewed" : "Independently reviewed";
+    row(review.current ? kind : "Prior review", [review.card, review.reviewer, review.commit && "Target " + review.commit,
+      review.observed && checkout(review.observed)].filter(Boolean).join(" · "));
+  }
+  const decision = card.decisions?.at(-1);
+  if (decision) row("Decision", decision.outcome === "accept" ? "Accepted by Lead" : "Reopened by Lead");
+  return list.childElementCount ? [element("h3", "Delivery"), list] : [];
+}
+
 function denialSection(card:WorkItem, board:NonNullable<SessionViewSnapshot["workBoard"]>) {
   const watch=board.denialWatches?.[card.id];
   const section=element("section",undefined,"denial-watch");
@@ -3799,7 +5202,46 @@ function denialSection(card:WorkItem, board:NonNullable<SessionViewSnapshot["wor
   return section;
 }
 
-const ticketTabs = ["Acceptance", "Activity", "Resources"] as const;
+function milestoneCount(card:WorkItem) {
+  const steps = card.milestones ?? [];
+  return steps.filter(m=>m.completedAt).length+" of "+steps.length+" milestones complete";
+}
+
+function milestonePanel(card:WorkItem) {
+  const steps = card.milestones;
+  if (!steps?.length) return [];
+  const list = element("ol",undefined,"milestone-list");
+  const active = steps.find(m=>!m.completedAt);
+  const external = card.execution && (card.execution.runtime!=="openworker" || card.execution.source==="joined" || card.runtimeManagedContext);
+  const policy = card.procedure?.compactPolicy ?? "auto";
+  for (const step of steps) {
+    const row = element("li");
+    const status = step.completedAt ? "Completed" : step===active ? "Current" : "Upcoming";
+    const heading = element("strong",step.id+" · "+step.title);
+    row.append(heading,element("small",status),element("p",step.criteria));
+    if (step.compacted==="compacted") row.append(element("small","Context compacted"));
+    if (step.progress) row.append(element("p",step.progress));
+    if (step.evidence) row.append(element("p",step.evidence));
+    for (const sha of step.commits ?? []) {
+      const repository=card.pushed?.repository;
+      if (repository && /^[a-z0-9_-]+\/[a-z0-9_-][a-z0-9_.-]*$/i.test(repository) && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)) {
+        const link=element("a",sha.slice(0,12));
+        link.href="https://github.com/"+repository+"/commit/"+sha;
+        link.title=sha;
+        link.rel="noreferrer";
+        link.target="_blank";
+        row.append(link);
+      } else row.append(element("code",sha));
+    }
+    if (!external && !step.completedAt && step!==steps.at(-1) && (policy==="every" || policy==="selected" && step.compactAfter))
+      row.append(element("small","Compact after this step"));
+    list.append(row);
+  }
+  const panel:HTMLElement[] = [element("h3",milestoneCount(card))];
+  if (external && card.execution) panel.push(element("p","Context compaction is managed by "+(runtimeNames[card.execution.runtime] ?? card.execution.runtime)+"."));
+  return [...panel,list];
+}
+const ticketTabs = ["Milestones", "Acceptance", "Activity", "Resources"] as const;
 type TicketTab = typeof ticketTabs[number];
 const ticketTabChoices = new Map<string, TicketTab>();
 
@@ -3819,7 +5261,7 @@ function ticketDetailTabs(
     try { selected = ticketTabs.find(tab => tab === localStorage.getItem(key)); }
     catch { /* Keep the in-memory selection when storage is unavailable. */ }
   }
-  const tabs = ticketTabs.map(label => {
+  const tabs = ticketTabs.filter(label=>label!=="Milestones" || content.Milestones.length).map(label => {
     const suffix = cardId + "-" + label.toLowerCase();
     const button = element("button", label, "ticket-tab");
     button.type = "button";
@@ -3872,7 +5314,7 @@ function ticketDetailTabs(
       target.button.focus();
     };
   }
-  activate(selected ?? "Acceptance");
+  activate(selected && tabs.some(t=>t.label===selected) ? selected : tabs[0]!.label);
   return section;
 }
 
@@ -3923,8 +5365,15 @@ function ticketActivity(card: WorkItem, board: NonNullable<SessionViewSnapshot["
     rows.push({label: change.action, time: change.time, worker, ref, attempt});
   }
   for (const assignment of assignments) {
-    if (rows.some(row => row.ref === assignment.ref)) continue;
-    if (rows.some(row => row.worker === assignment.worker && row.time === assignment.time)) continue;
+    for (const update of assignment.updates ?? []) {
+      if (update.kind!=="submission") continue;
+      const commit=element("code",update.text.slice(0,8));
+      commit.title=update.text;
+      rows.push({label:assignment.worker+" submitted a commit", time:update.time,
+        worker:assignment.worker, ref:assignment.ref, content:commit});
+    }
+    if (rows.some(row => !row.content && row.ref === assignment.ref)) continue;
+    if (rows.some(row => !row.content && row.worker === assignment.worker && row.time === assignment.time)) continue;
     const attempt = attempts.get(assignment.ref);
     attempts.delete(assignment.ref);
     rows.push({label: "Assigned to " + assignment.worker, time: assignment.time, worker: assignment.worker,
@@ -3934,6 +5383,20 @@ function ticketActivity(card: WorkItem, board: NonNullable<SessionViewSnapshot["
     const related = attempt.card === card.id ? undefined : attempt.card;
     rows.push({label: related ? "Verification on " + related : "Attempt by " + attempt.agent,
       time: new Date(attempt.started).toISOString(), worker: attempt.agent, ref: attempt.ref, attempt, related});
+  }
+  const handoffs = [...(card.comments ?? []), ...board.items.filter(i => i.verifies === card.id)
+    .flatMap(i => (i.comments ?? []).filter(c => c.kind !== "pushed"))];
+  for (const c of handoffs) {
+    const body = element("div");
+    body.append(element("small", c.repository + " · " + c.branch + " @ " + c.commit), ticketArtifactText(c.text, card.id, board));
+    rows.push({ label: c.actor + " · " + c.kind, time: c.at, content: body });
+  }
+  for (const reply of card.humanHistory ?? []) {
+    const label = reply.outcome === "approve" ? "Approved" : reply.outcome === "changes" ? "Changes requested" : "Answered";
+    const body = element("div");
+    body.append(element("p", reply.prompt));
+    if (reply.note) body.append(element("p", reply.note));
+    rows.push({ label: reply.by + " · " + label, time: reply.answeredAt, content: body });
   }
   for (const comment of card.discussion ?? [])
     rows.push({label: comment.actor + " commented", time: comment.at, content:ticketArtifactText(comment.text, card.id, board)});
@@ -3963,6 +5426,7 @@ function ticketActivity(card: WorkItem, board: NonNullable<SessionViewSnapshot["
     const time = element("time", formatTurnDate.format(new Date(row.time)));
     time.dateTime = row.time;
     const assignment = row.ref && !row.content ? board.assignments?.find(entry => entry.ref === row.ref) : undefined;
+    const task = row.ref ? data.tasks.find(t=>t.assignmentRef===row.ref && t.worker===row.worker) : undefined;
     const report = assignment?.updates?.filter(update => update.kind === "report").at(-1);
     const okReport = report && (report.report ?? {outcome:"review" as const,evidence:report.text});
     if (row.decision) {
@@ -3973,7 +5437,7 @@ function ticketActivity(card: WorkItem, board: NonNullable<SessionViewSnapshot["
       summary.append(element("span", row.label));
       details.append(summary, ticketArtifactText(row.decision.note, card.id, board));
       line.append(details);
-    } else if (row.attempt || okReport) {
+    } else if (row.attempt || okReport || (assignment && task)) {
       const details = element("details", undefined, "ticket-attempt");
       details.dataset.attempt = row.ref;
       details.open = expanded.has(row.ref);
@@ -3981,6 +5445,8 @@ function ticketActivity(card: WorkItem, board: NonNullable<SessionViewSnapshot["
       summary.append(element("span", row.label));
       if (okReport?.summary) summary.append(element("small", okReport.summary, "ticket-attempt-summary"));
       details.append(summary);
+      if (task?.text) details.append(element("strong","Lead handoff"),element("p",task.text));
+      if (task?.result && !okReport) details.append(element("strong","Worker result"),element("p",task.result));
       if (okReport) details.append(ticketReport(okReport, row.related ?? card.id, board, false));
       const a = row.attempt;
       if (a) {
@@ -4002,7 +5468,6 @@ function ticketActivity(card: WorkItem, board: NonNullable<SessionViewSnapshot["
     }
     if (row.worker === "Lead") line.append(routeLink("Open agent session", "lead"));
     else if (row.worker && workerNames().includes(row.worker)) {
-      const task = row.ref && data.tasks.find(task => task.assignmentRef === row.ref && task.worker === row.worker);
       const base = chatRoute("worker:" + row.worker);
       line.append(routeLink("Open agent session", task ? base + "/chat/" + task.id : base));
     }
@@ -4011,6 +5476,64 @@ function ticketActivity(card: WorkItem, board: NonNullable<SessionViewSnapshot["
     timeline.append(item);
   }
   return timeline;
+}
+
+function operatorPanel(card:WorkItem,board:NonNullable<typeof data.workBoard>) {
+  const request=card.humanRequest;
+  const panel=element("section",undefined,"operator-panel");
+  const review=request?.kind==="review";
+  panel.append(element("h3",request ? request.by+(review ? " requested a review" : " asked a question") :
+    writeKey ? "Assigned to you" : "Assigned to the local operator"));
+  if (request) panel.append(ticketMarkdown(request.prompt,{card:card.id,board}));
+  if (review && [board.screenshots,board.videos,board.artifacts].some(files=>files?.some(file=>file.card===card.id))) {
+    const resources=element("button","View attachments","task-action");
+    resources.type="button";
+    resources.onclick=()=>{
+      const tab=find<HTMLButtonElement>("ticket-tab-"+card.id+"-resources");
+      tab.click();
+      tab.focus();
+    };
+    panel.append(resources);
+  }
+  if (!writeKey) {
+    panel.append(element("small","Waiting for the local operator."));
+    return panel;
+  }
+  const input=element("textarea");
+  input.placeholder=!request ? "Completion note (optional)" : review ? "Feedback for the agent" : "Your answer";
+  input.setAttribute("aria-label",input.placeholder);
+  input.maxLength=4000;
+  const actions=element("div",undefined,"operator-actions");
+  const status=element("small");
+  status.setAttribute("role","status");
+  const choices=!request ? [["complete","Mark done"],["return","Return to backlog"]] :
+    review ? [["approve","Approve"],["changes","Request changes"]] : [["answer","Send answer"]];
+  for (const [action,label] of choices) {
+    const button=element("button",label,"work-primary"+(actions.childElementCount ? "" : " primary"));
+    button.type="button";
+    button.onclick=async()=>{
+      if (!writeKey) return;
+      const note=input.value.trim();
+      if (!note && (action==="answer" || action==="changes")) {
+        status.textContent=review ? "Describe what should change." : "Enter your answer.";
+        input.focus();return;
+      }
+      for (const b of actions.querySelectorAll("button")) b.disabled=true;
+      try {
+        const res=await fetch("api/cards/"+card.id+"/respond",{method:"POST",
+          headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey},
+          body:JSON.stringify({revision:card.revision,action,note})});
+        if (!res.ok) throw new Error((await res.json()).error);
+        await refresh(false);
+      } catch(error) {
+        status.textContent=error instanceof Error ? error.message : "Refresh this task before trying again.";
+        for (const b of actions.querySelectorAll("button")) b.disabled=false;
+      }
+    };
+    actions.append(button);
+  }
+  panel.append(input,actions,status);
+  return panel;
 }
 
 function renderWork(): void {
@@ -4026,8 +5549,12 @@ function renderWork(): void {
   workView.classList.toggle("full-task",fullTask);
   const enteringBoard = !workColumns.querySelector("section.work-column");
   const list = workView.dataset.layout === "list";
-  const key = JSON.stringify([board, selectedWork, taskId,fullTask,list]);
+  const handoffs=card && data.tasks.filter(t=>t.assignmentRef?.startsWith(card.id+"/")).map(t=>[t.id,t.result]);
+  const key = JSON.stringify([board, selectedWork, taskId,handoffs,fullTask,list,!!writeKey]);
   if (workRevision === key || (fullTask && workDetail.dataset.card===card?.id && [...workDetail.querySelectorAll("video")].some(v=>!v.paused))) return;
+  const draft=workDetail.dataset.card===card?.id && writeKey
+    ? workDetail.querySelector<HTMLTextAreaElement>(".operator-panel textarea") : null;
+  const restoreFocus=draft && draft===document.activeElement;
   workDetail.dataset.card=card?.id ?? "";
   workRevision = key;
   descriptionObserver?.disconnect();
@@ -4036,7 +5563,12 @@ function renderWork(): void {
   workNotice.textContent = board.error ?? "";
   const focused = document.activeElement instanceof HTMLButtonElement ? document.activeElement.dataset.work : undefined;
   const focusedGroup = document.activeElement?.closest("summary")?.parentElement?.dataset.status;
-  workColumns.replaceChildren(...renderWorkGroups(board.items,list));
+  const mine=board.items.filter(forOperator);
+  if (!writeKey || !mine.length) operatorOnly=false;
+  operatorFilter.hidden=!writeKey || !mine.length;
+  operatorFilter.textContent="For you · "+mine.length;
+  operatorFilter.setAttribute("aria-pressed",String(operatorOnly));
+  workColumns.replaceChildren(...renderWorkGroups(operatorOnly ? mine : board.items,list));
   if (focusedGroup) workColumns.querySelector<HTMLElement>(`[data-status="${focusedGroup}"] summary`)?.focus({preventScroll:true});
   if (enteringBoard && !fullTask && !list) {
     const first = workColumns.querySelector<HTMLElement>(".work-column:has(.work-card)");
@@ -4053,10 +5585,35 @@ function renderWork(): void {
     element("h2", card.title),
   ];
   if (card.description) content.push(ticketDescription(card, board));
+  const writers={operator:"User",lead:"Lead",worker:"Worker",board:"Board",unknown:"Unknown"};
+  if (card.handoff) {
+    const note = element("details", undefined, "ticket-handoff");
+    const from = card.authors?.handoff;
+    note.append(element("summary", "Handoff note" + (from ? " · " + writers[from] : "")),
+      ticketMarkdown(card.handoff, {card:card.id, board}));
+    content.push(note);
+  }
+  if (card.integrationUncertain) {
+    content.push(element("h3", "Integration needs checking"),
+      element("p", "The recorded approval was used, but the team branch could not be confirmed at " + card.integrationUncertain + "."));
+  }
+  if (forOperator(card)) {
+    const panel=operatorPanel(card,board);
+    panel.dataset.prompt=card.humanRequest?.at ?? "task";
+    const field=panel.querySelector("textarea");
+    if (draft && field && draft.closest<HTMLElement>(".operator-panel")?.dataset.prompt===panel.dataset.prompt) {
+      field.value=draft.value;
+      if (restoreFocus) queueMicrotask(()=>{field.focus({preventScroll:true});field.setSelectionRange(draft.selectionStart,draft.selectionEnd);});
+    }
+    content.push(panel);
+  }
+  const parent=board.items.find(item=>item.id===card.parentId);
+  if (parent) content.unshift(routeLink("← "+parent.id+" · "+parent.title,"task/"+parent.id));
+  if (card.subtasks?.length || (writeKey && canParent(card))) content.push(taskRelationships(card,board.items));
   const acceptance = card.criteria ? [element("h3", "Acceptance criteria"), ticketMarkdown(card.criteria, {card:card.id, board})]
     : [element("p", "No acceptance criteria yet.", "ticket-empty")];
   const activity: HTMLElement[] = [];
-  const resources: HTMLElement[] = [];
+  const resources = ticketDelivery(card, board);
   const properties=element("aside",undefined,"task-properties");
   const propertyList = element("dl");
   properties.append(element("h3","Properties"), propertyList);
@@ -4066,9 +5623,28 @@ function renderWork(): void {
     entry.append(element("dt", label), element("dd", value));
     propertyList.append(entry);
   };
-  if(card.procedure)property("Operating procedure", "Mode "+(card.procedure.mode+1)+" · "+modes[card.procedure.mode]);
-  property("Status",workLabels[card.status]);
-  property("Assignee",assignmentLabel(card));
+  property("Status",card.humanTask && card.status==="assigned" ? "Assigned" : workLabels[card.status]);
+  if (!card.subtaskGroup) property("Assignee",assignmentLabel(card));
+  const usage = board.telemetry?.byCard[card.id];
+  if (usage?.measured) {
+    const total = usage.implementation + usage.review;
+    const compact = new Intl.NumberFormat(undefined, {notation:"compact", maximumFractionDigits:1}).format(total);
+    const entry = element("div"), value = element("dd"), details = element("details", undefined, "ticket-usage");
+    details.append(element("summary", compact + " tokens" + (usage.partial ? " · partial" : "")),
+      element("div", usage.implementation.toLocaleString() + " implementation"),
+      element("div", usage.review.toLocaleString() + " review"),
+      element("strong", total.toLocaleString() + " total"));
+    value.append(details);
+    entry.append(element("dt", "Token usage"), value);
+    propertyList.append(entry);
+  }
+  if (card.humanRequest) {
+    property("Needs input",writeKey ? "You" : "Local operator");
+    property("Requested by",card.humanRequest.by);
+  } else if (card.triage) property("Triage",card.triage === "pending" ? "Queued for the Lead" : "Delivered to the Lead");
+  if(!card.humanTask && card.procedure)property("Operating procedure", "Mode "+(card.procedure.mode+1)+" · "+modes[card.procedure.mode]);
+  if (!card.humanTask && !card.verifies) property("Execution strategy",strategies[card.strategy ?? "auto"]);
+  property("Created by",writers[card.authors?.title ?? "unknown"]);
   if(card.owners){
     property("Implements",card.owners.builder);
     property("Reviews",card.owners.reviewer);
@@ -4076,8 +5652,15 @@ function renderWork(): void {
   }
   property("Role",card.role);
   property("Runtime",card.execution?.runtime);
-  property("Model",card.execution?.model);
+  property("Model",card.execution?.model && modelName(card.execution.model));
   const linkedReviews = board.items.filter(ticket => ticket.verifies === card.id && !ticket.closes);
+  for (const [label,id] of [["Replaces",card.replaces?.id],["Superseded by",card.supersededBy]] as const) {
+    if (!id) continue;
+    const row=element("div"), value=element("dd");
+    value.append(routeLink(id,"task/"+id));
+    row.append(element("dt",label),value);
+    propertyList.append(row);
+  }
   const relatedTickets = card.verifies ? [card.verifies] : linkedReviews.map(ticket => ticket.id);
   if (relatedTickets.length) {
     const entry = element("div");
@@ -4088,28 +5671,23 @@ function renderWork(): void {
       if (ticket) link.title = ticket.title;
       const value = element("dd");
       value.append(link);
-      if (ticket) value.append(document.createTextNode(" · " + workLabels[ticket.status]));
+      if (ticket) value.append(document.createTextNode(" · " + (ticket.supersededBy ? "Superseded by "+ticket.supersededBy : workLabels[ticket.status])));
       entry.append(value);
     }
     propertyList.append(entry);
   }
-  const field = (label: string, text?: string): void => {
-    if (text) activity.push(...issueText(label, text));
-  };
   const timeline = ticketActivity(card, board);
   if (timeline) activity.push(timeline);
-  if (card.triage) field("Awaiting Lead assignment", card.triage === "pending" ? "Queued for the Lead." : "Delivered to the Lead.");
-  field("Handoff note", card.handoff);
+  if (card.muteChannels) property("Channel updates", "Worker asked to mute during this attempt.");
+  property("Depends on", card.dependencies.join(", "));
   if(board.denialWatches?.[card.id] || board.sandboxTeam || (card.procedure && card.procedure.mode>0) ||
-    board.assignments?.some(a=>a.card===card.id && a.sandbox))activity.push(denialSection(card,board));
+    board.assignments?.some(a=>a.card===card.id && a.sandbox))resources.push(denialSection(card,board));
   for (const assignment of board.assignments ?? []) {
     if (assignment.card !== card.id || !assignment.sandbox) continue;
     const {name, id, gateway, gatewayWorkspace} = assignment.sandbox;
-    field("OpenShell sandbox · " + assignment.worker + " · " + assignment.ref,
-      name + " (" + id + ")\nGateway " + gateway + " · Workspace " + gatewayWorkspace);
+    resources.push(element("h3", "OpenShell sandbox · " + assignment.worker + " · " + assignment.ref),
+      element("p", name + " (" + id + ")\nGateway " + gateway + " · Workspace " + gatewayWorkspace));
   }
-  const handoffs=[...(card.comments??[]),...board.items.filter(i=>i.verifies===card.id).flatMap(i=>(i.comments??[]).filter(c=>c.kind!=="pushed"))].sort((a,b)=>a.at.localeCompare(b.at));
-  for(const c of handoffs)field(c.actor+" · "+c.kind,c.repository+" · "+c.branch+" @ "+c.commit+"\n"+c.text);
   const clips=board.videos?.filter(clip=>clip.card===card.id) ?? [];
   const images=board.screenshots?.filter(image=>image.card===card.id) ?? [];
   if (images.length) {
@@ -4125,35 +5703,29 @@ function renderWork(): void {
     resources.push(element("h3", "Attachments"), files);
   }
   if (!resources.length) resources.push(element("p", "No resources attached to this ticket yet.", "ticket-empty"));
-  if (card.muteChannels) field("Channel updates","Worker asked to mute during this attempt.");
-  const usage = board.telemetry?.byCard[card.id];
-  if (usage?.measured) {
-    field("Token usage", `${usage.implementation.toLocaleString()} implementation + ${usage.review.toLocaleString()} review = ${(usage.implementation + usage.review).toLocaleString()} tokens${usage.partial ? " · partial" : ""}`);
-  }
-  field("Depends on", card.dependencies.join(", "));
-  field("Submitted commit", card.submission?.commit);
-  field("Review target commit", card.verification?.commit);
-  const checkoutObservation = (observed?: { head: string; dirty: boolean }) =>
-    observed ? `Observed HEAD ${observed.head} · ${observed.dirty ? "Working changes present" : "Clean checkout"}` : undefined;
-  field("Workspace at review completion", checkoutObservation(card.verification?.observed));
-  if (card.integrationUncertain) field("Integration needs checking", "The recorded approval was used, but the team branch could not be confirmed at " + card.integrationUncertain + ".");
-  field("Integrated into", card.integrated?.branch);
-  const currentAttempt = data.tasks.find(task => task.id === card.taskId)?.assignmentRef;
-  const displayedReport = currentAttempt && board.assignments?.some(assignment => assignment.ref === currentAttempt &&
-    assignment.updates?.some(update => update.kind === "report"));
-  if (card.report && !displayedReport) activity.push(ticketReport(card.report, card.id, board));
-  if(!card.report)field("Worker result", card.result);
-  if (card.submission && !card.reviews?.some(review => review.current))
-    field("Verification", "No accepted review for this commit.");
-  for (const review of card.reviews ?? []) {
-    const kind = !review.builder ? "Reviewed" : review.builder === review.reviewer ? "Self-reviewed" : "Independently reviewed";
-    field(review.current ? kind : "Prior review", [review.card, review.reviewer,
-      review.commit && "Target " + review.commit, checkoutObservation(review.observed)].filter(Boolean).join(" · "));
-  }
   if (!activity.length) activity.push(element("p", "No activity recorded yet.", "ticket-empty"));
-  content.push(ticketDetailTabs(card.id, {Acceptance: acceptance, Activity: activity, Resources: resources},
+  content.push(ticketDetailTabs(card.id, {Milestones: milestonePanel(card), Acceptance: acceptance, Activity: activity, Resources: resources},
     images.length + clips.length + artifacts.length));
-  if (writeKey && card.status === "backlog") {
+  if (writeKey && card.canResume) {
+    const resume=element("button","Resume checkpoint","task-action");
+    const status=element("p");
+    status.setAttribute("role","status");
+    resume.onclick=async()=>{
+      if (card.status==="needs_check" && !confirm("Have you confirmed the previous worker stopped? Resume only after checking its actions.")) return;
+      resume.disabled=true;
+      try {
+        const response=await fetch("api/cards/"+card.id+"/resume",{method:"POST",headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},
+          body:JSON.stringify({revision:card.revision})});
+        if (!response.ok) throw Error((await response.json()).error);
+        await refresh(false);
+      } catch(error) {
+        status.textContent=error instanceof Error ? error.message : "Could not resume.";
+        resume.disabled=false;
+      }
+    };
+    content.push(resume,status);
+  }
+  if (writeKey && !card.humanRequest && card.status === "backlog") {
     const change = element("button", "Change routing", "task-action");
     change.onclick = () => openEditor(card);
     content.push(change);
@@ -4165,8 +5737,14 @@ function renderWork(): void {
   article.append(...content);
   body.append(article,properties);
   const detailKey = card.id + "/" + fullTask;
-  const focusedControl = document.activeElement?.closest<HTMLButtonElement>(".ticket-tab,.ticket-description-toggle")?.id;
+  const focusedControl = document.activeElement?.closest<HTMLButtonElement>(".ticket-tab,.ticket-description-toggle,.subtask-toggle,.subtask-more")?.id;
   const scroll = workDetail.dataset.detail === detailKey ? workDetail.querySelector(".inspect-body")?.scrollTop ?? 0 : 0;
+  if (workDetail.dataset.detail === detailKey) {
+    for (const selector of [".ticket-handoff", ".ticket-usage"]) {
+      const details = body.querySelector<HTMLDetailsElement>(selector);
+      if (details && workDetail.querySelector(selector + "[open]")) details.open = true;
+    }
+  }
   workDetail.dataset.detail = detailKey;
   workDetail.replaceChildren(body);
   body.scrollTop=scroll;
@@ -4209,19 +5787,17 @@ function renderSnapshot(): void {
   if (rosterRevision !== roster) {
     workerViews.replaceChildren(...names.map(workerEntry));
     filterSidebarAgents();
-    if (selected.startsWith("worker:") && !names.includes(selected.slice(7))) selected = "all";
+    if (selected.startsWith("worker:") && !names.includes(selected.slice(7))) selected = "lead";
     selectView(selected);
     rosterRevision = roster;
   }
-  storageNotice.hidden = !data.error;
-  storageNotice.textContent = data.error ?? "";
+  storageNotice.textContent = [data.error, data.sessionTrace.error].filter(Boolean).join(" ");
+  storageNotice.hidden = !storageNotice.textContent;
   renderProcedureQuestion();
   if (selected === "team") renderTeam();
   else if(selected.startsWith("room/")) { /* Room history refreshes independently. */ }
   else if(selected==="approvals") renderApprovalInbox();
   else if (selected === "work") renderWork();
-  else if (selected === "trace") renderSessionTrace();
-  else if (selected === "all") renderThread();
   else if (selected === "settings") renderBoardUpdateSettings();
   else if (selected==="lead" || selected.startsWith("worker:")) renderAgent();
 }
@@ -4235,7 +5811,7 @@ function setConnection(state: "live" | "offline", text: string): void {
 let lastRecentMinute=0;
 async function refresh(scheduleNext=true): Promise<void> {
   try {
-    const response = await fetch("snapshot.json", { cache: "no-store" });
+    const response = await fetch("snapshot.json", { cache: "no-store", ...(writeKey ? {headers:{"X-OpenWorker-Write":writeKey}} : {}) });
     if (!response.ok) throw new Error("Disconnected");
     const content = await response.text();
     if (revision !== content) {
@@ -4245,11 +5821,17 @@ async function refresh(scheduleNext=true): Promise<void> {
     }
     if (selected==="lead" || selected.startsWith("worker:")) {
       const minute=Math.floor(Date.now()/60000);
-      if(minute!==lastRecentMinute){lastRecentMinute=minute;renderAgentTasks((data.workBoard?.items??[]).filter(c=>selected==="lead" || c.assignee===selected.slice(7)));}
+      if(minute!==lastRecentMinute){
+        lastRecentMinute=minute;
+        const info=agentInfo(selected);
+        renderInspectorPermissions(info);
+        renderAgentTasks(info.tasks);
+      }
     }
     const room=data.workBoard?.rooms?.find(r=>selected==="room/"+r.id);
     if(room) await showRoom(room);
     if(selected==="approvals")renderGrants();
+    if (selected === "settings" && activeSettingsPane === "memory") void memoryPanel.refresh();
     if(selected==="lead" && scopeControl.matches(":hover,:focus-within"))renderScopeTooltip();
     setConnection("live", "Live");
   } catch {

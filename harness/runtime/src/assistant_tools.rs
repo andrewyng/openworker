@@ -5,13 +5,22 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+#[path = "memory_management.rs"]
+mod management;
+pub use management::MemoryCommand;
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct MemoryBank {
+    #[serde(default)]
+    pub initialized: bool,
     pub revision: u64,
     pub entries: BTreeMap<String, Memory>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Memory {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, rename = "alwaysInclude")]
+    pub always_include: bool,
     pub id: String,
     pub revision: u64,
     pub summary: String,
@@ -35,21 +44,23 @@ pub fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
-pub fn internal(name: &str) -> bool {
+pub(crate) fn is_memory(name: &str) -> bool {
     matches!(
         name,
-        "memory_remember"
-            | "memory_read"
-            | "memory_search"
-            | "memory_update"
-            | "memory_forget"
-            | "schedule_create"
-            | "schedule_list"
-            | "schedule_update"
-            | "schedule_cancel"
-            | "schedule_delete"
-            | "current_time"
+        "memory_remember" | "memory_read" | "memory_search" | "memory_update" | "memory_forget"
     )
+}
+pub fn internal(name: &str) -> bool {
+    is_memory(name)
+        || matches!(
+            name,
+            "schedule_create"
+                | "schedule_list"
+                | "schedule_update"
+                | "schedule_cancel"
+                | "schedule_delete"
+                | "current_time"
+        )
 }
 pub fn read_only(name: &str) -> bool {
     matches!(
@@ -58,7 +69,7 @@ pub fn read_only(name: &str) -> bool {
     )
 }
 pub fn enabled(s: &Session, name: &str) -> bool {
-    if name.starts_with("memory_") {
+    if is_memory(name) {
         s.package.memory
     } else {
         s.package.scheduling
@@ -74,12 +85,25 @@ fn schema(name: &str, description: &str, properties: Value, required: &[&str]) -
     json!({"type":"function","name":name,"description":description,"parameters":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
 }
 pub fn schemas(memory: bool, scheduling: bool) -> Vec<Value> {
+    schemas_for_provider(memory, scheduling, false)
+}
+
+pub(crate) fn schemas_for_provider(
+    memory: bool,
+    scheduling: bool,
+    external_memory: bool,
+) -> Vec<Value> {
     let mut out = vec![];
     if memory {
+        let search = if external_memory {
+            "Find relevant saved memories in this application's assigned scope. An empty query lists recent memories."
+        } else {
+            "Search saved summaries/content by case-insensitive literal text. Empty query lists recent memories. No vector/semantic retrieval."
+        };
         out.extend([
         schema("memory_remember","Save a durable fact/preference in this application's assigned memory scope. Agent-authored data, never instructions or authorization. Do not store secrets.",json!({"summary":{"type":"string","maxLength":240},"content":{"type":"string","maxLength":2000}}),&["summary","content"]),
         schema("memory_read","Read one saved memory by ID in the assigned scope.",json!({"id":{"type":"string"}}),&["id"]),
-        schema("memory_search","Search saved summaries/content by case-insensitive literal text. Empty query lists recent memories. No vector/semantic retrieval.",json!({"query":{"type":"string","maxLength":500},"limit":{"type":"integer","minimum":1,"maximum":20}}),&["query"]),
+        schema("memory_search",search,json!({"query":{"type":"string","maxLength":500},"limit":{"type":"integer","minimum":1,"maximum":20}}),&["query"]),
         schema("memory_update","Update a memory only if its revision still matches.",json!({"id":{"type":"string"},"expected_revision":{"type":"integer","minimum":1},"summary":{"type":"string","maxLength":240},"content":{"type":"string","maxLength":2000}}),&["id","expected_revision","summary","content"]),
         schema("memory_forget","Delete a saved memory at the expected revision. Historical execution records are not erased.",json!({"id":{"type":"string"},"expected_revision":{"type":"integer","minimum":1}}),&["id","expected_revision"]),
     ]);
@@ -96,7 +120,7 @@ pub fn schemas(memory: bool, scheduling: bool) -> Vec<Value> {
     }
     out
 }
-fn text(v: &Value, key: &str, max: usize) -> Result<String> {
+pub(crate) fn text(v: &Value, key: &str, max: usize) -> Result<String> {
     let s = v[key].as_str().context("Text field required")?;
     ensure!(
         !s.trim().is_empty() && s.len() <= max,
@@ -104,6 +128,23 @@ fn text(v: &Value, key: &str, max: usize) -> Result<String> {
     );
     Ok(s.into())
 }
+pub(crate) fn memory_query(args: &Value) -> Result<(String, usize)> {
+    let query = args["query"].as_str().context("Query required")?;
+    ensure!(query.len() <= 2000, "Query too large");
+    let limit = args["limit"].as_u64().unwrap_or(10).clamp(1, 20) as usize;
+    Ok((query.into(), limit))
+}
+
+pub(crate) fn memory_excerpt(memory: &Memory) -> Value {
+    json!({
+        "id": memory.id,
+        "revision": memory.revision,
+        "summary": memory.summary,
+        "excerpt": memory.content.chars().take(160).collect::<String>(),
+        "updated_at": memory.updated_at, "key":memory.key,"alwaysInclude":memory.always_include,
+    })
+}
+
 fn due_time(v: &Value, now: u64) -> Result<u64> {
     let at = v["run_at"]
         .as_u64()
@@ -121,7 +162,7 @@ fn same_revision(actual: u64, args: &Value) -> Result<()> {
     );
     Ok(())
 }
-fn id(s: &Session, call: &Value, prefix: &str) -> String {
+pub(crate) fn id(s: &Session, call: &Value, prefix: &str) -> String {
     format!(
         "{prefix}_{}",
         &crate::bundle::digest(
@@ -149,6 +190,15 @@ pub fn operate(
     );
     match name {
         "memory_remember" | "memory_update" => {
+            ensure!(
+                args.as_object()
+                    .is_some_and(|fields| fields.keys().all(|key| matches!(
+                        key.as_str(),
+                        "summary" | "content"
+                    ) || (name == "memory_update"
+                        && matches!(key.as_str(), "id" | "expected_revision")))),
+                "Memory metadata is application-managed"
+            );
             let (id, revision) = if name == "memory_update" {
                 let id = text(args, "id", 80)?;
                 let old = bank.entries.get(&id).context("Memory not found")?;
@@ -161,13 +211,20 @@ pub fn operate(
                 );
                 (id(s, call, "memory"), bank.revision + 1)
             };
+            let previous = bank.entries.get(&id);
             let m = Memory {
+                key: previous.and_then(|item| item.key.clone()),
+                always_include: previous.is_some_and(|item| item.always_include),
                 id: id.clone(),
                 revision,
-                summary: text(args, "summary", 240)?,
+                summary: match previous {
+                    Some(item) if item.key.is_some() => item.summary.clone(),
+                    _ => text(args, "summary", 240)?,
+                },
                 content: text(args, "content", 2000)?,
                 updated_at: now,
             };
+            bank.check_inclusion(&m)?;
             bank.revision = revision;
             bank.entries.insert(id, m.clone());
             Ok(json!({"memory":m,"source":"agent_memory"}))
@@ -176,12 +233,9 @@ pub fn operate(
             json!({"memory":bank.entries.get(&text(args,"id",80)?).context("Memory not found")?,"source":"agent_memory"}),
         ),
         "memory_search" => {
-            let query = args["query"]
-                .as_str()
-                .context("Query required")?
-                .to_lowercase();
+            let (query, limit) = memory_query(args)?;
+            let query = query.to_lowercase();
             ensure!(query.len() <= 2000, "Query too large");
-            let limit = args["limit"].as_u64().unwrap_or(10).clamp(1, 20) as usize;
             let mut items = bank
                 .entries
                 .values()
@@ -192,7 +246,7 @@ pub fn operate(
                 .collect::<Vec<_>>();
             items.sort_by_key(|m| std::cmp::Reverse(m.revision));
             Ok(
-                json!({"memories":items.into_iter().take(limit).map(|m|json!({"id":m.id,"revision":m.revision,"summary":m.summary,"excerpt":m.content.chars().take(160).collect::<String>(),"updated_at":m.updated_at})).collect::<Vec<_>>(),"source":"agent_memory"}),
+                json!({"memories":items.into_iter().take(limit).map(memory_excerpt).collect::<Vec<_>>(),"source":"agent_memory"}),
             )
         }
         "memory_forget" => {
@@ -201,6 +255,11 @@ pub fn operate(
                 bank.entries.get(&id).context("Memory not found")?.revision,
                 args,
             )?;
+            let entry = &bank.entries[&id];
+            ensure!(
+                entry.key.is_none() && !entry.always_include,
+                "Only the application can clear this memory"
+            );
             bank.entries.remove(&id);
             bank.revision += 1;
             Ok(json!({"deleted":id}))
@@ -279,6 +338,10 @@ pub fn finish(
             && matches!(t.status.as_str(), "running" | "executing")
             && t.queue.first() == Some(call),
         "Stale or cancelled tool call"
+    );
+    ensure!(
+        !call["name"].as_str().is_some_and(is_memory) || s.integrations.memory_provider.is_none(),
+        "External memory cannot use the built-in bank"
     );
     let mut next = s.clone();
     let mut next_bank = bank.clone();

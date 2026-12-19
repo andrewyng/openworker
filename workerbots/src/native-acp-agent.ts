@@ -67,7 +67,7 @@ app.onRequest("session/prompt",async({params})=>{
   busy=true;
   try {
     const text=params.prompt.map(block=>{if(block.type!=="text")throw Error("Expected text");return block.text;}).join("\n");
-    const stream=await session.runStreamed(text,{instructionAddendum:instructions});
+    const stream=await session.runStreamed(text,{instructionAddendum:instructions,limits:config.limits});
     for await(const event of stream){
       const s=event.summary;
       if(s?.type==="tool_started" || s?.type==="tool_finished"){

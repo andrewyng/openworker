@@ -19,7 +19,8 @@ For a supported runtime:
   traces. Keep credentials in the trusted process. Do not double-export one stream.
 - `recording.evaluations:true` enables durable `recordEvaluation` results. Same ID
   plus same payload is idempotent; corrections use a new ID and `supersedes`.
-  `skipped`/`error` results carry no quality score. Evaluators are app-owned.
+  `skipped`/`error` results carry no quality score. To compute results (checks, judges,
+  datasets, live rules), see [Evaluations](evals.md); this API stores them.
 - `recording.evaluationSinks` enables a durable score-only queue. It never retries
   agent actions. Reuse original result timestamps and stable IDs across retries.
   Explanations are not exported unless selected. Do not combine this queue with

@@ -21,10 +21,30 @@ pub struct HarnessBuilder {
     scripted: bool,
     telemetry: Option<TelemetryConfig>,
     recording: Option<crate::RecordingConfig>,
+    evals: Option<crate::EvalsConfig>,
+    session_retention_days: Option<u32>,
     options: ClientOptions,
 }
 
 impl HarnessBuilder {
+    pub fn conversation_sinks(mut self, sinks: Vec<crate::ConversationSinkConfig>) -> Self {
+        self.desktop.data_options.conversation_sinks = Some(sinks);
+        self
+    }
+    pub fn memory_provider(mut self, provider: crate::MemoryConfig) -> Self {
+        self.desktop.data_options.memory = Some(crate::conversation::Choice::Provider(provider));
+        self
+    }
+
+    pub fn memory(mut self, enabled: bool) -> Self {
+        self.desktop.data_options.memory = Some(crate::conversation::Choice::Enabled(enabled));
+        self
+    }
+    pub fn memory_scope(mut self, scope: impl Into<String>) -> Self {
+        self.desktop.data_options.memory_scope = Some(scope.into());
+        self
+    }
+
     pub fn inherit_env(mut self, name: impl Into<String>) -> Self {
         self.desktop.inherit_env.push(name.into());
         self
@@ -172,6 +192,21 @@ impl HarnessBuilder {
         self.recording = Some(config);
         self
     }
+    /// Eval settings that work with recording off, such as what content run records and
+    /// checks may read. Checks and run records come from the working journal, so they need
+    /// no recording; durations and saved scores do.
+    pub fn evals(mut self, config: crate::EvalsConfig) -> Self {
+        self.evals = Some(config);
+        self
+    }
+    /// Delete sessions whose last journal entry is older than `days`, once an hour: their
+    /// messages, replies and tool results, with the helpers (sub-agents) each started.
+    /// Sessions that are running (or whose helper is), in a team, or under compliance
+    /// capture are kept. Local journal only.
+    pub fn session_retention_days(mut self, days: u32) -> Self {
+        self.session_retention_days = Some(days);
+        self
+    }
     pub fn options(mut self, options: ClientOptions) -> Self {
         self.options = options;
         self
@@ -215,6 +250,8 @@ impl HarnessBuilder {
             scripted: self.scripted,
             telemetry: self.telemetry.clone(),
             recording: self.recording.clone(),
+            evals: self.evals.clone(),
+            session_retention_days: self.session_retention_days,
             agents: self.agents.clone(),
         })
     }
@@ -291,6 +328,8 @@ pub struct Harness {
     application_tools: std::sync::Arc<crate::application_tools::ApplicationTools>,
     provider_auth: std::sync::Arc<crate::provider_callbacks::ClientAuth>,
     safety_callbacks: std::sync::Arc<crate::safety_callbacks::ClientSafety>,
+    #[cfg(feature = "evaluations")]
+    watch: std::sync::Arc<crate::evaluate::ClientWatch>,
 }
 
 impl Harness {
@@ -356,6 +395,8 @@ impl Harness {
             scripted: false,
             telemetry: None,
             recording: None,
+            evals: None,
+            session_retention_days: None,
             options: ClientOptions::default(),
         }
     }
@@ -375,15 +416,78 @@ impl Harness {
         let application_tools = crate::application_tools::ApplicationTools::new(&client);
         let provider_auth = crate::provider_callbacks::ClientAuth::new(&client);
         let safety_callbacks = crate::safety_callbacks::ClientSafety::new(&client);
+        #[cfg(feature = "evaluations")]
+        let watch = crate::evaluate::ClientWatch::new(&client);
         Ok(Self {
             client,
             agents,
             application_tools,
             provider_auth,
             safety_callbacks,
+            #[cfg(feature = "evaluations")]
+            watch,
         })
     }
     /// The underlying protocol client, for anything this layer does not wrap.
+    /// Checks on every future turn of `agent`, written once. When a turn of the agent ends
+    /// (completed, failed or cancelled), the engine scores it in the background with each
+    /// rule that covers it: ready-made checks and judges in the engine, checks written as
+    /// code here. It never slows or changes the turn.
+    ///
+    /// Turns of the eval runner's trials and of sub-agents are not scored: the runner scores
+    /// its own, and a sub-agent's run is part of its parent's turn. What each rule did is
+    /// counted in `observability().health()` under `evals`.
+    ///
+    /// The rules replace the agent's earlier rules; an empty list stops them. Fails with
+    /// `InvalidInput` for a rule that cannot work: a file check, `save` without evaluation
+    /// storage, a judge without a model or without message text to read.
+    #[cfg(feature = "evaluations")]
+    pub async fn evaluate(
+        &self,
+        agent: &str,
+        rules: impl IntoIterator<Item = crate::evaluate::EvalRule>,
+    ) -> crate::Result<()> {
+        self.watch
+            .register(&self.client, agent, rules.into_iter().collect())
+            .await
+    }
+    /// Declares the label names an agent's turns may carry (1 to 40 lowercase letters,
+    /// digits or `_`), and the labels every one of its turns carries. A label or a rule's
+    /// `when` with a name not declared is refused, so a typo cannot match nothing in
+    /// silence. Replaces the agent's earlier declaration; sent again after a restart.
+    pub async fn declare_labels(
+        &self,
+        agent: &str,
+        keys: impl IntoIterator<Item = impl Into<String>>,
+        labels: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    ) -> crate::Result<()> {
+        let keys: Vec<String> = keys.into_iter().map(Into::into).collect();
+        let labels: std::collections::BTreeMap<String, String> = labels
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        let request = json!({"agent": agent, "keys": keys, "labels": labels});
+        let answer = self
+            .client
+            .request("observability/labels-agent", request.clone())
+            .await?;
+        if let Some(message) = answer["invalid"].as_str() {
+            return Err(Error::InvalidInput(message.to_owned()));
+        }
+        // Sent again when a managed engine is restarted, in its first place, so it stays
+        // ahead of the rules that pick turns by these labels.
+        let mut binding = request;
+        binding["_method"] = json!("observability/labels-agent");
+        let mut bindings = self.client.inner.registrations.lock().unwrap();
+        match bindings
+            .iter_mut()
+            .find(|v| v["_method"] == "observability/labels-agent" && v["agent"] == agent)
+        {
+            Some(kept) => *kept = binding,
+            None => bindings.push(binding),
+        }
+        Ok(())
+    }
     pub fn observability(&self) -> crate::recording::Observability {
         crate::recording::Observability::new(self.client.clone())
     }

@@ -7,10 +7,12 @@ import { planLines, toolDetail, toolLine, toolResult, type Style } from "./rende
 /** A stream that knows whether its cursor is at the start of a line. */
 class Sink {
   private midLine = false;
+  lastLineBlank = true;
   constructor(private readonly target: Writable) {}
   write(text: string): void {
     if (!text) return;
     this.target.write(text);
+    this.lastLineBlank = text.endsWith("\n\n") || (text === "\n" && !this.midLine);
     this.midLine = !text.endsWith("\n");
   }
   fresh(): void {
@@ -64,6 +66,7 @@ export class Screen {
   }
 
   private frame = 0;
+  private spinnerGap = false;
   private working = false;
   /** Calls whose details were already shown on an approval card. */
   private readonly shown = new Set<string>();
@@ -105,6 +108,10 @@ export class Screen {
   }
   private spin(): void {
     if (!this.options.spinner || this.timer || !this.working || !this.side.atLineStart) return;
+    // Borrow a row only if the transcript hasn't already left a blank line.
+    // Return to the original line when the spinner clears, including on tool updates.
+    this.spinnerGap = !this.side.lastLineBlank && ((this.out as NodeJS.WriteStream).rows || 24) >= 8;
+    if (this.spinnerGap) this.raw("\r\x1b[2K\n");
     const draw = (): void => {
       const seconds = Math.floor((Date.now() - this.since) / 1000);
       this.frame = (this.frame + 1) % FRAMES.length;
@@ -122,7 +129,7 @@ export class Screen {
     if (!this.timer) return;
     clearInterval(this.timer);
     this.timer = undefined;
-    this.raw("\r\x1b[2K");
+    this.raw(this.spinnerGap ? "\r\x1b[2K\x1b[A" : "\r\x1b[2K");
   }
   private raw(text: string): void {
     this.out.write(text);

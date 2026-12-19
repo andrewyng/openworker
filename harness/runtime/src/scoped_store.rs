@@ -6,6 +6,11 @@ pub struct ScopedStore {
     pub coworker: String,
 }
 impl StateStore for ScopedStore {
+    fn session_app(&self, sid: &str) -> Result<Option<String>> {
+        self.metadata(sid)?;
+        self.inner.lock().unwrap().session_app(sid)
+    }
+
     fn supports_input_attachments(&self) -> bool {
         self.inner.lock().unwrap().supports_input_attachments()
     }
@@ -85,6 +90,17 @@ impl StateStore for ScopedStore {
             .lock()
             .unwrap()
             .agent_team(sid, operation, args, call)
+    }
+    fn supports_memory_management(&self) -> bool {
+        self.inner.lock().unwrap().supports_memory_management()
+    }
+    fn manage_memory(
+        &mut self,
+        sid: &str,
+        command: crate::assistant_tools::MemoryCommand,
+    ) -> Result<crate::assistant_tools::MemoryBank> {
+        self.metadata(sid)?;
+        self.inner.lock().unwrap().manage_memory(sid, command)
     }
     fn assistant_call(
         &mut self,

@@ -9,7 +9,7 @@ const phaseLabel = (phase) => ({
   toolArguments: "Tool arguments", beforeTool: "Before tool call",
   toolResult: "Tool result", afterTool: "After tool call",
 }[phase] || phase);
-const ruleLabel = (rule) => rule === "builtin.credit-card" ? "Credit card rule" : rule;
+const ruleLabel = (rule) => rule === "builtin.credit-card" ? "Credit card rule" : rule === "builtin.secrets" ? "Known secrets" : rule;
 
 export function guardrailPath(filter = {}) {
   const query = new URLSearchParams(Object.entries(filter).filter(([, v]) => v != null && v !== ""));
@@ -22,6 +22,8 @@ function status(finding) {
 }
 function facts(finding) {
   return `<dl class="guardrail-facts">
+    ${finding.call_id ? `<dt>Tool call</dt><dd>${esc(finding.tool || "")} <code>${esc(finding.call_id)}</code></dd>` : ""}
+    ${finding.rule_action ? `<dt>Configured action</dt><dd>${esc(finding.rule_action)} · <code>${esc(finding.replacement||"")}</code></dd>` : ""}
     <dt>Rule ID</dt><dd><code>${esc(finding.rule)}</code></dd>
     ${finding.tag ? `<dt>Tag</dt><dd><code>${esc(finding.tag)}</code></dd>` : ""}
     ${finding.version ? `<dt>Version</dt><dd>${esc(finding.version)}</dd>` : ""}

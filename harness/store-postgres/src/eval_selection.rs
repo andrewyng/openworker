@@ -70,6 +70,8 @@ pub(crate) struct SavedEvaluator {
     pub(crate) check: Option<Check>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) judge: Option<crate::eval_judge::Rubric>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) required_receipt: Option<crate::eval_judge::ReceiptCheck>,
 }
 
 #[derive(Deserialize)]
@@ -82,6 +84,7 @@ pub struct EvaluatorList {
 impl SavedEvaluator {
     fn from_row(row: &Row) -> Result<Self> {
         Ok(Self {
+            required_receipt: None,
             id: row.get("id"),
             name: row.get("name"),
             version: row.get("version"),
@@ -233,13 +236,16 @@ impl PostgresStore {
                 json!({"tag":row.get::<_,String>(0),"assigned_ms":row.get::<_,i64>(1)})).collect();
             let results = match &tid {
                 Some(tid) => tx.query(
-                    "SELECT j.id,j.results->(t.ordinal-1)->'result' FROM eval_job_targets t
+                    "SELECT j.id,j.results->(t.ordinal-1)->'result',j.dataset,
+                       COALESCE(j.results->(t.ordinal-1)->'criteria' @> '[{\"outcome\":\"insufficient_evidence\"}]'::jsonb
+                         AND NOT j.results->(t.ordinal-1)->'criteria' @> '[{\"outcome\":\"fail\"}]'::jsonb,false)
+                     FROM eval_job_targets t
                      JOIN eval_jobs j ON j.id=t.job
                      WHERE (t.session_id,t.turn_id)=($1,$2) AND ($3 OR j.owner=$4) AND j.results IS NOT NULL
                      ORDER BY j.created_ms DESC,j.id DESC LIMIT 20",
                     &[&sid, &tid, &(p.scope == Scope::All), &p.principal],
                 )?.iter().map(|row|
-                    json!({"job_id":row.get::<_,String>(0),"result":row.get::<_,Value>(1)})).collect(),
+                    json!({"job_id":row.get::<_,String>(0),"result":row.get::<_,Value>(1),"dataset_id":row.get::<_,Option<String>>(2),"needs_evidence":row.get::<_,bool>(3)})).collect(),
                 None => Vec::new(),
             };
             Ok(json!({"tags":tags,"evaluations":results}))

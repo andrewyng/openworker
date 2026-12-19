@@ -107,6 +107,21 @@ export class ToolImageResult {
     },
   ) {}
 }
+/**
+ * Throw this from an application tool when the tool ran and could not do what was asked,
+ * and the model should be told why: `throw new ToolFailure("Folder not found")`.
+ *
+ * The model receives the message as the error result of the call and the run goes on. The
+ * engine cuts the message to 500 characters and masks common credential shapes. Any other
+ * error thrown by a tool stays hidden from the model and ends the run, because nobody can
+ * say whether the action happened.
+ */
+export class ToolFailure extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ToolFailure";
+  }
+}
 export interface ApplicationTools {
   namespace: string;
   tools: Record<string, ApplicationTool>;
@@ -161,7 +176,24 @@ export interface ApplicationGuidance {
   autoApproverContext?: string;
   compaction?: CompactionOptions;
 }
-export interface Agent extends ApplicationGuidance {
+export interface MemoryConfig {
+  provider: string;
+  /** Nonsecret, adapter-validated settings. Use references for credentials. */
+  providerOptions?: Record<string, unknown>;
+}
+export interface ConversationSinkConfig extends MemoryConfig {
+  id?: string;
+  include?: ("userText" | "assistantText" | "toolNames" | "approvalDecisions")[];
+  samplingRate?: number;
+}
+export interface MemoryAndCaptureOptions {
+  memory?: boolean | MemoryConfig;
+  memoryScope?: string;
+  /** Replaces the inherited list. An empty list disables optional sinks. */
+  conversationSinks?: ConversationSinkConfig[];
+}
+
+export interface Agent extends ApplicationGuidance, MemoryAndCaptureOptions {
   builtinTools?: { askUser?: boolean; readHistory?: boolean };
   limits?: TurnLimits;
   integrations?: Record<string, IntegrationOptions>;
@@ -174,7 +206,6 @@ export interface Agent extends ApplicationGuidance {
   provider?: Provider;
   fallbackModel?: string;
   planning?: boolean;
-  memory?: boolean;
   /** Application-owned scope, never a model-selected learner/workspace ID. */
   memoryScope?: string;
   scheduling?: boolean;
@@ -191,9 +222,33 @@ export interface Agent extends ApplicationGuidance {
 }
 /** Reusable desktop agent definition. Credentials are never part of a definition. */
 export interface AgentDefinition extends Omit<Agent, "id" | "name" | "model"> {
+  /** Called for each action that reaches the LLM reviewer. */
+  reviewContextProvider?: ReviewContextProvider;
   name: string;
   defaultModel?: Model;
+  /**
+   * The label names this agent's turns may carry (1 to 40 lowercase letters, digits or `_`). A label or a
+   * rule's `when` with a name not declared here is refused, so a typo cannot match nothing in silence.
+   */
+  labelKeys?: string[];
+  /** Labels every turn of this agent carries, such as `{ channel: "web" }`. */
+  labels?: Record<string, string>;
 }
+export interface ReviewEvidence {
+  source: "operator_request" | "collaborator" | "application_fact";
+  reference: string;
+  text: string;
+}
+export interface ReviewRequest {
+  sessionId: string;
+  turnId: string;
+  submissionId: string;
+  callId: string;
+  tool: string;
+  arguments: Json;
+  signal: AbortSignal;
+}
+export type ReviewContextProvider = (request: ReviewRequest) => readonly ReviewEvidence[] | Promise<readonly ReviewEvidence[]>;
 export interface Model {
   notifyOnSessionState?: boolean;
   provider: string;
@@ -210,7 +265,9 @@ export interface SubagentOptions {
   creationGrant?: { maxCreations: number; tools: string[]; workspace?: { read?: string[]; write?: string[] } };
 }
 
-export interface SessionOptions extends SafetyOptions, ApplicationGuidance {
+export interface SessionOptions extends SafetyOptions, ApplicationGuidance, MemoryAndCaptureOptions {
+  /** Labels every turn of this session carries, such as `{ feature: "billing" }`. Names must be declared on the agent. */
+  labels?: Record<string, string>;
   /** Token budget and automatic compaction threshold for this new session. */
   contextLimits?: { contextWindow: number; compactAtPercent: number };
   integrations?: Record<string, IntegrationOptions>;
@@ -251,7 +308,7 @@ export interface Telemetry {
 }
 export interface ComplianceSink { name:string; endpoint:string; credentialEnv:string; allowLoopbackHttp?:boolean }
 export type IntegrationPolicy = "on-by-default" | "off-by-default" | "required" | "forbidden";
-export interface HarnessOptions extends SafetyOptions {
+export interface HarnessOptions extends SafetyOptions, MemoryAndCaptureOptions {
   integrations?: Record<string, IntegrationOptions>;
   integrationPolicies?: Record<string, IntegrationPolicy>;
   complianceSinks?:ComplianceSink[];
@@ -286,6 +343,14 @@ export interface HarnessOptions extends SafetyOptions {
   mcpServers?: McpServer[];
   telemetry?: Telemetry;
   recording?: RecordingOptions;
+  /** Eval settings that work with recording off. Checks and run records are read from the working journal. */
+  evals?: EvalsOptions;
+  /**
+   * Delete sessions whose last journal entry is older than this many days (1 to 3650), once an hour:
+   * their messages, replies and tool results, with the helpers (sub-agents) each started. Sessions that are
+   * running (or whose helper is), in a team, or under compliance capture are kept. Local journal only.
+   */
+  sessionRetentionDays?: number;
   restart?: { maxRestarts?: number; delayMs?: number };
   requestTimeoutMs?: number;
   shutdownTimeoutMs?: number;
@@ -334,6 +399,8 @@ export interface RunResult {
   limitReached?: LimitReached;
   interruptions: Interruption[];
   submissionId: string | null;
+  /** The engine's ID of the turn this run was; pass it to `observability` reads. Null from an engine that does not report it. */
+  turnId: string | null;
   failure?: string;
   providerError?: ProviderDiagnostic;
   cursor: number;
@@ -349,6 +416,8 @@ export interface RunOptions extends SafetyOptions, ApplicationGuidance {
   limits?: TurnLimits;
   /** Persist before sending if the application must survive a crash. */
   submissionId?: string;
+  /** Labels this turn carries, over the session's and the agent's, such as `{ action: "refund-button" }`. */
+  labels?: Record<string, string>;
   /** Stops waiting only. Call session.cancel() to cancel agent execution. */
   signal?: AbortSignal;
 }
@@ -500,7 +569,9 @@ export type ErrorCode =
   | "OutcomeUnknown"
   | "Closed"
   | "Aborted"
-  | "Protocol";
+  | "Protocol"
+  /** Another program uses the state folder: one harness at a time can. */
+  | "StateInUse";
 export class HarnessError extends Error {
   constructor(
     public readonly code: ErrorCode,
@@ -514,11 +585,31 @@ export class HarnessError extends Error {
       reason?: "agent_definition_conflict";
       agentId?: string;
       conflictingFields?: string[];
+      /** With `StateInUse`: the state folder, and the process that holds it when it said. */
+      stateDir?: string;
+      pid?: number;
     },
   ) {
     super(message);
     this.name = "HarnessError";
   }
+}
+
+/**
+ * The engine's answer when another program holds the state folder, as an error that says
+ * which folder and which process. Only the folder and a process number are read from it.
+ */
+export function stateInUse(value: unknown): HarnessError | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const v = value as Record<string, unknown>;
+  if (typeof v.dir !== "string" || v.dir.length === 0 || v.dir.length > 4096) return undefined;
+  const pid = typeof v.pid === "number" && Number.isInteger(v.pid) && v.pid > 0 ? v.pid : undefined;
+  const held = pid === undefined ? "" : ` (process ${pid})`;
+  return new HarnessError(
+    "StateInUse",
+    `The state folder ${v.dir} is in use by another program${held}: one harness at a time can use a state folder. Close that program, or start this one with another state folder.`,
+    { stateDir: v.dir, ...(pid === undefined ? {} : { pid }) },
+  );
 }
 
 /** Accept only identity/field metadata, never arbitrary remote error messages or values. */
@@ -585,16 +676,65 @@ export interface ComplianceActivity {
 export interface CompliancePage { activities:ComplianceActivity[]; nextAfter:number; hasMore:boolean }
 export interface ComplianceDeliveryHealth { sinks:{sink:string;cursor:number;pending:number;failures:number;nextAtMs:number;lastSuccessMs:number|null}[] }
 
-/** Optional diagnostics storage, independent from execution storage. */
+/** What content run records may include. Without it a record has names, order, outcomes and cost only, and checks on text answer `insufficient_evidence`. */
+export interface EvidenceOptions {userInput?:boolean;assistantOutput?:boolean;toolArguments?:boolean;toolResults?:boolean;maxBytes:number}
+/**
+ * Eval settings that do not need recording. Run records, ready-made checks, your own checks
+ * and `runEvals` read the working journal, so they work with recording off. Only a turn's
+ * duration and saving scores need `recording`.
+ */
+export interface EvalsOptions {
+  /** What content run records may include. Give it here or in `recording.evidence`, not both. */
+  evidence?: EvidenceOptions;
+  /** The model that answers `scorers.judge` checks, and what judging may spend. */
+  judge?: JudgeOptions;
+}
+/**
+ * Settings for judge checks. Limits are per day, UTC, and are counted in the harness's
+ * state folder, so a restart does not reset them. A judge check past a limit gives `error`
+ * without calling the model.
+ */
+export interface JudgeOptions {
+  /** The judge model for every judge check that does not name its own: a connection set up with `setModelProvider`, and a model of it. */
+  model?: { connection: string; model: string };
+  /** Judge calls per day. */
+  callsPerDay?: number;
+  /** Judge tokens (input and output) per day. Checked before each call, so the last call of a day can go over by its own size. */
+  tokensPerDay?: number;
+  /** The most one judge call may read, as JSON text: 1,024 to 1,048,576 bytes; 65,536 by default. */
+  maxInputBytes?: number;
+  /** The most a judge may answer, in tokens: 64 to 4,096; 512 by default. */
+  maxOutputTokens?: number;
+}
+/**
+ * Recording: what the engine writes down about each turn (its steps, timings and tokens) and, with
+ * `evaluations: true`, the scores your checks save. It is kept apart from the journal the sessions live in.
+ * Values out of range are refused when the harness starts.
+ */
 export interface RecordingOptions {
-  maxPendingEvaluations?:number;
-  evaluationRetentionDays?:number;
-  evaluationSinks?: {name:string;url:string;authorizationEnv:string;includeExplanation?:boolean}[];
-  evidence?: {userInput?:boolean;assistantOutput?:boolean;toolArguments?:boolean;toolResults?:boolean;maxBytes:number};
-  /** Enable acknowledged evaluation-result storage (requires runtime capability). */
-  evaluations?: boolean;
+  /** Where it is kept. SQLite: an absolute file path. PostgreSQL: the environment variable holding the connection, and a schema of its own. */
   database: { type: "sqlite"; path: string } | { type: "postgres"; connectionEnv: string; schema: string; caFile?: string; loopbackPlaintext?: boolean };
+  /** Keep saved scores (a rule's `save`, the runner's `saveScores`, `recordEvaluation`). Off by default. */
+  evaluations?: boolean;
+  /**
+   * What run records, checks and judges may read of the conversation: the user's messages, the agent's replies,
+   * tool arguments and tool results. All off by default: checks then see names, outcomes and timings only.
+   */
+  evidence?: EvidenceOptions;
+  /** Names this app's data in a shared store, so two apps' scores and steps stay apart. 1 to 64 characters; `sdk` by default. */
   deployment?: string;
+  /** Days recorded steps are kept: 1 to 365; 30 by default. */
   retentionDays?: number;
+  /** Days saved scores are kept: 1 to 3,650; 30 by default. */
+  evaluationRetentionDays?: number;
+  /** Steps waiting to be written before the oldest are dropped (and counted in health): 1 to 2,048; 1,024 by default. */
   queueCapacity?: number;
+  /** Saved scores waiting for delivery to the sinks, before new ones are refused: 1 to 1,000,000; 10,000 by default. */
+  maxPendingEvaluations?:number;
+  /**
+   * Where saved scores are sent, such as Langfuse: at most 8. `authorizationEnv` names the environment variable
+   * holding the header value; the key itself is never in the options. A score's reason can quote the conversation,
+   * so it is sent only with `includeExplanation: true`.
+   */
+  evaluationSinks?: {name:string;url:string;authorizationEnv:string;includeExplanation?:boolean}[];
 }

@@ -10,12 +10,14 @@ mod app_agents;
 mod artifacts;
 mod authorization;
 pub mod compliance_catalog;
+pub mod conversation;
 mod eval_judge;
 pub mod eval_replay;
 pub mod evals;
 pub mod git_access;
 pub mod http;
 pub mod kubernetes;
+mod managed_agents;
 pub mod management;
 mod model_registry;
 pub mod operations;
@@ -37,6 +39,8 @@ mod workspace_api;
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(default)]
+    pub conversation_sinks: conversation::Destinations,
     #[serde(skip)]
     pub workspace_registry: openworker_runtime::workspaces::Registry,
     #[serde(default, alias = "workspace_services")]
