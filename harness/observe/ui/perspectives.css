@@ -50,52 +50,6 @@ aside {
 .slash {
   color: var(--dim);
 }
-.pick-perspective {
-  position: relative;
-}
-.perspective {
-  background: var(--tint);
-  color: var(--blue);
-  font-size: 12px;
-  gap: 7px;
-  height: 29px;
-  padding: 0 9px;
-}
-.perspective.trial {
-  background: color-mix(in srgb, var(--green) 10%, transparent);
-  color: var(--green);
-}
-.perspective svg.icon {
-  width: 15px;
-  height: 15px;
-}
-#perspectives {
-  position: absolute;
-  top: calc(100% + 8px);
-  left: 0;
-  width: 330px;
-  padding: 6px;
-  background: var(--surface);
-  border: 1px solid var(--edge);
-  border-radius: 10px;
-  box-shadow: 0 10px 25px var(--shadow);
-}
-#perspectives > small {
-  display: block;
-  padding: 6px 10px;
-}
-.option-row {
-  display: flex;
-  width: 100%;
-  text-align: left;
-  justify-content: flex-start;
-  padding: 10px;
-  gap: 12px;
-}
-.option-row span {
-  flex: 1;
-}
-.option-row small,
 .agent-info small,
 .record-line small {
   display: block;
@@ -286,7 +240,7 @@ aside {
   align-items: stretch;
   margin: 10px 0;
 }
-.trial-column {
+.volume-column {
   flex: 1;
   min-width: 0;
   justify-content: flex-end;
@@ -294,13 +248,13 @@ aside {
   font-size: 11px;
   gap: 6px;
 }
-.trial-column div {
+.volume-column div {
   width: 65%;
   background: var(--accent);
   border-radius: 3px;
   overflow: hidden;
 }
-.trial-column i {
+.volume-column i {
   display: block;
   background: var(--red);
 }
@@ -386,9 +340,6 @@ aside {
   .slash {
     display: none;
   }
-  #perspectives {
-    left: -95px;
-  }
 }
 @media (max-width: 530px) {
   .top .brand strong,
@@ -397,13 +348,6 @@ aside {
   }
   .top {
     gap: 4px;
-  }
-  #perspectives {
-    position: fixed;
-    left: 8px;
-    top: 50px;
-    max-width: calc(100vw - 16px);
-    white-space: normal;
   }
   .agent-info small {
     font-size: 11px;
@@ -425,48 +369,29 @@ aside {
   }
 }
 
-#perspectives:not([hidden]) {
-  display: grid;
-  gap: 2px;
-}
-.option-row span {
-  min-width: 0;
-  white-space: normal;
-}
-.persp-grid.trial-grid .record-line {
+.persp-grid.monitor-grid .record-line {
   min-height: 59px;
   padding-block: 10px;
 }
-.trial-grid .box {
+.monitor-grid .box {
   display: flex;
   flex-direction: column;
 }
-.trial-grid .distribution {
+.monitor-grid .distribution {
   flex: 1;
 }
-.trial-grid .bar-foot {
+.monitor-grid .bar-foot {
   margin-top: auto;
 }
-.trial-grid .dot.red {
+.monitor-grid .dot.red {
   background: var(--red);
 }
-.trial-grid .record-line .type-icon.red {
+.monitor-grid .record-line .type-icon.red {
   color: var(--red);
   background: color-mix(in srgb, var(--red) 9%, transparent);
 }
-.trial-grid .record-line .type-icon.red svg {
+.monitor-grid .record-line .type-icon.red svg {
   height: 15px;
-}
-.top .perspective {
-  background: var(--active);
-  color: var(--blue);
-}
-.top .perspective.trial {
-  background: color-mix(in srgb, var(--green) 10%, transparent);
-  color: var(--green);
-}
-.top .perspective:hover {
-  background: var(--hover);
 }
 .case-saved {
   display: flex;
@@ -515,13 +440,9 @@ aside {
 .bars .pending {
   background: var(--muted);
 }
-#scopeAgent,
-#trialBatch {
+#scopeAgent {
   max-width: 218px;
   width: auto;
-}
-#trialBatch {
-  margin-bottom: 12px;
 }
 #sides select,
 .prompt-sheet pre {

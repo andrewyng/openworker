@@ -4,6 +4,7 @@ use db::{array, required};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod reports;
+mod simulations;
 const PROJECT: &str = "openworker.project.id";
 const AGENT: &str = "openworker.agent.id";
 const VAR: &str = "openworker.variation.id";
@@ -170,6 +171,13 @@ fn capture(rows: &[Value], sid: &str) -> Value {
     evidence["strictCoverage"] = json!(true);
     evidence
 }
+fn scoped_capture(c: &Connection, app: &str, sid: &str, cutoff: i64, row: &Value) -> Result<Value> {
+    let mut s = steps(c, app, sid, cutoff)?;
+    if let Some(turn) = row["unit"].as_str() {
+        s.retain(|x| eval::turn_id(x) == Some(turn));
+    }
+    Ok(capture(&s, sid))
+}
 fn selection(c: &Connection, v: &Value, cutoff: i64) -> Result<Value> {
     let app = required(v, "app")?;
     let mut bytes = 0;
@@ -183,7 +191,12 @@ fn selection(c: &Connection, v: &Value, cutoff: i64) -> Result<Value> {
         Ok(s)
     };
     if let Some(ids) = v.get("sessions") {
-        keys(v, &["app", "sessions"])?;
+        keys(v, &["app", "sessions", "policy"])?;
+        let policy = if let Some(key) = v.get("policy") {
+            Some(reference(c, app, "policy", key)?)
+        } else {
+            None
+        };
         let list = ids.as_array().context("Expected session IDs")?;
         let mut seen = BTreeSet::new();
         ensure!((1..=500).contains(&list.len()), "Select 1–500 sessions");
@@ -191,9 +204,31 @@ fn selection(c: &Connection, v: &Value, cutoff: i64) -> Result<Value> {
         for id in list {
             let sid = id.as_str().context("Expected session ID")?;
             ensure!(seen.insert(sid), "Duplicate session ID");
-            rows.push(json!({"case":sid,"evidence":[capture(&read(sid)?,sid)]}));
+            let data = read(sid)?;
+            if let Some(p) = &policy {
+                ensure!(
+                    tag(&data, PROJECT)? == p["project"].as_str()
+                        && tag(&data, AGENT)? == p["agent"].as_str(),
+                    "Selected evidence belongs to another project or agent"
+                );
+                if p["scope"] == "turn" {
+                    let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+                    for step in data {
+                        let key = eval::turn_id(&step)
+                            .context("Missing turn identity")?
+                            .to_owned();
+                        groups.entry(key).or_default().push(step);
+                    }
+                    for (unit, turn) in groups {
+                        ensure!(rows.len() < 500, "Select at most 500 turns");
+                        rows.push(json!({"case":format!("{sid} · {unit}"),"unit":unit,"evidence":[capture(&turn,sid)]}));
+                    }
+                    continue;
+                }
+            }
+            rows.push(json!({"case":sid,"evidence":[capture(&data,sid)]}));
         }
-        return Ok(json!({"rows":rows,"observed":[list.len()],"paired":false}));
+        return Ok(json!({"rows":rows,"observed":[rows.len()],"paired":false}));
     }
     keys(v, &["app", "project", "agent", "test_set", "sides"])?;
     let test_set = reference(c, app, "test_set", &v["test_set"])?;
@@ -443,6 +478,18 @@ fn job(c: &Connection, app: &str, id: &str) -> Result<Value> {
     let raw:String=c.query_row("SELECT json_object('id',id,'app',app,'created',created,'state',state,'cutoff',cutoff,'config',json(selector),'result',json(result)) FROM recorded_jobs WHERE app=? AND id=?",params![app,id],|r|r.get(0)).optional()?.context("Recorded job not found in this application")?;
     let mut value: Value = serde_json::from_str(&raw)?;
     links::report(&mut value);
+    if value["config"]["simulation"].is_object() {
+        let n: i64 = c.query_row(
+            "SELECT num FROM simulated_runs WHERE app=?1 AND job=?2 UNION ALL SELECT g.num FROM simulation_regrades g JOIN simulated_runs s ON s.num=g.num WHERE s.app=?1 AND g.job=?2",
+            params![app, id],
+            |r| r.get(0),
+        )?;
+        value["num"] = json!(n);
+        value["links"]["simulation"] = json!(links::url(
+            app,
+            &[("test", "run"), ("runs", &n.to_string())]
+        ));
+    }
     Ok(value)
 }
 
@@ -464,6 +511,8 @@ fn enqueue(c: &mut Connection, a: &App, v: &Value, submit: bool) -> Result<(Valu
             "budget",
             "goal",
             "variationDetails",
+            "simulation",
+            "monitor",
         ],
     )?;
     let app = required(v, "app")?;
@@ -522,9 +571,66 @@ fn enqueue(c: &mut Connection, a: &App, v: &Value, submit: bool) -> Result<(Valu
             )?,
         )
     };
+    if let Some(key) = selector.get("policy") {
+        ensure!(
+            a.perspectives && !a.production,
+            "Historical monitoring tests require Development mode"
+        );
+        let p = reference(&tx, app, "policy", key)?;
+        ensure!(
+            required(key, "id")?.starts_with("repo-online-")
+                && a.project.as_deref() == p["project"].as_str()
+                && p["removed"] != true
+                && selector["sessions"].is_array(),
+            "Choose a project policy and recorded sessions"
+        );
+        ensure!(
+            p["rubric"] == v["rubric"],
+            "Use the evaluator revision pinned by the policy"
+        );
+        let latest: i64 = tx.query_row(
+            "SELECT max(rev) FROM docs WHERE app=? AND kind='policy' AND id=?",
+            params![app, required(key, "id")?],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            key["rev"] == latest,
+            "Monitoring plan changed. Reload the policy."
+        );
+    }
     let rule = reference(&tx, app, "rubric", &v["rubric"])?;
     eval::validate(&rule)?;
-    let batch = selection(&tx, &selector, cutoff)?;
+    let mut batch = selection(&tx, &selector, cutoff)?;
+    let previous = v["fromJob"]
+        .as_str()
+        .map(|id| job(&tx, app, id))
+        .transpose()?;
+    let is_regrade = previous.as_ref().is_some_and(|j| j["num"].is_number());
+    let snapshot = if is_regrade {
+        ensure!(
+            v.get("simulation").is_none(),
+            "Regrading preserves the original simulation"
+        );
+        let prior = &previous.as_ref().unwrap()["config"];
+        let mut input = json!({"app":app,"goal":prior["goal"],"simulation":prior["simulation"]});
+        let sim = &mut input["simulation"];
+        for k in ["models", "started", "ended", "checks"] {
+            sim.as_object_mut().unwrap().remove(k);
+        }
+        for item in sim["sessions"].as_array_mut().unwrap() {
+            item.as_object_mut().unwrap().remove("match");
+            item.as_object_mut().unwrap().remove("hits");
+        }
+        Some(simulations::prepare(
+            a, &tx, &input, cutoff, &selector, &mut batch, &rule,
+        )?)
+    } else if v.get("simulation").is_some() {
+        Some(simulations::prepare(
+            a, &tx, v, cutoff, &selector, &mut batch, &rule,
+        )?)
+    } else {
+        None
+    };
     let coverage = preview(&batch, &rule);
     if !submit {
         return Ok((coverage, None));
@@ -540,11 +646,7 @@ fn enqueue(c: &mut Connection, a: &App, v: &Value, submit: bool) -> Result<(Valu
             "Explicit judge budget too low"
         )
     }
-    let original = if let Some(id) = v["fromJob"].as_str() {
-        Some(job(&tx, app, id)?)
-    } else {
-        None
-    };
+    let original = previous;
     ensure!(
         original
             .as_ref()
@@ -560,7 +662,24 @@ fn enqueue(c: &mut Connection, a: &App, v: &Value, submit: bool) -> Result<(Valu
         .get("variationDetails")
         .unwrap_or(&inherited["variationDetails"]);
     reports::validate_details(goal, details, &selector)?;
-    let config = json!({"goal":goal,"variationDetails":details,"name":required(v,"name")?,"selector":selector,"rubric":v["rubric"],"fromJob":v["fromJob"],"maxJudgeCalls":calls,"judge":(calls>0).then_some(&a.model)});
+    let mut config = json!({"goal":goal,"variationDetails":details,"name":required(v,"name")?,"selector":selector,"rubric":v["rubric"],"fromJob":v["fromJob"],"maxJudgeCalls":calls,"judge":(calls>0).then_some(&a.model)});
+    if v["monitor"] == true || inherited["monitor"] == true {
+        ensure!(
+            a.monitoring
+                && selector["sessions"].is_array()
+                && selector.get("policy").is_none()
+                && snapshot.is_none(),
+            "Select observed sessions in Monitor"
+        );
+        config["monitor"] = json!(true);
+    }
+    if let Some(s) = snapshot {
+        config["simulation"] = s;
+        if is_regrade {
+            config["name"] = inherited["name"].clone();
+            config["goal"] = inherited["goal"].clone();
+        }
+    }
     let id = id();
     let active: i64 = tx.query_row(
         "SELECT count(*) FROM recorded_jobs WHERE state='running'",
@@ -580,6 +699,17 @@ fn enqueue(c: &mut Connection, a: &App, v: &Value, submit: bool) -> Result<(Valu
             config.to_string()
         ],
     )?;
+    if is_regrade {
+        tx.execute(
+            "INSERT INTO simulation_regrades(num,job) VALUES(?,?)",
+            params![original.unwrap()["num"].as_i64(), id],
+        )?;
+    } else if config["simulation"].is_object() {
+        tx.execute(
+            "INSERT INTO simulated_runs(app,job) VALUES(?,?)",
+            params![app, id],
+        )?;
+    }
     tx.commit()?;
     Ok((job(c, app, &id)?, Some(Task { id, batch, rule })))
 }
@@ -606,19 +736,20 @@ async fn finish(app: App, t: Task) {
 
 fn dispatch(c: &mut Connection, a: &App, op: &str, v: Value) -> Result<(Value, Option<Task>)> {
     let result = match op {
+        op if op.starts_with("test-") => simulations::dispatch(c, a, op, &v)?,
         "compare" => reports::compare(c, &v)?,
         "reports" | "report" | "report-template" | "report-preview" | "report-save"
         | "report-export" => reports::dispatch(c, op, &v)?,
         "discover" => {
             keys(&v, &["app"])?;
-            let apps=array(c,"SELECT json_quote(app) FROM (SELECT app FROM spans UNION SELECT app FROM docs) ORDER BY app",[])?;
+            let apps=array(c,"SELECT json_quote(app) FROM (SELECT app FROM spans UNION SELECT app FROM docs UNION SELECT app FROM test_catalog) ORDER BY app",[])?;
             let app = v["app"].as_str().unwrap_or("");
             let docs=array(c,"SELECT json_object('kind',kind,'id',id,'rev',max(rev),'name',name) FROM docs WHERE app=? AND kind IN ('test_set','rubric') GROUP BY kind,id",[app])?;
             let sessions=array(c,"SELECT json_object('id',sid,'latest',max(end),'spans',count(*)) FROM spans WHERE app=? GROUP BY sid ORDER BY max(end) DESC LIMIT 100",[app])?;
             let jobs=array(c,"SELECT json_object('id',id,'name',json_extract(selector,'$.name'),'state',state,'created',created) FROM recorded_jobs WHERE app=? ORDER BY created DESC LIMIT 100",[app])?;
             let reviews=array(c,"SELECT json_object('id',r.id,'state',r.state,'session',o.sid,'policy',o.policy) FROM reviews r JOIN online o USING(id) WHERE o.app=? ORDER BY o.created DESC LIMIT 100",[app])?;
-            let policies=array(c,"SELECT json_object('id',id,'name',name,'rev',max(rev)) FROM docs WHERE app=? AND kind='policy' GROUP BY id",[app])?;
-            let mut result = json!({"api":"v1","apps":apps,"assets":docs,"recentSessions":sessions,"jobs":jobs,"reviews":reviews,"policies":policies,"capture":a.capture,"judge":a.judge.as_ref().map(|_|&a.model),"execution":false});
+            let policies=array(c,"SELECT json_object('id',id,'name',name,'rev',rev,'project',json_extract(body,'$.project'),'agent',json_extract(body,'$.agent'),'scope',json_extract(body,'$.scope'),'rubric',json_extract(body,'$.rubric'),'tag',json_extract(body,'$.tag'),'sample',json_extract(body,'$.sample'),'active',json_extract(body,'$.active')) FROM docs d WHERE app=? AND kind='policy' AND rev=(SELECT max(rev) FROM docs WHERE app=d.app AND kind=d.kind AND id=d.id) AND json_extract(body,'$.removed') IS NOT 1",[app])?;
+            let mut result = json!({"api":"v1","mode":if a.production{"prod"}else{"dev"},"apps":apps,"assets":docs,"recentSessions":sessions,"jobs":jobs,"reviews":reviews,"policies":policies,"capture":a.capture,"judge":a.judge.as_ref().map(|_|&a.model),"execution":false});
             links::discover(&mut result, app);
             result
         }
@@ -666,7 +797,7 @@ pub(super) async fn evidence(State(app): State<App>, Json(v): Json<Value>) -> Re
                     .as_i64()
                     .unwrap_or(cutoff);
                 let sid = required(g, "session")?;
-                let e = capture(&steps(c, service, sid, cutoff)?, sid);
+                let e = scoped_capture(c, service, sid, cutoff, row)?;
                 answers.push(json!({"input":e["input"],"reply":e["reply"]}));
             }
             let ds = &record["config"]["selector"]["test_set"];

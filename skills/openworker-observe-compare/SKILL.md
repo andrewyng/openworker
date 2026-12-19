@@ -5,6 +5,8 @@ description: Compare two to eight application-produced agent variations or model
 
 # Compare recorded variations
 
+For simulated runs, call quality test-index, then test-runs with app and a runs array of two to eight distinct numeric run IDs. Read pairs as per-run session indices. The first run is the reference. Report the number of unique graded matches, per-run exclusions and unknowns. Never pair different customers from monitoring traffic. Share the returned link. The instructions below cover older test-set reports.
+
 Use `openworker-server quality OP -` with JSON on stdin. The operator supplies `OW_SERVER_URL` and `OW_OBSERVE_TOKEN`. Discover the app and current test set and rubric revisions before collecting anything. If the intended recordings already exist, skip fresh inference.
 
 When eval runs exist, compare their frozen grades using `compare` with `{"app":"shop","runs":["RUN_A","RUN_B"],"name":"Refund policy compliance","goal":"Check that booking verification precedes the policy lookup."}`. Keep the reference first. Return the saved link. Use the report skill for a requested narrative.

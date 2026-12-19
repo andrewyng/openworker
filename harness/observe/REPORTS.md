@@ -10,7 +10,7 @@ A comparison answers a question about runs you have already graded. A saved repo
 4. Select **Create report**. Choose a human form, a prompt for a coding agent or results only. Preview and save. **Reports** lists the latest revision of each report. Select an earlier revision from the dropdown. A new revision retains the same underlying job.
 5. Download Markdown for code review, standalone HTML for reading offline or JSON for tools. The YAML template contains the authoring instructions and source ID. Change the app and comparison fields to reuse it with another result.
 
-Development keeps session search on the Sessions page. Use **Production trial** for schedules, online evaluations and review. The perspective selector changes the workspace view. Server configuration controls grading and authorization.
+Development keeps search on Sessions. **Eval runs → Test monitoring plan** checks selected historical evidence. Schedules, continuous evaluation and review belong to Production. Start Production with `--dashboard` for a local operator view.
 
 ## From a coding agent
 

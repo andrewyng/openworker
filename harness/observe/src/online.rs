@@ -14,11 +14,11 @@ struct Policy {
     evaluator: String,
     service: Option<String>,
     tag: Option<String>,
-    trial_tag: Option<String>,
     scope: String,
     sampling: Sampling,
     inactivity_timeout_minutes: Option<u64>,
     scan_minutes: Option<u64>,
+    schedule_minutes: Option<u64>,
     lookback_hours: Option<u64>,
     review_on_failure: bool,
     enabled: bool,
@@ -64,10 +64,23 @@ fn check_tool_names(root: &Path, p: &Policy, r: &Value) -> Result<()> {
         .map(Vec::as_slice)
         .unwrap_or_default();
     for check in r["checks"].as_array().unwrap() {
-        if !matches!(check["type"].as_str(), Some("Tool called" | "Tool order")) {
+        if !matches!(
+            check["type"].as_str(),
+            Some("Tool called" | "Tool order" | "Tool count" | "Tool result")
+        ) {
             continue;
         }
-        for name in required(check, "text")?.split(',').map(str::trim) {
+        for name in required(
+            check,
+            if check["type"] == "Tool result" {
+                "tool"
+            } else {
+                "text"
+            },
+        )?
+        .split(',')
+        .map(str::trim)
+        {
             ensure!(
                 tools
                     .iter()
@@ -133,22 +146,21 @@ pub(super) fn load(path: &Path) -> Result<Plan> {
                     "Empty or oversized metadata in {file}"
                 )
             }
-            for field in [&p.service, &p.tag, &p.trial_tag].into_iter().flatten() {
+            for field in [&p.service, &p.tag].into_iter().flatten() {
                 ensure!(
                     !field.trim().is_empty() && field.len() <= 256,
                     "Invalid service or tag in {file}"
                 );
             }
             ensure!(
-                p.trial_tag.as_deref().is_none_or(trial) && !p.tag.as_deref().is_some_and(trial),
-                "Use trial- or trial: only for trialTag in {file}"
-            );
-            ensure!(
                 (1..=100).contains(&p.sampling.percentage),
                 "Sampling must be 1–100 in {file}"
             );
             ensure!(
-                (1..=10080).contains(&p.scan_minutes.unwrap_or(5))
+                !(p.schedule_minutes.is_some() && p.scan_minutes.is_some())
+                    && (1..=10080).contains(&p.schedule_minutes.or(p.scan_minutes).unwrap_or(5))
+                    && p.schedule_minutes
+                        .is_none_or(|m| m <= 60 * p.lookback_hours.unwrap_or(24))
                     && (1..=720).contains(&p.lookback_hours.unwrap_or(24)),
                 "Invalid scan or lookback in {file}"
             );
@@ -179,10 +191,12 @@ pub(super) fn load(path: &Path) -> Result<Plan> {
                     "Invalid when in {file}"
                 );
                 ensure!(
-                    c.as_object()
-                        .unwrap()
-                        .keys()
-                        .all(|k| matches!(k.as_str(), "name" | "type" | "text" | "when")),
+                    c.as_object().unwrap().keys().all(|k| matches!(
+                        k.as_str(),
+                        "name" | "type" | "text" | "when"
+                    ) || k == "count"
+                        && c["type"] == "Tool count"
+                        || matches!(k.as_str(), "turn" | "tool") && c["type"] == "Tool result"),
                     "Unknown evaluator field in {file}"
                 );
             }
@@ -191,9 +205,6 @@ pub(super) fn load(path: &Path) -> Result<Plan> {
         }
     }
     Ok(Plan { project, entries })
-}
-fn trial(s: &str) -> bool {
-    s.starts_with("trial-") || s.starts_with("trial:")
 }
 pub fn validate_project(path: &Path) -> Result<Value> {
     let plan = load(path)?;
@@ -251,13 +262,9 @@ pub(super) fn install(c: &mut Connection, a: &App, plan: Plan) -> Result<()> {
             required(&r, "name")?,
             json!({"checks":r["checks"]}),
         )?;
-        let tag = if a.production {
-            p.tag.unwrap_or_default()
-        } else {
-            p.trial_tag.unwrap_or_else(|| format!("trial-{project}"))
-        };
+        let tag = p.tag.unwrap_or_default();
         let judge = eval::model_count(&r) > 0;
-        let budget = if judge && p.enabled {
+        let budget = if a.monitoring && judge && p.enabled {
             let limit = setting("OW_OBSERVE_JUDGE_DAILY_LIMIT")
                 .context("Set OW_OBSERVE_JUDGE_DAILY_LIMIT for file-managed judge policies")?
                 .parse::<usize>()?;
@@ -270,20 +277,32 @@ pub(super) fn install(c: &mut Connection, a: &App, plan: Plan) -> Result<()> {
             0
         };
         let mut body = json!({"project":project,"agent":p.agent,"owner":p.owner,"description":p.description,
-            "file":format!("quality/online-evaluations/{}.json",p.id),"active":p.enabled,
-            "tag":tag,"scope":p.scope,"sample":p.sampling.percentage,"interval":p.scan_minutes.unwrap_or(5),
+            "file":format!("quality/online-evaluations/{}.json",p.id),"active":a.monitoring && p.enabled,
+            "tag":tag,"scope":p.scope,"sample":p.sampling.percentage,"interval":p.schedule_minutes.or(p.scan_minutes).unwrap_or(5),
             "hours":p.lookback_hours.unwrap_or(24),"review":p.review_on_failure,"budget":budget,
             "rubric":{"id":rid,"rev":rr}});
+        if p.schedule_minutes.is_some() {
+            body["scheduled"] = json!(true);
+        }
+        if !a.monitoring {
+            body["configured"] = json!(p.enabled);
+        }
         if p.scope == "session" {
             body["inactivityMinutes"] = json!(p.inactivity_timeout_minutes.unwrap_or(10))
         }
         if judge {
             body["judgeConfig"] = json!(schedules::judge_id(a))
         }
-        if p.enabled {
+        if a.monitoring && p.enabled {
             jobs::validate_policy(&tx, a, service, &body)?;
         }
-        revision(&tx, service, "policy", &key, &p.name, body)?;
+        let revision = revision(&tx, service, "policy", &key, &p.name, body)?;
+        if a.monitoring && p.enabled && p.schedule_minutes.is_some() {
+            tx.execute(
+                "INSERT OR IGNORE INTO ticks VALUES(?,?,?,?)",
+                params![service, key, revision, now()],
+            )?;
+        }
         seen.insert((service.to_owned(), key));
     }
     let previous=db::array(&tx,"SELECT json_object('service',app,'id',id,'name',name,'data',json(body)) FROM docs d WHERE kind='policy' AND id LIKE 'repo-online-%' AND json_extract(body,'$.project')=? AND rev=(SELECT max(rev) FROM docs WHERE app=d.app AND kind=d.kind AND id=d.id)",[project])?;
@@ -309,8 +328,11 @@ pub(super) fn enabled(
     rev: i64,
     v: &Value,
 ) -> Result<bool> {
+    if a.perspectives && !a.monitoring {
+        return Ok(false);
+    }
     if !key.starts_with("repo-online-") {
-        return Ok(!a.production);
+        return Ok(!a.monitoring);
     }
     if a.project.as_deref() != v["project"].as_str() || v["active"] != true {
         return Ok(false);

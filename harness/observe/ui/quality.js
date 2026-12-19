@@ -7,6 +7,8 @@ const ruleTypes = [
   'Max tokens',
   'Max duration (s)',
   'Regex',
+  'Tool result',
+  'Tool count',
 ];
 const ruleHints = [
   'Judge instructions',
@@ -17,8 +19,16 @@ const ruleHints = [
   'Maximum tokens',
   'Maximum seconds',
   'Regular expression',
+  'Successful response starts with',
+  'Exact tool name',
 ];
-function checkField(index, text = '') {
+function checkField(index, text = '', check = {}) {
+  if (ruleTypes[index] === 'Tool count')
+    return field('spec',ruleHints[index],text) + '<label>Required calls<input name="count" type="number" min="0" max="2000" required value="'+esc(check.count ?? 1)+'"></label>';
+  if (ruleTypes[index] === 'Tool result')
+    return field('tool','Tool',check.tool || '') +
+      '<label>Expected turn<input type="number" name="turn" min="1" max="1000" required value="'+esc(check.turn || 1)+'"></label>'+
+      field('spec',ruleHints[index],text);
   if (index === 0) return area('spec', ruleHints[0], text, 'Describe the grading criteria.', 2);
   const input = field('spec', ruleHints[index], text);
   return index === 1 ? input.replace('<input ', '<input list="recordedTools" ') : input;
@@ -31,7 +41,7 @@ function toolSuggestions() {
 function blockHTML(c, opened) {
   const index = ruleTypes.indexOf(c.type);
   return `<details class="ruleblock" ${opened ? 'open' : ''}><summary>${icon('ChevronRight')}<span class="grow">${esc(c.name || 'New check')}</span><small>${c.type}</small></summary>
- <div class="formbox"><div class="halves">${field('label', 'Check name', c.name, 'Name this check')}${select('type', 'Check type', ruleTypes, c.type)}</div><div class="spec">${checkField(index,c.text)}</div>
+ <div class="formbox"><div class="halves">${field('label', 'Check name', c.name, 'Name this check')}${select('type', 'Check type', ruleTypes, c.type)}</div><div class="spec">${checkField(index,c.text,c)}</div>
  <label>Only if the request contains (optional)<input name="when" maxlength="100" value="${esc(c.when || '')}" placeholder="All requests"></label><div>${link('removecheck', 'Remove check', 'Minus')}</div></div></details>`;
 }
 
@@ -269,6 +279,8 @@ function readRule() {
       type: c.type,
       text: c.spec.trim(),
       when: c.when.trim(),
+      ...(c.type === 'Tool count' ? {count:Number(c.count)} : {}),
+      ...(c.type === 'Tool result' ? {tool:c.tool.trim(), turn:Number(c.turn)} : {}),
     })),
   };
 }
@@ -341,7 +353,7 @@ function scheduleTable(){
 
 function runActions() {
   return (
-    btn(typeof perspectiveContext==='function'&&selected()?.kind==='test_set'?'ow:grade:set':'newrun', 'Evaluate', 'Play') + (lib.schedules&&(typeof perspectiveContext!=='function'||trial)?btn('scheduleRun','Schedule','Clock'):'') +
+    btn(typeof perspectiveContext==='function'&&selected()?.kind==='test_set'?'ow:grade:set':'newrun', 'Evaluate', 'Play') + (lib.schedules&&(typeof perspectiveContext!=='function'||productionView())?btn('scheduleRun','Schedule','Clock'):'') +
     (feed.versions.length >= 2 ? cta('compare', typeof comparisonHead==='function'?'Compare variations':'Compare versions', 'GitCompareArrows') : '')
   );
 }
@@ -540,6 +552,7 @@ const policyStatus = d => d.detached ? 'Disconnected' : d.data.removed ? 'Remove
   d.judgeChanged ? (projectPolicy(d) ? 'Check judge' : 'Resave to approve judge') : 'Active';
 const policyActive = d => policyStatus(d) === 'Active';
 function online() {
+  if(typeof monitoring!=='undefined'&&monitoring.isMonitor())return monitoring.evaluations();
   const all = latestDocs('policy');
   return (
     head('Online Evals', (typeof groupsDialog==='function'?btn('dev:groups','Compare groups','GitCompareArrows'):'')+(productionView()?'':cta('newpolicy', 'New online eval')), esc(state.service) + ' · Last 24 hours') +
@@ -592,23 +605,6 @@ function inspectPolicy(d) {
     ${control ? '<small>Pause prevents new grading. Resuming can pick up eligible sessions in the lookback window.</small>'+control : ''}
   </div>`);
 }
-function exportTrial(d) {
-  const p = d.data, rule = doc('rubric',p.rubric.id,p.rubric.rev);
-  formDialog('Export saved policy', field('id','Policy ID','billing-check') +
-    field('agent','Agent ID',space.agents.length===1 ? space.agents[0] : '') +
-    field('owner','Owner') + field('description','Purpose') + field('tag','Production tag'),
-    'Prepare files',async v=>{
-      if(![v.id,v.agent].every(k=>/^[a-z][a-z0-9-]{0,39}$/.test(k)) || /^trial[-:]/.test(v.tag))
-        throw Error('Use lowercase IDs with hyphens and a non-trial production tag.');
-      const config = {...v,name:d.name,service:state.service,evaluator:v.id,scope:p.scope,trialTag:p.tag,
-        sampling:{percentage:p.sample},scanMinutes:p.interval,lookbackHours:p.hours,
-        ...(p.scope==='session'?{inactivityTimeoutMinutes:p.inactivityMinutes||10}:{}),
-        reviewOnFailure:p.review,enabled:false};
-      return ()=>showDialog('Project files', '<p>Copy both files into your project. Review and validate before enabling.</p>'+
-        '<code>quality/online-evaluations/'+esc(v.id)+'.json</code>'+rawBlock(config,'policy')+
-        '<code>quality/evaluators/'+esc(v.id)+'.json</code>'+rawBlock({id:v.id,name:rule.name,checks:rule.data.checks},'evaluator'));
-    });
-}
 function policyEditor(d) {
   if (d && typeof handoff!=='undefined'){
     handoff.set({policy:d.id});
@@ -621,7 +617,7 @@ function policyEditor(d) {
     return;
   }
   const p = d?.data || {
-    tag: typeof trialTag==='function'?trialTag():'',
+    tag: '',
     scope: 'session',
     sample: 10,
     hours: 24,
@@ -655,7 +651,7 @@ function policyEditor(d) {
     d ? 'Save revision' : 'Create online eval',
     async (v) => {
       const rubric = asRef(v.rule);
-      if(typeof trialTag==='function' && trialTag() && v.tag!==trialTag())throw Error('Keep the selected trial tag to isolate test traffic.');
+
       await save('policy', d, v.name, {
         rubric,
         scope: v.scope,
@@ -673,8 +669,6 @@ function policyEditor(d) {
     },
     true,
   );
-  if (d && typeof trialTag === 'function' && trialTag())
-    form.insertAdjacentHTML('beforeend', btn('policyexport:'+d.id, 'Export saved policy'));
   const sync = () => {
     const turn = form.elements.scope.value === 'turn';
     $('#inactivity').hidden = turn;
@@ -789,7 +783,7 @@ function reviewPage() {
    <div class="sideactions">${cta('decision:Confirmed', 'Confirm failure', 'Check')}${btn('decision:Dismissed', 'Dismiss')}${link('decision:Open', 'Save note')}</div>`
       : `<div><small>Note for developers</small><p>${esc(r.note || 'No note saved.')}</p></div>
     ${r.state === 'Confirmed' && !r.added ? '<p>Add this conversation to a test set to check whether the next version fixes the issue.</p>' : ''}
-    <div class="sideactions">${r.added ? btn('test_set:' + r.added, 'Open test set', 'Database') : r.state === 'Confirmed' ? cta('promote', 'Add to test set') : ''}${link('decision:Open', 'Reopen')}</div>`;
+    <div class="sideactions">${r.added ? btn('test_set:' + r.added, 'Open test set', 'Database') : r.state === 'Confirmed' ? cta('promote', 'Add to test set') : ''}${typeof monitoring!=='undefined'&&r.state==='Confirmed'?btn('mon:inputs','Export regression inputs','ArrowDownToLine'):''}${link('decision:Open', 'Reopen')}</div>`;
   return (
     title +
     `<div class="detailgrid"><section class="panel review-pane queue-list">${cardHead('Flagged sessions', `<small>${list.length}</small>`)}
@@ -915,8 +909,6 @@ async function qualityAction(name, a, b, target) {
       return;
     case 'runtrace':
       return openSession(job.result.rows[a].source, { view: state.view });
-    case 'policyexport':
-      return exportTrial(doc('policy',a));
     case 'policytoggle': {
       const d = doc('policy',a,+b);
       await post('v1/policy',{...ref(d),action:d.paused?'resume':'pause'});

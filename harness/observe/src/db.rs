@@ -59,6 +59,15 @@ impl App {
  CREATE TABLE IF NOT EXISTS evaluations(app TEXT NOT NULL,id TEXT NOT NULL,rev INTEGER NOT NULL,body TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(app,id,rev));
  CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,app TEXT NOT NULL,name TEXT NOT NULL,created INTEGER NOT NULL,state TEXT NOT NULL,request TEXT NOT NULL,result TEXT);
  CREATE INDEX IF NOT EXISTS history ON runs(app,created);
+ CREATE TABLE IF NOT EXISTS test_catalog(app TEXT NOT NULL,agent TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(app,agent));
+ CREATE TABLE IF NOT EXISTS monitoring_reports(app TEXT NOT NULL,id TEXT NOT NULL,created INTEGER NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(app,id));
+ CREATE TABLE IF NOT EXISTS test_reports(app TEXT NOT NULL,id TEXT NOT NULL,title TEXT NOT NULL,created INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(app,id));
+ CREATE TABLE IF NOT EXISTS simulated_runs(num INTEGER PRIMARY KEY AUTOINCREMENT,app TEXT NOT NULL,job TEXT NOT NULL UNIQUE REFERENCES recorded_jobs(id));
+ CREATE TABLE IF NOT EXISTS simulation_regrades(num INTEGER NOT NULL REFERENCES simulated_runs(num), job TEXT PRIMARY KEY REFERENCES recorded_jobs(id));
+ CREATE INDEX IF NOT EXISTS simulation_attempt ON simulation_regrades(num);
+ CREATE VIEW IF NOT EXISTS current_simulations AS
+ SELECT s.num,s.app,coalesce((SELECT g.job FROM simulation_regrades g JOIN recorded_jobs j ON g.job=j.id WHERE g.num=s.num AND j.state='completed' ORDER BY j.created DESC,g.rowid DESC LIMIT 1),s.job) job FROM simulated_runs s;
+ CREATE INDEX IF NOT EXISTS sim_service ON simulated_runs(app,num);
  CREATE TABLE IF NOT EXISTS recorded_jobs(id TEXT PRIMARY KEY, app TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, created INTEGER NOT NULL, state TEXT NOT NULL, cutoff INTEGER NOT NULL, selector TEXT NOT NULL, result TEXT, UNIQUE(app,key));
  CREATE TABLE IF NOT EXISTS saved_reports(app TEXT NOT NULL,id TEXT NOT NULL,rev INTEGER NOT NULL,created INTEGER NOT NULL,title TEXT NOT NULL,author TEXT NOT NULL,source TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(app,id,rev));
  CREATE INDEX IF NOT EXISTS saved_latest ON saved_reports(app,created DESC);

@@ -37,12 +37,12 @@ const handoff = {
     };
   },
   saved() {
-    const values = {};
-    if (trial && !space.prod) Object.assign(values, { trial: 1, tag: activeTag });
+    if (state.view==='testing') return this.set(testing.route());
+    const values = monitoring.query();
     if (agentFilter) values.agent = agentFilter;
     if (state.search) values.q = state.search;
     if (state.view === 'recorded') return;
-    if(state.view==='reports'&&savedDoc){this.set({report:savedDoc.id,rev:savedDoc.rev,...(trial?{trial:1,tag:activeTag}:{})});return}
+    if(state.view==='reports'&&savedDoc){this.set({report:savedDoc.id,rev:savedDoc.rev});return}
     if(['runs','list'].includes(state.view))Object.assign(values,filterState,{variation:this.variation,batch:this.batch});
     if (state.view === 'detail') {
       const g = state.detail.groups[state.turn],
@@ -60,7 +60,7 @@ const handoff = {
       if (state.view === 'list')
         Object.assign(values, { variation: this.variation, batch: this.batch, offset: state.offset });
       if (state.view === 'runs') {
-        if(trial)values.tab = activityTab;
+        if(space.prod)values.tab = activityTab;
         values.evaluation = this.evaluation;
       }
       if (state.view === 'review') Object.assign(values, { review: state.review, queue: state.queue });
@@ -71,17 +71,18 @@ const handoff = {
     const q = reportQuery,
       get = (k) => q.get(k);
     if (!get('app')) return refresh();
-    trial =
-      get('trial') === '1' ||
-      !!get('policy') ||
-      !!get('review') ||
-      ['online', 'review'].includes(get('view'));
-    activeTag = get('tag') || '';
     agentFilter = get('agent') || '';
     state.search = get('q') || '';
     this.variation = get('variation') || '';
     this.batch = get('batch') || '';
     for(const k of Object.keys(filterState))filterState[k]=get(k)||'';
+    if (get('test')) {
+      testing.fromURL(q);
+      state.view='testing';
+      return refresh();
+    }
+    if(get('monitor')==='reports'){state.view='monitorReports';return refresh()}
+    if(['continuous','scheduled','demand'].includes(get('monitor'))&&!get('policy')){state.view='online';return refresh()}
     if(get('report')){state.view='reports';savedDoc=await qualityPost('report',{id:get('report'),rev:Number(get('rev'))});return refresh()}
     if (get('evaluation')) {
       this.evaluation = get('evaluation');
@@ -93,10 +94,12 @@ const handoff = {
     if (get('session') || get('review') || get('policy')) {
       const ctx = await request('v1/overview', { app: state.service });
       const match = ctx.issues.find((r) => r.id === get('review'));
-      const item = ctx.sessions.find((s) => s.id === (match?.session || get('session')));
-      if (item) {
-        trial = !!item.trial;
-        activeTag = item.tag || '';
+      if(!ctx.monitoring && get('review'))throw Error('Review is available in Production.');
+      if(!ctx.monitoring && get('policy')){
+        state.view='runs';
+        await refresh();
+        monitoringPlan(get('policy'));
+        return;
       }
       if (get('review')) {
         if (!match) throw Error('Review is unavailable in this project.');
@@ -105,7 +108,7 @@ const handoff = {
         state.review = match.id;
         const ids = new Set(
           ctx.sessions
-            .filter((s) => !s.conflict && (ctx.prod ? !s.trial : s.tag === activeTag))
+            .filter(s=>!agentFilter||agentName(s)===agentFilter)
             .map((s) => s.id),
         );
         const pos = ctx.issues
@@ -123,11 +126,10 @@ const handoff = {
           .filter((d) => d.kind === 'policy' && d.id === get('policy'))
           .sort((a, b) => b.rev - a.rev)[0];
         if (!entry) throw Error('Unknown online evaluation.');
-        activeTag = entry.data.tag || '';
         state.view = 'online';
         await refresh();
         const d = doc('policy', entry.id);
-        if (!d) throw Error('Policy is outside this perspective.');
+        if (!d) throw Error('Policy is unavailable in this project.');
         policyEditor(d);
         return;
       }
@@ -178,6 +180,7 @@ const handoff = {
         'runs',
         'reports',
         'settings',
+        'monitorReports',
         'inline',
         'guard',
       ].includes(view)
@@ -185,7 +188,7 @@ const handoff = {
       state.view = view;
       if (view === 'review' && ['Open', 'Confirmed', 'Dismissed'].includes(get('queue')))
         state.queue = get('queue');
-      if (trial && view === 'runs' && ['recordings', 'history', 'schedules'].includes(get('tab')))
+      if (view === 'runs' && ['recordings', 'history', 'schedules'].includes(get('tab')))
         activityTab = get('tab');
       if (view === 'list' && /^\d{1,6}$/.test(get('offset'))) state.offset = Number(get('offset'));
     } else if (agentFilter) {

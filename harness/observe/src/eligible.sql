@@ -39,9 +39,6 @@ WHERE position = 1 AND closed_at >= ?2
       AND (NOT ?5 OR coalesce(json_extract(s.data,'$.turn_hash'),s.trace)=b.unit)
   ))
   -- A session belongs to one project and agent. Never grade a mixed identity.
-  AND (NOT ?12 OR NOT EXISTS (
-      SELECT 1 FROM spans s WHERE s.app=?1 AND s.sid=b.sid
-       AND (json_extract(data,'$.tag') GLOB 'trial-*' OR json_extract(data,'$.tag') GLOB 'trial:*')))
   AND (?9 IS NULL OR EXISTS (
     SELECT 1 FROM spans s WHERE s.app=?1 AND s.sid=b.sid
     GROUP BY s.sid HAVING min(seq)>?11

@@ -12,6 +12,19 @@ pub fn connect(root: &std::path::Path) -> Result<Connection> {
 
 pub fn init(root: &std::path::Path, active: &Definition) -> Result<String> {
     let mut db = connect(root)?;
+    #[cfg(not(feature = "combined-preview"))]
+    {
+        let tag: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+        let empty: bool =
+            db.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_master)", [], |r| {
+                r.get(0)
+            })?;
+        ensure!(
+            empty || tag == 0x4f575356,
+            "Choose a dedicated Serve state directory"
+        );
+        db.pragma_update(None, "application_id", 0x4f575356)?;
+    }
     db.execute_batch("PRAGMA journal_mode=WAL;")?;
     let tx = db.transaction_with_behavior(Immediate)?;
     tx.execute_batch(
@@ -29,16 +42,19 @@ pub fn init(root: &std::path::Path, active: &Definition) -> Result<String> {
     )?;
     tx.execute("INSERT OR IGNORE INTO identity VALUES(1,?)", [id()])?;
     let service = tx.query_row("SELECT service FROM identity", [], |r| r.get(0))?;
-    let spec = serde_json::to_string(active)?;
-    tx.execute(
-        "INSERT OR IGNORE INTO revisions VALUES(?,?)",
-        params![active.name(), spec],
-    )?;
-    let stored: Definition = serde_json::from_str(&definition(&tx, &active.name())?)?;
-    ensure!(
-        serde_json::to_string(&stored)? == spec,
-        "This revision is immutable. Choose a new revision in --config."
-    );
+    #[cfg(feature = "combined-preview")]
+    {
+        let spec = serde_json::to_string(active)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO revisions VALUES(?,?)",
+            params![active.name(), spec],
+        )?;
+        let stored: Definition = serde_json::from_str(&definition(&tx, &active.name())?)?;
+        ensure!(
+            serde_json::to_string(&stored)? == spec,
+            "This revision is immutable. Choose a new revision in --config."
+        );
+    }
     catalog::init(&tx, active)?;
     // An in-flight provider call has an unknown outcome. Never replay it after a crash.
     let interrupted = tx

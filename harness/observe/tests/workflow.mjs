@@ -91,7 +91,7 @@ const rule = {
     { name: 'Budget', type: 'Max tokens', text: '10000' },
   ],
 };
-export async function fixture(mode, project) {
+export async function fixture(mode, project, extra = []) {
   const dir = await mkdtemp(join(tmpdir(), 'ow-observe-'));
   const token = randomUUID(),
     ingest = randomUUID();
@@ -139,7 +139,7 @@ export async function fixture(mode, project) {
   }
   async function start(capture = true, judgeLimit) {
     await stop();
-    child = spawn(binary, [...(project ? ["--project",project] : []),...(mode ? ['--mode',mode] : []),'--db', join(dir, 'store.sqlite'), ...(capture ? ['--capture-content'] : [])], {
+    child = spawn(binary, [...extra,...(project ? ["--project",project] : []),...(mode ? ['--mode',mode] : []),'--db', join(dir, 'store.sqlite'), ...(capture ? ['--capture-content'] : [])], {
       env: {
         PATH: process.env.PATH,
         OW_OBSERVE_TOKEN: token,

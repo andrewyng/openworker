@@ -87,7 +87,7 @@ pub async fn quality(args: Vec<String>) -> Result<()> {
         Ok(v)
             if matches!(
                 args.first().map(String::as_str),
-                Some("report-export" | "report-template")
+                Some("report-export" | "report-template" | "test-export")
             ) =>
         {
             print!("{}", v["content"].as_str().context("Missing document")?)
@@ -105,7 +105,7 @@ async fn quality_request(args: &[String]) -> Result<Value> {
     let op = args.first().map(String::as_str).unwrap_or("help");
     if op == "help" || op == "--help" {
         return Ok(
-            json!({"usage":"quality OP [request.json|-]","operations":["discover","plan","apply","export","coverage","submit","result","wait","compare","report-template","report-preview","report-save","reports","report","report-export"],"env":["OW_SERVER_URL","OW_OBSERVE_TOKEN"],"api":"/api/v1/quality/"}),
+            json!({"usage":"quality OP [request.json|-]","operations":["test-config","test-index","test-runs","test-evidence","test-save","test-report","test-export","discover","plan","apply","export","coverage","submit","result","wait","compare","report-template","report-preview","report-save","reports","report","report-export"],"env":["OW_SERVER_URL","OW_OBSERVE_TOKEN"],"api":"/api/v1/quality/"}),
         );
     }
     ensure!(
@@ -113,6 +113,13 @@ async fn quality_request(args: &[String]) -> Result<Value> {
             && matches!(
                 op,
                 "discover"
+                    | "test-config"
+                    | "test-index"
+                    | "test-runs"
+                    | "test-evidence"
+                    | "test-save"
+                    | "test-report"
+                    | "test-export"
                     | "plan"
                     | "apply"
                     | "export"

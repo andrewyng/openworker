@@ -400,7 +400,7 @@ fn freeze(c: &Connection, v: &Value, j: &Value) -> Result<Value> {
                     models.insert(m?);
                 }
                 if opts("transcripts") || opts("tool_calls") {
-                    let capture = capture(&steps(c, app, sid, cutoff)?, sid);
+                    let capture = scoped_capture(c, app, sid, cutoff, row)?;
                     budget += capture.to_string().len();
                     ensure!(budget <= 8000000, "Reduce the raw evidence in this report");
                     raw.push((row["case"].clone(), label.clone(), capture));

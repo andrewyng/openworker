@@ -7,6 +7,7 @@ pub use eval::validate as validate_rubric;
 mod ingest;
 mod jobs;
 mod links;
+mod monitor;
 mod online;
 mod overview;
 pub use online::validate_project;
@@ -89,6 +90,7 @@ struct Config {
     perspectives: bool,
     project: Option<String>,
     production: bool,
+    monitoring: bool,
     dashboard: bool,
     deployment: Option<String>,
     token: String,
@@ -157,13 +159,16 @@ async fn gate(State(app): State<App>, req: Request<Body>, next: Next) -> Respons
     h.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'".parse().unwrap());
     res
 }
-async fn asset(axum::extract::Path(path): axum::extract::Path<String>) -> Response {
+pub async fn asset(axum::extract::Path(path): axum::extract::Path<String>) -> Response {
     let (mime, data): (&str, &[u8]) = match path.as_str() {
         "Inter-OFL.txt" => ("text/plain", include_bytes!("../ui/Inter-OFL.txt")),
         "ui.css" => ("text/css", include_bytes!("../ui/ui.css")),
         "app.js" => ("text/javascript", include_bytes!("../ui/app.js")),
         "perspectives.css" => ("text/css", include_bytes!("../ui/perspectives.css")),
         "perspectives.js" => ("text/javascript", include_bytes!("../ui/perspectives.js")),
+        "testing.css" => ("text/css", include_bytes!("../ui/testing.css")),
+        "monitor.js" => ("text/javascript", include_bytes!("../ui/monitor.js")),
+        "testing.js" => ("text/javascript", include_bytes!("../ui/testing.js")),
         "reports.js" => ("text/javascript", include_bytes!("../ui/reports.js")),
         "handoff.js" => ("text/javascript", include_bytes!("../ui/handoff.js")),
         "quality.js" => ("text/javascript", include_bytes!("../ui/quality.js")),
@@ -197,8 +202,8 @@ fn router(app: App) -> Router {
         html.replace("</head>",r#"<link rel="stylesheet" href="/workspace.css"></head>"#)
         .replace("<script src=\"/assets/quality.js\"></script>",r#"<script src="/assets/quality.js" data-workspace="true"></script><script src="/workspace.js"></script>"#)
     }else if app.perspectives {
-        html.replace("</head>",r#"<link rel="stylesheet" href="/assets/perspectives.css"></head>"#)
-            .replace("<script src=\"/assets/quality.js\"></script>",r#"<script src="/assets/quality.js" data-perspectives="true"></script><script src="/assets/handoff.js"></script><script src="/assets/perspectives.js"></script><script src="/assets/reports.js"></script>"#)
+        html.replace("</head>",r#"<link rel="stylesheet" href="/assets/perspectives.css"><link rel="stylesheet" href="/assets/testing.css"></head>"#)
+            .replace("<script src=\"/assets/quality.js\"></script>",r#"<script src="/assets/quality.js" data-perspectives="true"></script><script src="/assets/handoff.js"></script><script src="/assets/perspectives.js"></script><script src="/assets/testing.js"></script><script src="/assets/monitor.js"></script><script src="/assets/reports.js"></script>"#)
     }else{html.to_owned()})
 }),
         )
@@ -207,10 +212,14 @@ fn router(app: App) -> Router {
         .route("/api/session", get(api::session));
     if app.perspectives {
         api = api
-            .route("/api/v1/policy", post(online::pause))
             .route("/api/v1/archive", post(recovery::acknowledge))
             .route("/api/v1/overview", get(overview::index))
             .route("/api/v1/evidence", post(recorded::evidence));
+        if app.monitoring {
+            api = api
+                .route("/api/v1/policy", post(online::pause))
+                .route("/api/v1/monitor/:op", post(monitor::handle));
+        }
         if !app.production {
             api = api.route("/api/v1/import", post(ingest::import));
         }
@@ -223,10 +232,14 @@ fn router(app: App) -> Router {
             .route("/api/save", post(api::save))
             .route("/api/preview", post(eval::preview))
             .route("/api/experiment", post(jobs::experiment))
-            .route("/api/schedule", post(schedules::manage))
             .route("/api/run/:id", get(jobs::result))
-            .route("/api/scan", post(jobs::scan))
             .route("/api/metrics", get(api::metrics));
+        if !app.perspectives || app.production {
+            api = api.route("/api/schedule", post(schedules::manage));
+        }
+        if !app.perspectives || app.monitoring {
+            api = api.route("/api/scan", post(jobs::scan));
+        }
     }
     api.layer(DefaultBodyLimit::max(4 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), gate))
@@ -292,6 +305,7 @@ pub async fn serve(
     }
     let mut recorded_only = false;
     let mut dashboard = false;
+    let mut monitor = false;
     let mut project = None;
     let mut mode = None;
     let (mut builtin, mut capture, mut deployment, mut path, mut port, mut child) =
@@ -313,6 +327,7 @@ pub async fn serve(
             "--capture-content" => capture = true,
             "--recorded-only" => recorded_only = true,
             "--dashboard" => dashboard = true,
+            "--monitor" => monitor = true,
             "--project" if project.is_none() => {
                 project = Some(online::load(std::path::Path::new(&value()?))?)
             }
@@ -332,7 +347,7 @@ pub async fn serve(
                 return Ok(());
             }
             "--help" | "-h" => {
-                println!("openworker-observe [--db observe.sqlite | --recording sdk.sqlite --deployment NAME] [--port PORT] [--capture-content] [--recorded-only] [--mode dev|prod] [--project DIRECTORY] [--dashboard]\nopenworker-observe quality help\nopenworker-observe experiment URL FILE [--allow-execution]\nLoopback only. UI and OTLP credentials are printed once on startup.");
+                println!("openworker-observe [--db observe.sqlite | --recording sdk.sqlite --deployment NAME] [--port PORT] [--capture-content] [--recorded-only] [--mode dev|prod] [--project DIRECTORY] [--dashboard] [--monitor]\nopenworker-observe quality help\nopenworker-observe experiment URL FILE [--allow-execution]\nLoopback only. UI and OTLP credentials are printed once on startup.");
                 return Ok(());
             }
             _ => bail!("Unknown option. See --help"),
@@ -356,6 +371,10 @@ pub async fn serve(
             "Recorded-only mode cannot use a recording viewer or executor URL"
         );
     }
+    ensure!(
+        !monitor || recorded_only && project.is_some(),
+        "--monitor requires --mode dev and an explicit project"
+    );
     let path = path.unwrap_or_else(|| PathBuf::from("observe.sqlite"));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let address = listener.local_addr()?.to_string();
@@ -388,6 +407,7 @@ pub async fn serve(
         perspectives: recorded_only,
         project: project.as_ref().map(|p| p.project.clone()),
         production: mode.as_deref() == Some("prod"),
+        monitoring: monitor || mode.as_deref() == Some("prod"),
         dashboard: mode.as_deref() != Some("prod") || dashboard,
         deployment,
         token,
@@ -422,6 +442,21 @@ pub async fn serve(
             .open(lock)?;
         fs2::FileExt::try_lock_exclusive(&file)
             .context("Observe is already running on this file")?;
+        if recorded_only {
+            // Explicit --db paths must not silently mix rehearsal and development traffic.
+            let c = app.db()?;
+            c.execute_batch("CREATE TABLE IF NOT EXISTS observe_mode(singleton INTEGER PRIMARY KEY CHECK(singleton=1), production INTEGER NOT NULL)")?;
+            c.execute(
+                "INSERT OR IGNORE INTO observe_mode VALUES(1,?)",
+                [app.production],
+            )?;
+            let prod: bool = c.query_row(
+                "SELECT production FROM observe_mode WHERE singleton=1",
+                [],
+                |r| r.get(0),
+            )?;
+            ensure!(prod==app.production,"This database belongs to the other Observe mode. Use a separate state directory or database.");
+        }
         if let Some(plan) = project {
             online::install(&mut app.db()?, &app, plan)?;
         }

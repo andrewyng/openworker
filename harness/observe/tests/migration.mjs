@@ -1,9 +1,8 @@
 // Inject crash states while the server is stopped. No agent or judge service is needed.
 import { createRequire } from 'node:module';
-import { fixture, batch, span, until } from './workflow.mjs';
+import { fixture, until } from './workflow.mjs';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { setTimeout as sleep } from 'node:timers/promises';
 const f = await fixture('dev');
 try {
   const app = 'support-bot';
@@ -61,7 +60,7 @@ try {
   assert.equal(db("SELECT status FROM online WHERE id='held'")[0][0], 'interrupted');
   assert.deepEqual(await f.api('api/run/' + original.id), result);
   assert.equal((await f.api('api/library?app=elsewhere')).quarantine.length, 0);
-  for (const action of ['resume', 'remove']) await f.api('api/schedule', { app, id: 'active', action }, 400);
+  for (const action of ['resume', 'remove']) await f.api('api/schedule', { app, id: 'active', action }, 404);
   await f.api('api/v1/archive', { app: 'elsewhere', id: 'queued', kind: 'run' }, 400);
   if (process.env.OBSERVE_PLAYWRIGHT) {
     const { chromium } = createRequire(import.meta.url)(process.env.OBSERVE_PLAYWRIGHT);
@@ -70,6 +69,7 @@ try {
       const p = await browser.newPage();
       p.setDefaultTimeout(6000);
       await p.goto(f.url());
+      await p.click('[data-do="view:settings"]');
       await p.click('[data-do="view:runs"]');
       await p.getByText('7 legacy items held for review').click();
       await p.locator('[data-do^="ow:archive:"]').first().click();
@@ -84,31 +84,15 @@ try {
   assert.equal((await f.lib()).quarantine.length, 0);
   assert.deepEqual(JSON.parse(db("SELECT request FROM runs WHERE id='queued'")[0][0]), legacy);
   assert.equal(f.calls.length, 0);
-  // One judge reservation per day, even on a new policy revision or repeated delivery.
-  const traces = batch(
-    [1, 2].map((i) =>
-      span(
-        i,
-        i,
-        { 'gen_ai.prompt': 'hello', 'gen_ai.completion': 'yes', 'observe.complete': true },
-        'case-' + i,
-      ),
-    ),
+  await f.api('api/save', { app, kind: 'policy', name: 'Dev policy', data: {} }, 400);
+  await f.api(
+    'api/experiment',
+    { ...submit, schedule: { at: Date.now() + 60000, minutes: 0, authorized: true } },
+    400,
   );
-  await f.api('v1/traces', traces);
-  const policy = await f.policy(judge);
-  const scored = await until(f.lib, (l) =>
-    l.online.some((r) => r.id === policy.id && r.total === 1 && r.passed + r.failed + r.unknown === 1),
-  );
-  const doc = scored.docs.find((d) => d.id === policy.id);
-  await f.api('api/save', { app, ...policy, name: 'Budget', kind: 'policy', data: doc.data });
-  await f.api('v1/traces', traces);
-  await f.start();
-  await sleep(1600);
-  assert.equal(f.calls.length, 1);
-  assert.equal(db('SELECT sum(units) FROM online WHERE policy=?', [policy.id])[0][0], 1);
+  assert.equal((await f.lib()).online.length, 0);
   console.log(
-    'PASS legacy quarantine, interrupted work, saved answers, project isolation, daily judge budget, retry and restart',
+    'PASS legacy quarantine, interrupted work, saved answers, project isolation, dev monitoring disabled',
   );
 } finally {
   await f.close();

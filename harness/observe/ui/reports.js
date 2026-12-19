@@ -1,5 +1,5 @@
 // Developer workspace. Filters and links share one state so a copied view survives reload.
-const filterState = { model: '', day: '', collectionTag: '', tool: '', outcome: '', set: '', evaluator: '' };
+const filterState = { simulationSource:'', simulationGrade:'', model: '', day: '', collectionTag: '', tool: '', outcome: '', set: '', evaluator: '' };
 const selectedRuns = new Set();
 let savedDoc = null,
   papers = [],
@@ -31,6 +31,11 @@ function sameDay(stamp) {
 }
 function sessionMatch(s) {
   const f = filterState;
+  if(!space.prod && (f.simulationSource||f.simulationGrade)){
+    const record=testing.forSession(s.id);
+    if(f.simulationSource && f.simulationSource!==(record?'simulated':'other'))return false;
+    if(f.simulationGrade && f.simulationGrade!==record?.s.status)return false;
+  }
   return (
     (!f.model || s.model === f.model) &&
     sameDay(s.end) &&
@@ -92,6 +97,7 @@ function filters(sessions) {
   return `<div class="scopeRow">
  <label class="field">${icon('Search')}<input id="inlineFind" type="search" value="${esc(state.search)}" placeholder="Search ${sessions ? 'sessions' : 'eval runs'}" aria-label="Search ${sessions ? 'sessions' : 'eval runs'}"></label>
  ${selectBy('agent', 'Agents', uniqueAgents(rows), agentFilter)}
+ ${sessions&&!space.prod&&testing.active()?selectBy('simulationSource','Sources',['simulated','other'],f.simulationSource)+selectBy('simulationGrade','Grades',['pass','fail','unknown'],f.simulationGrade):''}
  ${selectBy(
    'variation',
    'Variations',
@@ -227,16 +233,16 @@ function evalRunsPage() {
       .toLowerCase()
       .includes(state.search.toLowerCase());
   });
-  const schedules = trial && activityTab === 'schedules';
+  const schedules = space.prod && activityTab === 'schedules';
   const top =
     head(
       'Eval runs',
       schedules
         ? cta('scheduleRun', 'Schedule evaluation', 'Clock')
-        : btn('ow:grade:set', 'Evaluate test set', 'Database') +
+        : (space.prod?'':btn('ow:testPlan','Test monitoring plan','Radio')) + btn('ow:grade:set', 'Evaluate test set', 'Database') +
             cta('ow:grade', 'Evaluate sessions', 'FlaskConical'),
     ) +
-    (trial
+    (space.prod
       ? tabs(
           [
             ['recordings', 'Eval runs'],

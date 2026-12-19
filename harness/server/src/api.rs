@@ -36,11 +36,14 @@ fn status(e: anyhow::Error) -> StatusCode {
     StatusCode::INTERNAL_SERVER_ERROR
 }
 type Reply = Result<Json<Value>, StatusCode>;
-fn header<'a>(h: &'a HeaderMap, k: &str) -> &'a str {
+pub(super) fn header<'a>(h: &'a HeaderMap, k: &str) -> &'a str {
     h.get(k).and_then(|v| v.to_str().ok()).unwrap_or_default()
 }
 async fn auth(State(s): State<Shared>, req: Request<Body>, next: Next) -> Response {
     let h = req.headers();
+    #[cfg(not(feature = "combined-preview"))]
+    let operator = false;
+    #[cfg(feature = "combined-preview")]
     let operator = s.observe.operator(
         header(h, "authorization")
             .strip_prefix("Bearer ")
@@ -73,20 +76,24 @@ async fn auth(State(s): State<Shared>, req: Request<Body>, next: Next) -> Respon
     res
 }
 pub fn routes(s: Shared) -> Router {
-    Router::new()
+    let router = Router::new()
         .route(
             "/v1/capabilities",
             get(|State(s): State<Shared>| async move {
+                #[cfg(not(feature="combined-preview"))]
+                return Ok::<_, StatusCode>(Json(json!({"apiVersion":"1","serviceId":s.service,"namespace":"default","features":{"sessions":true,"events":"sse","controls":true,"standalone":true,"agentVariations":true,"sessionTags":true,"applicationCallbacks":true},"limits":{"textBytes":32000,"idempotencyKeyBytes":100}})));
+                #[cfg(feature="combined-preview")]
+                {
                 let agent = s.db(|c| catalog::resolve(c, "support-assistant")).await.map_err(status)?;
                 Ok::<_, StatusCode>(Json(
                     json!({"apiVersion":"1","serviceId":s.service,"namespace":"default","agent":agent,"features":{"sessions":true,"events":"sse","controls":true,"standalone":true,"agentVariations":true,"sessionTags":true,"attachments":false,"workspaceProviders":false},"limits":{"textBytes":32000,"idempotencyKeyBytes":100}}),
                 ))
+                }
             }),
         )
         .route("/v1/auth/me", get(|| async { Json(json!({"principal":"local-app"})) }))
         .route("/v1/agents/:agent", get(agent))
         .route("/v1/agents/:agent/variations", get(variations))
-        .route("/v1/catalog", post(save_configuration))
         .route("/v1/sessions", post(create))
         .route("/v1/sessions/:sid", get(snapshot))
         .route("/v1/sessions/:sid/close", post(close))
@@ -95,6 +102,12 @@ pub fn routes(s: Shared) -> Router {
         .route("/v1/sessions/:sid/events", get(events))
         .route("/v1/sessions/:sid/controls", post(control))
         .route("/v1/sessions/:sid/controls/:key", get(receipt))
+        ;
+    #[cfg(feature = "combined-preview")]
+    let router = router.route("/v1/catalog", post(save_configuration));
+    #[cfg(not(feature = "combined-preview"))]
+    let router = router.merge(callbacks::routes());
+    router
         .layer(DefaultBodyLimit::max(160000))
         .layer(middleware::from_fn_with_state(s.clone(), auth))
         .with_state(s)
@@ -169,6 +182,8 @@ async fn create(State(s): State<Shared>, h: HeaderMap, Json(body): Json<Value>) 
         let agent = catalog::resolve(tx, name)?;
         let spec: Definition = serde_json::from_str(&store::definition(tx, &agent)?)?;
         conflict(spec.endpoint == s.active.endpoint && capabilities::validate(&spec).is_ok())?;
+        #[cfg(not(feature="combined-preview"))]
+        conflict(s.connections.online(&agent))?;
         let sid = id();
         tx.execute("INSERT INTO sessions(sid,agent) VALUES(?,?)", params![sid, agent])?;
         if let Some(value) = b.get("tag") {
@@ -229,12 +244,21 @@ async fn send(
         let (agent, closed) = lookup(tx, &sid)?;
         conflict(!closed && !store::active(tx, &sid)?)?;
         let spec: Definition = serde_json::from_str(&store::definition(tx, &agent)?)?;
+        #[cfg(not(feature="combined-preview"))]
+        conflict(s.connections.online(&agent))?;
         let (safe, hits) = capabilities::redact(&spec, text);
         let text = safe.as_str();
         let (rid, submission) = (id(), id());
         capabilities::record(tx, &rid, &hits)?;
         let approval = (s.active.require_approval||spec.require_approval).then(|| store::approval(&sid, &rid, &agent, text));
         tx.execute("INSERT INTO runs(rid,sid,submission,request,status,approval,started,capture) VALUES(?,?,?,?,?,?,?,?)", params![rid, sid, submission, text, if approval.is_some() { "waiting" } else { "queued" }, approval.as_ref().map(Value::to_string), now(), s.observe.captures_content()])?;
+        #[cfg(not(feature="combined-preview"))]
+        {
+            let key=s.connections.identity(&agent).map_err(|_|Reject(StatusCode::CONFLICT))?;
+            let dest=s.observe.destination.as_ref().map(|(url,_)|digest(url.as_str()));
+            tx.execute("INSERT INTO dispatch VALUES(?,?,?)",params![rid,key,dest])?;
+            if dest.is_none(){tx.execute("UPDATE runs SET exported=1 WHERE rid=?",[&rid])?;}
+        }
         store::event(tx, &sid, Some(&rid), "turn_started", json!({"submissionId":submission}))?;
         if let Some(a) = approval {
             store::event(tx, &sid, Some(&rid), "approval_requested", a)?;
@@ -381,6 +405,7 @@ async fn variations(State(s): State<Shared>, Path(family): Path<String>) -> Repl
     .map_err(status)
 }
 
+#[cfg(feature = "combined-preview")]
 async fn save_configuration(
     State(s): State<Shared>,
     h: HeaderMap,

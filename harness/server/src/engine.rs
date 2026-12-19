@@ -12,18 +12,33 @@ pub(super) struct Work {
 }
 
 pub fn start(s: Shared) {
-    let publisher = s.clone();
-    tokio::spawn(async move {
-        let mut updates = publisher.updates.subscribe();
-        loop {
-            match export_one(&publisher).await {
-                Ok(true) => continue,
-                Err(e) => eprintln!("Observe delivery pending: {e}"),
-                _ => {}
+    #[cfg(feature = "combined-preview")]
+    let export = true;
+    #[cfg(not(feature = "combined-preview"))]
+    let export = s.observe.destination.is_some();
+    if export {
+        let publisher = s.clone();
+        tokio::spawn(async move {
+            let mut updates = publisher.updates.subscribe();
+            let mut delay = 1;
+            loop {
+                match export_one(&publisher).await {
+                    Ok(true) => {
+                        delay = 1;
+                        continue;
+                    }
+                    Err(e) => {
+                        eprintln!("Observe delivery pending: {e}");
+                        tokio::time::sleep(Duration::from_secs(delay)).await;
+                        delay = (delay * 2).min(30);
+                        continue;
+                    }
+                    _ => {}
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(1), updates.changed()).await;
             }
-            let _ = tokio::time::timeout(Duration::from_secs(1), updates.changed()).await;
-        }
-    });
+        });
+    }
     tokio::spawn(async move {
         let mut updates = s.updates.subscribe();
         loop {
@@ -103,14 +118,15 @@ pub(super) async fn execute(
     let root = trial
         .map(|p| p.to_owned())
         .unwrap_or_else(|| s.root.join("sessions").join(&work.sid));
-    let h = Harness::builder()
+    let builder = Harness::builder()
         .state_dir(root.join("runtime"))
         .persist_sessions(true)
         .sandbox(Sandbox::Off)
         .recording(RecordingConfig::sqlite(root.join("recording.sqlite")))
-        .model_provider(provider)
-        .embedded()
-        .await?;
+        .model_provider(provider);
+    #[cfg(not(feature = "combined-preview"))]
+    let builder = builder.executable(env::current_exe()?);
+    let h = builder.embedded().await?;
     let result = infer(s, &h, work).await;
     if let Err(e) = h.shutdown().await {
         eprintln!("Host shutdown failed: {e}")
@@ -118,7 +134,7 @@ pub(super) async fn execute(
     result
 }
 async fn infer(s: &Shared, h: &Harness, work: Work) -> Result<(String, Option<Value>)> {
-    let d = work.definition;
+    let d = work.definition.clone();
     capabilities::install(h, s, &d, &work.sid, &work.rid).await?;
     let mut prompt = d.instructions.clone();
     for (name, content) in capabilities::SKILLS {
@@ -126,12 +142,16 @@ async fn infer(s: &Shared, h: &Harness, work: Work) -> Result<(String, Option<Va
             prompt.push_str(&format!("\n{name}: {content}"));
         }
     }
+    #[cfg(feature = "combined-preview")]
+    let (agent_name, namespace) = ("support", "support");
+    #[cfg(not(feature = "combined-preview"))]
+    let (agent_name, namespace) = (d.family.as_str(), "app");
     let agent = h
         .create_agent(
-            Agent::new("support")
+            Agent::new(agent_name)
                 .instructions(prompt)
                 .model("Local", d.model.clone())
-                .tools(d.tools.iter().map(|k| format!("support.{k}")))
+                .tools(d.tools.iter().map(|k| format!("{namespace}.{k}")))
                 .approvals(if d.tools.is_empty() {
                     Approvals::default()
                 } else {
@@ -157,7 +177,7 @@ async fn infer(s: &Shared, h: &Harness, work: Work) -> Result<(String, Option<Va
             agent
                 .resume_session(SessionRef {
                     session_id: row["id"].as_str().context("Invalid session")?.into(),
-                    agent: "support".into(),
+                    agent: agent_name.into(),
                     team: None,
                 })
                 .await?
@@ -196,6 +216,22 @@ async fn infer(s: &Shared, h: &Harness, work: Work) -> Result<(String, Option<Va
     if let Some(tid) = response.turn_id {
         let obs = h.observability();
         let _ = obs.flush(3000).await;
+        #[cfg(not(feature = "combined-preview"))]
+        if let Ok(timeline) = obs
+            .timeline(TraceQuery::turn(session.id(), tid.clone()))
+            .await
+        {
+            let rid = work.rid.clone();
+            let steps = serde_json::to_string(&timeline.page.steps)?;
+            s.write(move |tx| {
+                tx.execute(
+                    "INSERT OR REPLACE INTO timelines VALUES(?,?)",
+                    params![rid, steps],
+                )?;
+                Ok(())
+            })
+            .await?;
+        }
         if let Ok(record) = obs.run_record(TraceQuery::turn(session.id(), tid)).await {
             usage = Some(serde_json::to_value(record.usage.agent)?);
         }
@@ -205,28 +241,39 @@ async fn infer(s: &Shared, h: &Harness, work: Work) -> Result<(String, Option<Va
         response.final_output.context("Missing assistant message")?,
     );
     if !hits.is_empty() {
-        s.write(move |tx| capabilities::record(tx, &work.rid, &hits))
+        let rid = work.rid.clone();
+        s.write(move |tx| capabilities::record(tx, &rid, &hits))
             .await?;
     }
+    #[cfg(not(feature = "combined-preview"))]
+    callbacks::evaluate(s, &d, &work, &reply).await?;
     Ok((reply, usage))
 }
 
 fn attr(k: &str, v: &str) -> Value {
     json!({"key":k,"value":{"stringValue":v}})
 }
-fn next_batch(c: &Connection) -> Result<Option<(String, Value)>> {
+fn next_batch(
+    c: &Connection,
+    destination: Option<String>,
+    allow_content: bool,
+) -> Result<Option<(String, Value)>> {
+    #[cfg(feature = "combined-preview")]
+    let eligible = "?1 IS NULL";
+    #[cfg(not(feature = "combined-preview"))]
+    let eligible = "EXISTS(SELECT 1 FROM dispatch WHERE run=rid AND destination=?1)";
     let mut stmt = c.prepare(
-        "SELECT rid,sid,status,request,answer,started,ended,usage,definition,capture,coalesce(source,'application'),tag
+        &format!("SELECT rid,sid,status,request,answer,started,ended,usage,definition,capture,coalesce(source,'application'),tag
  FROM runs JOIN sessions USING(sid) JOIN revisions ON sessions.agent=revisions.name LEFT JOIN origins USING(sid) LEFT JOIN session_tags USING(sid)
- WHERE ended IS NOT NULL AND exported=0 ORDER BY runs.rowid LIMIT 1",
+ WHERE ended IS NOT NULL AND exported=0 AND {eligible} ORDER BY runs.rowid LIMIT 1"),
     )?;
-    let mut q = stmt.query([])?;
+    let mut q = stmt.query([destination])?;
     let Some(r) = q.next()? else { return Ok(None) };
     let rid: String = r.get(0)?;
     let sid: String = r.get(1)?;
     let status: String = r.get(2)?;
     let d: Definition = serde_json::from_str(&r.get::<_, String>(8)?)?;
-    let capture = r.get::<_, bool>(9)?;
+    let capture = allow_content && r.get::<_, bool>(9)?;
     let mut common = vec![
         attr("gen_ai.conversation.id", &sid),
         attr("gen_ai.turn.id", &rid),
@@ -271,7 +318,19 @@ fn next_batch(c: &Connection) -> Result<Option<(String, Value)>> {
     ];
     for (i, item) in capabilities::effects(c, &rid)?.into_iter().enumerate() {
         let mut fields = common.clone();
-        let operation = if let Some(name) = item["tool"].as_str() {
+        let operation = if let Some(name) = item["evaluation"].as_str() {
+            fields.push(attr("observe.eval.name", name));
+            if let Some(status @ ("pass" | "fail")) = item["status"].as_str() {
+                fields.push(
+                    json!({"key":"observe.eval.passed","value":{"boolValue":status=="pass"}}),
+                );
+            }
+            fields.push(attr(
+                "openworker.outcome",
+                item["status"].as_str().unwrap_or("unknown"),
+            ));
+            "inline.eval".to_owned()
+        } else if let Some(name) = item["tool"].as_str() {
             fields.push(attr("gen_ai.tool.name", name));
             fields.push(attr(
                 "openworker.outcome",
@@ -286,6 +345,17 @@ fn next_batch(c: &Connection) -> Result<Option<(String, Value)>> {
             }
             "execute_tool".to_owned()
         } else {
+            if let Some(target) = item["target"].as_str() {
+                fields.push(attr("observe.guardrail.tool", target));
+                fields.push(attr(
+                    "observe.guardrail.name",
+                    item["rule"].as_str().unwrap_or_default(),
+                ));
+                fields.push(attr(
+                    "observe.guardrail.action",
+                    item["action"].as_str().unwrap_or_default(),
+                ));
+            }
             fields.push(attr(
                 "openworker.sandbox.enforcement",
                 item["action"].as_str().unwrap_or("redacted"),
@@ -296,13 +366,13 @@ fn next_batch(c: &Connection) -> Result<Option<(String, Value)>> {
                 item["rule"].as_str().unwrap_or_default()
             )
         };
-        let at = item["start"]
-            .as_i64()
-            .unwrap_or(if item["phase"] == "output" {
+        let at = item["start"].as_i64().unwrap_or(
+            if item["phase"] == "output" || item.get("evaluation").is_some() {
                 end
             } else {
                 start
-            });
+            },
+        );
         let until = item["end"].as_i64().unwrap_or(at).max(at);
         spans.push(json!({"traceId":rid,"parentSpanId":parent,"spanId":&digest(&format!("{rid}-{i}"))[..16],"name":operation,"attributes":fields,
         "startTimeUnixNano":format!("{at}000000"),"endTimeUnixNano":format!("{until}000000"),"status":{"code":1}}));
@@ -312,7 +382,16 @@ fn next_batch(c: &Connection) -> Result<Option<(String, Value)>> {
 }
 // Stable span IDs make the outbox idempotent across a crash after ingest.
 async fn export_one(s: &Server) -> Result<bool> {
-    let Some((rid, batch)) = s.db(next_batch).await? else {
+    #[cfg(feature = "combined-preview")]
+    let destination = None;
+    #[cfg(not(feature = "combined-preview"))]
+    let destination = s
+        .observe
+        .destination
+        .as_ref()
+        .map(|(url, _)| digest(url.as_str()));
+    let capture = s.observe.captures_content();
+    let Some((rid, batch)) = s.db(move |c| next_batch(c, destination, capture)).await? else {
         return Ok(false);
     };
     s.observe.record(batch).await?;

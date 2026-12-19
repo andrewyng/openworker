@@ -72,7 +72,7 @@ fn sessions_data(c: &mut Connection, a: &App, f: Filter) -> Result<Value> {
             if a.builtin {
                 "SELECT DISTINCT json_quote(deployment) FROM ow_observation_steps ORDER BY deployment"
             } else {
-                "SELECT json_quote(app) FROM (SELECT app FROM spans UNION SELECT app FROM docs) ORDER BY app"
+                "SELECT json_quote(app) FROM (SELECT app FROM spans UNION SELECT app FROM docs UNION SELECT app FROM test_catalog) ORDER BY app"
             },
             [],
         )?
@@ -257,8 +257,8 @@ pub(super) fn save_data(
     let service = required(&data, "app")?.to_owned();
     let kind = required(&data, "kind")?.to_owned();
     ensure!(
-        !a.production || kind != "policy",
-        "Manage production policies in project files"
+        !a.perspectives || kind != "policy",
+        "Manage monitoring policies in project files"
     );
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let rev = data["rev"].as_i64().unwrap_or(0);

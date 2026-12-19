@@ -47,6 +47,21 @@ class Tests(unittest.TestCase):
                         )
         return spans
 
+    def test_guardrail_metadata_without_content(self):
+        self.init(capture=False)
+        with self.assertRaises(RuntimeError):
+            observe.guardrail("consent", action="block")
+        with observe.session("s", agent="billing", complete=True):
+            with self.assertRaises(ValueError):
+                observe.guardrail("consent", action="unknown")
+            observe.guardrail("consent", action="block", tool="refund")
+        event = self.spans()[0]
+        self.assertEqual(event["observe.guardrail.name"], "consent")
+        self.assertEqual(event["observe.guardrail.action"], "block")
+        self.assertEqual(event["observe.guardrail.tool"], "refund")
+        self.assertNotIn("observe.complete", event)
+        self.assertNotIn("input.value", event)
+
     def test_manual(self):
         self.init()
 

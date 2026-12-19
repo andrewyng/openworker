@@ -3,6 +3,7 @@
 from openworker_observe import (
     agent,
     flush,
+    guardrail,
     init,
     model,
     record_usage,
@@ -15,6 +16,7 @@ from openworker_observe import (
 __all__ = [
     "agent",
     "flush",
+    "guardrail",
     "init",
     "model",
     "record_usage",

@@ -1,5 +1,5 @@
 // Same disposable loopback fixture as browser.mjs. There is no executor in this mode.
-import { fixture, batch, span, until } from './workflow.mjs';
+import { fixture, batch, span } from './workflow.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const { chromium } = createRequire(import.meta.url)(process.env.OBSERVE_PLAYWRIGHT || 'playwright');
@@ -42,15 +42,14 @@ try {
   const trace = batch([record(1, 'dev'), record(2, 'trial-first'), record(3, 'trial-second')]);
   await f.api('api/v1/import', { app: 'wrong', trace }, 400);
   await f.api('api/v1/import', { app, trace });
-  const rule = await f.save('rubric', {
+  await f.save('rubric', {
     checks: [{ name: 'Resolution', type: 'Text contains', text: 'case #' }],
   });
-  await f.policy(rule, { tag: 'trial-first', budget: 0 });
-  await until(f.lib, (data) => data.reviews.length === 1);
+  assert.equal((await f.lib()).reviews.length, 0);
   await click('reload');
   await wait('.agent-bar');
   assert.match(await p.innerText('main'), /Question 1/);
-  assert.doesNotMatch(await p.innerText('main'), /Question [23]/);
+  assert.match(await p.innerText('main'), /Question [23]/);
   await click('ow:variations:0');
   await wait('.sheet tbody tr');
   await click('ow:tab:sessions');
@@ -80,44 +79,35 @@ try {
   await submit();
   await p.waitForURL((u) => u.searchParams.has('recorded') && u.searchParams.get('recorded') !== id);
   await p.getByText('Answer 1', { exact: true }).waitFor();
-  await click('ow:menu');
-  await click('ow:switch:trial');
-  await wait('#trialBatch');
-  await p.selectOption('#trialBatch', 'trial-first');
-  await wait('[data-do^="ow:issue:"]');
-  assert.doesNotMatch(await p.innerText('main'), /Question [13]/);
-  await p.locator('[data-do^="ow:issue:"]').first().click();
-  await wait('.reviewer');
-  await p.fill('[name=reviewNote]', 'Missing ticket');
-  await click('ow:menu');
-  await click('ow:switch:dev');
-  assert.equal(await p.inputValue('[name=reviewNote]'), 'Missing ticket');
-  await click('decision:Confirmed');
-  await click('promote');
-  await p.fill('input[name=newName]', 'Review cases');
-  await submit();
-  await wait('[data-do="ow:inputs"]');
-  await click('ow:menu');
-  await click('ow:switch:dev');
-  await wait('.case-saved');
+  await p.goto(new URL('/?app=support-bot&view=online&trial=1', f.url()).href);
+  await wait('.agent-bar');
+  assert.equal(
+    await p.locator('[data-do="ow:menu"],[data-do="view:online"],[data-do="view:review"]').count(),
+    0,
+  );
   await click('view:list');
   await wait('.sheet');
-  assert.doesNotMatch(await p.innerText('main'), /Question [23]/);
+  assert.match(await p.innerText('main'), /Question [23]/);
   assert.equal(await p.locator('.top .search,[data-do="view:comparisons"]').count(), 0);
   await p.fill('#inlineFind', 'No such session');
   await wait('.sheet .empty:not([hidden])');
   await p.fill('#inlineFind', 'Question 1');
   await wait('.sheet tbody tr');
+  await click('view:settings');
   await click('view:runs');
   await wait('.runInfo');
   assert.equal(await p.locator('[data-do="ow:activity:schedules"]').count(), 0);
+  await click('ow:testPlan');
+  await wait('dialog [data-do="ow:readiness"]');
+  await click('close');
+  await click('view:settings');
   await click('view:reports');
   await p.getByRole('heading', { name: 'Reports', exact: true }).waitFor();
   assert.equal(await p.innerText('h1'), 'Reports');
   assert.deepEqual(errors, []);
   assert.equal(f.calls.length, 0);
   console.log(
-    'PASS perspectives, onboarding, import, trace, grading, frozen responses, isolation, review capture, history and no executor calls',
+    'PASS perspectives, onboarding, import, trace, grading, frozen responses, isolation, mode pinning, history and no executor calls',
   );
 } finally {
   await f.close();

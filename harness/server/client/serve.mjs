@@ -1,0 +1,115 @@
+// Standalone companion for the existing Agent harness SDK Service handle.
+// Functions and credentials never enter the registration descriptor.
+export async function registerAgent(service, definition) {
+  if (!service.capabilities.features?.applicationCallbacks) throw Error('Connect to a Serve instance');
+  const {
+    name,
+    title = name,
+    variation = 'Original',
+    instructions,
+    model,
+    tools = {},
+    checks = {},
+    requireApproval = false,
+  } = definition;
+  const callbacks = new Map();
+  const descriptors = Object.entries(tools).map(([name, spec]) => {
+    const { execute, description, inputSchema, version = '1', guard } = spec;
+    if (typeof execute !== 'function' || (guard && typeof guard.check !== 'function'))
+      throw Error('Expected a tool handler and a callable guard if supplied');
+    callbacks.set(name, { execute, check: guard?.check });
+    return {
+      name,
+      description,
+      inputSchema,
+      version,
+      guard: guard && { name: guard.name, method: guard.method ?? 'Code', description: guard.description },
+    };
+  });
+  const evaluations = Object.entries(checks);
+  if (evaluations.some(([, check]) => typeof check !== 'function')) throw Error('Invalid inline check');
+  const post = (path, body) => service.json('POST', '/v1/callbacks/' + path, body);
+  const owner = await service.json('POST', '/v1/registrations', {
+    family: name,
+    variation,
+    instructions,
+    model,
+    requireApproval,
+    registration: { title, tools: descriptors, checks: evaluations.map(([key]) => key) },
+  });
+  const controller = new AbortController();
+  const { signal } = controller;
+  async function invoke(request, signal) {
+    if (request.kind === 'evaluate') {
+      const scores = await Promise.all(
+        evaluations.map(async ([, check]) => {
+          try {
+            const score = await check(structuredClone(request), signal);
+            return { pass: score.pass, reason: String(score.reason ?? '').slice(0, 2000) };
+          } catch {
+            return { reason: 'Inline evaluation unavailable' };
+          }
+        }),
+      );
+      return { ok: true, scores };
+    }
+    const handler = callbacks.get(request.tool);
+    if (request.kind !== 'tool' || !handler) throw Error('Unknown tool');
+    const ctx = { sessionId: request.sessionId, turnId: request.turnId, callId: request.callId, signal };
+    let guardMs;
+    if (handler.check) {
+      const start = performance.now();
+      const decision = await handler.check(structuredClone(request.arguments), ctx);
+      guardMs = Math.round(performance.now() - start);
+      if (decision?.allow !== true)
+        return {
+          ok: true,
+          guardMs,
+          blocked: true,
+          reason: String(decision?.reason || 'Blocked by guardrail').slice(0, 500),
+        };
+    }
+    signal.throwIfAborted();
+    const output = await handler.execute(request.arguments, ctx);
+    return { ok: true, guardMs, output: output ?? null };
+  }
+  async function dispatch({ id, request, expires }) {
+    // Never retry a callback or an ambiguous result delivery.
+    let result;
+    const remaining = expires - Date.now();
+    if (remaining <= 0) return;
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(remaining)]);
+    try {
+      result = await invoke(request, deadline);
+    } catch {
+      result = { ok: false };
+    }
+    if (!deadline.aborted) await post('result', { owner, call: id, result });
+  }
+  async function close() {
+    if (signal.aborted) return;
+    controller.abort();
+    await post('close', owner);
+  }
+  async function listen() {
+    while (!signal.aborted) {
+      const task = await post('poll', owner);
+      if (task.id && !signal.aborted) void dispatch(task).catch(() => close().catch(() => {}));
+    }
+  }
+  const done = listen().catch(async (error) => {
+    if (!signal.aborted) {
+      await close().catch(() => {});
+      throw error;
+    }
+  });
+  // Keep the rejection observable via done, even if the application is shutting down.
+  done.catch(() => {});
+  try {
+    const agent = await service.agent(owner.pin);
+    return { agent, close, done, signal };
+  } catch (error) {
+    await close().catch(() => {});
+    throw error;
+  }
+}

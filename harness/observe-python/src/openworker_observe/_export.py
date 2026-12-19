@@ -29,6 +29,10 @@ METADATA = frozenset(
         "openworker.test_set.revision",
         "openworker.case.id",
         "observe.tag",
+        "observe.guardrail.name",
+        "observe.guardrail.action",
+        "observe.guardrail.tool",
+        "openworker.outcome",
         "observe.complete",
         "observe.turn.complete",
         "observe.tools.complete",
@@ -77,7 +81,7 @@ class Correlation(SpanProcessor):
         if state is None:
             return
         span.set_attributes(state["ids"])
-        if span.parent is None or span.name == "observe.turn":
+        if (span.parent is None or span.name == "observe.turn") and span.name != "guardrail":
             span.set_attribute("observe.tools.complete", state["tools"])
             span.set_attribute("observe.turn.complete", True)
             span.set_attribute("observe.complete", state["complete"])

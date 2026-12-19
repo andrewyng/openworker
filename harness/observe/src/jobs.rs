@@ -336,8 +336,7 @@ fn schedule(c: &mut Connection, a: &App) -> Result<()> {
             rev,
             managed.then(|| text(&p["project"])),
             managed.then(|| text(&p["agent"])),
-            if managed { number(p, "afterSeq") } else { 0 },
-            a.production
+            if managed { number(p, "afterSeq") } else { 0 }
         ])?;
         let mut batch = vec![];
         while let Some(row) = candidates.next()? {
@@ -382,7 +381,17 @@ fn schedule(c: &mut Connection, a: &App) -> Result<()> {
                 d["name"].as_str().unwrap_or_default(),
                 sid.chars().take(12).collect::<String>()
             ));
-            let snapshot = json!({"policy":key,"revision":rev,"rubric":p["rubric"],"file":p["file"],"case":case,"name":d["name"],"review":p["review"],"closedBy":reason,"closedAt":boundary,"inactivityMinutes":p["inactivityMinutes"]});
+            let variations: std::collections::BTreeSet<&str> = steps
+                .iter()
+                .flat_map(|s| [&s["attributes"], &s["resource"]])
+                .filter_map(|v| v["openworker.variation.id"].as_str())
+                .collect();
+            let variation = if variations.len() == 1 {
+                variations.first().copied()
+            } else {
+                None
+            };
+            let snapshot = json!({"variation":variation,"policy":key,"revision":rev,"rubric":p["rubric"],"file":p["file"],"case":case,"name":d["name"],"review":p["review"],"closedBy":reason,"closedAt":boundary,"inactivityMinutes":p["inactivityMinutes"]});
             if too_large || snapshot.to_string().len() > 2_000_000 {
                 c.execute("INSERT OR IGNORE INTO online VALUES(?,?,?,?,?,?,?,?,0,'unknown',?)",params![id(),service,key,rev,sid,turn,time,day,json!({"grade":{"status":"unknown","checks":[{"name":"Capture","status":"unknown","reason":"Unable to read evidence within the inspection limits."}]}}).to_string()])?;
                 queued += 1;
@@ -471,10 +480,15 @@ async fn process(app: App, experiments: bool) {
 }
 pub async fn worker(app: App) {
     tokio::spawn(process(app.clone(), true));
+    if app.perspectives && !app.monitoring {
+        return;
+    }
     tokio::spawn(process(app.clone(), false));
     loop {
-        if let Err(err) = app.query(schedules::dispatch).await {
-            eprintln!("Test set scheduler: {err}")
+        if !app.perspectives || app.production {
+            if let Err(err) = app.query(schedules::dispatch).await {
+                eprintln!("Test set scheduler: {err}")
+            }
         }
         if let Err(err) = app.query(schedule).await {
             eprintln!("Observe scheduler: {err}")
@@ -518,8 +532,7 @@ mod tests {
                     1,
                     Option::<String>::None,
                     Option::<String>::None,
-                    0,
-                    false
+                    0
                 ],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )?;

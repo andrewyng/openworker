@@ -147,6 +147,21 @@ def session(
         active.reset(marker)
 
 
+def guardrail(name, *, action, tool=None):
+    """Record a real intervention inside an active session, never the sensitive value."""
+    if active.get() is None:
+        raise RuntimeError("Record an intervention inside an Observe session")
+    if action not in ("block", "redact", "flag"):
+        raise ValueError("Use block, redact or flag")
+    attrs = {"observe.guardrail.name": _id(name), "observe.guardrail.action": action}
+    if tool is not None:
+        attrs["observe.guardrail.tool"] = _id(tool)
+    if action == "block":
+        attrs["openworker.outcome"] = "blocked"
+    with _get()["tracer"].start_as_current_span("guardrail", attributes=attrs):
+        pass
+
+
 def _text(v):
     if isinstance(v, str):
         return v

@@ -1,8 +1,14 @@
 # OpenWorker Observe
 
+Open [the developer guide](onboarding.html) or try the offline refund example in first_run.py. See [Test](TEST.md) for simulated runs and [Monitor](MONITOR.md) for continuous, scheduled and on-demand evaluations.
+
 Observe is one local binary with two modes. Built-in mode opens an existing SDK recording read-only. Standalone mode accepts OTLP traces and owns test sets, evaluators, online grading, reviews and comparisons. It runs independently of the application. Neither mode needs Kubernetes, a separate UI server or a Node runtime.
 
 This is a private developer preview for **one trusted operator on one machine**. Application names group traces in a shared store. They do not provide tenant isolation. All dashboard users with the process token can see all applications, read captured content and configure evaluations.
+
+## Development testing
+
+Use the [Test perspective](TEST.md) for current scenarios, configured guardrails and checks, dated simulated runs and exportable reports. The application owns agent execution.
 
 ## Recorded quality jobs (local candidate)
 
@@ -20,17 +26,17 @@ The [Python integration](../observe-python/README.md) supports framework-free fu
 
 Select compatible **Eval runs** and choose **Compare selected runs**. Select a cell in the matrix or compare a pair. [Save, revise and export a report](REPORTS.md). The first and last selections define the default change counts. A matrix failure filter selects cases where all displayed variations failed. Use a variation's failure link for that variation alone. The CLI returns absolute links for the configured origin. The API returns relative links. Use `quality discover` again after a server port change. Separate the link to the pinned report from the link to the current session when late data is possible.
 
-### Development and Production trial
+### Development and Production
 
-Use [file-managed online evaluations](ONLINE-EVALS.md) to validate a project offline, test on tagged sessions and start headless monitoring.
+Use [file-managed online evaluations](ONLINE-EVALS.md) to validate a project offline, check saved evidence and start headless monitoring.
 
 Start the recorded-only dashboard with `openworker-server --mode dev --db /private/path/dev.sqlite`. Select the application by its OTLP service name. Use **Connect app** to find the endpoint or import a single-service OTLP JSON file. In Development, open a session to grade it with an evaluator. Use **Compare recorded runs** for two labeled application runs against the same test set revision. The paired report links to each trace. Regrade to apply new checks to the frozen evidence.
 
-Choose **Production trial** beside the project name to inspect synthetic sessions with an `observe.tag` such as `trial-billing-02`. Use a distinct run ID per collection and the same tag on all turns. Configure Online Evals for that tag. Confirm a failure in the review queue and save it as a case. In Development use **Export inputs** to collect new answers through the application. The export contains only the test set reference, case IDs and user inputs. The two perspectives share quality resources. Their session filters provide no access control.
+Use **Eval runs → Test monitoring plan** to check a proposed policy against saved sessions. Review coverage before submitting. This creates a manual eval run in Development. No live processing or review queue starts. To compare variations, select completed runs in **Eval runs**. For a new collection, export scripted inputs and run the application again.
 
-For separate local monitoring, use a separate database with `--mode prod`. This runs headless by default. Add `--dashboard` to enable the authenticated dashboard without a perspective switcher or trace file import. The current preview indexes the latest 5,000 sessions and 200 recorded jobs per service. The default openworker-server build now starts Development. The previous [combined preview](../server/COMBINED-PREVIEW.md) requires a separate build.
+For a rehearsal use `openworker-server --mode prod --dashboard --project ./openworker --state-dir "$(mktemp -d)"` with fresh synthetic traffic. Inspect **Online Evals**, confirm a failure in **Review queue**, then save the conversation to a test set and export the ordered user inputs. Deploy the reviewed project with `--mode prod --project ./openworker` and its own persistent private state. Production defaults to headless operation. Browser preferences cannot change modes. The preview indexes the latest 5,000 sessions and 200 recorded jobs per service. The previous [combined preview](../server/COMBINED-PREVIEW.md) requires a separate build.
 
-Run `node tests/migration.mjs` to check quarantine and budget recovery. Run `node tests/perspectives.mjs` in the browser test environment to check onboarding, imports, frozen evidence, trial review, test set capture and headless behavior.
+Run `node tests/migration.mjs` to check quarantine and budget recovery. Run `node tests/perspectives.mjs` in the browser test environment to check onboarding, imports, frozen evidence, Production review, test set capture and headless behavior.
 
 ## Run the standalone binary
 

@@ -1,8 +1,12 @@
 //! Reviewed capabilities only. No shell, network or host filesystem delegation.
+#[cfg(not(feature = "combined-preview"))]
+pub use super::callbacks::{install, validate};
 use super::*;
+#[cfg(feature = "combined-preview")]
 use openworker_sdk::{agents::Harness, Tool};
 use regex::Regex;
 
+#[cfg(feature = "combined-preview")]
 pub const TOOLS: [(&str, &str); 3] = [
     ("list_charges", "Look up the two settled payments for the local example order."),
     ("get_refund_policy", "Read the support workspace's duplicate payment policy."),
@@ -19,6 +23,7 @@ pub const RULES: [&str; 4] = [
     "Remove API secrets",
     "Block refund promises",
 ];
+#[cfg(feature = "combined-preview")]
 pub fn validate(d: &Definition) -> Result<()> {
     ensure!(d.resources == schema(), "Unsupported resource revision");
     for (selected, allowed) in [
@@ -78,6 +83,7 @@ pub fn effects(c: &Connection, rid: &str) -> Result<Vec<Value>> {
     let rows = q.query_map([rid], |r| r.get::<_, String>(0))?;
     rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
 }
+#[cfg(feature = "combined-preview")]
 pub async fn install(
     h: &Harness,
     server: &Shared,
@@ -133,7 +139,7 @@ pub async fn install(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "combined-preview"))]
 mod tests {
     use super::*;
     fn fixture() -> Definition {

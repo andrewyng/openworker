@@ -19,7 +19,7 @@ WITH recent AS (
   max(project) AS project,coalesce(max(agent),max(json_extract(data,'$.attributes."gen_ai.agent.name"'))) AS agent,
   max(variation) AS variation,max(json_extract(data,'$.attributes."openworker.revision"')) AS revision,
   max(batch) AS batch,max(test_set) AS test_set,max(rev) AS rev,max(test) AS test,
-  max(tag) AS tag, max(tag GLOB 'trial-*' OR tag GLOB 'trial:*') AS trial,
+  max(tag) AS tag,
   count(distinct tag)>1 OR count(distinct test_set)>1 OR count(distinct rev)>1 OR count(distinct test)>1 OR count(distinct agent)>1 OR count(distinct project)>1 OR count(distinct variation)>1 OR count(distinct batch)>1 AS conflict,
   max(json_extract(data,'$.model')) AS model,
   json_group_array(distinct tool) FILTER (WHERE tool IS NOT NULL) AS tools,
@@ -33,7 +33,7 @@ WITH recent AS (
 )
 SELECT json_object('id',sid,'start',first,'end',last,'turns',turns,'spans',spans,
  'project',project,'agent',agent,'variation',variation,'revision',revision,'batch',batch,'test_set',test_set,'rev',rev,'test',test,
- 'tag',tag,'trial',trial,'conflict',conflict,'model',model,'tools',json(tools),'tokens',tokens,'cost',cost,'guards',guards,'scores',scores,'errors',errors,
+ 'tag',tag,'conflict',conflict,'model',model,'tools',json(tools),'tokens',tokens,'cost',cost,'guards',guards,'scores',scores,'errors',errors,
  'question',(SELECT substr(json_extract(s.data,'$.input'),1,200) FROM spans s WHERE s.app=?1 AND s.sid=g.sid
       AND json_extract(s.data,'$.tool') IS NULL AND json_type(s.data,'$.input')='text'
       ORDER BY s.start,s.seq LIMIT 1),

@@ -90,9 +90,10 @@ const filterbar = (name, extra = '') =>
 const stats = (items) =>
   `<div class="summarygrid">${items.map(([label, value, change = '']) => `<div><div class="small">${label}</div><div class="summary-value">${value}${change}</div></div>`).join('')}</div>`;
 
-const token = location.hash.slice(1) || sessionStorage.getItem('observe');
+const tokenKey = document.currentScript?.hasAttribute('data-serve') ? 'serve-view' : 'observe';
+const token = location.hash.slice(1) || sessionStorage.getItem(tokenKey);
 if (token) {
-  sessionStorage.setItem('observe', token);
+  sessionStorage.setItem(tokenKey, token);
   history.replaceState(null, '', location.pathname + location.search);
 }
 const state = {
@@ -288,7 +289,7 @@ async function refresh() {
     tabTimer=setTimeout(()=>openRecorded(state.service,recordedJob.id,state.choice).catch(problem),1200);
   } else if (state.run && ['queued', 'running'].includes(job.state))
     tabTimer = setTimeout(() => refresh().catch(problem), 1300);
-  else if(state.view==='runs'&&!state.run&&lib?.schedules?.length&&(!context||trial)){
+  else if(state.view==='runs'&&!state.run&&lib?.schedules?.length&&(!context||context.prod)){
     const delays=lib.schedules.flatMap(s=>['queued','running'].includes(s.lastState)?[2000]:s.status==='active'?[Math.max(2000,s.next-Date.now()+1100)]:[]);
     if(delays.length){
       const check=()=>{if(dialog.open||document.hidden||$('#sheetSearch')?.value)tabTimer=setTimeout(check,2500);else refresh().catch(problem)};
@@ -414,10 +415,11 @@ async function openSession(sid, origin, tab = 'tree') {
     open: new Set([idx]),
     waterfall: false,
   });
-  shell();
+  if (feed.renderSession) feed.renderSession();
+  else shell();
   scrollTo(0, 0);
 }
-function detail() {
+function detail(heading = head) {
   const d = state.detail;
   const turns = d.groups.filter(g=>!g.runtime && g.rows.some(x=>x.turn_hash)).length;
   const traces = d.groups.filter(g=>!g.runtime && !g.rows.some(x=>x.turn_hash)).length;
@@ -434,7 +436,7 @@ function detail() {
   const tokens = d.steps.filter((s) => s.usage?.input != null && s.usage?.output != null).map((s) => s.usage);
   return (
     back('back', titles[state.origin?.view] || 'Sessions') +
-    head(
+    heading(
       'Session ' + short(state.sid),
       feed.builtin || d.temporary ? '' : (typeof perspectiveContext==='function'?btn('ow:grade:one','Evaluate session','FlaskConical'):'')+btn('capture', 'Save case', 'Plus'),
       (d.temporary ? 'Temporary inspection · ' : '') + esc(state.sid),
@@ -669,6 +671,7 @@ function home() {
   );
 }
 function findings(key) {
+  if(key==='guards' && typeof monitoring!=='undefined'&&monitoring.isMonitor())return monitoring.guards();
   const items = feed.sessions
     .slice(0, 100)
     .map((s, i) =>
@@ -690,6 +693,7 @@ function findings(key) {
   );
 }
 function render() {
+  if (feed?.renderSession) return feed.renderSession();
   document.title = titles[state.view] + ' · OpenWorker Observe';
   const view =
     { home, list, detail, inline: () => findings('scores'), guard: () => findings('guards') }[state.view] ||
@@ -703,7 +707,7 @@ function render() {
         btn('reload', 'Refresh') + (feed.builtin ? '' : btn('newapp', 'New application', 'Plus')),
       )
     : view();
-  if(typeof handoff!=='undefined' && state.service && !state.detail?.temporary) handoff.saved();
+  if(typeof handoff!=='undefined' && state.service && !state.detail?.temporary){handoff.saved();monitoring.remember();}
   if (state.view === 'comparisons' && typeof perspectiveContext!=='function') bindTraffic();
 }
 async function act(action, target) {

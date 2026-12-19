@@ -101,7 +101,11 @@ pub(super) fn report(v: &mut Value) {
 }
 
 pub(super) fn discover(v: &mut Value, app: &str) {
-    v["links"] = json!({"project":url(app,&[]),"sessions":url(app,&[("view","list")]),"evaluations":url(app,&[("view","runs")]),"reports":url(app,&[("view","reports")]),"online":url(app,&[("view","online")]),"review":url(app,&[("view","review")])});
+    v["links"] = json!({"project":url(app,&[]),"sessions":url(app,&[("view","list")]),"evaluations":url(app,&[("view","runs")]),"reports":url(app,&[("view","reports")])});
+    if v["mode"] == "prod" {
+        v["links"]["online"] = json!(url(app, &[("view", "online")]));
+        v["links"]["review"] = json!(url(app, &[("view", "review")]));
+    }
     for field in ["assets", "jobs", "recentSessions", "reviews", "policies"] {
         for item in v[field].as_array_mut().into_iter().flatten() {
             let id = text(&item["id"]);

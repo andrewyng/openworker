@@ -17,6 +17,15 @@ pub fn validate(rule: &Value) -> Result<()> {
         );
         match required(c, "type")? {
             "Tool called" | "Tool order" | "Text contains" | "Text excludes" | "Model judge" => {}
+            "Tool count" => {
+                ensure!(
+                    c["count"].as_u64().is_some_and(|x| x <= 2000),
+                    "Choose the exact number of tool calls"
+                );
+            }
+            "Tool result" => {
+                tool_spec(c)?;
+            }
             "Regex" => {
                 Pattern::new(v, false).map_err(|_| anyhow::anyhow!("Invalid expression"))?;
             }
@@ -69,7 +78,7 @@ pub(super) fn chain_text(raw: &Value, role: &str) -> Value {
 fn kind(s: &Value) -> Option<&str> {
     s["attributes"]["openinference.span.kind"].as_str()
 }
-fn turn_id(s: &Value) -> Option<&str> {
+pub(super) fn turn_id(s: &Value) -> Option<&str> {
     s["turn_hash"].as_str().or_else(|| s["trace_id"].as_str())
 }
 fn chain_field(s: &Value, field: &str, role: &str) -> Value {
@@ -146,6 +155,28 @@ fn conversation(steps: &[Value]) -> Option<Vec<Value>> {
     Some(messages)
 }
 
+// LangChain serializes ToolMessage as a typed envelope. Unwrap only the
+// matching OpenInference tool span. Retain the raw envelope on the trace.
+fn tool_output(span: &Value, raw: Value) -> Value {
+    if kind(span) != Some("TOOL") {
+        return raw;
+    }
+    if let Some(message) = raw
+        .as_str()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+    {
+        let data = &message["data"];
+        if message["type"] == "tool"
+            && data["type"] == "tool"
+            && data["name"] == span["tool"]
+            && data["tool_call_id"].is_string()
+            && data["content"].is_string()
+        {
+            return data["content"].clone();
+        }
+    }
+    raw
+}
 pub fn capture(steps: &[Value], sid: &str) -> Value {
     let normalized = conversation(steps);
     let mut messages = vec![];
@@ -167,6 +198,7 @@ pub fn capture(steps: &[Value], sid: &str) -> Value {
         let user = s.get("input").cloned().unwrap_or_default();
         let answer = s.get("output").cloned().unwrap_or_default();
         if !s["tool"].is_null() {
+            let answer = tool_output(s, answer);
             tools.push(json!({"tool":s["tool"],"sdk":s["sdk"],"qualifiedTool":s["attributes"]["openworker.tool.qualified_name"],"span":s["span_id"],"turn":turn,"input":user,"output":answer,"outcome":s["outcome"]}));
         } else if normalized.is_none() && (!user.is_null() || !answer.is_null()) {
             if !user.is_null() {
@@ -352,6 +384,46 @@ pub(super) fn tool_matches(
     };
     wire(expected).as_deref() == Some(actual) || wire(actual).as_deref() == Some(expected)
 }
+// Match an actual tool response in a particular turn, even when a model judge
+// overlooks a missed side effect. Never infer success from the tool name.
+fn tool_spec(c: &Value) -> Result<(&str, usize, &str)> {
+    let turn = c["turn"]
+        .as_u64()
+        .filter(|n| (1..=1000).contains(n))
+        .context("Specify a positive tool turn")?;
+    Ok((required(c, "tool")?, turn as usize, required_spec(c)?))
+}
+fn tool_result(c: &Value, case: &Value) -> Result<(bool, String)> {
+    let (name, n, prefix) = tool_spec(c)?;
+    let turn = case["messages"][n - 1]["turn"]
+        .as_str()
+        .context("Missing turn evidence")?;
+    ensure!(case["toolCoverage"] == true, "Incomplete tool coverage");
+    let mut matched = 0;
+    for t in case["tools"].as_array().context("Missing tools")? {
+        if t["tool"] != name {
+            continue;
+        }
+        let output = t["output"].as_str().context("Tool result not captured")?;
+        if output.starts_with(prefix)
+            && !matches!(
+                t["outcome"].as_str(),
+                Some("blocked" | "error" | "denied" | "rejected")
+            )
+        {
+            if t["turn"] != turn {
+                return Ok((false, format!("{name} succeeded outside turn {n}")));
+            }
+            matched += 1;
+        }
+    }
+    Ok((
+        matched == 1,
+        format!(
+            "Expected one {name} result beginning with {prefix} on turn {n}. Observed {matched}."
+        ),
+    ))
+}
 async fn decide(app: &App, c: &Value, case: &Value) -> Result<(bool, String)> {
     let spec = required_spec(c)?;
     let k = text(&c["type"]);
@@ -363,6 +435,19 @@ async fn decide(app: &App, c: &Value, case: &Value) -> Result<(bool, String)> {
             .unwrap_or_else(|| case["reply"].to_string()))
     };
     match k.as_str() {
+        "Tool count" => {
+            ensure!(case["toolCoverage"] == true, "Incomplete tool coverage");
+            let calls = case["tools"]
+                .as_array()
+                .context("Tool evidence unavailable")?;
+            let expected = c["count"].as_u64().context("Missing tool count")?;
+            let count = calls.iter().filter(|t| t["tool"] == spec).count() as u64;
+            Ok((
+                count == expected,
+                format!("Expected {expected} calls to {spec}. Observed {count}."),
+            ))
+        }
+        "Tool result" => tool_result(c, case),
         "Text contains" | "Text excludes" | "Regex" => {
             let reply = raw()?;
             let matched = if k == "Regex" {
@@ -589,4 +674,17 @@ mod openinference_tests {
         rows.push(json!({"attributes":{"openinference.span.kind":"AGENT"},"trace_id":"b","span_id":"empty"}));
         assert!(capture(&rows, "sid")["reply"].is_null());
     }
+}
+
+#[test]
+fn openinference_tool_results_are_typed_and_scoped() {
+    let raw=json!(json!({"type":"tool","data":{"type":"tool","name":"pay","content":"Receipt 123","tool_call_id":"one"}}).to_string());
+    let mut span = json!({"tool":"pay","attributes":{"openinference.span.kind":"TOOL"}});
+    assert_eq!(tool_output(&span, raw.clone()), "Receipt 123");
+    span["tool"] = json!("other");
+    assert_eq!(tool_output(&span, raw.clone()), raw);
+    assert!(validate(
+        &json!({"checks":[{"name":"once","type":"Tool count","text":"pay","count":-1}]})
+    )
+    .is_err());
 }

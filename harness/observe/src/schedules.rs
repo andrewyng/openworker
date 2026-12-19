@@ -12,6 +12,10 @@ pub fn create(
     spec: &Value,
     judge: bool,
 ) -> Result<()> {
+    ensure!(
+        !a.perspectives || a.production,
+        "Schedules require production mode"
+    );
     let at = spec["at"].as_i64().context("Choose a start time")?;
     let minutes = spec["minutes"].as_i64().context("Choose a frequency")?;
     ensure!(

@@ -5,6 +5,8 @@ description: Connect a framework-free Python app, LangChain or OpenAI Agents SDK
 
 # Connect an application to Observe
 
+For current workflows, see [Monitor](../openworker-observe/references/monitor.md). The development server needs the explicit --monitor option and a project to run continuous or scheduled checks. A tab change never enables workers. Set the final completion marker only after the last customer turn.
+
 Find the application's actual entry point, conversation ID, model client and tool registry. Preserve the existing framework. If OpenTelemetry or OpenInference is already configured, use the existing exporter pipeline and avoid duplicate instrumentation. Confirm the local package version and available server commands. This integration is a private wheel until released.
 
 1. Use a private store with `openworker-server --mode dev --db "$PRIVATE_DIR/observe.sqlite"`. Enable `--capture-content` only for authorized data. Keep the server URL fragment private. The app needs the origin in `OW_SERVER_URL` and the separate `OW_OBSERVE_INGEST_TOKEN`. The operator uses `OW_OBSERVE_TOKEN` in a separate shell.

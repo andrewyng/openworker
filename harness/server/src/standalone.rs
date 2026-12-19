@@ -6,15 +6,16 @@ use std::{
     time::Duration,
 };
 
-const HELP: &str = "openworker-server [--mode dev|prod] [--dashboard] [--port PORT]
+const HELP: &str = "openworker-server [--mode test|monitor] [--dashboard] [--monitor] [--port PORT]
                   [--state-dir PRIVATE_DIR | --db FILE] [--capture-content]
+openworker-server --mode serve [--state-dir PRIVATE_DIR] [--port PORT] [--capture-content]
 openworker-server validate ./openworker
-openworker-server --project ./openworker [--mode dev|prod]
+openworker-server --project ./openworker [--mode test|monitor]
 openworker-server quality help
 openworker-server migrate SOURCE.sqlite NEW.sqlite
-Development is the default. Production is headless unless --dashboard is set.
+Test is the default. Monitor is headless unless --dashboard is set. dev and prod are aliases.
 Local connections only. Protect the operator URL and separate OTLP bearer.
-The server grades recorded answers. Your application runs the agent.";
+Only Serve executes SDK-registered agents. Set OW_MODEL_URL to a Chat Completions base URL.";
 
 fn directory(path: Option<PathBuf>, production: bool) -> Result<PathBuf> {
     let path = match path {
@@ -94,7 +95,9 @@ pub async fn run(mut args: Vec<String>) -> Result<()> {
             return Ok(());
         }
         Some("--capabilities") => {
-            println!(r#"{{"api":"v1","recordedOnly":true,"execution":false}}"#);
+            println!(
+                r#"{{"api":"v1","modes":["test","monitor","serve"],"default":"test","executionMode":"serve"}}"#
+            );
             return Ok(());
         }
         Some("validate") => {
@@ -121,6 +124,7 @@ pub async fn run(mut args: Vec<String>) -> Result<()> {
         _ => {}
     }
     let mut project = None;
+    let mut port = None;
     let mut iter = args.into_iter();
     let mut flags = vec!["--recorded-only".to_owned()];
     let (mut state, mut file, mut mode) = (None, None, None);
@@ -134,8 +138,10 @@ pub async fn run(mut args: Vec<String>) -> Result<()> {
             "--state-dir" if state.is_none() => state = Some(PathBuf::from(value()?)),
             "--db" if file.is_none() => file = Some(PathBuf::from(value()?)),
             "--mode" if mode.is_none() => mode = Some(value()?),
-            "--port" => flags.extend([flag.clone(), value()?]),
-            "--dashboard" | "--capture-content" | "--recorded-only" => flags.push(flag),
+            "--port" if port.is_none() => port = Some(value()?.parse::<u16>()?),
+            "--monitor" | "--dashboard" | "--capture-content" | "--recorded-only" => {
+                flags.push(flag)
+            }
             _ => bail!("Unknown or repeated option. See openworker-server --help"),
         }
     }
@@ -143,11 +149,24 @@ pub async fn run(mut args: Vec<String>) -> Result<()> {
         state.is_none() || file.is_none(),
         "Choose --db or --state-dir"
     );
-    let mode = mode.unwrap_or_else(|| "dev".into());
-    ensure!(
-        matches!(mode.as_str(), "dev" | "prod"),
-        "Use --mode dev or prod"
-    );
+    let mode = match mode.as_deref().unwrap_or("test") {
+        "dev" | "test" => "dev",
+        "prod" | "monitor" => "prod",
+        "serve" => {
+            ensure!(
+                file.is_none()
+                    && project.is_none()
+                    && flags.iter().skip(1).all(|f| f == "--capture-content"),
+                "Serve only accepts --port, --state-dir and --capture-content"
+            );
+            return crate::serve(state, port.unwrap_or(0), flags.len() > 1).await;
+        }
+        _ => bail!("Use --mode test, monitor or serve"),
+    }
+    .to_owned();
+    if let Some(port) = port {
+        flags.extend(["--port".into(), port.to_string()]);
+    }
     if mode == "dev"
         && project.is_none()
         && Path::new("openworker/quality/online-evaluations").is_dir()

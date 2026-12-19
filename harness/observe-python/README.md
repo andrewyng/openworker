@@ -1,5 +1,7 @@
 # OpenWorker Observe for Python
 
+Report a real intervention within an active session with `observe.guardrail("Require consent", action="block", tool="cancel_booking")`. Actions are block, redact or flag. Use constant names without sensitive inputs. Your application owns enforcement. See [Monitor](../observe/MONITOR.md).
+
 This private preview exports OpenTelemetry traces from your application to a separate Observe server. Python 3.10+ is required. The base package needs no agent framework.
 
 ## First conversation
