@@ -1,3 +1,4 @@
+import { suggestedModel } from "./model-catalog.js";
 import { ChatGPTPlan } from "./chatgpt-plan.js";
 import type { Harness, ModelProvider } from "@openworkerai/harness-sdk";
 import { join } from "node:path";
@@ -60,7 +61,7 @@ export function modelId(value: string): boolean {
 
 const BUILT_IN: ProviderSpec[] = [
   { id: "anthropic", label: "Anthropic", api: "anthropic", keyEnv: "ANTHROPIC_API_KEY", defaultModel: "claude-sonnet-5-5" },
-  { id: "openai", label: "OpenAI", api: "responses", keyEnv: "OPENAI_API_KEY" },
+  { id: "openai", label: "OpenAI", api: "responses", keyEnv: "OPENAI_API_KEY", defaultModel: "gpt-6.3-astra" },
   { id: "openrouter", label: "OpenRouter", api: "chat-completions", baseUrl: "https://openrouter.ai/api/v1", keyEnv: "OPENROUTER_API_KEY" },
   {id:"gemini",label:"Google Gemini",api:"gemini",protocol:"gemini",baseUrl:geminiEndpoint,keyEnv:"GEMINI_API_KEY"},
   {id:"fireworks",label:"Fireworks AI",api:"chat-completions",baseUrl:"https://api.fireworks.ai/inference/v1",keyEnv:"FIREWORKS_API_KEY"},
@@ -102,7 +103,7 @@ export function providerSpecs(config: CliConfig, env: NodeJS.ProcessEnv, local =
     }
   }
   const openaiBase = env.OPENAI_BASE_URL;
-  if (openaiBase) specs.find((s) => s.id === "openai")!.baseUrl = openaiBase;
+  if (openaiBase) Object.assign(specs.find(s=>s.id==="openai")!,{baseUrl:openaiBase,defaultModel:undefined});
   if (env.OPENWORKER_LOCAL_URL)
     specs.push({ id: "local", label: "Local server", api: "chat-completions", baseUrl: env.OPENWORKER_LOCAL_URL });
   for (const p of config.providers ?? []) {
@@ -286,6 +287,15 @@ export function loadProjectEndpoints(directory:string,specs:ProviderSpec[]){
       continue;
     }
     if(current)Object.assign(current,{cloud:undefined,environmentEndpoint:undefined},saved);else specs.push({...saved});
+  }
+  const defaults=readJson<Record<string,string>>(join(directory,"provider-defaults.json"),{});
+  const catalogs=readJson<Record<string,string[]>>(join(directory,"model-catalogs.json"),{});
+  for(const spec of specs){
+    if(spec.plan)continue;
+    const saved=defaults[spec.id];
+    const models=catalogs[spec.id];
+    if(typeof saved==="string" && modelId(saved))spec.defaultModel=saved;
+    else if(Array.isArray(models))spec.defaultModel=suggestedModel(spec.id,models.filter(m=>typeof m==="string" && modelId(m)));
   }
 }
 

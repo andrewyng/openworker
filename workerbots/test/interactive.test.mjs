@@ -105,6 +105,9 @@ test("a session: /model and /approvals continue in a copy and keep the original"
   assert.equal((r.stdout.match(/Allow this\?/g) ?? []).length, 1);
   assert.match(r.stdout, /Model: anthropic\/claude-haiku-5-5/);
   assert.match(r.stdout, /Approval mode: Bypass approvals/);
+  assert.match(r.stdout, /\/approvals ask · Ask me/);
+  assert.match(r.stdout, /\/approvals auto-approve · Approve for me/);
+  assert.match(r.stdout, /AI reviews the agent’s tool calls/);
   assert.match(r.stdout, /Unknown provider "nope"/);
   assert.match(r.stdout, /Unknown mode "yolo"/);
   assert.ok(existsSync(join(s.work, "b.txt")));
@@ -569,6 +572,8 @@ test("a legacy runtime without local tool policy still supports timed ticket app
   lead.child.stdin.write(plan([read("work-1"),read("work-1"),read("work-2"),read("work-2"),read("work-1")])+"\n");
   const first=await until(async()=>(await snapshot()).approvals[0]);
   assert.equal(first.timedScope,"Read ticket · work-1");
+  assert.equal((await snapshot()).approvalSettings.duringTurn,false);
+  assert.equal((await post("board-settings",{approvalMode:"ask"})).status,409);
   assert.equal((await post("board-settings",{approvalMode:"bypass-approvals"})).status,409);
   assert.equal((await post("approval-decisions",{key:first.requestKey,decision:"once",minutes:31})).status,400);
   assert.equal((await post("approval-decisions",{key:first.requestKey,decision:"once",minutes:30})).status,200);
@@ -605,7 +610,7 @@ test("a legacy runtime without local tool policy still supports timed ticket app
   assert.equal((await lead).code,0);
   const resumed=await session(s,["/status","/exit"],["-c"]);
   assert.equal(resumed.code,0,resumed.stderr);
-  assert.match(resumed.stdout,/Approvals\s+LLM reviewer/);
+  assert.match(resumed.stdout,/Approvals\s+Approve for me/);
 });
 
 test("a local Lead resumes its conversation and asks again for a changed Board tool",opts,async t=>{
@@ -688,12 +693,13 @@ test("native Lead retains role and personal skills across CLI resume and refresh
     assert.equal(r.code, 0, r.stderr + r.stdout);
     return r;
   };
-  await run(["mode=team", "-m", "openai/fixture"], ["Hello", "/skill load review", "Second", "Third", "/exit"]);
+  await run(["mode=team", "-m", "openai/fixture"], ["Hello", "/output-limit 32768", "/skill load review", "Second", "/output-limit openai/other 4096", "Third", "/exit"]);
   const sessions = JSON.parse((await run(["session","list","--format","json"], [])).stdout);
   assert.equal(sessions.length, 1);
   await install(s.work,"game","GAME-SECOND");
-  await run(["mode=team","-s",sessions[0].id], ["Fourth","/team-operating-model set Use the edited guide.", "Fifth", "/compact", "Sixth", "/exit"]);
+  await run(["mode=team","-s",sessions[0].id], ["Fourth","/output-limit default","/team-operating-model set Use the edited guide.", "Fifth", "/compact", "Sixth", "/exit"]);
   assert.equal(requests.length, 6);
+  assert.deepEqual(requests.map(r => r.max_output_tokens), [16384, 32768, 32768, 32768, 16384, 16384]);
   for (const [i, request] of requests.entries()) {
     const texts = request.input.map(x => JSON.stringify(x.content));
     for (const [marker, n] of [["GAME-FIRST",Number(i<5)],["PERSONAL-REVIEW",Number(i>0)],["GAME-SECOND",Number(i>=3)],["UNASSIGNED-FILE",0]]) {
@@ -780,4 +786,66 @@ test("the reviewer receives operator fields on idle and mid-turn Board triage",o
   assert.doesNotMatch(reviews[1],/Criteria1|Details1/);
   lead.child.stdin.end("/exit\n");
   assert.equal((await lead).code,0);
+});
+
+test("serve validates the requested Board port before starting",async t=>{
+  const s=await sandbox(t);
+  for (const argv of [["serve","--port","65536"],["serve","--port","1e3"],["team","--port","7450"]]) {
+    const result=await cli(argv,{cwd:s.work,env:s.env,input:""});
+    assert.notEqual(result.code,0);
+    assert.match(result.stderr,/--port.*serve/);
+  }
+});
+
+test("serve handles decisions without stdin and restores the Board on a fixed port",{
+  ...opts,skip:skipWithoutHost || process.platform==="win32",
+},async t=>{
+  const s=await sandbox(t);
+  const launch=async args=>{
+    let output="";
+    const proc=cli(["serve",...args],{cwd:s.work,env:s.env,input:"",onStdout:value=>{output=value;}});
+    t.after(()=>{if(proc.child.exitCode===null)proc.child.kill();});
+    const board=await until(async()=>{
+      if (proc.child.exitCode!==null) throw Error((await proc).stderr);
+      return privateBoard(output);
+    },40000);
+    const origin=new URL(board.base).origin;
+    assert.equal(new URL(origin).hostname,"127.0.0.1");
+    const links=output.match(/^Private operator link saved in (.+)$/m)[1];
+    const state=async()=> (await fetch(board.base+"snapshot.json")).json();
+    const post=(api,body,key=board.key)=>fetch(board.base+"api/"+api,{method:"POST",headers:{
+      Origin:origin,"X-OpenWorker-Write":key,"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const stop=async()=>{
+      proc.child.kill("SIGTERM");
+      const result=await proc;
+      assert.equal(result.code,0,result.stderr);
+      assert.equal(existsSync(links),false);
+      assert.equal((result.stdout+result.stderr).includes(board.key),false);
+      assert.equal((result.stdout+result.stderr).includes(board.base),false);
+    };
+    return {board,state,post,stop};
+  };
+  const first=await launch([]);
+  const port=new URL(first.board.base).port;
+  const task={requestId:randomUUID(),title:"Verify the Spark build",route:"none"};
+  assert.equal((await first.post("cards",task,"viewer")).status,403);
+  assert.equal((await first.post("cards",task)).status,201);
+  const message={requestId:randomUUID(),text:plan([ask,write("headless.txt","verified")])};
+  assert.equal((await first.post("agents/lead/messages",message)).status,201);
+  const question=await until(async()=>(await first.state()).question);
+  assert.equal((await first.post("question-answer",{id:question.id,text:"red"})).status,200);
+  const pending=await until(async()=>(await first.state()).approvals[0]);
+  assert.match(pending.tool,/write_file/);
+  assert.equal((await first.post("approval-decisions",{key:pending.requestKey,decision:"once"})).status,200);
+  await until(async()=>(await first.state()).sessionTrace.turns.at(-1)?.status==="completed");
+  await first.stop();
+
+  const second=await launch(["--port",port]);
+  assert.equal(new URL(second.board.base).port,port);
+  assert.equal(first.board.key===second.board.key,false);
+  assert.equal((await second.post("cards",task,first.board.key)).status,403);
+  const restored=await second.state();
+  assert.deepEqual(restored.workBoard.items.map(c=>c.title),[task.title]);
+  assert.equal(restored.approvals.length,0);
+  await second.stop();
 });

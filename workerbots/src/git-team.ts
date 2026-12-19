@@ -413,6 +413,17 @@ export class GitTeam {
     }
   }
 
+  async resumeAssignment(ref:GitTeamRef, original:string, base:string, target?:OpenShellSandboxRef) {
+    if (!objectId.test(base)) throw new UsageError("Invalid checkpoint base.");
+    const workspace = await this.prepare(ref,original,target,undefined,true);
+    const run = (args:string[]) => target ? this.remoteGit(target,workspace.path,args) : git(workspace.path,args);
+    await run(["merge-base","--is-ancestor",base,"HEAD"]).catch(()=>{
+      throw new UsageError("The saved checkout has diverged from the assignment base. Check the original worktree.");
+    });
+    if (await run(["ls-files","--unmerged"])) throw new UsageError("Resolve outstanding Git conflicts before resuming.");
+    return {...workspace,base};
+  }
+
   async submit(ref: GitTeamRef, workspace: GitAssignment, id: string): Promise<CodeSubmission> {
     const { path, base, target } = workspace;
     const run = (args: string[]) => target ? this.remoteGit(target, path, args) : git(path, args);
@@ -620,6 +631,13 @@ export class GitTeam {
     const { target, path } = workspace;
     const run = (args: string[]) => target ? this.remoteGit(target, path, args) : git(path, args);
     return { head: await run(["rev-parse", "HEAD"]), dirty: hasUncommittedChanges(await run(statusArgs)) };
+  }
+
+  async submissionPatch(submission: CodeSubmission): Promise<string> {
+    if (!objectId.test(submission.base) || !objectId.test(submission.commit)) return "";
+    // The submission was exported into the repository, including for a sandbox assignment.
+    return git(this.repository.root, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", submission.base, submission.commit, "--"],
+      AbortSignal.timeout(4000));
   }
 
   async checkVerification(workspace: GitAssignment, commit: string): Promise<void> {

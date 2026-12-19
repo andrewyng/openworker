@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync,existsSync,mkdtempSync,rmSync,mkdirSync,copyFileSync,writeFileSync} from 'node:fs';
 import {dirname,resolve,join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {spawnSync} from 'node:child_process';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const manifest=JSON.parse(readFileSync(join(root,'release/manifest.json')));
@@ -60,4 +60,43 @@ test('Markdown programs are identical in LF and Windows CRLF checkouts',()=>{
   assert.match(programs[0][0],/@openworkerai\/harness-sdk/);
   assert.match(programs[0][1],/use openworker_sdk/);
  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('standalone Agent Teams uses the published SDK pin without changing coordinated builds', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ow-teams-pins-'));
+  try {
+    const fixture = (name, data) => {
+      const path = join(dir, name);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, JSON.stringify(data));
+    };
+    const sdk = 'workerbots/node_modules/@openworkerai/harness-sdk/package.json';
+    const pins = { version: '0.1.0-beta.10', sdkVersion: '0.1.0-beta.9' };
+    const source = { version: '0.1.0-beta.7', targets: [{ platform: 'linux', arch: 'arm64' }] };
+    fixture('harness/release/manifest.json', source);
+    fixture('LICENSE', '');
+    fixture('workerbots/package.json', {version:source.version, bin:{}, files:[], dependencies:{}});
+    fixture('workerbots/dist/native-acp-agent.bundle.mjs', '');
+    fixture('workerbots/packaging/cli-release.json', pins);
+    const script = join(dir, 'harness/release/prepare-agent-teams.mjs');
+    copyFileSync(join(root, 'release/prepare-agent-teams.mjs'), script);
+    const { stageAgentTeams } = await import(pathToFileURL(script).href);
+    const stage = async (name, options) => {
+      const out = join(dir, name);
+      await stageAgentTeams(out, options);
+      return JSON.parse(readFileSync(join(out, 'package.json')));
+    };
+    fixture(sdk, { name: '@openworkerai/harness-sdk', version: source.version });
+    await assert.rejects(stage('wrong-sdk', { standalone: true }), /Build the standalone CLI/);
+    fixture(sdk, { name: '@openworkerai/harness-sdk', version: pins.sdkVersion });
+    const cli = await stage('cli', { standalone: true });
+    assert.equal(cli.version, pins.version);
+    assert.equal(cli.dependencies['@openworkerai/harness-sdk'], pins.sdkVersion);
+    assert.equal(cli.optionalDependencies['@openworkerai/harness-openshell-runtime-linux-arm64'], pins.sdkVersion);
+    const coordinated = await stage('coordinated');
+    assert.equal(coordinated.version, source.version);
+    assert.equal(coordinated.dependencies['@openworkerai/harness-sdk'], source.version);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

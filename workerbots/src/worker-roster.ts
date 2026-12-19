@@ -1,3 +1,4 @@
+import { modelName } from "./model-catalog.js";
 import type { Mailroom } from "@openworkerai/harness-sdk";
 import type { BoardModels } from "./board-models.js";
 import { approvalLabels, UsageError } from "./config.js";
@@ -8,7 +9,7 @@ import type { WorkSnapshot } from "./work-board.js";
 
 type RosterUI = {
   team: CliTeam; room: Mailroom; id: string; prompt: Prompter; rich: boolean;
-  say: (text:string)=>void; models: ()=>BoardModels; cycle: (name:string)=>Promise<string>;
+  say: (text:string)=>void; models: ()=>BoardModels; refreshCodex?: ()=>Promise<void>; cycle: (name:string)=>Promise<string>;
 };
 
 function suggestedName(base:string, roles:Record<string,string>) {
@@ -42,10 +43,15 @@ async function createFromRoster(ui:RosterUI, view:WorkSnapshot, staffing:TeamSta
         runtime=staffing.runtimes[picked]!;
       }
       say("Choose a model");
+      if (runtime==="codex" && staffing.localRuntimes && ui.refreshCodex) {
+        try { await ui.refreshCodex(); } catch { say("Using saved Codex models. You can enter a model ID."); }
+      }
       const catalog=ui.models();
       const options=runtime==="openworker" ? catalog.providers.filter(p=>p.configured).flatMap(p=>p.models.map(m=>p.id+"/"+m))
         : runtime==="codex" || runtime==="claude" ? catalog.vendors[runtime] ?? [] : [];
-      const picked=await prompt.choose(["Use role default","Type a model name…",...options],0);
+      const preferred = catalog.vendorDefaults?.[runtime];
+      const initial = preferred && options.includes(preferred) && !view.roleModels?.[runtime+"/"+role] && !view.roleModels?.[runtime+"/*"] ? options.indexOf(preferred)+2 : 0;
+      const picked=await prompt.choose(["Use role default","Type a model name…",...options.map(id=>runtime==="openworker"?id:modelName(id))],initial);
       if(picked===undefined || picked<0)return;
       if(picked===1){
         const value=await prompt.ask(runtime==="openworker"?"Model (provider/model) › ":"Model › ",{initial:""});
@@ -58,8 +64,8 @@ async function createFromRoster(ui:RosterUI, view:WorkSnapshot, staffing:TeamSta
   say("  Role       "+(staffing.types[role]?.label ?? staffing.catalog?.[role]?.label ?? role));
   if(!invite){
     say("  Runtime    "+(runtime==="openworker"?"OpenWorker":runtime));
-    say("  Model      "+(model || (source && view.workerControls?.[source]?.model) || staffing.routes[role]?.model || "Use role default"));
-    say("  Approvals  "+(runtime==="openworker"?approvalLabels[staffing.defaultWorkerApproval??"auto-approve"]:supportsWorkerReviewer(runtime)?"LLM reviewer":"Managed by runtime"));
+    say("  Model      "+(modelName(model) || (source && view.workerControls?.[source]?.model) || staffing.routes[role]?.model || "Use role default"));
+    say("  Approvals  "+(runtime==="openworker"?approvalLabels[staffing.defaultWorkerApproval??"auto-approve"]:supportsWorkerReviewer(runtime)?approvalLabels["auto-approve"]:"Managed by runtime"));
   }
   say(invite?"Enter to create invitation · Esc back":"Enter to create worker · Esc back");
   const value=await prompt.ask("  Name › ",{initial:suggestedName(source ?? role,view.roles)});

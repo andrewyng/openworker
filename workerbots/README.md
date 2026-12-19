@@ -25,11 +25,13 @@ owteams
 
 - **Continue with ChatGPT** to use an eligible plan for the local Lead and native workers with one sign-in.
 - **Enter an API key** to choose a provider and model. Options include OpenAI, Anthropic, Gemini, OpenRouter, Amazon Bedrock, Azure, NVIDIA and Hugging Face.
-- **Connect Ollama** or **Connect vLLM** to use a tool-capable model you already serve locally.
+- **Connect Ollama**, **Connect llama.cpp** or **Connect vLLM** to use a tool-capable model you already serve locally.
 
 You can start chatting in an empty folder. The Lead prepares Git when coding begins.
 
 > Local agents run commands with your permissions. Use a folder you trust. In an existing project, commit the files you want workers to see in their separate checkouts.
+
+Want to keep the team working when you close your laptop? Run [`owteams serve` on a remote host](docs/cli-reference.md#headless-board-on-a-remote-host) and use the Board from your browser.
 
 ## Try Orbit Arcade
 
@@ -61,13 +63,15 @@ The example below uses a custom roster. While `pixel` tunes Gravity Run, `nova` 
 | --- | --- |
 | See a worker’s tasks or send guidance | Select the worker on **Team** or open its chat in the sidebar. |
 | Duplicate a worker | Type `/worker`, highlight a managed worker and press **D**. |
+| Take a task yourself | Choose **New task → You**. Use **For you** on the Board to find your tasks and answer questions or review a mock. |
+| Keep a long task with one worker | In **New task**, choose **Single agent** and pick a worker. Follow its progress in [Milestones](docs/cli-reference.md#keep-one-worker-on-a-long-task). |
 | Choose who builds, verifies and integrates | Open **Settings → Operating procedure**. |
 | Remember a preference across sessions | Tell the Lead “Remember to show me a mock before changing a screen.” Review it in **Settings → Lead memory**. |
 | Give a role skills or connected tools | Open **Settings → Models & keys → Agent defaults**. |
 
 ### Decide when to be asked
 
-The Lead starts in **Manual** mode. Local native workers start with **LLM reviewer**. The reviewer asks you when it’s unsure, so you may still see an approval prompt.
+The Lead starts in **Ask me** mode. Local native workers start in **Approve for me** mode. AI reviews the agent’s proposed tool calls and can approve them, deny them, or ask you when unsure.
 
 In the terminal, type `/worker`, select a worker and press **Tab** to switch its mode. Pending requests still need a decision.
 

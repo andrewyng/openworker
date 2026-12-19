@@ -1,19 +1,20 @@
 #!/usr/bin/env node
+import { ModelOutputLimits } from "./output-limits.js";
 import { BoardModelSettings } from "./board-models.js";
 import { ChatGPTPlan } from "./chatgpt-plan.js";
-import { connectLocalProvider, pickProviderModel, providerPicker } from "./provider-picker.js";
+import { connectLlamaProvider, connectLocalProvider, pickProviderModel, providerPicker } from "./provider-picker.js";
 import { loadProjectEndpoints } from "./providers.js";
 import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { delimiter, join, posix, win32, resolve } from "node:path";
 import { acpExecutable } from "./acp.js";
-import { isWorkerRuntime } from "./external-worker.js";
+import { isWorkerRuntime } from "./worker-runtime.js";
 import { PassThrough, Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { Attachment, LocalOpenShell, resolveRuntimeExecutable } from "@openworkerai/harness-sdk";
 import {
-  APPROVAL_MODES,
+  APPROVAL_MODES, approvalLabels, approvalHelp,
   UsageError,
   cliHome,
   loadConfig,
@@ -44,7 +45,7 @@ const VERSION = (createRequire(import.meta.url)("../package.json") as { version:
 const HELP = `OpenWorker Agent Teams CLI — a coding agent and team Board in your terminal.
 
 Usage (also available as owteams)
-  owteams-cli serve                              Serve the team Board in the foreground
+  owteams-cli serve [--port PORT]                Run a headless team on 127.0.0.1 (default: random port)
   owteams-cli [options] [message]                Start or resume this project’s team Board
   owteams-cli team [--sandbox=openshell]         Explicit team launch (also mode=team)
   owteams-cli solo [options] [message]           Chat directly with one coding agent
@@ -52,7 +53,7 @@ Usage (also available as owteams)
   owteams-cli session list                       List this folder's saved sessions
   owteams-cli models [provider]                  List the models a provider offers
   owteams-cli providers                          Show which model providers have a key
-  owteams-cli providers setup                    Connect OpenRouter, Ollama, vLLM or an API provider
+  owteams-cli providers setup                    Connect OpenRouter, Ollama, llama.cpp, vLLM or an API provider
   owteams-cli providers chatgpt                  Connect your ChatGPT plan for local native agents
   owteams-cli providers add NAME                 Save a key for this project using OS credential storage
   owteams-cli providers remove NAME              Remove a saved provider key
@@ -68,7 +69,7 @@ Sessions
 Choices
   -m, --model <provider/model>   For example anthropic/claude-sonnet-5-5
       --approval-mode <mode>     ask (default), auto-approve or bypass-approvals
-      --reviewer-model <p/m>     Model that reviews actions in auto-approve mode
+      --reviewer-model <p/m>     Model that reviews proposed agent actions
       --dir <path>               Work in this folder instead of the current one
       --sandbox off              Run locally with your own permissions
       --sandbox openshell        Set up a project sandbox on the local Docker OpenShell gateway
@@ -78,7 +79,7 @@ Choices
       --harness-protocol <name>  native (default) or acp for the native OpenShell Lead
       --team-protocol <name>     app-server (new OpenShell Codex teams), native or acp
       --lead-runtime <name>      Choose openworker (default), claude or codex for a local Board
-      --worker-runtime <name>    Enable claude, codex or opencode for local Board workers (repeatable)
+      --worker-runtime <name>    Enable claude, codex, opencode or agy for Board workers (repeatable)
       mode=team                  Start the lead, Work board and role-routed workers
       --board                    Start a Work board team for this project
 
@@ -109,11 +110,9 @@ Other
   -h, --help
 
 Approval modes
-  ask               Manual · Review edits and commands yourself.
-  auto-approve      LLM reviewer · A model reviews actions and asks you when unsure.
-  bypass-approvals  Bypass approvals · Fixed safety rules and owner merge approvals still apply.
+${APPROVAL_MODES.map(mode => '  ' + mode.padEnd(18) + approvalLabels[mode] + ' · ' + approvalHelp[mode]).join("\n")}
 
-For local native teams, the Lead starts in Manual and new workers use LLM reviewer
+For local native teams, the Lead uses “Ask me” and new workers use “Approve for me”
 by default. Use Settings → Approvals on the Board or press Tab on a worker in /worker.
 
 New sessions default to --sandbox off. Continuing restores the saved sandbox settings.
@@ -128,6 +127,7 @@ interface Flags {
   "approval-mode"?: string;
   "reviewer-model"?: string;
   dir?: string;
+  port?: string;
   sandbox?: string;
   "openshell-sandbox"?: string;
   "openshell-gateway"?: string;
@@ -174,6 +174,7 @@ function parse(argv: string[]): { flags: Flags; words: string[] } {
         "approval-mode": { type: "string" },
         "reviewer-model": { type: "string" },
         dir: { type: "string" },
+        port: { type: "string" },
         sandbox: { type: "string" },
         "openshell-sandbox": { type: "string" },
         "openshell-gateway": { type: "string" },
@@ -286,6 +287,9 @@ export async function main(argv: string[]): Promise<number> {
     process.stdout.write(`owteams-cli ${VERSION}\n`);
     return EXIT.done;
   }
+  if (serving && words.length) throw new UsageError("owteams-cli serve starts the Board without a prompt.");
+  if (flags.port!==undefined && (!serving || !/^[1-9][0-9]{0,4}$/.test(flags.port) || Number(flags.port)>65535))
+    throw new UsageError("Use --port with owteams-cli serve and choose a port from 1 to 65535.");
   if (["join", "up", "machine", "auth", "tui"].includes(words[0] ?? ""))
     throw new UsageError(`Use the Python command \`openworker ${words[0]}\` for this action.`);
   if (command === "chat" && (flags.prompt !== undefined || flags["prompt-file"] !== undefined || flags.file || flags["auto-answer"] || flags.format !== undefined))
@@ -316,7 +320,7 @@ export async function main(argv: string[]): Promise<number> {
     throw new UsageError("The Work board is available in interactive sessions.");
   const workerRuntimes = flags["worker-runtime"] ?? [];
   if (workerRuntimes.length && (command !== "chat" || !workerRuntimes.every(isWorkerRuntime) || (requestingOpenShell && workerRuntimes.some(r=>r!=="codex"))))
-    throw new UsageError("--worker-runtime accepts claude, codex or opencode locally, or codex for an OpenShell app-server team.");
+    throw new UsageError("--worker-runtime accepts claude, codex, opencode or agy locally, or codex for an OpenShell app-server team.");
   const image = flags["openshell-image"];
   const install = flags["openshell-install-runtime"];
   const provider = flags["openshell-provider"];
@@ -563,10 +567,11 @@ export async function main(argv: string[]): Promise<number> {
           const provider = await providerPicker(manager,prompt,say);
           if (!provider) return EXIT.interrupted;
           const { id, model } = provider;
-          const models=manager.read().providers.find(p=>p.id===id)?.models ?? [];
+          const catalog=manager.read().providers.find(p=>p.id===id);
           if (!model) say("Choose a model for new teams in this project");
-          const selected = model ?? await pickProviderModel(id, models, prompt);
+          const selected = model ?? await pickProviderModel(id, catalog?.models ?? [], prompt, catalog?.defaultModel);
           if (!selected) return EXIT.interrupted;
+          manager.rememberModel(id,selected);
           writeJsonAtomic(join(paths.dir,"default-model.json"),id+"/"+selected);
           say("Saved "+id+"/"+selected);
         } finally {prompt.close(); await engine.close();}
@@ -631,7 +636,6 @@ export async function main(argv: string[]): Promise<number> {
       if (!localCodexReview && !editableNativeBoard && flags["approval-mode"] && flags["approval-mode"] !== entry.mode)
         throw new UsageError(`This session uses approval mode ${entry.mode}. Add --fork to continue in a copy with ${flags["approval-mode"]}.`);
     }
-    if(serving && words.length)throw new UsageError("owteams-cli serve starts the Board without a prompt.");
     const workerProviderSpecs = specs;
     if (openshell) {
       const requested = flags.model ?? entry?.model ?? env.OPENWORKER_MODEL ?? config.model;
@@ -750,6 +754,7 @@ export async function main(argv: string[]): Promise<number> {
     const engine = await Engine.open({
       paths,
       procedureDirectory:basePaths.dir,
+      outputLimits: new ModelOutputLimits(basePaths.dir, config.modelOutputLimits),
       resumeLocalAppTools:!!entry?.boardRoles && !flags.fork && !entry.subagents && !entry.leadRuntime
         && !entry.harnessProtocol && !openshell && !openshellSettings && !workers.length,
       ...(leadRuntime !== "openworker" ? { leadRuntime } : {}),
@@ -759,7 +764,7 @@ export async function main(argv: string[]): Promise<number> {
       ...(openshell ? { openshell } : { mcp: loadMcp(paths) }),
       ...(openshellSettings ? { openshellSettings } : {}),
       ...(workers.length ? { workers } : {}),
-      ...(boardRoles ? { boardRoles, workerRuntimes: [...new Set([...workerRuntimes, ...Object.values(config.workerRoles ?? {}).map(r => r.runtime)].filter(isWorkerRuntime))], workerRoles: config.workerRoles, managedRoles: teamMode || entry?.managedRoles || !!config.workerRoles, defaultWorkerModel: env.OPENWORKER_MODEL ?? config.model, externalWorkerEnv } : {}),
+      ...(boardRoles ? { boardRoles, workerRuntimes: [...new Set([...workerRuntimes, ...Object.values(config.workerRoles ?? {}).map(r => r.runtime)].filter(isWorkerRuntime))], workerRoles: config.workerRoles, managedRoles: teamMode || entry?.managedRoles || !!config.workerRoles, defaultWorkerModel: flags.model ?? env.OPENWORKER_MODEL ?? config.model, externalWorkerEnv } : {}),
       ...(boardRoles && config.workerConcurrency ? { workerConcurrency: config.workerConcurrency } : {}),
       ...(git ? { git } : {}),
       ...(worktreeProject ? { worktreeProject } : {}),
@@ -797,7 +802,7 @@ export async function main(argv: string[]): Promise<number> {
         const prompt=new Prompter({input:process.stdin,output:process.stderr,isTTY:true,color:false,interactiveChoices:true});
         try{
           process.stderr.write("Set up a token provider\n");
-          const method = await prompt.choose(["Enter an API key", "Continue with ChatGPT", "Connect vLLM", "Connect Ollama"], 0);
+          const method = await prompt.choose(["Enter an API key", "Continue with ChatGPT", "Connect vLLM", "Connect Ollama", "Connect llama.cpp"], 0);
           if (method === undefined || method < 0) return EXIT.interrupted;
           process.stderr.write("\n");
           const say=(line:string)=>process.stderr.write(line+"\n");
@@ -811,6 +816,10 @@ export async function main(argv: string[]): Promise<number> {
             flags.model = "chatgpt/" + model;
             process.stderr.write("Using your ChatGPT plan for the Lead and Implementers.\n");
             id = connection.id;
+          } else if(method===4){
+            const provider=await connectLlamaProvider(manager,prompt,say);
+            id=provider?.id;
+            verifiedModel=provider?.model;
           } else if(method===2 || method===3){
             id=await connectLocalProvider(method===2?"vllm":"ollama",manager,prompt,say);
           } else {
@@ -820,10 +829,11 @@ export async function main(argv: string[]): Promise<number> {
           }
           if(!id)return EXIT.interrupted;
           if(!flags.model && !config.model && !env.OPENWORKER_MODEL){
-            const models=manager.read().providers.find(p=>p.id===id)?.models ?? [];
+            const catalog=manager.read().providers.find(p=>p.id===id);
             if (!verifiedModel) process.stderr.write("\nChoose your first model\n");
-            const selected = verifiedModel ?? await pickProviderModel(id, models, prompt);
+            const selected = verifiedModel ?? await pickProviderModel(id, catalog?.models ?? [], prompt, catalog?.defaultModel);
             if (!selected) return EXIT.interrupted;
+            manager.rememberModel(id,selected);
             flags.model=id+"/"+selected;
             writeJsonAtomic(join(paths.dir,"default-model.json"),flags.model);
           }
@@ -867,7 +877,7 @@ export async function main(argv: string[]): Promise<number> {
         const stop=()=>{input.end();if(conversation.busy)void conversation.cancel();};
         process.once("SIGTERM",stop);process.once("SIGINT",stop);
         try{return await interactive({engine,conversation,io:{input,output,isTTY:false,color:false},config,specs,env,
-          version:VERSION,reasoning:false,resumed:!!entry,serving:true});}
+          version:VERSION,reasoning:false,resumed:!!entry,serving:true,boardPort:flags.port ? Number(flags.port) : undefined});}
         finally{process.off("SIGTERM",stop);process.off("SIGINT",stop);input.destroy();output.end();}
       }
       return await interactive({

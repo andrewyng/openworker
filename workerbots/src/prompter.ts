@@ -3,7 +3,7 @@ import { PassThrough, Writable, type Readable } from "node:stream";
 import type { ReadStream } from "node:tty";
 import type { ApprovalPanel, TerminalDock } from "./terminal-dock.js";
 import { makeStyle } from "./render.js";
-import { readJson, writeJsonAtomic } from "./config.js";
+import { approvalLabels, readJson, writeJsonAtomic } from "./config.js";
 
 export interface Io {
   input: Readable;
@@ -42,7 +42,8 @@ class Gate extends Writable {
 /** Reads lines from the person: prompts, approvals and answers. */
 export class Prompter {
   private readonly rl: Interface;
-  private enteringSecret=false;
+  private readonly interactiveKeys: boolean;
+  private secret?: { input: PassThrough; reader: Interface };
   private readonly gate: Gate;
   private readonly queue: string[] = [];
   private waiter: ((line: Line) => void) | undefined;
@@ -72,7 +73,8 @@ export class Prompter {
     this.gate = new Gate(io.output);
     const history = historyFile ? readJson<string[]>(historyFile, []) : [];
     const terminal = io.input as ReadStream;
-    const keys = io.isTTY && (commands.length || io.interactiveChoices) && process.env.TERM !== "dumb" ? new PassThrough() : undefined;
+    const keys = io.isTTY ? new PassThrough() : undefined;
+    this.interactiveKeys = io.isTTY && Boolean(commands.length || io.interactiveChoices) && process.env.TERM !== "dumb";
     this.rl = createInterface({
       input: keys ?? io.input,
       output: this.gate,
@@ -87,6 +89,10 @@ export class Prompter {
       emitKeypressEvents(terminal);
       terminal.setRawMode?.(true);
       const handle = (text: string | undefined, key: Key) => {
+        if (this.secret) {
+          this.secret.input.emit("keypress", text, key);
+          return;
+        }
         if(this.composer?.details?.length && key.ctrl && key.name==="o"){
           this.composer.expanded=!this.composer.expanded;this.refreshComposer(true);return;
         }
@@ -127,7 +133,7 @@ export class Prompter {
     });
     this.rl.on("SIGINT", () => this.interrupt());
     this.rl.on("history", (items: string[]) => {
-      if (this.historyFile && !this.enteringSecret)
+      if (this.historyFile)
         try {
           writeJsonAtomic(this.historyFile, items.slice(0, 200));
         } catch {
@@ -176,7 +182,8 @@ export class Prompter {
 
   private handleMenu(key: Key): boolean {
     if (!this.composer) return false;
-    if(!this.busy && !this.composer.choices && key.name==="tab" && key.shift && this.onCycleMode){
+    const approvalPanel = this.busy && this.approval && !this.approval.question && !this.approval.command;
+    if((!this.composer.choices || approvalPanel) && key.name==="tab" && key.shift && this.onCycleMode){
       this.onCycleMode();return true;
     }
     if(this.composer.choices){
@@ -273,7 +280,7 @@ export class Prompter {
   }
 
   async choose(options:readonly string[],initial:number,table?:{heading:string;cycle:(index:number)=>Promise<string>;hint:(index:number)=>string;alternate:(index:number)=>boolean;canCycle:(index:number)=>boolean}):Promise<number|undefined>{
-    if (!this.disconnect) {
+    if (!this.interactiveKeys) {
       if (!this.io.isTTY) return undefined;
       options.forEach((option, index) => this.io.output.write(`  ${index + 1}. ${option}\n`));
       while (true) {
@@ -346,7 +353,12 @@ export class Prompter {
 
   endBusy(){this.busy=undefined;this.composer=undefined;}
 
-  updateStatus(status: string): void {
+  updateStatus(status: string, approvalStatus?: string): void {
+    if (this.busy) this.busy.status = status;
+    if (this.approval) {
+      if (this.approval.question || !approvalStatus) return;
+      status = approvalStatus;
+    }
     if (!this.composer || this.composer.status === status) return;
     this.composer.status = status;
     this.refreshComposer();
@@ -372,7 +384,7 @@ export class Prompter {
       for(const line of lines.slice(-limit))rows.push(style.dim(fit("  "+line.replace(/\x1b\[[0-9;]*m/g,""))));
       if(lines.length>limit)rows.unshift(style.dim("  /activity for all "+lines.length+" lines"));
     }
-    const hint = this.approval && !this.approval.command && this.composer.choices && this.selected === this.composer.choices.length - 1 && Buffer.byteLength(this.rl.line.trim()) > 2048
+    const hint = this.approval && !this.approval.question && !this.approval.command && this.composer.choices && this.selected === this.composer.choices.length - 1 && Buffer.byteLength(this.rl.line.trim()) > 2048
       ? "Shorten the reason to 2,048 bytes to confirm" : matches.length && mention ? "↑↓ choose ticket · Tab or Enter insert · Esc close" : matches.length ? "↑↓ choose · Tab fill · Esc close" : this.composer.status;
     if(this.composer.choices && !this.approval){
       const choice=Number(this.rl.line)-1;
@@ -382,10 +394,12 @@ export class Prompter {
       }
     }
     if(this.dock){
+      // Reserve one empty row between live activity and the composer.
+      if(this.busy && !this.approval)rows.unshift("");
       const footer=fit(hint);
       const split=footer.indexOf(" · ");
       const mode=split<0?footer:footer.slice(0,split);
-      const tone=mode==="Bypass approvals"?style.red:mode==="LLM reviewer"?style.yellow:style.cyan;
+      const tone=mode===approvalLabels["bypass-approvals"]?style.red:mode===approvalLabels["auto-approve"]?style.yellow:style.cyan;
       const panel = this.approval && this.composer.choices ? {
         ...this.approval, selected: this.selected, choices: this.composer.choices, answer: this.rl.line, cursor: this.rl.cursor,
       } : undefined;
@@ -400,10 +414,10 @@ export class Prompter {
   /** Ctrl-C from the terminal, or a signal sent to the process. */
   interrupt(): void {
     if (this.asking) {
-      const typed = this.rl.line;
-      if (typed) {
+      const reader = this.secret?.reader ?? this.rl;
+      if (reader.line) {
         // Clear what was typed and stay at the prompt.
-        this.rl.write(null, { ctrl: true, name: "u" });
+        reader.write(null, { ctrl: true, name: "u" });
         return;
       }
       if(!this.dock || !this.composer)this.io.output.write("\n");
@@ -479,17 +493,25 @@ export class Prompter {
   async ask(prompt: string, options: { initial?: string; multiline?: boolean; continuation?: string; secret?: boolean; approval?: Pick<ApprovalPanel, "title" | "path" | "details" | "diff" | "numbered" | "question">; status?: string;details?:readonly string[]; choices?:readonly string[] } = {}): Promise<Line> {
     this.asking = true;
     this.collecting = Boolean(options.multiline);
-    const readline=this.rl as Interface & {historySize:number;history?:string[]};
-    const historySize=readline.historySize;
-    if(options.secret){this.enteringSecret=true;readline.historySize=0;}
     const restore=(this.busy || options.approval) && !options.multiline ? {line:this.rl.line,cursor:this.rl.cursor} : undefined;
     if (options.approval && restore) this.approval = { ...options.approval, page: 0, draft: restore.line, draftCursor: restore.cursor };
     if(restore)this.replaceLine("");
     if(!options.status){this.composer=undefined;this.dock?.release();}
     this.gate.open = !options.secret && !(this.dock && options.status);
     try {
-      if (options.secret) this.io.output.write(prompt);
-      else if (this.disconnect && options.status) {
+      if (options.secret) {
+        // A temporary reader has no output or history. Its undo and Ctrl+Y buffers
+        // are discarded too. Node 24 makes historySize read-only after creation.
+        if (this.io.isTTY) {
+          const input = new PassThrough();
+          const reader = createInterface({ input, terminal: true, historySize: 0 });
+          this.secret = { input, reader };
+          reader.on("line", line => this.settle(line));
+          reader.on("SIGINT", () => this.interrupt());
+          reader.on("close", () => this.settle(null));
+        }
+        this.io.output.write(prompt);
+      } else if (this.interactiveKeys && options.status) {
         this.composer = { details:options.details,status: options.status, prompt,choices:options.choices };
         this.selected = options.choices && !options.approval ? -1 : 0;
         this.dismissed = false;
@@ -497,7 +519,7 @@ export class Prompter {
       } else this.showPrompt(prompt);
       if(options.initial!==undefined){
         this.cancelField=true;
-        if(this.disconnect)this.replaceLine(options.initial);
+        if(this.interactiveKeys)this.replaceLine(options.initial);
       }
       const first = await this.next();
       if (typeof first !== "string" || !options.multiline) return first;
@@ -528,7 +550,12 @@ export class Prompter {
       if(restore)this.replaceLine(restore.line,restore.cursor);
       if(this.busy){this.composer={status:this.busy.status,prompt:"› "};this.refreshComposer();}
       else if (options.approval && restore) this.dock?.draw("› ", restore.line, restore.cursor, "", []);
-      if (options.secret){readline.historySize=historySize;this.enteringSecret=false;this.io.output.write("\n");}
+      if (options.secret) {
+        this.secret?.reader.close();
+        this.secret?.input.destroy();
+        this.secret = undefined;
+        this.io.output.write("\n");
+      }
     }
   }
 

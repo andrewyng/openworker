@@ -80,7 +80,7 @@ A run is attended when stdin and stderr are terminals and the prompt is not pipe
 | --- | --- |
 | `owteams [message]` | Start or resume this project’s team. An optional message starts the conversation. |
 | `owteams team`, `owteams mode=team` | Explicit team launch. Use `--board` for the lower-level Board entry point, including explicitly named workers. |
-| `owteams serve` | Run the local Board in the foreground. Configure the provider first. Keep the process alive while using the Board. |
+| `owteams serve [--port PORT]` | Start or resume the [headless Board](#headless-board-on-a-remote-host). Configure the provider first. |
 | `owteams solo [message]` | Start one agent without a Board. `owteams solo -c` continues the latest solo session. |
 | `owteams run [message]` | Run one non-team turn and exit. See [automation](#automation). |
 | `owteams session list [--format json]` | List saved sessions for this directory. `sessions` is an alias. |
@@ -100,12 +100,12 @@ A run is attended when stdin and stderr are terminals and the prompt is not pipe
 | `--fork` | With `-s` or `-c`, copy a non-team conversation and keep the original. Boards cannot be forked. |
 | `-m PROVIDER/MODEL`, `--model PROVIDER/MODEL` | Select a model for a new or forked conversation. |
 | `--approval-mode MODE` | Choose `ask`, `auto-approve` or `bypass-approvals`. |
-| `--reviewer-model PROVIDER/MODEL` | Choose the model to review eligible actions in LLM reviewer mode. |
+| `--reviewer-model PROVIDER/MODEL` | Choose the model to review eligible actions in **Approve for me** mode. |
 | `--env-file PATH` | Read an additional key file. Repeatable. |
 | `--sandbox off`, `--sandbox openshell` | Choose host execution or [OpenShell](#openshell). A saved team or procedure can specify its backend. |
 | `--board`, `--board-role NAME=ROLE` | Enable a Work board and optionally label each named worker. Repeat the role flag once per worker. |
 | `--lead-runtime NAME` | Choose `openworker`, `claude` or `codex` for a new Board. The saved Lead runtime stays fixed. |
-| `--worker-runtime NAME` | Enable a local vendor runtime. Repeat for `claude`, `codex` or `opencode`. OpenShell accepts `codex` here for app-server teams. |
+| `--worker-runtime NAME` | Explicitly enable a vendor worker runtime. Local teams detect installed CLIs automatically. OpenShell accepts `codex` here for app-server teams. |
 | `--harness-protocol NAME`, `--team-protocol NAME` | Choose [sandbox transports](#sandbox-transports) for the native harness and vendor team respectively. |
 | `--subagents` | Enable short-lived SDK sub-agents sharing the parent workspace and sandbox. Keep the flag when resuming. These are separate from roster workers. |
 | `--thinking` | Show reasoning when supplied by the model. |
@@ -123,6 +123,31 @@ owteams run -s SOLO_SESSION_ID "Now check the empty case."
 
 Run these separately. Exit the active CLI before starting another process against the same project state. A plain continuation keeps the saved model and runtime settings. A Board keeps its Lead conversation. Use `/compact` for a long session or a new directory for a separate team. A compatible local runtime may require a fresh decision the first time a changed application tool runs after resume. Finish or cancel pending turns before replacing their tools.
 
+## Headless Board on a remote host
+
+Run the normal CLI on your own machine or VM and control the team from a browser. This is a single operator session. Configure a provider on the host first, using the same account, project directory and `OW_HOME` you will use for the server. For interactive setup, run `owteams` once and exit with `/exit`.
+
+On the host, from the project directory, start the Board in a persistent terminal such as tmux.
+
+```sh
+tmux new -s owteams
+owteams serve --port 7331
+```
+
+Copy the private operator URL locally. Press **Ctrl+B**, then **D** to detach. The CLI stays in the foreground inside tmux. To stop it, reattach with `tmux attach -t owteams` and press **Ctrl+C**. For automatic startup after reboot, run the same foreground command under your service manager.
+
+On your laptop, forward the same loopback port, replacing `USER@HOST` with your SSH destination.
+
+```sh
+ssh -N -L 127.0.0.1:7331:127.0.0.1:7331 USER@HOST
+```
+
+Open the full operator URL, including its path and fragment. Keep `127.0.0.1` and the port unchanged. Use the Board for Lead chat, questions, approvals and task assignments. Closing the tunnel disconnects your browser. The host keeps working until it needs input. Reconnect with the same tunnel. Preview servers use their own ports.
+
+* Omit `--port` to pick a free port. The Board listens only on the host’s loopback interface. Both links are private. When neither output stream is a terminal, the CLI prints the path to `board-links.json`. Read its `operator` or `viewer` field on the host.
+* Restarting the CLI rotates both links. Reuse the same project and profile to resume the Board. Inspect interrupted tasks before retrying. A fixed port does not preserve a running process.
+* Local worker discovery uses the host account’s PATH and logins. Install and sign in to the desired CLIs there. OpenShell uses the same [sandbox options](#openshell) and runtime restrictions as an interactive team. Model inference runs wherever the selected provider serves the model.
+
 ## Terminal commands
 
 These commands belong in the interactive prompt. Availability depends on the session and runtime. Type `/help` to see the active list.
@@ -137,7 +162,7 @@ These commands belong in the interactive prompt. Availability depends on the ses
 | `/board work-1`, `/board usage [CARD]` | Open a ticket or inspect measured usage for the Board or a single ticket. |
 | `/board channel NAME`, `/board mcp` | Read recent channel posts or print the read-only Board MCP URL. |
 | `/worker [NAME]` | Open the roster or inspect a worker’s activity. Use arrows to select, Tab for approvals, Enter for activity and D to duplicate or invite another worker. |
-| `/worker NAME approvals manual`, `/worker NAME approvals reviewer` | Set a local native worker’s mode. The older `auto` spelling also selects LLM reviewer. |
+| `/worker NAME approvals manual`, `/worker NAME approvals reviewer` | Set a local native worker’s mode. The older `auto` spelling also selects **Approve for me**. |
 | `/worker stop [NAME]` | Stop a queued or active assignment. Specify a name if several are active. |
 | `/worker resolve TASK completed`, `/worker resolve TASK stopped` | Record a checked outcome using the Mailroom task ID. |
 | `/board resolve CARD completed`, `/board resolve CARD stopped` | Resolve a card with no recorded Mailroom task. Inspect the checkout first. |
@@ -145,6 +170,7 @@ These commands belong in the interactive prompt. Availability depends on the ses
 | `/team-operating-model [set TEXT]` | Show or replace the Lead’s project operating guide. |
 | `/skill`, `/skill load NAME` | Browse, assign or load installed skills. |
 | `/providers`, `/model [PROVIDER/MODEL]` | Manage connections or inspect the model. A supported model change can continue a standalone session in a copy. |
+| `/output-limit [PROVIDER/MODEL] [TOKENS\|default]` | Show or change a model’s output limit in this project. Omit the model for the current native agent. Use `default` to clear the override. |
 | `/approvals [MODE]` | Inspect or change approvals. Use the command values in [Approvals](#approvals). |
 | `/sessions [NUMBER]`, `/new` | List or switch sessions, or start a new solo conversation. |
 | `/compact [GUIDANCE]` | Summarize prior context between turns. The original transcript remains available. |
@@ -181,6 +207,7 @@ Run only the commands you need. Catalog calls and sign-in require the relevant s
 | `azure` | `AZURE_OPENAI_API_KEY` and `AZURE_OPENAI_ENDPOINT` | Foundry **Responses**. Pass the Azure deployment name. |
 | `azure-chat` | Same Azure variables | Foundry **Chat Completions**. Pass the Azure deployment name. |
 | `ollama` | Connect Ollama, default `http://127.0.0.1:11434/v1` | Start a tool-capable model first. |
+| `llamacpp` | Connect llama.cpp, default `http://127.0.0.1:8080/v1`, optional `LLAMA_API_KEY` | Start `llama-server` on loopback or use an SSH tunnel. Choose **Find models**, select a model, then **Test & connect** to send a short chat request. |
 | `vllm` | Connect vLLM, default `http://127.0.0.1:8000/v1`, optional `VLLM_API_KEY` | Choose a model served by that endpoint. |
 | `local` | `OPENWORKER_LOCAL_URL` | OpenAI-compatible Chat Completions endpoint |
 
@@ -204,6 +231,10 @@ A new profile still sees provider environment variables. For a clean onboarding 
 - **Model selection.** For a new local team, `-m` overrides `OPENWORKER_MODEL`, then the saved project model from setup, then the profile’s `model`. A saved ChatGPT plan or usable provider default may supply a fallback. Use an explicit model for reproducible jobs.
 - **Worker models.** Set a role’s model under **Settings → Models & keys → Agent defaults**. A worker-specific model takes precedence for new assignments. Running assignments keep their model. Joined workers select their own model.
 
+Provider setup preselects a compatible catalog entry. The selected model is saved per provider in the project’s `provider-defaults.json`. ChatGPT sign-in keeps a previously available plan model or picks the first visible one. A native worker inherits the project model unless assigned a role or worker override. In an idle worker’s chat, select the model name to change its next assignment.
+
+For Claude Code, choose a versioned model such as **Opus 5.5** or **Fable 5.2**. Availability depends on your account. Codex lists visible models in the order reported by the installed CLI. **Refresh models** reloads the catalog. If discovery fails, pick a saved model or enter an exact ID.
+
 ### Example profile
 
 Save this example as `config.json` in the CLI profile. It assumes a local server that exposes the model `coding-model`. Replace it with the ID your server returns. Omit `apiKeyEnv` for a keyless server.
@@ -225,9 +256,12 @@ Save this example as `config.json` in the CLI profile. It assumes a local server
   "workerRoles": {
     "implementer": { "runtime": "openworker", "model": "lab/coding-model" }
   },
+  "modelOutputLimits": { "lab/coding-model": 32768 },
   "workerConcurrency": { "implementer": 2, "verifier": 1 }
 }
 ```
+
+Native agents request up to **16,384 output tokens per model call** by default. Set profile defaults by full model ID in `modelOutputLimits`. Override them per project under **Settings → Models & keys → Agent defaults** or with `/output-limit lab/coding-model 32768`. The Lead and workers using that model pick up the change on their next turn. The range is 1–255,488 tokens, subject to the provider’s limits and the remaining turn budget. This leaves context size and compaction unchanged. ChatGPT plans and external CLIs manage their own output.
 
 Provider IDs start with a lowercase letter and contain up to 32 lowercase letters, digits, hyphens or underscores. `chatgpt` is reserved. A custom ID matching another built-in ID overrides that provider. The supported `api` values are `responses`, `chat-completions`, `anthropic` and `gemini`. Use a versioned HTTPS base URL or loopback HTTP without embedded credentials.
 
@@ -237,13 +271,13 @@ Provider IDs start with a lowercase letter and contain up to 32 lowercase letter
 
 | CLI value | Display name | Behavior |
 | --- | --- | --- |
-| `ask` | Manual | Ask for actions such as file edits and shell commands. Local reads and searches normally run directly. |
-| `auto-approve` | LLM reviewer | A model can allow, deny or escalate a proposed action. An uncertain decision asks the operator. |
+| `ask` | **Ask me** | Ask for actions such as file edits and shell commands. Local reads and searches normally run directly. |
+| `auto-approve` | **Approve for me** | AI can approve or deny the agent’s proposed tool calls. When unsure, it asks you. |
 | `bypass-approvals` | Bypass approvals | Skip routine approval prompts. Fixed runtime restrictions and explicit owner merge decisions still apply. |
 
-A new local Lead defaults to Manual. Managed native Implementers and Verifiers start with LLM reviewer unless you change the Board default. Changing the Lead’s mode leaves worker choices alone.
+A new local Lead defaults to **Ask me**. Managed native Implementers and Verifiers start with **Approve for me** unless you change the Board default. Changing the Lead’s mode leaves worker choices alone.
 
-- **Lead.** Use **Settings → Approvals**, `/approvals MODE` or Shift+Tab while an eligible Lead is idle. Shift+Tab toggles Manual and LLM reviewer. A standalone native conversation can continue in a copy after a mode change.
+- **Lead.** Use the Lead composer, **Settings → Approvals**, `/approvals MODE` or Shift+Tab. On a supported local native Lead, switch between **Ask me** and **Approve for me** during a turn. The new mode applies to future tool calls. A pending request still needs an answer. Switching to **Bypass approvals** requires an idle Lead. A standalone native conversation can continue in a copy after a mode change.
 - **Worker.** The worker composer, Settings and `/worker` control the same per-worker policy. Press Tab on a worker or type `/worker implementer-1 approvals reviewer`. Use `manual` to switch back. Only local native workers with runtime support can change during a task. A waiting approval still requires its own answer.
 - **Board default.** Save the default for new and duplicated native workers under **Settings → Approvals**. **Apply default to all** asks for confirmation before updating eligible existing workers. If an update fails, check the named workers individually.
 - **Decision.** In the interactive picker choose a number or use arrows and Enter. Page through long files or diffs before approving. In a plain text prompt, `y` allows once, `a` grants the offered session permission and `n REASON` denies with an optional explanation. A session grant may cover different arguments to the same tool.
@@ -251,6 +285,8 @@ A new local Lead defaults to Manual. Managed native Implementers and Verifiers s
 Routine assigned Board and team messaging calls can use application policy. The Lead can prepare a workspace, inspect submissions and integrate eligible changes. Ticket ownership, revision and evidence checks still apply. An agent can inspect and stop its own managed processes. Shell commands, starting a preview and external actions can still require review.
 
 The reviewer receives relevant operator requests, collaborator reports and application facts as separate evidence when supported. A teammate cannot authorize an action. Missing context or a changed assignment can require a human decision. For a managed preview, the proposed tool’s restrictions and an already running listener are different facts.
+
+In agent chat or **Approvals**, use **Allow once** for one request. If offered, **Allow shell commands for this session** covers later shell commands from this agent, even with different arguments. The same rule applies to other named tools. Choose **Don’t allow** to decline. Owner merge requests and one-time prompts cannot grant session access.
 
 For eligible requests in Lead chat or **Approvals**, a timed permission can cover a ticket or all tickets on the Board. Durations are 30 minutes, 1 hour, 2 hours or 4 hours. Review **Approvals → Active permissions** to revoke a grant. A mode change or Board restart clears temporary grants. Owner merge decisions remain individual.
 
@@ -260,9 +296,31 @@ For eligible requests in Lead chat or **Approvals**, a timed permission can cove
 
 The host serves a loopback Board while the CLI runs. `/board` opens **Operator mode**. The private link grants editing, messaging and approval access. Do not paste it into a ticket, commit or shared log. With redirected output, the CLI prints the location of a private links file. `/board view-only` opens **View mode** even in a browser previously authorized to operate this Board. An authorized tab can switch modes. Viewers can still read the Board and its evidence. A loopback link only works on the host unless you arrange a separate connection.
 
+Open an agent’s chat and select the **Inspect session** sidebar icon in the upper right to see current and queued tickets, milestone progress, recent completions, context usage, skills and approvals. **Agent messages** links handoffs and replies to their assignments and opens the agent’s DMs and group chats. On a ticket, **Activity** keeps the assignment, submission and review together.
+
+In **Tools & MCP**, Operator mode shows registered native session tools and MCP tools assigned to the role. External runtimes and View mode show tools seen in recorded activity. Context estimates, token totals and compaction counts depend on what the runtime reports.
+
 In **New task**, choose Unassigned, Let Lead assign, a role or a named worker. Routing to the Lead requests triage and dispatch. A reserved card waits if the worker is busy or offline. Change routing while the card is in Backlog. A direct operator message can steer an active native task or wait for the next assignment. Compatible chats accept one UTF-8 text file up to 64 KiB or one PNG, JPEG or WebP up to 1 MiB.
 
 Use **Team → Add agent** to add a managed worker or invite another client. Custom roles save instructions, a capability summary, tags and skill references. **Tiles**, **List** and **Canvas** show the roster. **Readiness** helps diagnose runtime and model configuration. Pause idle workers, drain busy ones or resume them from Team. Draining lets the active task finish and releases unstarted assignments to Backlog.
+
+### Take a task or review a mock
+
+In **New task**, choose **You** to take a task yourself. No worker starts. Open **For you** on the Work board and mark it done when you finish, or return it to Backlog. A dependent ticket waits for completion.
+
+For design sign-off, tell the Lead “Have the designer attach the mock to the ticket and ask me to review it before implementation.” The builder keeps the ticket. **Status** shows the workflow stage, **Assignee** shows who owns the work, and **Needs input** identifies who should respond. A Lead question during triage can leave the assignee unassigned. In **For you**, open the ticket, inspect the mock, and choose **Approve** or **Request changes**. For a question, choose **Send answer**. A waiting local worker continues in its session. A response to the Lead sends a Board update. Tool approvals stay separate.
+
+**You** is the local operator. Anyone using the private operator link has the same authority. A view-only session can read the ticket. This workflow needs no GitHub account or additional sign-in.
+
+### Keep one worker on a long task
+
+In **Settings → Operating procedure**, choose **Let the Lead decide**, **Single agent** or **Parallel agents**. Save the template and select **Use for new tickets**. Override the strategy in **New task**, or tell the Lead to keep a new request with one named worker. Single-agent tickets can still receive independent verification.
+
+The Lead plans sequential steps and the builder records progress and evidence in **Milestones**. Each parallel subtask can have its own plan. Plan review asks the Lead to wait in chat before dispatch. A direct assignment from the Board goes straight to its chosen worker.
+
+Native workers can compact automatically, at selected boundaries, or after every intermediate milestone. Codex, Claude Code and Antigravity manage their own context windows. If one of these workers ends a turn after completing a milestone, the host resumes its saved session on the same ticket. A turn with no new completion and no report stops for inspection.
+
+For a stopped local assignment, inspect its checkout and session first. Choose **Resume checkpoint** on the ticket or use `/board resume work-1`. If a crash left the previous attempt uncertain, confirm that it stopped before resuming. The terminal accepts `/worker resolve task-1 stopped` for a tracked attempt. Recovery keeps the original worker, conversation, Git base and checkout and records a new attempt. Restore missing sessions or checkouts before retrying. For a retained submission, review the existing commit.
 
 ### Assign and verify a ticket
 
@@ -386,7 +444,7 @@ owteams mcp remove calendar
 owteams mcp remove localfixture
 ```
 
-Use a distinct server name, starting with a letter. `coding` is reserved. HTTP registration accepts `127.0.0.1` or `[::1]` without credentials, query or fragment. Stdio arguments follow `--`. Configured MCP tools require approval in Manual mode. Changing an endpoint can require a new server name. For standalone conversations, fork after changing the tool set.
+Use a distinct server name, starting with a letter. `coding` is reserved. HTTP registration accepts `127.0.0.1` or `[::1]` without credentials, query or fragment. Stdio arguments follow `--`. Configured MCP tools require approval in **Ask me** mode. Changing an endpoint can require a new server name. For standalone conversations, fork after changing the tool set.
 
 `/board mcp` serves a different purpose. It prints a read-only interface to the current Board. Use a scoped invitation for an agent that needs to claim work.
 
@@ -401,10 +459,13 @@ Install the vendor CLI on the host, sign in and ensure it is on `PATH`. Choose a
 ```sh
 owteams team --lead-runtime codex --approval-mode auto-approve
 owteams team --lead-runtime claude --approval-mode ask
-owteams --board --worker-runtime claude --worker-runtime codex --worker-runtime opencode
 ```
 
-The last command enables local vendor workers. For a role-routed team, add a `workerRoles` mapping to the [profile](#example-profile). Use actual model IDs available to your vendor clients.
+In a local team, open **Team → Add agent**, pick a role, and choose Claude Code, Codex, OpenCode or Antigravity under **Runtime**. The picker looks for executables on the CLI host and refreshes each time it opens. Missing CLIs have a **Setup guide** link. Sign in using the vendor CLI before assigning work.
+
+Antigravity runs as a local managed worker via `agy acp`. The Board supplies assignment tools over MCP and displays permission requests from Antigravity. Leave the model blank to use Antigravity’s default or enter a model ID supported by your Antigravity CLI.
+
+For a role-routed team, add a `workerRoles` mapping to the [profile](#example-profile). Use model IDs available to your vendor clients.
 
 ```json
 {
@@ -415,11 +476,11 @@ The last command enables local vendor workers. For a role-routed team, add a `wo
 }
 ```
 
-The Lead can inspect roles with `team.personas`, create a worker with `team.spawn` and route `work.create` or `work.verify` by role. A managed role uses the runtime in its mapping. Re-enable the same vendor runtimes when continuing. Native OpenWorker workers still need a provider even if the Lead signs in through its own CLI.
+The Lead can inspect roles with `team.personas`, create a worker with `team.spawn` and route `work.create` or `work.verify` by role. A managed role uses the runtime in its mapping. Native OpenWorker workers still need a provider even if the Lead signs in through its own CLI.
 
 Managed vendor workers run in assignment worktrees using the host user’s permissions. A temporary MCP endpoint exposes the active card, brief messages and appropriate submission tools. Report evidence or a blocker before exiting. Use `OPENWORKER_CODEX_MODEL` for a supported Codex fallback model and `OPENWORKER_CLAUDE_SETTINGS` for an operator-controlled Claude settings file.
 
-A local managed Codex Lead can send permission requests to the Board. LLM reviewer mode uses the Codex reviewer where supported. New local Codex and Claude Code worker processes request their respective automatic permission modes when configured. Active vendor processes retain their starting mode. Check each vendor’s login and policy separately.
+A local managed Codex Lead can send permission requests to the Board. **Approve for me** mode uses the Codex reviewer where supported. New local Codex and Claude Code worker processes request their respective automatic permission modes when configured. Active vendor processes retain their starting mode. Check each vendor’s login and policy separately.
 
 ### Join an existing team
 

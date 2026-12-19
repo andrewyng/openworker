@@ -8,16 +8,17 @@ import { createServer } from "node:http";
 import type { Json, Mailroom } from "@openworkerai/harness-sdk";
 import { css, page } from "./mailroom-page.js";
 import { changeLeadMemory } from "./lead-memory.js";
-import type { PendingApprovalView, SessionTrace, SessionViewSnapshot } from "./trace.js";
+import type { BoardDecision, LeadApprovalSettings, PendingApprovalView, SessionTrace, SessionViewSnapshot, TraceEvent } from "./trace.js";
 import type { WorkBoard } from "./work-board.js";
 
 export async function openMailroomView(
   room: Mailroom, trace: SessionTrace, workBoard?: () => WorkBoard | undefined,
   approvals?: () => PendingApprovalView[],
   activeSession?: () => string | undefined,
-  decideApproval?: (key:string,decision:"once"|"deny",minutes?:number,range?:GrantRange)=>boolean,
+  decideApproval?: (key:string,decision:BoardDecision,minutes?:number,range?:GrantRange)=>boolean,
   workerAccess?: (session:string, action:string, args:Record<string,Json>)=>Promise<Json>,
-  approvalSettings?:{grants?():ApprovalGrant[];revoke?(id:string):boolean;models?:import("./board-models.js").BoardModelSettings;question?():import("./trace.js").BoardQuestion|undefined;answer?(id:string,text:string):boolean;read():{mode:ApprovalMode;editable:boolean;busy?:boolean};change(mode:ApprovalMode):void|Promise<void>},
+  approvalSettings?:{grants?():ApprovalGrant[];revoke?(id:string):boolean;models?:import("./board-models.js").BoardModelSettings;question?():import("./trace.js").BoardQuestion|undefined;answer?(id:string,text:string):boolean;read():LeadApprovalSettings;change(mode:ApprovalMode):void|Promise<void>},
+  port = 0,
 ): Promise<{ url: string; writeKey?: string; close(): Promise<void> }> {
   const js = readFileSync(new URL("./mailroom-client.js", import.meta.url));
   const avatarFiles = new Set(Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>"avatars/"+theme+"/"+role+".webp")));
@@ -83,7 +84,7 @@ export async function openMailroomView(
     }
     const agentEndpoint = /^api\/agents\/(lead|worker:[a-z][a-z0-9-]{0,39})\/messages$/.exec(path);
     const denialEndpoint=/^api\/cards\/(work-[1-9]\d*)\/denial-watch$/.exec(path);
-    const cardEndpoint = /^api\/cards\/(work-[1-9]\d*)\/(assign|completion)$/.exec(path);
+    const cardEndpoint = /^api\/cards\/(work-[1-9]\d*)\/(assign|completion|resume|respond)$/.exec(path);
     if (request.method === "POST" && writeKey && (agentEndpoint || denialEndpoint || path==="api/worker-access" || path==="api/model-settings" || path==="api/question-answer" || path==="api/approval-grants/revoke" || path==="api/approval-decisions" || path === "api/board-settings" || path === "api/lead-memory" || path === "api/lead-preferences" || path === "api/procedures" || path === "api/procedures/publish" || path === "api/procedures/dismiss" || path === "api/cards" || cardEndpoint)) {
       response.setHeader("Content-Type", "application/json; charset=utf-8");
       if (request.headers.origin !== "http://" + expectedHost || request.headers["x-openworker-write"] !== writeKey) {
@@ -111,6 +112,10 @@ export async function openMailroomView(
             return;
           }
           try {
+            if(args.action==="llama-models" && typeof args.endpoint==="string") {
+              const models=await approvalSettings.models.discoverLlama(args.endpoint,typeof args.key==="string"?args.key:"");
+              response.writeHead(200).end(JSON.stringify({models}));return;
+            }
             if(args.action==="lead" && args.limits && !approvalSettings.models.read().customLimits.includes(approvalSettings.models.read().lead.runtime))throw Error("This runtime manages its context.");
             await approvalSettings.models.change(args);response.writeHead(200).end(JSON.stringify(approvalSettings.models.read()));}
           catch(error){response.writeHead(400).end(JSON.stringify({error:error instanceof Error?error.message:"Model settings unavailable."}));}return;
@@ -125,7 +130,7 @@ export async function openMailroomView(
           response.writeHead(revoked?200:409).end(JSON.stringify({revoked}));return;
         }
         if(path==="api/approval-decisions"){
-          if(!session || typeof args.key!=="string" || (args.decision!=="once" && args.decision!=="deny")){response.writeHead(400).end();return;}
+          if(!session || typeof args.key!=="string" || (args.decision!=="once" && args.decision!=="deny" && args.decision!=="session")){response.writeHead(400).end();return;}
           const minutes = args.minutes;
           if (minutes !== undefined && (args.decision !== "once" || !isApprovalDuration(minutes))) {
             response.writeHead(400).end(JSON.stringify({error:"Choose an available approval duration."}));return;
@@ -133,6 +138,9 @@ export async function openMailroomView(
           const range = args.scope;
           if(range !== undefined && (minutes === undefined || (range !== "ticket" && range !== "board"))) {
             response.writeHead(400).end(JSON.stringify({error:"Choose a ticket or Board scope."}));return;
+          }
+          if(args.decision==="session" && !approvals?.().some(a=>a.requestKey===args.key && a.sessionLabel)){
+            response.writeHead(409).end(JSON.stringify({error:"Session approval is unavailable for this request."}));return;
           }
           if(!decideApproval?.(args.key,args.decision,minutes,range)){response.writeHead(409).end(JSON.stringify({error:"This request is no longer awaiting your decision."}));return;}
           response.writeHead(200).end(JSON.stringify({accepted:true}));return;
@@ -196,6 +204,24 @@ export async function openMailroomView(
           }
           const result = board.setUpdateBatchSeconds(args.updateBatchSeconds);
           response.writeHead(result.status).end(JSON.stringify(result.body)); return;
+        }
+        if (cardEndpoint?.[2]==="respond") {
+          try {
+            const saved=board.respondAsOperator(cardEndpoint[1]!,args);
+            response.writeHead(200).end(JSON.stringify(saved));
+          } catch(error) {
+            response.writeHead(409).end(JSON.stringify({error:error instanceof Error ? error.message : "Could not save the response."}));
+          }
+          return;
+        }
+        if (cardEndpoint?.[2]==="resume") {
+          try {
+            const saved=board.resumeCheckpoint(cardEndpoint[1]!,Number(args.revision),session);
+            response.writeHead(200).end(JSON.stringify(saved));
+          } catch(error) {
+            response.writeHead(409).end(JSON.stringify({error:error instanceof Error ? error.message : "Could not resume."}));
+          }
+          return;
         }
         const result = board.browserCommand(cardEndpoint?.[1], args, session, cardEndpoint?.[2]==="completion");
         response.writeHead(result.status).end(JSON.stringify(result.body));
@@ -265,6 +291,8 @@ export async function openMailroomView(
       case "?operator":
       case "": response.setHeader("Content-Type", "text/html; charset=utf-8"); response.end(page); break;
       case "app.css": response.setHeader("Content-Type", "text/css; charset=utf-8"); response.end(css); break;
+      case "approval-modes.js": response.setHeader("Content-Type","text/javascript; charset=utf-8"); response.end(readFileSync(new URL("./approval-modes.js",import.meta.url))); break;
+      case "model-catalog.js": response.setHeader("Content-Type","text/javascript; charset=utf-8");response.end(readFileSync(new URL("./model-catalog.js",import.meta.url)));break;
       case "avatar-themes.js": response.setHeader("Content-Type","text/javascript; charset=utf-8");response.end(readFileSync(new URL("./avatar-themes.js",import.meta.url)));break;
       case "procedures.js": response.setHeader("Content-Type","text/javascript; charset=utf-8"); response.end(readFileSync(new URL("./procedures.js",import.meta.url))); break;
       case "lead-memory-client.js": response.setHeader("Content-Type", "text/javascript; charset=utf-8"); response.end(readFileSync(new URL("./lead-memory-client.js", import.meta.url))); break;
@@ -274,7 +302,14 @@ export async function openMailroomView(
       case "snapshot.json": {
         response.setHeader("Content-Type", "application/json; charset=utf-8");
         const board = workBoard?.()?.workspaceSnapshot();
-        const snapshot: SessionViewSnapshot = { ...room.snapshot(), approvals: approvals?.() ?? [], sessionTrace: trace.snapshot(), ...(approvalSettings ? {approvalSettings:approvalSettings.read(),approvalGrants:approvalSettings.grants?.() ?? [],question:approvalSettings.question?.(),modelSettings:approvalSettings.models?.read()} : {}), ...(board ? { workBoard: board } : {}) };
+        const mail = room.snapshot();
+        if (!writeKey || request.headers["x-openworker-write"] !== writeKey) {
+          for (const context of board?.telemetry?.contexts ?? []) delete context.tools;
+          for (const task of mail.tasks) {
+            for (const event of task.trace ?? []) delete (event as TraceEvent).toolDetails;
+          }
+        }
+        const snapshot: SessionViewSnapshot = { ...mail, approvals: approvals?.() ?? [], sessionTrace: trace.snapshot(), ...(approvalSettings ? {approvalSettings:approvalSettings.read(),approvalGrants:approvalSettings.grants?.() ?? [],question:approvalSettings.question?.(),modelSettings:approvalSettings.models?.read()} : {}), ...(board ? { workBoard: board } : {}) };
         if (workBoard?.()?.leadMemory) snapshot.leadMemoryAvailable = true;
         response.end(JSON.stringify(snapshot));
         break;
@@ -284,7 +319,7 @@ export async function openMailroomView(
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
+    server.listen(port, "127.0.0.1", () => {
       server.off("error", reject);
       resolve();
     });
