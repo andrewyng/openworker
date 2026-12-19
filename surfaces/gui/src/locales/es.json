@@ -944,9 +944,9 @@
     "summary_folder_count_one": "{{count}} carpeta",
     "summary_folder_count_other": "{{count}} carpetas",
     "summary_folder_count_many": "{{count}} carpetas",
-    "summary_attention_one": "{{count}} por configurar",
-    "summary_attention_other": "{{count}} por configurar",
-    "summary_attention_many": "{{count}} por configurar",
+    "summary_attention_one": "{{count}} pendiente",
+    "summary_attention_other": "{{count}} pendientes",
+    "summary_attention_many": "{{count}} pendientes",
     "sites": {
       "title": "Sitios",
       "session_only": "Solo esta sesión",
