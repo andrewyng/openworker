@@ -65,7 +65,7 @@ try {
   await click('mode:time');
   await click('tab:messages');
   await wait('charged twice');
-  await click('tab:eval');
+  await click('tab:checks');
   await wait('Resolution');
   await click('back');
   await page.fill('[name=reviewNote]', 'Open a billing case.');

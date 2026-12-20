@@ -55,6 +55,22 @@ impl App {
  CREATE INDEX IF NOT EXISTS by_session ON spans(app,sid,start);
  CREATE INDEX IF NOT EXISTS by_receipt ON spans(app,sid,received,seq);
  CREATE INDEX IF NOT EXISTS by_time ON spans(app,end);
+ CREATE INDEX IF NOT EXISTS spans_by_start ON spans(app,start);
+ CREATE VIEW IF NOT EXISTS guardrail_hits AS
+ SELECT s.app,s.sid,s.start,s.span,
+    json_extract(d.value,'$.tool') AS tool,json_extract(d.value,'$.phase') AS point,
+    json_extract(d.value,'$.check') AS name,
+    CASE json_extract(d.value,'$.outcome') WHEN 'blocked' THEN 'block' WHEN 'redacted' THEN 'redact' ELSE 'flag' END AS action
+ FROM spans s, json_each(s.data,'$.guardrails.decisions') d
+ WHERE json_extract(d.value,'$.outcome') IN ('blocked','redacted','alerted','would_block')
+ UNION ALL
+ SELECT s.app,s.sid,s.start,s.span,coalesce(json_extract(data,'$.attributes.\"observe.guardrail.tool\"'),json_extract(data,'$.tool')),
+    json_extract(data,'$.operation'),json_extract(data,'$.attributes.\"observe.guardrail.name\"'),
+    coalesce(json_extract(data,'$.attributes.\"observe.guardrail.action\"'),json_extract(data,'$.enforcement'),json_extract(data,'$.outcome'))
+ FROM spans s WHERE
+ (json_extract(data,'$.outcome') IN ('blocked','denied','rejected') OR json_extract(data,'$.attributes.\"observe.guardrail.action\"') IN ('block','blocked','redact','flag','deny') OR json_extract(data,'$.enforcement') IN ('blocked','denied','rejected','redacted','flagged'))
+ AND NOT EXISTS(SELECT 1 FROM spans t WHERE t.app=s.app AND t.sid=s.sid AND t.trace=s.trace AND json_extract(t.data,'$.guardrails') IS NOT NULL);
+
  CREATE TABLE IF NOT EXISTS docs(app TEXT NOT NULL,kind TEXT NOT NULL,id TEXT NOT NULL,rev INTEGER NOT NULL,name TEXT NOT NULL,body TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(app,kind,id,rev));
  CREATE TABLE IF NOT EXISTS evaluations(app TEXT NOT NULL,id TEXT NOT NULL,rev INTEGER NOT NULL,body TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(app,id,rev));
  CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,app TEXT NOT NULL,name TEXT NOT NULL,created INTEGER NOT NULL,state TEXT NOT NULL,request TEXT NOT NULL,result TEXT);
@@ -77,6 +93,7 @@ impl App {
  CREATE TABLE IF NOT EXISTS policy_pauses(app TEXT,id TEXT,PRIMARY KEY(app,id));
  CREATE TABLE IF NOT EXISTS ticks(app TEXT,policy TEXT,rev INTEGER,last INTEGER,PRIMARY KEY(app,policy,rev));
  CREATE TABLE IF NOT EXISTS online(id TEXT PRIMARY KEY,app TEXT,policy TEXT,rev INTEGER,sid TEXT,turn TEXT,created INTEGER,day INTEGER,units INTEGER,status TEXT,report TEXT,UNIQUE(app,policy,rev,sid,turn));
+ CREATE INDEX IF NOT EXISTS online_session ON online(app,sid);
  CREATE INDEX IF NOT EXISTS by_day ON online(app,policy,day);
  CREATE TABLE IF NOT EXISTS reviews(id TEXT PRIMARY KEY REFERENCES online(id),state TEXT,assignee TEXT,note TEXT,rev INTEGER,added TEXT);
  PRAGMA user_version=1; COMMIT;")?;

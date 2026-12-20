@@ -136,9 +136,8 @@ async function browserTest() {
     await page.locator('.waterfall').waitFor();
     await click('tab:messages');
     assert.match(await page.locator('#main').innerText(), /Receipt APP-15/);
-    await click('tab:eval');
+    await click('tab:checks');
     assert.match(await page.locator('#main').innerText(), /Receipt present/);
-    await click('tab:guard');
     assert.match(await page.locator('#main').innerText(), /blocked/);
     await click('back');
     await page.locator('#search').fill('Refund');

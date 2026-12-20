@@ -89,6 +89,7 @@ struct Config {
     capture: bool,
     perspectives: bool,
     project: Option<String>,
+    directory: Option<online::definitions::Source>,
     production: bool,
     monitoring: bool,
     dashboard: bool,
@@ -221,7 +222,9 @@ fn router(app: App) -> Router {
                 .route("/api/v1/monitor/:op", post(monitor::handle));
         }
         if !app.production {
-            api = api.route("/api/v1/import", post(ingest::import));
+            api = api
+                .route("/api/v1/import", post(ingest::import))
+                .route("/api/v1/definitions/refresh", post(online::definitions::refresh));
         }
     }
     if !app.builtin {
@@ -406,6 +409,10 @@ pub async fn serve(
         capture,
         perspectives: recorded_only,
         project: project.as_ref().map(|p| p.project.clone()),
+        directory: match &project {
+            Some(plan) if mode.as_deref() != Some("prod") => Some(plan.source()?),
+            _ => None,
+        },
         production: mode.as_deref() == Some("prod"),
         monitoring: monitor || mode.as_deref() == Some("prod"),
         dashboard: mode.as_deref() != Some("prod") || dashboard,

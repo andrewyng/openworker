@@ -1,4 +1,4 @@
-import { Harness, startObserve, exportObserveTurn } from '../../typescript-sdk/dist/index.js';
+import { Harness, guard, startObserve, exportObserveTurn } from '../../typescript-sdk/dist/index.js';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
@@ -53,7 +53,7 @@ try {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   process.env.OBSERVE_FIXTURE_TOKEN = 'Bearer ' + token;
   h = await Harness.start({
-    executable: resolve('../target/debug/openworker-harness'),
+    executable: resolve(process.env.OBSERVE_HARNESS || '../target/debug/openworker-harness'),
     stateDir: join(root, 'state'),
     sandbox: 'off',
     recording,
@@ -84,10 +84,15 @@ try {
   });
   await mkdir(join(root, 'work'));
   const session = await agent.newSession({ workspace: join(root, 'work'), scratch: false });
-  const result = await (await session.send('I was charged twice. What should I do?')).result();
+  const result = await (await session.send('I was charged twice. What should I do?', {
+    guardrails: { modelOutput: [guard.regex({name:'limit',pattern:'NEVER_MATCH'}), guard.regex({name:'support',pattern:'billing',action:'redact'})] }
+  })).result();
   const q = { sessionId: session.reference().session_id, turnId: result.turnId };
   const record = await h.observability.runRecord(q);
   assert.ok(record.finalOutput);
+  assert.equal(record.guardrails.configured.length, 2);
+  assert.ok(record.guardrails.decisions.some(d => d.outcome === 'redacted'));
+  assert.ok(record.guardrails.decisions.some(d => d.outcome === 'allow'));
   await viewer.show(record);
   for (let i = 0; i < 2; i++)
     await exportObserveTurn(record, {
@@ -109,6 +114,7 @@ try {
   assert.equal(saved.case.reply, record.finalOutput);
   assert.equal(saved.case.messages.length, 1);
   assert.equal(saved.steps[0].closed, true);
+  assert.deepEqual(saved.steps[0].guardrails, record.guardrails);
   await h.observability.recordEvaluation(q, {
     id: 'escalation-check',
     name: 'escalation',
@@ -151,6 +157,11 @@ try {
   const other = await get(full, 'sessions');
   console.log('SDK OTLP', other.services, other.sessions.length);
   assert.ok(other.services.includes('openworker'));
+  const native = await get(full,'sessions?app=openworker');
+  const snapshots = await Promise.all(native.sessions.map(s=>get(full,'session?app=openworker&sid='+s.id)));
+  const snapshotsOnly = snapshots.flatMap(x=>x.steps).map(s=>s.guardrails).filter(Boolean);
+  assert.ok(snapshotsOnly.some(g=>g.configured.length===2));
+  assert.ok(snapshotsOnly.some(g=>g.decisions.some(d=>d.outcome==='redacted')));
 } finally {
   if (h) await h.shutdown().catch(() => {});
   if (viewer) await viewer.close();

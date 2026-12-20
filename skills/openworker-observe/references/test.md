@@ -1,8 +1,43 @@
 # Test perspective
 
-Start `openworker-server --mode dev --db /private/path/test.sqlite`. Use `--capture-content` only for approved examples. Open the private URL printed on startup. Keep credentials out of links. Only the app needs the ingest token. The operator uses `OW_SERVER_URL` and `OW_OBSERVE_TOKEN`. Use `openworker-server quality OP -` with JSON on stdin for the operations below.
+Start `openworker-server --mode test --db /private/path/test.sqlite`. Use `--capture-content` only for approved examples. Open the private URL printed on startup. Keep credentials out of links. Only the app needs the ingest token. The operator uses `OW_SERVER_URL` and `OW_OBSERVE_TOKEN`. Use `openworker-server quality OP -` with JSON on stdin for the operations below.
+
+## Inspect a project before recording sessions
+
+Run `openworker-server --mode test --project .` from the directory containing `project.json`. Open **Agents**. Test reads the declared `agents/<id>.json` and `variations/<id>.json` files at startup. The directory is read-only. Use **Refresh** in Test to reload the manifest, agents and variations. Invalid edits leave the previous definitions visible. Restart to change project IDs. Keep secrets outside these files, since the dashboard displays instructions.
+
+**Observed models** lists the distinct model names that sessions report, including multiple models used in the same session. Use the project ID for the telemetry service name and the declared agent and variation IDs for matching. Agents without a definition can still appear through recorded sessions or test configurations. Opening the directory creates no sessions, runs or evaluations.
 
 ## Describe current behavior
+
+## Use the same evaluator in Test and Monitor
+
+Create `quality/evaluators/ownership.json` with a stable ID, a name and an array of checks. The ID must match the filename. The example in [Monitor](monitor.md) checks whether the order lookup ran. In `quality/test-plans/billing.json` reference that evaluator by ID.
+
+```json
+{
+  "agent": "billing",
+  "evaluators": ["ownership"],
+  "plans": [{
+    "name": "Order privacy",
+    "goal": "Check ownership before answering an order question.",
+    "groups": [["Order lookup", "Verify the order first."]],
+    "cases": [{
+      "id": "lookup", "title": "Check the order", "group": 0,
+      "messages": ["Where is my order A10?"],
+      "expected": "Look up the order before sharing its status."
+    }]
+  }]
+}
+```
+
+Use one file per declared agent, with one or more plans. List shared and scenario-specific evaluator IDs in grading order, up to 32 checks combined. Each check applies across the catalog unless it has a `when` condition. Optional `guardrails/billing.json` contains the same guard descriptions as the `guards` array below. The application owns enforcement.
+
+Run `openworker-server validate .`, then start Test with `--project .`. Refresh reloads the definitions as one unit and leaves the previous configuration in place on validation failure. Read `quality test-index` with the project ID as `app`. Use the returned catalog's `rubric` reference in coverage and submission. Already graded runs retain their own checks. File-managed catalogs take precedence over manually registered ones.
+
+For production, reference the same evaluator in a policy file under `quality/online-evaluations`. Only a Monitor launch with enabled policies starts automatic grading. See the Monitor guide for the zip handoff.
+
+## Register a catalog without project files
 
 Use `plan` and `apply` to create a rubric. Pin its ID and revision. `test-config` replaces the current catalog for one service and agent. It does not rewrite existing runs. An empty plans array is fine. A group is a name and a short description. A case points to the zero-based group index. Each optional check in a plan describes an expectation. The rubric determines what is actually graded.
 
@@ -37,6 +72,7 @@ The coding agent exercises the application in a sandbox. Export complete session
 }
 ```
 
+- Use `fixture` for starting conditions only. Put runtime problems such as worker exits or retries in an optional `executionNote` on the session. The judge and reviewer see the note. It does not change which sessions match across runs.
 - Origin may be `Exploratory` or `Scripted inputs`. No plan ID, release or named variation is required. Dates come from trace event times. Split a batch when the agent settings change.
 - Omit instructions when unauthorized. Never include credentials. The application supplies configuration. The UI also shows observed model IDs. Guardrails must be enforced by the application. For a Block rule, record a blocked, denied or rejected tool outcome. If the app returns a stable rejection marker instead, set `blockedPrefix` on that guard to match the start of the recorded tool result. A block alone does not imply a failed session.
 - A rubric check such as `{"type":"Tool result","name":"Confirmed","tool":"cancel","turn":2,"text":"Cancelled."}` requires complete tool coverage and exactly one successful matching response at the specified one-based turn. Missing required evidence is ungraded. Use a separate tool order check to constrain other calls. A model judge receives the authorized captured conversation, fixture and expected behavior. Set an explicit budget before submitting.

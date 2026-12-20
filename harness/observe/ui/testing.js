@@ -29,6 +29,11 @@ const testing = (() => {
   const outcome = (s) => s.status || 'unknown';
   const countState = (ss, t) => ss.filter((x) => outcome(x) === t).length;
   const totalHits = (ss) => ss.reduce((n, s) => n + (s.hits?.length ?? s.hits ?? 0), 0);
+  // The compact history has server counts. A full run has per-call guard indices.
+  function guardRatio(r) {
+    const hits = r.guardsHit ?? new Set(r.sessions.flatMap(s => s.hits.map(h => h.guard))).size;
+    return hits + ' of ' + (r.guardCount ?? r.guards.length);
+  }
   const nLabel = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
   const symbol = (t, txt) =>
     t === 'unknown' ? flag(txt || 'Ungraded', 'amber', 'CircleDashed') : score(t === 'pass', txt);
@@ -85,7 +90,7 @@ const testing = (() => {
     };
   }
   function agents() {
-    return uniq([...index.catalogs.map((c) => c.agent), ...space.agents]);
+    return uniq([...(index.definitions || []).map((d) => d.id), ...index.catalogs.map((c) => c.agent), ...space.agents]);
   }
   const filterAgent = () =>
     choice(
@@ -118,7 +123,7 @@ const testing = (() => {
         blocks.length
           ? hint('Current project definitions · Each simulated run retains its own configuration.')
           : none(
-              'No definitions yet. Use quality test-config to register this agent’s rules.',
+              'Add an agent file in quality/test-plans and refresh to load its checks.',
               btn('sim:prompt', 'Coding agent prompt', 'CodeXml'),
             ),
       )
@@ -264,7 +269,7 @@ const testing = (() => {
     return `<div class="batchRow ${pickedRuns.includes(r.num) ? 'chosenBatch' : ''}">
  <label><input type="checkbox" aria-label="Select run ${r.num}" data-batch="${r.num}" ${pickedRuns.includes(r.num) ? 'checked' : ''}></label>
  <button class="batchMain" data-do="sim:run:${r.num}"><span class="batchWords"><span class="batchTitle"><span class="runNumber">#${r.num}</span> ${esc(r.name)}</span><span class="why">${esc(r.purpose)}</span>
- <span class="batchFacts">${r.time} · ${esc(r.agent)} · ${esc(r.model)} · ${nLabel(ss.length, 'session')} · ${nLabel(totalHits(ss), 'guardrail hit')}</span></span>
+ <span class="batchFacts">${r.time} · ${esc(r.agent)} · ${esc(r.model)} · ${nLabel(ss.length, 'session')} · ${guardRatio(r)} ${r.guardCount === 1 ? 'guardrail' : 'guardrails'} hit</span></span>
  <span class="batchScore">${r.state !== 'completed' ? flag(esc(r.state), 'amber') : symbol(f ? 'fail' : u ? 'unknown' : 'pass', p + ' of ' + ss.length + ' passed')}<span class="segBar">${ss.map((s) => `<i class="${outcome(s)}"></i>`).join('')}</span>${hint((f ? f + ' failed' : u ? 'Incomplete grades' : 'All checks passed') + (u ? ' · ' + u + ' ungraded' : ''))}</span>${icon('ChevronRight', 'expandIcon')}</button></div>`;
   }
   function historyList() {
@@ -477,7 +482,7 @@ const testing = (() => {
         ['Sessions', ss.length, r.origin, 'MessagesSquare'],
         ['Passed', countState(ss, 'pass'), 'All applicable checks', 'CircleCheck'],
         ['Failed', countState(ss, 'fail'), unk + ' ungraded', 'CircleX'],
-        ['Guardrail hits', totalHits(ss), 'Blocked tool calls', 'ShieldCheck'],
+        ['Guardrails hit', guardRatio(r), nLabel(totalHits(ss), 'blocked tool call'), 'ShieldCheck'],
       ]) +
       `<div class="runTabs">${tabs(
         [
@@ -610,6 +615,7 @@ const testing = (() => {
           ...s.hits.map((h) => info('Blocked · ' + esc(r.guards[h.guard].name), 'ShieldCheck')),
           panel('Post-run checks', checks || none('No applicable checks.'), sessionBadge(s)),
           panel('Starting conditions', wrap(esc(s.fixture || 'Not supplied'))),
+          s.executionNote ? panel('Execution note', wrap(esc(s.executionNote))) : '',
           panel('Expected behavior', wrap(esc(s.expected || 'Not supplied'))),
         ),
       )
@@ -706,6 +712,29 @@ const testing = (() => {
       }
     };
   }
+  const variationIds = (definition, sessions) => uniq([
+    ...(definition?.variations || []).map((v) => v.id),
+    ...sessions.map((s) => s.variation),
+  ]);
+  const definitionFor = (id) => index.definitions?.find((d) => d.id === id);
+  function facts(tools, rows) {
+    const models = observedModels(rows);
+    return `<dl class="guardFacts agentFacts">
+      <div><dt title="Models reported in recorded sessions">Observed models</dt>
+        <dd>${esc(models.join(', ') || (rows.length ? 'Not reported' : 'No sessions yet'))}</dd></div>
+      <div><dt>Tools</dt><dd>${esc(tools.join(', ') || 'None')}</dd></div>
+    </dl>`;
+  }
+  function definitionBody(d, sessions, expanded) {
+    return `<div class="pad12 agentInfo">
+      <p>${esc(d.description)}</p>
+      ${facts(d.tools, sessions)}
+    </div>
+    <details class="ruleEntry agentInstructions" ${expanded ? 'open' : ''}>
+      <summary>${icon('ChevronRight', 'expandIcon')}${strong('Instructions')}</summary>
+      <div class="raw-block">${ib('copyRaw','Copy','Copy instructions')}<pre>${esc(d.instructions)}</pre></div>
+    </details>`;
+  }
   function directory() {
     const names = agents();
     return (
@@ -725,26 +754,43 @@ const testing = (() => {
       `<div class="agGrid ${layout}">${names
         .map((a, i) => {
           const sessions = agentRows(a),
-            vs = uniq(sessions.map((s) => s.variation)),
+            d = definitionFor(a),
+            vs = variationIds(d, sessions),
             open = agentOpen.has(a);
           const recent = batches.find((r) => r.agent === readable(a));
-          return `<section class="panel agentCard"><div class="panelhead"><h2>${icon('Bot', 'blue')}${esc(readable(a))}</h2>${link('testSessions:' + i, nLabel(sessions.length, 'session'), 'MessagesSquare')}</div>
- <div class="pad12">${recent ? link('sim:config:' + recent.num, 'Latest configuration · Run #' + recent.num, 'Settings2') : esc(uniq(sessions.map((s) => s.model)).join(', ') || 'No recordings yet')}</div>
- <button class="agDisclosure" data-do="testExpand:${i}" aria-expanded="${open}">${icon(open ? 'ChevronDown' : 'ChevronRight')} Variations ${hint(vs.length)}</button>
- ${
-   open
-     ? vs
-         .map((v, j) => {
-           const rows = sessions.filter((s) => s.variation === v);
-           return button(
-             'testSessions:' + i + ':' + j,
-             `<span class="agLabel">${strong(esc(readable(v)))}</span><span class="agCopy">${esc(uniq(rows.map((s) => s.model)).join(', '))}</span><span class="agCount">${nLabel(rows.length, 'session')} ${icon('ChevronRight')}</span>`,
-             'agVariant',
-           );
-         })
-         .join('') || none('No variation labels recorded.')
-     : ''
- }</section>`;
+          const count = nLabel(sessions.length, 'session');
+          const source = d ? hint('agents/' + esc(d.id) + '.json') : '';
+          const rows = (open ? vs : []).map((id, j) => {
+            const group = sessions.filter((s) => s.variation === id);
+            const v = d?.variations.find((item) => item.id === id);
+            const label = nLabel(group.length, 'session');
+            const action = 'testSessions:' + i + ':' + j;
+            if (v) {
+              const tools = v.snapshot?.tools ?? [...d.tools, ...v.addTools];
+              return `<details class="ruleEntry">
+                <summary>${icon('ChevronRight', 'expandIcon')}<span class="grow">${strong(esc(v.name))}${sub(esc(v.hypothesis))}</span>${hint(label)}</summary>
+                <div class="explainRule">${facts(tools, group)}
+                  ${strong(v.snapshot ? 'Instructions' : 'Additional instructions')}
+                  <p class="agCopy">${esc(v.snapshot?.instructions ?? v.appendInstructions)}</p>
+                  ${group.length ? link(action,'View sessions','ArrowRight') : ''}
+                </div></details>`;
+            }
+            return button(
+              action,
+              `<span class="agLabel">${strong(esc(readable(id)))}</span><span class="agCopy">${esc(observedModels(group).join(', '))}</span><span class="agCount">${label} ${icon('ChevronRight')}</span>`,
+              'agVariant',
+            );
+          });
+          return `<section class="panel agentCard">
+            <div class="panelhead"><h2>${icon('Bot', 'blue')}${esc(d?.name || readable(a))} ${source}</h2>
+            ${sessions.length ? link('testSessions:' + i, count, 'MessagesSquare') : hint(count)}</div>
+            ${d ? definitionBody(d, sessions, names.length === 1) : ''}
+            ${recent ? wrap(link('sim:config:' + recent.num, 'Latest configuration · Run #' + recent.num, 'Settings2'))
+              : d ? '' : wrap(esc(observedModels(sessions).join(', ') || 'No recordings yet'))}
+            ${vs.length ? `<button class="agDisclosure" data-do="testExpand:${i}" aria-expanded="${open}">${icon(open ? 'ChevronDown' : 'ChevronRight')} Variations ${hint(vs.length)}</button>`
+              : '<div class="agDisclosure">' + icon('GitBranch') + hint('No variations yet') + '</div>'}
+            ${rows.join('')}
+          </section>`;
         })
         .join('')}</div>`
     );
@@ -889,7 +935,7 @@ const testing = (() => {
     if (a === 'testSessions') {
       clearRunFilters();
       agentFilter = agents()[+b];
-      handoff.variation = uniq(agentRows(agentFilter).map((s) => s.variation))[+c] || '';
+      handoff.variation = variationIds(definitionFor(agentFilter), agentRows(agentFilter))[+c] || '';
       await go('list', { keepVariation: true });
       return true;
     }
@@ -981,7 +1027,7 @@ const testing = (() => {
               rawBlock(
                 'Use the Observe development server for ' +
                   state.service +
-                  '. Drive 10 synthetic sessions through the app in a sandbox. Give the batch a purpose. Use quality test-config for the current catalog, then quality coverage and submit with simulation metadata and the exact session IDs. Pin the rubric and check the authorized judge budget. Use quality wait and send me links.simulation. Compare only matching evidence with quality test-runs. If asked, use test-save and test-export to prepare a Markdown report for review.',
+                  '. Drive 10 synthetic sessions through the app in a sandbox. Give the batch a purpose. Read quality/test-plans/<agent>.json and resolve quality/evaluators by ID. Use quality test-index to get the pinned rubric, then quality coverage and submit with simulation metadata and the exact session IDs. Pin the rubric and check the authorized judge budget. Use quality wait and send me links.simulation. Compare only matching evidence with quality test-runs. If asked, use test-save and test-export to prepare a Markdown report for review.',
                 'prompt',
               ),
             ),
@@ -1083,6 +1129,7 @@ const testing = (() => {
     directory,
     overview,
     active: () => batches.length || index.catalogs.length,
+    hasDefinitions: () => Boolean(index.definitions?.length),
     route: () => route,
     forSession: (id) => membership.get(id),
   };

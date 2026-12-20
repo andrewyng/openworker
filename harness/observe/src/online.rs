@@ -1,4 +1,5 @@
 //! Read-only project inputs. Reconcile only on startup, after acquiring the writer lock.
+pub(super) mod definitions;
 use super::*;
 use db::{required, text};
 use std::{collections::BTreeSet, fs, path::Path};
@@ -30,6 +31,8 @@ struct Sampling {
 }
 pub(super) struct Plan {
     pub project: String,
+    root: PathBuf,
+    manifest: Value,
     entries: Vec<(Policy, Value)>,
 }
 fn read(root: &Path, relative: &str) -> Result<Value> {
@@ -52,13 +55,13 @@ fn slug(s: &str) -> bool {
         && s.bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
-fn check_tool_names(root: &Path, p: &Policy, r: &Value) -> Result<()> {
-    let path = format!("agents/{}.json", p.agent);
+fn check_tool_names(root: &Path, agent_id: &str, r: &Value) -> Result<()> {
+    let path = format!("agents/{}.json", agent_id);
     if !root.join(&path).try_exists()? {
         return Ok(());
     }
     let agent = read(root, &path)?;
-    ensure!(agent["id"] == p.agent, "Wrong agent in {path}");
+    ensure!(agent["id"] == agent_id, "Wrong agent in {path}");
     let tools = agent["tools"]
         .as_array()
         .map(Vec::as_slice)
@@ -87,11 +90,40 @@ fn check_tool_names(root: &Path, p: &Policy, r: &Value) -> Result<()> {
                     .filter_map(Value::as_str)
                     .any(|t| eval::tool_matches(name, t, None, true)),
                 "Tool {name} not declared by {}",
-                p.agent
+                agent_id
             )
         }
     }
     Ok(())
+}
+fn evaluator(root: &Path, agent: &str, id: &str, file: &str) -> Result<Value> {
+    ensure!(slug(id), "Invalid evaluator ID in {file}");
+    let rule = read(root, &format!("quality/evaluators/{}.json", id))?;
+    ensure!(
+        rule.as_object().is_some_and(|obj| obj
+            .keys()
+            .all(|key| matches!(key.as_str(), "id" | "name" | "checks"))),
+        "Evaluator must contain only id, name and checks in {file}"
+    );
+    ensure!(rule["id"] == id, "Evaluator ID mismatch for {file}");
+    required(&rule, "name")?;
+    eval::validate(&rule).with_context(|| format!("Invalid evaluator for {file}"))?;
+    for c in rule["checks"].as_array().unwrap() {
+        ensure!(
+            c["when"].is_null() || c["when"].is_string(),
+            "Invalid when in {file}"
+        );
+        ensure!(
+            c.as_object().unwrap().keys().all(|k| matches!(
+                k.as_str(),
+                "name" | "type" | "text" | "when"
+            ) || k == "count" && c["type"] == "Tool count"
+                || matches!(k.as_str(), "turn" | "tool") && c["type"] == "Tool result"),
+            "Unknown evaluator field in {file}"
+        );
+    }
+    check_tool_names(root, agent, &rule)?;
+    Ok(rule)
 }
 pub(super) fn load(path: &Path) -> Result<Plan> {
     let root = path
@@ -172,42 +204,20 @@ pub(super) fn load(path: &Path) -> Result<Plan> {
                 },
                 "Invalid scope or timeout in {file}"
             );
-            let rule = read(&root, &format!("quality/evaluators/{}.json", p.evaluator))?;
-            ensure!(
-                rule.as_object().is_some_and(|obj| obj
-                    .keys()
-                    .all(|key| matches!(key.as_str(), "id" | "name" | "checks"))),
-                "Evaluator must contain only id, name and checks in {file}"
-            );
-            ensure!(
-                rule["id"] == p.evaluator,
-                "Evaluator ID mismatch for {file}"
-            );
-            required(&rule, "name")?;
-            eval::validate(&rule).with_context(|| format!("Invalid evaluator for {file}"))?;
-            for c in rule["checks"].as_array().unwrap() {
-                ensure!(
-                    c["when"].is_null() || c["when"].is_string(),
-                    "Invalid when in {file}"
-                );
-                ensure!(
-                    c.as_object().unwrap().keys().all(|k| matches!(
-                        k.as_str(),
-                        "name" | "type" | "text" | "when"
-                    ) || k == "count"
-                        && c["type"] == "Tool count"
-                        || matches!(k.as_str(), "turn" | "tool") && c["type"] == "Tool result"),
-                    "Unknown evaluator field in {file}"
-                );
-            }
-            check_tool_names(&root, &p, &rule)?;
+            let rule = evaluator(&root, &p.agent, &p.evaluator, &file)?;
             entries.push((p, rule));
         }
     }
-    Ok(Plan { project, entries })
+    Ok(Plan {
+        project,
+        entries,
+        root,
+        manifest,
+    })
 }
 pub fn validate_project(path: &Path) -> Result<Value> {
     let plan = load(path)?;
+    plan.directory()?;
     let policies=plan.entries.iter().map(|(p,r)|json!({"id":p.id,"service":p.service.as_ref().unwrap_or(&plan.project),"agent":p.agent,"evaluator":p.evaluator,"enabled":p.enabled,"judgeChecks":eval::model_count(r)})).collect::<Vec<_>>();
     Ok(json!({"project":plan.project,"policies":policies}))
 }
@@ -248,6 +258,9 @@ fn revision(
 }
 pub(super) fn install(c: &mut Connection, a: &App, plan: Plan) -> Result<()> {
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if let Some(source) = &a.directory {
+        source.pin(&tx)?;
+    }
     let mut seen = BTreeSet::new();
     let project = &plan.project;
     for (p, r) in plan.entries {

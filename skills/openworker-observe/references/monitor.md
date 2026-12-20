@@ -6,7 +6,7 @@ Run the checks against the same evidence you would expect from deployment. Send 
 
 - `openworker-server` opens Test. Project discovery alone does not start monitoring.
 - `openworker-server --monitor --project ./openworker --state-dir "$PRIVATE_DIR"` enables Test and Monitor on the same development database. Use the switcher at the top right. Changing views never turns on a policy. Use fresh traffic with a dedicated tag to rehearse.
-- `openworker-server --mode prod --project ./openworker --state-dir "$PROD_DIR"` starts a headless server. Add `--dashboard` for the operator UI on loopback. Production uses separate storage and exposes Monitor. Keep tokens private and separate. Development data is never copied to this database on startup.
+- `openworker-server --mode monitor --project ./openworker --state-dir "$PROD_DIR"` starts a headless server. Add `--dashboard` for the operator UI on loopback. Production uses separate storage and exposes Monitor. Keep tokens private and separate. Development data is never copied to this database on startup.
 
 Enable `--capture-content` only for authorized conversation data. Without content, checks that require text or tool outputs can be ungraded. Set the same policy in the producer. Use opaque project, service, session and agent IDs.
 
@@ -50,3 +50,31 @@ Record an actual intervention inside an active session with `observe.guardrail("
 In Evaluators, choose a policy and reporting period. Compare variations on the same policy revision. These groups handled different traffic. Pass rates exclude unknowns. A higher rate does not prove that a change caused improvement. Save findings, export the Markdown snapshot and review the file before sharing.
 
 In Review queue, confirm a real failure or dismiss an incorrect grade. A confirmed issue can export only the user messages and an identifier. Check messages for private data locally first. Strip customer identifiers and write an expected behavior before turning it into a regression test.
+
+
+## Hand a project to operations
+
+Run this from the harness source directory with a current server on PATH, or set SERVER_BIN to its location. The packager uses Python 3 and its standard library. Give the output a new name for each handoff.
+
+```sh
+python3 observe/monitor_bundle.py /path/to/project monitor.zip
+unzip -l monitor.zip
+```
+
+The archive contains a minimal project manifest, policies and only referenced evaluator definitions. It excludes agent code, tools, prompts from the agent definition, unreferenced Test evaluators, plans, recordings, state and environment files. Review the policy and evaluator text for sensitive data, especially judge instructions. The packager checks both the source and staged project. Distribute the approved archive through your existing deployment process.
+
+Extract into a fresh directory on the receiving machine. Configure operator and ingestion credentials, judge connection and budget separately. Validate the extracted project before starting Monitor.
+
+```sh
+unzip monitor.zip -d ./monitor-project
+openworker-server validate ./monitor-project
+openworker-server --mode monitor --project ./monitor-project --state-dir "$PRIVATE_DIR" --dashboard
+```
+
+Add `--capture-content` only with authorization on both ends when an evaluator requires the text. Match project, service, agent, optional tag and completion metadata in the producer. Policies keep their enabled state, sample percentage and intervals. A changed policy requires restart. Test refresh never changes active production policies.
+
+## Interpret activity
+
+With metadata capture enabled the embedded Agent harness SDK reports versioned rule IDs on execution spans and decisions on safety spans. The TypeScript `exportObserveTurn` path includes both on the recorded turn. Custom streaming producers can use `observeGuardrails` on the turn's journal events. Choose one path per recording. The metadata excludes detector text, handler bodies, arguments and matched content. A request rejected before an agent turn exists cannot appear as a completed turn. The configured count is unknown on older or uninstrumented data.
+
+Sessions shows distinct rules triggered out of the rules recorded for the session. Repeated interventions appear on the Guardrails chart. An allowed check and a rule with no observed decision have different meanings. Post-run counts reflect applicable automatic checks. On-demand grades remain separate. Default groups traffic without an explicit variation label and leaves the source traces unchanged. The charts use the latest 5,000 sessions and Guardrails uses the latest 5,000 interventions in the selected period. Rates use sessions ending in each interval. Select a segment to inspect matching conversations.

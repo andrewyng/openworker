@@ -1257,3 +1257,33 @@ fn a_tool_output_is_taken_out_of_its_envelope_and_left_out_of_the_digest() {
         (None, None)
     );
 }
+
+#[test]
+fn guardrail_evidence_is_bounded_to_the_recorded_turn_and_has_no_content() {
+    let old = build(turn(vec![]), Policy::NO_CONTENT);
+    assert!(old.guardrails.is_none());
+    let record = build(
+        turn(vec![
+            entry(
+                1,
+                "turn_started",
+                json!({"guardrails":[["limit","1"],["consent","2"]]}),
+            ),
+            entry(
+                2,
+                "safety_evaluation",
+                json!({"check":"limit","phase":"toolCall","version":"1","outcome":"allow","arguments":"private"}),
+            ),
+            entry(
+                3,
+                "safety_evaluation",
+                json!({"check":"limit","phase":"toolCall","version":"1","outcome":"blocked","code":"private"}),
+            ),
+        ]),
+        Policy::NO_CONTENT,
+    );
+    let g = record.guardrails.unwrap();
+    assert_eq!(g.configured.len(), 2);
+    assert_eq!(g.decisions[1].outcome, "blocked");
+    assert!(!serde_json::to_string(&g).unwrap().contains("private"));
+}

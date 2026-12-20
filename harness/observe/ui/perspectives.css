@@ -565,3 +565,28 @@ dialog:has(.paperChecks) textarea{min-height:48px}
  .scopeRow .choice[data-scope=model]{max-width:137px}
  .scopeRow .field{min-width:152px}
 }
+
+.usagePair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:18px}
+.agentPlot,.hitsPlot{margin-bottom:18px}
+.usagePlot{padding:15px 17px;--series:var(--accent)}
+.usagePlot.tokens{--series:var(--aqua)}
+.usagePlot b{font-size:17px;font-variant-numeric:tabular-nums}
+.timeBars {height:88px;margin:14px 0 7px;border-bottom:1px solid var(--edge);display:flex;align-items:stretch;background:repeating-linear-gradient(to top,transparent 0,transparent calc(33.33% - 1px),var(--line) calc(33.33% - 1px),var(--line) 33.33%)}
+.timeBars .timeBar,.stackBar {flex:1 1 0;min-width:0;display:flex;justify-content:center;align-items:flex-end;border:0;background:none;border-radius:0;height:auto;padding:0}
+.timeBar span {background:var(--series);width:90%;max-width:28px;border-radius:3px 3px 0 0}
+.timeBar.hasData span{min-height:3px}
+button.timeBar:hover,.timeBar.chosen {background:var(--active);box-shadow:0 0 0 2px var(--blue);z-index:1}
+.hitsPlot .timeBars{height:148px;gap:4px}
+.stackBar{flex-direction:column-reverse;align-items:center;justify-content:flex-start}
+.stackBar .hitMark {width:85%;max-width:68px;min-height:2px;padding:0;border:0;border-radius:2px;box-shadow:inset 0 0 0 0.5px var(--surface)}
+.hitMark:hover {filter:brightness(1.15);outline:1px solid var(--ink)}
+.axis small,.hitLegend {font-size:12px;color:var(--muted)}
+.hitLegend{display:flex;gap:14px;flex-wrap:wrap;margin-top:15px}
+.hitLegend i{display:inline-block;width:9px;height:9px;margin-right:6px;border-radius:2px}
+.miniChecks{display:grid;gap:4px;font-size:12px;white-space:nowrap}
+.miniChecks span{display:flex;gap:5px;align-items:center}
+.miniChecks .icon{width:14px;height:14px}
+.rangeDate{display:flex;align-items:center;gap:6px;color:var(--muted)}
+.agentStats .summarygrid{grid-template-columns:repeat(6,minmax(0,1fr))}
+@media(max-width:1100px){.agentStats .summarygrid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:750px){.usagePair{grid-template-columns:minmax(0,1fr)}}

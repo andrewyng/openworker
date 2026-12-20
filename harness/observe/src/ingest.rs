@@ -27,6 +27,7 @@ fn attr(items: &[KeyValue], capture: bool) -> Value {
                     | "openworker.variation"
                     | "openworker.routing.origin"
                     | "gen_ai.operation.name"
+                    | "observe.guardrails"
                     | "observe.guardrail.name"
                     | "observe.guardrail.tool"
                     | "observe.guardrail.action"
@@ -165,7 +166,19 @@ pub(super) fn ingest(
                 } else {
                     Some(hex(&s.parent_span_id, 8)?)
                 };
-                let a = attr(&s.attributes, capture);
+                let mut a = attr(&s.attributes, capture);
+                // Only the typed metadata projection survives, even with capture disabled.
+                let evidence = a
+                    .as_object_mut()
+                    .and_then(|m| m.remove("observe.guardrails"))
+                    .and_then(|v| {
+                        serde_json::from_str::<
+                            openworker_observability::run_record::GuardrailEvidence,
+                        >(v.as_str()?)
+                        .ok()
+                    })
+                    .filter(|g| g.valid());
+
                 let session = session_id(&a);
                 let sid = session.unwrap_or(&trace);
                 ensure!(sid.len() <= 512, "Invalid session ID");
@@ -192,7 +205,7 @@ pub(super) fn ingest(
                 let v = json!({
                 "session_hash":sid,"has_session":session.is_some(),"trace_id":trace,"span_id":span,"parent_span_id":parent,"turn_hash":turn,
                 "operation":s.name,"sdk":sdk_span,"started_ms":start,"ended_ms":end,"duration_us":s.end_time_unix_nano.saturating_sub(s.start_time_unix_nano)/1000,
-                "model":first(&a,&["gen_ai.response.model","gen_ai.request.model","llm.model_name"]),"tool":first(&a,&["gen_ai.tool.name","tool.name"]),"outcome":outcome,
+                "guardrails":evidence,"model":first(&a,&["gen_ai.response.model","gen_ai.request.model","llm.model_name"]),"tool":first(&a,&["gen_ai.tool.name","tool.name"]),"outcome":outcome,
                 "usage":{"input":first(&a,&["gen_ai.usage.input_tokens","llm.token_count.prompt"]),"output":first(&a,&["gen_ai.usage.output_tokens","llm.token_count.completion"])},
                 "input":message(&a,&["gen_ai.tool.call.arguments","gen_ai.input.messages","gen_ai.prompt","input.value"],"user"),
                 "output":message(&a,&["gen_ai.tool.call.result","gen_ai.output.messages","gen_ai.completion","output.value"],"assistant"),

@@ -70,7 +70,14 @@ export interface RunApproval extends ApprovalDecision {
 export interface RunTokens { calls: number; input: number | null; output: number | null; cacheRead: number | null; reasoning: number | null }
 export interface RunLimit { reached: boolean; reason: string | null }
 export interface RunFailure { message: string | null; providerError: ProviderDiagnostic | null }
+export interface GuardrailEvidence {
+  configured: [string, string][];
+  decisions: { check: string; version: string; phase: string; outcome: string; tool: string | null }[];
+}
+
 export interface RunRecord {
+  /** Absent when the host does not report the configured rules. */
+  guardrails?: GuardrailEvidence;
   schemaVersion: 1;
   /** The engine's fingerprint of the rest of the record, so a verdict can name exactly what it judged. */
   digest: string;
@@ -140,6 +147,7 @@ function convert(wire: unknown): RunRecord {
   const usage = obj(w.usage);
   const record: RunRecord = {
     schemaVersion: 1,
+    ...(w.guardrails ? { guardrails: w.guardrails as GuardrailEvidence } : {}),
     digest: w.digest,
     sessionId: w.session_id,
     turnId: w.turn_id,

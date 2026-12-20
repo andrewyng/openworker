@@ -1,5 +1,5 @@
 // Developer workspace. Filters and links share one state so a copied view survives reload.
-const filterState = { simulationSource:'', simulationGrade:'', model: '', day: '', collectionTag: '', tool: '', outcome: '', set: '', evaluator: '' };
+const filterState = { period:'', fromDate:'', toDate:'', bucket:'', metric:'', guardStatus:'', postStatus:'', simulationSource:'', simulationGrade:'', model: '', day: '', collectionTag: '', tool: '', outcome: '', set: '', evaluator: '' };
 const selectedRuns = new Set();
 let savedDoc = null,
   papers = [],
@@ -12,7 +12,7 @@ function clearRunFilters() {
 function belongsToVariation(r, v) {
   const s = r.config.selector;
   return (
-    s.sides?.some((x) => x.variation === v) || s.sessions?.some((id) => space.byID.get(id)?.variation === v)
+    s.sides?.some((x) => x.variation === v) || s.sessions?.some((id) => space.byID.has(id) && variationKey(space.byID.get(id)) === v)
   );
 }
 function variationDescriptions(c) {
@@ -79,7 +79,9 @@ function filters(sessions) {
         f.tool,
         String,
       ) +
-      selectBy('outcome', 'Outcomes', ['error', 'completed'], f.outcome)
+      selectBy('outcome', 'Outcomes', ['error', 'completed'], f.outcome) +
+      (space.monitor?selectBy('guardStatus','Guardrails',['triggered','none'],f.guardStatus) +
+      selectBy('postStatus','Post-run checks',['failed','passed','pending','ungraded','unevaluated'],f.postStatus):'')
     : selectBy(
         'set',
         'Test sets',
@@ -101,8 +103,8 @@ function filters(sessions) {
  ${selectBy(
    'variation',
    'Variations',
-   rows.filter((s) => !agentFilter || agentFilter === agentName(s)).map((s) => s.variation),
-   handoff.variation,
+   rows.filter((s) => !agentFilter || agentFilter === agentName(s)).map(variationKey),
+   handoff.variation,variationLabel,
  )}
  ${selectBy(
    'model',
@@ -111,9 +113,9 @@ function filters(sessions) {
    f.model,
    String,
  )}
- <input aria-label="Date" class="choice slim" type="date" data-scope="day" value="${esc(f.day)}">
+ ${sessions && space.monitor ? insights.range() : `<input aria-label="Date" class="choice slim" type="date" data-scope="day" value="${esc(f.day)}">`}
  ${btn('paper:filter', 'Filters', 'Plus')} ${state.search||agentFilter||handoff.variation||handoff.batch||Object.values(f).some(Boolean)?link('paper:clear', 'Clear'):''}</div>
- <div id="extraFilters" class="scopeRow" ${f.tool || f.evaluator || f.set || f.outcome || f.collectionTag || handoff.batch ? '' : 'hidden'}>${extras}</div>`;
+ <div id="extraFilters" class="scopeRow" ${f.guardStatus || f.postStatus || f.tool || f.evaluator || f.set || f.outcome || f.collectionTag || handoff.batch ? '' : 'hidden'}>${extras}</div>`;
 }
 function localRefresh() {
   const open = $('#extraFilters') && !$('#extraFilters').hidden;
@@ -135,6 +137,10 @@ document.addEventListener('change', (e) => {
   const k = e.target.dataset.scope;
   if (k) {
     const x = e.target.value;
+    if (['period','fromDate','toDate'].includes(k)) {
+      filterState.bucket = filterState.metric = filterState.day = '';
+      if(k==='period')filterState.fromDate = filterState.toDate = '';
+    }
     if (k === 'agent') {
       agentFilter = x;
       handoff.variation = '';

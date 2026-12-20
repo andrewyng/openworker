@@ -4,7 +4,7 @@ use db::{array, required};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod reports;
-mod simulations;
+pub(super) mod simulations;
 const PROJECT: &str = "openworker.project.id";
 const AGENT: &str = "openworker.agent.id";
 const VAR: &str = "openworker.variation.id";

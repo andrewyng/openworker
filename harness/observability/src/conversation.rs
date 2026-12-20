@@ -268,6 +268,7 @@ pub fn merged(turns: &[RunRecord]) -> RunRecord {
         digest: String::new(),
         input: turns.first().and_then(|t| t.input.clone()),
         replies: vec![],
+        guardrails: None,
         steps: vec![],
         sub_runs: vec![],
         approvals: vec![],

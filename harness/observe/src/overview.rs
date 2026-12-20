@@ -14,12 +14,23 @@ pub(super) async fn index(State(app): State<App>, Query(scope): Query<Scope>) ->
 }
 fn summary(c: &mut Connection, a: &App, name: &str) -> Result<Value> {
     let tx = c.transaction()?;
-    let sources=db::array(&tx,"SELECT json_quote(app) FROM (SELECT app FROM spans UNION SELECT app FROM docs UNION SELECT app FROM test_catalog UNION SELECT app FROM recorded_jobs) ORDER BY app",[])?;
+    let mut sources=db::array(&tx,"SELECT json_quote(app) FROM (SELECT app FROM spans UNION SELECT app FROM docs UNION SELECT app FROM test_catalog UNION SELECT app FROM recorded_jobs) ORDER BY app",[])?;
+    // The selected Test project exists before its first trace. Prefer it over
+    // older sources in the same store, without adding a synthetic database row.
+    let directory = a.definitions();
+    if let Some(project) = &directory {
+        sources.retain(|s| s.as_str() != Some(project.id.as_str()));
+        sources.insert(0, json!(project.id));
+    }
     let service = if name.is_empty() {
         sources.first().and_then(Value::as_str).unwrap_or("")
     } else {
         name
     };
+    let project_name = directory
+        .as_ref()
+        .filter(|d| d.id == service)
+        .map(|d| &d.name);
     let mut rows = db::array(&tx, include_str!("overview.sql"), [service])?;
     let partial = rows.len() > 5000;
     rows.truncate(5000);
@@ -41,7 +52,7 @@ fn summary(c: &mut Connection, a: &App, name: &str) -> Result<Value> {
         [service],
     )?;
     Ok(
-        json!({"app":service,"sources":sources,"prod":a.production,"monitoring":a.monitoring,"partial":partial,
+        json!({"app":service,"projectName":project_name,"sources":sources,"prod":a.production,"monitoring":a.monitoring,"partial":partial,
        "sessions":rows,"reports":reports,"issues":issues}),
     )
 }

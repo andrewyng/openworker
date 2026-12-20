@@ -84,7 +84,7 @@ const item = (sym, tone, name, caption = '') =>
 const row = (id, cells) =>
   `<tr ${id ? `tabindex="0" data-do="${id}"` : ''}>${cells.map((cell) => `<td>${cell}</td>`).join('')}</tr>`;
 const sheet = (labels, rows, empty = 'No matching items.') =>
-  `<div class="sheet panel"><table><thead><tr>${labels.map((s) => `<th>${s}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>${rows.length ? '' : none(empty)}<div class="empty" hidden>No matching items.</div></div>`;
+  `<div class="sheet panel"><table><thead><tr>${labels.map((s) => s?.sortDirection ? `<th aria-sort="${s.sortDirection}">${s.label}</th>` : `<th>${s}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>${rows.length ? '' : none(empty)}<div class="empty" hidden>No matching items.</div></div>`;
 const filterbar = (name, extra = '') =>
   `<div class="listbar spread"><label class="field">${icon('Search')}<input type="search" id="sheetSearch" placeholder="Search ${name}" aria-label="Search ${name}"></label>${extra}</div>`;
 const stats = (items) =>
@@ -100,6 +100,7 @@ const state = {
   view: 'home',
   service: '',
   offset: 0,
+  oldestFirst: false,
   search: '',
   days: 7,
   metric: 0,
@@ -430,9 +431,7 @@ function detail(heading = head) {
       ? tree()
       : state.tab === 'messages'
         ? transcript()
-        : state.tab === 'eval'
-          ? scores()
-          : decisions();
+        : decisions() + scores();
   const tokens = d.steps.filter((s) => s.usage?.input != null && s.usage?.output != null).map((s) => s.usage);
   return (
     back('back', titles[state.origin?.view] || 'Sessions') +
@@ -446,16 +445,9 @@ function detail(heading = head) {
       [
         ['tree', 'Trace', 'ListTree'],
         ['messages', 'Transcript', 'MessageSquareText'],
-        ...(feed.sdk
-          ? [
-              ['eval', 'Evals', 'FlaskConical'],
-              ['guard', 'Guardrails', 'ShieldCheck'],
-            ]
-          : d.online.length
-            ? [['eval', 'Online Evals', 'FlaskConical']]
-            : []),
+        ['checks', 'Checks', 'ShieldCheck'],
       ],
-      state.tab,
+      ['guard','eval'].includes(state.tab) ? 'checks' : state.tab,
       'tab',
     ) +
     content
@@ -506,7 +498,7 @@ function tree() {
    state.inspect,
    'inspect',
  )}
- <div class="callmain">${state.inspect === 'meta' ? show(s) : `<div class="payload"><label>Input</label>${show(s.input ?? evidence?.arguments)}</div><div class="payload"><label>${blocked(s) ? 'Decision' : 'Output'}</label>${show(s.output ?? evidence?.result)}</div>${feed.sdk && guard(s) ? link('tab:guard', 'View guardrails', 'ShieldCheck') : ''}`}</div>`
+ <div class="callmain">${state.inspect === 'meta' ? show(s) : `<div class="payload"><label>Input</label>${show(s.input ?? evidence?.arguments)}</div><div class="payload"><label>${blocked(s) ? 'Decision' : 'Output'}</label>${show(s.output ?? evidence?.result)}</div>${feed.sdk && guard(s) ? link('tab:checks', 'View checks', 'ShieldCheck') : ''}`}</div>`
     : none('No evidence available.');
   return `<div class="split"><section class="panel execution">${cardHead(
     'Execution',
@@ -522,28 +514,72 @@ function tree() {
   )}<div class="tracebody ${state.waterfall ? 'waterfall' : ''}">${tree}</div></section><section class="panel call">${inspector}</section></div>`;
 }
 function transcript() {
-  const turns = state.detail.groups
-    .map((g, i) => {
-      const captured = state.detail.case?.messages?.filter((m) => m.turn === g.key);
-      const messages = g.record
-        ? [g.record]
-        : captured?.length ? captured
-        : g.rows.filter((r) => !r.tool && (r.input != null || r.output != null));
-      return messages.length
-        ? `<div class="casebody"><h3>Turn ${i + 1} ${link('step:' + i + ':0', 'Open trace', 'ArrowUpRight')}</h3>${messages.map((m) => `<p>User / model input</p>${show(m.input)}<p>Response</p>${show(m.output)}`).join('')}${g.record?.approvals?.length ? show(g.record.approvals) : ''}</div>`
-        : '';
-    })
-    .join('');
-  return `<section class="panel">${turns || none('Message content was not recorded. Check the producer’s capture settings.')}</section>`;
+  const line = (role, text, tone) => '<div class="talkLine '+tone+'"><strong>'+role+'</strong>'+show(text)+'</div>';
+  const turns = state.detail.groups.map((g, i) => {
+    const captured = state.detail.case?.messages?.filter(m => m.turn === g.key);
+    const messages = g.record ? [g.record] : captured?.length ? captured :
+      g.rows.filter(r => !r.tool && !guard(r) && (r.input != null || r.output != null));
+    const tools = g.rows.map((r, j) => {
+      if (!r.tool && !r.target) return '';
+      const evidence = g.record?.steps?.find(x => x.spanId === r.span_id);
+      const failed = blocked(r);
+      return '<details class="talkLine toolLine"><summary>'+icon('ChevronRight','expandIcon')+
+        '<code>'+esc(r.tool || r.target)+'</code>'+badge(failed ? 'blocked' : r.outcome || 'unknown')+
+        '<small>'+ms(r.ended_ms-r.started_ms)+'</small></summary><div class="talkBody">Input'+
+        rawBlock(r.input ?? evidence?.arguments, 'input')+(failed?'Decision':'Result')+
+        rawBlock(r.output ?? evidence?.result, 'output')+link('step:'+i+':'+j,'Open trace','ArrowUpRight')+'</div></details>';
+    }).join('');
+    if (!messages.length && !tools) return '';
+    return '<section class="panel conversationTurn">'+cardHead('Turn '+(i+1),link('step:'+i+':0','Open trace','ArrowUpRight'))+
+      '<div class="talkThread">'+(messages.length ? messages.map((m,n) =>
+        line('User',m.input,'customer')+(n===0?tools:'')+line('Agent',m.output,'assistant')).join('') : tools)+
+      (g.record?.approvals?.length ? show(g.record.approvals) : '')+'</div></section>';
+  }).join('');
+  return turns || none('Message content was not recorded. Check the producer’s capture settings.');
 }
 function decisions() {
-  return `<section class="panel">${state.detail.groups.map((g, i) => g.rows.map((s, j) => (guard(s) ? button('step:' + i + ':' + j, `${tile('ShieldCheck', 'amber')}<span class="grow">${esc(s.tool || s.operation)}<small> · ${esc(s.enforcement || s.outcome)}</small></span>${icon('ChevronRight')}`, 'event') : '')).join('')).join('') || none('No guardrail or approval decisions captured.')}</section>`;
+  const roster = new Map(), checked = new Set(), triggered = new Set();
+  let events = '', hits = 0, known = true;
+  for (const [i,g] of state.detail.groups.entries()) {
+    const recorded = g.rows.some(s => s.guardrails && s.operation !== 'safety.check');
+    if (!g.runtime && !recorded) known = false;
+    for (const [j,s] of g.rows.entries()) {
+      const entry = (name, tool, outcome, intervention) => {
+        if (intervention) hits++;
+        return button('step:'+i+':'+j,tile('ShieldCheck',intervention?'amber':'muted')+
+          '<span class="grow">'+esc(name)+'<small class="sub">Turn '+(i+1)+' · '+esc(tool)+'</small></span>'+
+          badge(outcome)+icon('ChevronRight'), 'event');
+      };
+      for (const pair of s.guardrails?.configured || []) roster.set(JSON.stringify(pair),pair);
+      for (const d of s.guardrails?.decisions || []) {
+        const k = JSON.stringify([d.check,d.version]);
+        checked.add(k);
+        const hit=['blocked','redacted','alerted','would_block'].includes(d.outcome);
+        if(hit)triggered.add(k);
+        events += entry(d.check, d.tool || d.phase, d.outcome,hit);
+      }
+      if (!s.guardrails && (!recorded || /approval/.test(s.operation)) &&
+           (guard(s) || s.attributes?.['observe.guardrail.action'])) {
+        const action = s.attributes?.['observe.guardrail.action'] || s.enforcement || s.outcome;
+        if (action === 'session-metadata-only' || action === 'not-applicable') continue;
+        events += entry(s.attributes?.['observe.guardrail.name'] || s.tool || s.operation,
+          s.attributes?.['observe.guardrail.tool'] || s.target || s.operation, action,
+          /^(block|blocked|deny|denied|rejected|flag|flagged|redact|redacted)$/.test(action));
+      }
+    }
+  }
+  for(const [k,[name]] of roster) if(!checked.has(k))
+    events+='<div class="event">'+tile('ShieldCheck','muted')+'<span class="grow">'+esc(name)+'</span><small>No evaluation recorded</small></div>';
+  const summary = known && roster.size && [...triggered].every(k=>roster.has(k))
+    ? triggered.size+' of '+roster.size+' triggered · ' : '';
+  return '<section class="panel">'+cardHead('Guardrails', '<small>'+summary+hits+' hit'+(hits===1?'':'s')+'</small>')+
+    (events||none('No guardrail decisions captured.'))+'</section>';
 }
 function scores() {
   const d = state.detail;
   return (
-    (feed.sdk
-      ? `<section class="panel">${cardHead('Inline Evals')}${
+    (d.scores.length
+      ? `<section class="panel below">${cardHead('Inline checks')}${
           d.scores
             .map((s) => {
               const t = d.groups.findIndex(
@@ -556,8 +592,8 @@ function scores() {
         }</section>`
       : '') +
     (d.online.length
-      ? `<section class="panel below">${cardHead('Online Evals')}${d.online.map((r) => `<div class="casebody"><b>${esc(r.name)}</b>${closureInfo(r)}${gradeList(r.grade)}</div>`).join('')}</section>`
-      : '')
+      ? `<section class="panel below">${cardHead('Post-run checks')}${d.online.map((r) => `<div class="casebody"><b>${esc(r.name)}</b>${closureInfo(r)}${gradeList(r.grade)}</div>`).join('')}</section>`
+      : '<section class="panel below">'+cardHead('Post-run checks')+none('No completed post-run checks recorded.')+'</section>')
   );
 }
 

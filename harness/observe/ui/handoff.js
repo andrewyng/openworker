@@ -58,7 +58,7 @@ const handoff = {
     } else {
       values.view = state.view;
       if (state.view === 'list')
-        Object.assign(values, { variation: this.variation, batch: this.batch, offset: state.offset });
+        Object.assign(values, { variation: this.variation, batch: this.batch, offset: state.offset, sort: state.oldestFirst ? 'oldest' : '' });
       if (state.view === 'runs') {
         if(space.prod)values.tab = activityTab;
         values.evaluation = this.evaluation;
@@ -148,7 +148,7 @@ const handoff = {
         0,
         group.rows.findIndex((s) => s.span_id === get('span')),
       );
-      state.tab = ['tree', 'messages', 'eval', 'guard'].includes(get('tab')) ? get('tab') : 'tree';
+      state.tab = ['tree', 'messages', 'eval', 'guard', 'checks'].includes(get('tab')) ? get('tab') : 'tree';
       render();
       return;
     }
@@ -190,6 +190,7 @@ const handoff = {
         state.queue = get('queue');
       if (view === 'runs' && ['recordings', 'history', 'schedules'].includes(get('tab')))
         activityTab = get('tab');
+      if (view === 'list') state.oldestFirst = get('sort') === 'oldest';
       if (view === 'list' && /^\d{1,6}$/.test(get('offset'))) state.offset = Number(get('offset'));
     } else if (agentFilter) {
       inspectedAgent = agentFilter;

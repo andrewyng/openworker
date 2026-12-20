@@ -656,6 +656,16 @@ th {
   text-align: left;
   height: 35px;
 }
+th .activitySort {
+  min-height: 30px;
+  gap: 5px;
+  color: inherit;
+  font: inherit;
+}
+th .activitySort span {
+  color: var(--blue);
+  font-size: 14px;
+}
 td,
 th {
   padding: 0 15px;
@@ -2634,3 +2644,18 @@ form .validation {
     width: 100%;
   }
 }
+
+/* Shared session transcript in Test, Monitor and Serve. */
+.conversationTurn + .conversationTurn {margin-top:16px}
+.talkThread {padding:22px 28px}
+.talkLine {position:relative;padding:0 0 22px 23px;border-left:1px solid var(--edge);overflow-wrap:anywhere}
+.talkLine:last-child {padding-bottom:0;border-color:transparent}
+.talkLine:before {content:"";position:absolute;left:-5px;top:6px;width:9px;height:9px;border-radius:50%;background:var(--blue);box-shadow:0 0 0 5px var(--surface)}
+.talkLine.assistant:before {background:var(--green)}
+.talkLine.toolLine:before {background:var(--aqua)}
+.talkLine .wraptext {font:inherit;line-height:1.65;white-space:pre-wrap;margin:6px 0 0;color:var(--second)}
+.toolLine summary {display:flex;align-items:center;flex-wrap:wrap;gap:10px;cursor:pointer}
+.toolLine summary::-webkit-details-marker {display:none}
+.toolLine[open] .expandIcon {transform:rotate(90deg)}
+.talkBody {display:grid;gap:10px;color:var(--muted);margin-top:12px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.talkBody .raw-block pre {max-height:240px;overflow:auto}

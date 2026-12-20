@@ -25,7 +25,7 @@ shell = function perspectiveShell() {
  ${button('view:overview', logo + '<strong>OpenWorker</strong>', 'brand')}<i class="divider"></i>
  ${button('ow:project', icon('FolderOpen') + '<span>' + esc(projectName()) + '</span>' + icon('ChevronDown'), 'project-name', 'Switch project')}</div>
  ${!space.prod?'':button('search', icon('Search') + '<span>Search sessions</span><kbd>⌘ K</kbd>', 'search', 'Search sessions')}
- <div class="toptools"><span class="row small status"><i class="dot green"></i> Observe</span>${ib('copyLink','Copy','Copy link')} ${ib('reload', 'RefreshCw', 'Refresh')}<i class="divider"></i>${monitoring.switcher()}${ib('theme', document.documentElement.dataset.theme === 'dark' ? 'Sun' : 'Moon', 'Change theme')}</div></header>
+ <div class="toptools">${ib('reload', 'RefreshCw', 'Refresh')}<i class="divider"></i>${monitoring.switcher()}${ib('theme', document.documentElement.dataset.theme === 'dark' ? 'Sun' : 'Moon', 'Change theme')}</div></header>
  <aside>${nav('overview', 'LayoutDashboard')}
  ${section('Observe', [
    ['agents', 'Bot'],
@@ -53,11 +53,15 @@ const readable = (s) =>
     .replace(/^\w/, (c) => c.toUpperCase())
     .replace(/\bsdk\b/gi, 'SDK')
     .replace(/\blangchain\b/gi, 'LangChain');
-const projectName = () =>
-  localStorage.getItem('ow-name:' + state.service) || readable(state.service) || 'New project';
+const projectLabel = (id) =>
+  localStorage.getItem('ow-name:' + id) || (space?.app === id && space.projectName) || readable(id);
+const projectName = () => projectLabel(state.service) || 'New project';
+const observedModels = (rows) => uniq(rows.flatMap((s) => s.models ?? [s.model]));
 const sessionName = (s) => s.question || s.test || short(s.id);
 const agentName = (s) => s.agent || 'Unclassified';
-const variationName = (s) => (s.variation ? readable(s.variation) : 'Unlabeled');
+const variationKey = s => s.variation || '@default';
+const variationLabel = v => v === '@default' ? 'Default' : readable(v);
+const variationName = s => variationLabel(variationKey(s));
 const hasPairs = (r) => (r.config.selector.sides?.length||0) >= 2;
 const variationNames = (r) =>
   r.config.selector.sides?.map((s) => readable(s.variation)).join(' vs ') || 'Selected sessions';
@@ -119,10 +123,17 @@ function installPerspective(x, f, l) {
         .toLowerCase()
         .includes(q),
     );
-  let list = x.filtered.filter(match).filter(s=>(!handoff.variation||s.variation===handoff.variation)&&(!handoff.batch||s.batch===handoff.batch));
+  let list = x.filtered.filter(match).filter(s=>(!handoff.variation||variationKey(s)===handoff.variation)&&(!handoff.batch||s.batch===handoff.batch));
   if (state.view === 'inline' || state.view === 'guard')
     list = list.filter((s) => (state.view === 'inline' ? s.scores : s.guards));
-  if(state.view==='list') list = list.filter(sessionMatch);
+  if (state.view === 'list') {
+    list = list.filter(sessionMatch);
+    if (x.monitor) list = insights.filter(list);
+    // Sort the filtered window before pagination. Keep the service index intact
+    // so row links still resolve to the same session in either direction.
+    const direction = state.oldestFirst ? 1 : -1;
+    list.sort((a, b) => direction * (a.end - b.end));
+  }
   f.sessions = list.slice(state.offset, state.offset + 101);
   const issues = perspectiveIssues(x);
   l.counts = ['Open', 'Confirmed', 'Dismissed'].map((status) => ({
@@ -183,20 +194,26 @@ function recent(rows) {
       .join('') || none('No sessions in this selection.')
   );
 }
-function traceList(rows) {
+function traceList(rows, sortable = false) {
+  const activity = sortable ? {
+    sortDirection: state.oldestFirst ? 'ascending' : 'descending',
+    label: button('ow:sortActivity',
+      'Latest activity<span aria-hidden="true">' + (state.oldestFirst ? '↑' : '↓') + '</span>',
+      'activitySort', 'Latest activity · Sort ' + (state.oldestFirst ? 'newest' : 'oldest') + ' first'),
+  } : 'Latest activity';
   return sheet(
-    ['Session', 'Variation', ...(!space.prod && testing.active()?['Simulated run']:[]), 'Latest activity', 'Turns', 'Duration', 'Tokens', ''],
+    ['Session', ...(space.monitor?['Checks']:['Variation']), ...(!space.prod && testing.active()?['Simulated run']:[]), activity, 'Turns', 'Duration', 'Tokens', ''],
     rows.map((s) =>
       row('ow:session:' + space.sessions.indexOf(s), [
         item(
           'MessagesSquare',
           'blue',
           limit(sessionName(s), 63),
-          readable(agentName(s)) + ' · ' + (s.tag || s.batch || short(s.id)),
+          readable(agentName(s)) + ' · ' + (space.monitor ? variationName(s) : s.tag || s.batch || short(s.id)),
         ),
-        esc(variationName(s)),
+        space.monitor ? insights.badges(s) : esc(variationName(s)),
         ...(!space.prod && testing.active()?[testing.sessionLink(s.id)]:[]),
-        date(s.end),
+        `<time datetime="${new Date(s.end).toISOString()}" title="${esc(new Date(s.end).toLocaleString())}">${date(s.end)}</time>`,
         s.turns,
         ms(s.end - s.start),
         s.tokens == null ? '—' : fmt(s.tokens),
@@ -290,7 +307,7 @@ function perspectiveOverview() {
   const agents = uniqueAgents(rows);
   const bar = `<section class="panel agent-bar">${tile('Bot', 'blue')}<div class="agent-info">
  ${button(agents.length > 1 ? 'view:agents' : 'ow:agent:' + space.agents.indexOf(a), agents.length > 1 ? quantity(agents.length, 'agent') : esc(readable(a)), 'agent-title')}
- <small>${[...uniq(rows.map((s) => s.model)).slice(0, 1), quantity(uniq(rows.map((s) => s.variation)).length, 'variation'), quantity(rows.length, 'session')].map(esc).join(' · ')}</small></div>
+ <small>${[...observedModels(rows).slice(0, 1), quantity(uniq(rows.map(variationKey)).length, 'variation'), quantity(rows.length, 'session')].map(esc).join(' · ')}</small></div>
  <div class="sideactions">${btn(agents.length > 1 ? 'view:agents' : 'ow:variations:' + space.agents.indexOf(a), agents.length > 1 ? 'Agents' : 'Variations', 'GitBranch')}${cta('view:runs', 'View eval runs', 'FlaskConical')}</div></section>`;
   return (
     head(projectName(), scopePicker() + btn('ow:connect', 'Connect app', 'Cable'), 'Development overview') +
@@ -415,7 +432,7 @@ function productionOverview() {
 }
 
 function agentDirectory() {
-  if (!space.prod && testing.active()) return testing.directory();
+  if (!space.monitor && (testing.active() || testing.hasDefinitions())) return testing.directory();
   const agents = uniqueAgents(space.visible);
   return (
     head('Agents', space.prod ? '' : promptButton(), esc(projectName())) +
@@ -425,8 +442,8 @@ function agentDirectory() {
         const rows = agentRows(a);
         return row('ow:agent:' + space.agents.indexOf(a), [
           item('Bot', 'blue', readable(a), a),
-          esc(uniq(rows.map((s) => s.model)).join(', ') || 'Unavailable'),
-          uniq(rows.map((s) => s.variation)).length,
+          esc(observedModels(rows).join(', ') || 'Unavailable'),
+          uniq(rows.map(variationKey)).length,
           rows.length,
           icon('ChevronRight', 'muted'),
         ]);
@@ -442,11 +459,7 @@ function agentPage() {
       r.config.selector.agent === inspectedAgent ||
       r.config.selector.sessions?.every((id) => agentName(space.byID.get(id)) === inspectedAgent),
   );
-  const variations = uniq(rows.map((s) => s.variation)).filter(v=>!handoff.variation||v===handoff.variation);
-  const coverage = (key, label) => [
-    label,
-    rows.filter((s) => s[key] != null && s[key] !== '').length + ' / ' + rows.length,
-  ];
+  const variations = uniq(rows.map(variationKey)).filter(v=>!handoff.variation||v===handoff.variation);
   const detail = () => {
     if (agentTab === 'sessions') return traceList(rows);
     if (agentTab === 'evaluations') return runCards(jobs.filter(r=>!hasPairs(r)),false);
@@ -454,44 +467,30 @@ function agentPage() {
       return sheet(
         ['Variation', 'Observed models', 'Tools called', 'Sessions', 'Eval runs', 'Last seen'],
         variations.map((v) => {
-          const group = rows.filter((s) => s.variation === v);
+          const group = rows.filter((s) => variationKey(s) === v);
           const related=jobs.filter(r=>!hasPairs(r)&&belongsToVariation(r,v));
           const meta=related.map(r=>r.config.variationDetails?.[v]?.description).find(Boolean);
           const key=space.sessions.indexOf(group[0]);
           return row('', [
-            item('GitBranch', 'blue', readable(v), meta||''),
-            esc(uniq(group.map((s) => s.model)).join(', ') || 'Unavailable'),
+            item('GitBranch', 'blue', variationLabel(v), meta||''),
+            esc(observedModels(group).join(', ') || 'Unavailable'),
             esc(uniq(group.flatMap((s) => s.tools)).join(', ') || '—'),
             link('ow:group:'+key,String(group.length),'ArrowUpRight'),
             link('ow:related:'+key,String(related.length),'ArrowUpRight'),
             date(group[0].end),
           ]);
         }),
-        'No variation labels received. Set openworker.variation.id in your app.',
+        'No sessions recorded.',
       );
-    return `<div class="persp-grid">${panelBox(
-      'Evidence coverage',
-      flag(quantity(rows.length, 'session'), 'muted'),
-      [
-        coverage('question', 'User input'),
-        coverage('model', 'Model'),
-        coverage('tokens', 'Token usage'),
-        coverage('variation', 'Variation'),
-        coverage('test', 'Case ID'),
-        ['Tool calls', rows.filter((s) => s.tools.length).length + ' / ' + rows.length],
-      ]
-        .map(
-          ([name, v]) => '<div class="eval-row"><span class="grow">' + name + '</span><b>' + v + '</b></div>',
-        )
-        .join(''),
-    )}
-   ${panelBox('Recent sessions', link('ow:tab:sessions', 'View all', 'ArrowRight'), recent(rows))}</div>`;
+    const selected = space.monitor ? insights.inPeriod(rows) : rows;
+    return (space.monitor ? insights.summary(selected) : '') +
+      panelBox('Recent sessions',link('ow:tab:sessions','View all','ArrowRight'),recent(selected));
   };
   return (
     back('view:agents', 'Agents') +
     head(
       readable(inspectedAgent),
-      btn('ow:grade:agent', 'Evaluate sessions', 'FlaskConical') +
+      (space.monitor && agentTab==='summary' ? insights.range() : '') + btn('ow:grade:agent', 'Evaluate sessions', 'FlaskConical') +
         cta('view:runs', 'View eval runs', 'GitCompareArrows'),
       esc(projectName()) +
         ' · ' +
@@ -535,8 +534,8 @@ function recordedHistory() {
 }
 list = function scopedList() {
   const rows = feed.sessions.slice(0, 100);
-  return head('Sessions', rows.length ? cta('ow:grade:page','Evaluate sessions','FlaskConical'):'',esc(projectName())+' · '+quantity(rows.length,'session')+' on this page') +
-    filters(true)+traceList(rows)+
+  return head('Sessions', rows.length ? cta('ow:grade:page','Evaluate sessions','FlaskConical'):'',esc(projectName())+' · '+quantity(space.monitor ? insights.count() : rows.length,'session')+(space.monitor?' in selection':' on this page')) +
+    filters(true)+(space.monitor?insights.charts():'')+traceList(rows, true)+
     `<div class="footer">${state.offset ? btn('prev','Previous','ChevronLeft'):''}${feed.sessions.length>100?btn('next','Next','ChevronRight'):''}</div>`;
 };
 function observeSettings() {
@@ -830,6 +829,10 @@ document.addEventListener('change', (e) => {
   }
 });
 async function perspectiveAction(action) {
+  if (action === 'reload' && !space.prod && !space.monitor) {
+    await request('v1/definitions/refresh', {}, {});
+    return false;
+  }
   if(await monitoring.act(action))return true;
   if (!space.prod && await testing.action(action)) return true;
   const [prefix, op, id] = action.split(':');
@@ -848,6 +851,11 @@ async function perspectiveAction(action) {
   }
   if (space.prod && ['import', 'prompt', 'connect', 'readiness','testPlan'].includes(op)) return true;
   switch (op) {
+    case 'sortActivity':
+      state.oldestFirst = !state.oldestFirst;
+      localRefresh();
+      $('.activitySort')?.focus({ preventScroll: true });
+      break;
     case 'testPlan':
       monitoringPlan(id);
       break;
@@ -860,7 +868,7 @@ async function perspectiveAction(action) {
               'ow:choose:' + i,
               'FolderOpen',
               'blue',
-              localStorage.getItem('ow-name:' + s) || readable(s),
+              projectLabel(s),
               s,
               s === state.service ? icon('Check', 'blue') : '',
             ),
@@ -902,7 +910,7 @@ async function perspectiveAction(action) {
       const s=space.sessions[id];
       clearRunFilters();
       agentFilter=agentName(s);
-      handoff.variation=s.variation;
+      handoff.variation=variationKey(s);
       await go(op==='group'?'list':'runs',{keepVariation:true});
       break;
     }

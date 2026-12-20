@@ -409,6 +409,39 @@
   .agGrid.tiles .pad12 {
     min-height: 124px;
   }
+  .agentInfo p {
+    margin: 0 0 16px;
+  }
+  .agentCard .agentFacts {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    margin: 0;
+  }
+  .agentCard .panelhead h2 {
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+  }
+  .agentCard .panelhead .hint {
+    font-weight: 400;
+    letter-spacing: normal;
+  }
+  .agentCard .agentInstructions {
+    border-top: 1px solid var(--line);
+    border-bottom: 0;
+  }
+  .agentInstructions .raw-block {
+    margin: 0 17px 17px;
+  }
+  .agentInstructions .raw-block pre {
+    font-size: 13px;
+    line-height: 1.65;
+    font-family: inherit;
+    max-height: none;
+    padding: 13px 42px 13px 15px;
+    color: var(--second);
+  }
+  .agentCard .explainRule .agentFacts {
+    margin-bottom: 14px;
+  }
   .agDisclosure,
   .agVariant {
     display: flex;
@@ -421,10 +454,11 @@
     border-top: 1px solid var(--line);
   }
   .agDisclosure {
+    gap: 9px;
     background: var(--plate);
     color: var(--ink);
   }
-  .agDisclosure:hover,
+  button.agDisclosure:hover,
   .agVariant:hover {
     background: var(--hover);
   }

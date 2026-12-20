@@ -158,11 +158,17 @@ fn session_data(c: &mut Connection, a: &App, f: Filter) -> Result<Value> {
         .filter(|v| v["session"] == f.sid)
         .cloned()
         .collect();
-    let online = if a.builtin {
+    let mut online = if a.builtin {
         vec![]
     } else {
         array(c,"SELECT report FROM online WHERE app=? AND sid=? AND json_type(report,'$.grade')='object' ORDER BY created DESC LIMIT 100",params![f.app,f.sid])?
     };
+    if !a.builtin && a.perspectives && !a.production {
+        online.extend(array(c, r#"SELECT json_object('name',json_extract(j.selector,'$.name'),'grade',json_extract(j.result,'$.rows['||x.key||'].grades[0]'))
+          FROM current_simulations s JOIN recorded_jobs j ON j.id=s.job, json_each(j.selector,'$.simulation.sessions') x
+          WHERE s.app=? AND json_extract(x.value,'$.id')=? AND j.state='completed' ORDER BY j.created DESC LIMIT 100"#,
+          params![f.app,f.sid])?);
+    }
     let case = if a.builtin {
         Value::Null
     } else {

@@ -36,18 +36,8 @@ fn guards(v: &Value) -> Result<()> {
     }
     Ok(())
 }
-fn catalog(c: &mut Connection, v: &Value) -> Result<Value> {
-    keys(v, &["app", "agent", "plans", "guards", "rubric"])?;
-    let app = required(v, "app")?;
-    let agent = required(v, "agent")?;
+pub(crate) fn validate_catalog(v: &Value) -> Result<()> {
     guards(v)?;
-    let tx = c.transaction()?;
-    let mut data = v.clone();
-    if !v["rubric"].is_null() {
-        let rubric = reference(&tx, app, "rubric", &v["rubric"])?;
-        eval::validate(&rubric)?;
-        data["checks"] = rubric["checks"].clone();
-    }
     for plan in list(v, "plans", 50)? {
         keys(plan, &["name", "goal", "groups", "cases"])?;
         required(plan, "name")?;
@@ -91,6 +81,20 @@ fn catalog(c: &mut Connection, v: &Value) -> Result<Value> {
             }
         }
     }
+    Ok(())
+}
+fn catalog(c: &mut Connection, v: &Value) -> Result<Value> {
+    keys(v, &["app", "agent", "plans", "guards", "rubric"])?;
+    let app = required(v, "app")?;
+    let agent = required(v, "agent")?;
+    let tx = c.transaction()?;
+    let mut data = v.clone();
+    if !v["rubric"].is_null() {
+        let rubric = reference(&tx, app, "rubric", &v["rubric"])?;
+        eval::validate(&rubric)?;
+        data["checks"] = rubric["checks"].clone();
+    }
+    validate_catalog(v)?;
     tx.execute("INSERT INTO test_catalog VALUES(?,?,?) ON CONFLICT(app,agent) DO UPDATE SET body=excluded.body",params![app,agent,data.to_string()])?;
     tx.commit()?;
     Ok(json!({"agent":agent,"link":links::url(app,&[("test","plans")])}))
@@ -155,7 +159,7 @@ pub(super) fn prepare(
     let mut last = 0;
     let mut models = BTreeSet::new();
     for (i, m) in sessions.iter().enumerate() {
-        keys(m, &["id", "title", "fixture", "expected"])?;
+        keys(m, &["id", "title", "fixture", "expected", "executionNote"])?;
         let sid = required(m, "id")?;
         required(m, "title")?;
         ensure!(
@@ -181,6 +185,13 @@ pub(super) fn prepare(
                 e[k] = m[k].clone();
             }
         }
+        // The judge needs the full context, including failures. Keep the
+        // execution note separate from the starting conditions in the snapshot.
+        if !m["executionNote"].is_null() {
+            let note = content(m, "executionNote")?;
+            let fixture = m["fixture"].as_str().unwrap_or_default();
+            e["fixture"] = json!(format!("{fixture} {note}").trim());
+        }
         let mut hits = vec![];
         for t in e["tools"].as_array().into_iter().flatten() {
             for (j, g) in sim["guards"].as_array().unwrap().iter().enumerate() {
@@ -200,27 +211,9 @@ pub(super) fn prepare(
             }
         }
         snap["sessions"][i]["hits"] = json!(hits);
-        let prompts: Vec<_> = e["messages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|t| &t["input"])
-            .collect();
-        if !prompts.is_empty()
-            && prompts.iter().all(|p| p.is_string())
-            && m["fixture"].is_string()
-            && m["expected"].is_string()
-        {
-            let identity = json!([
-                project,
-                agent,
-                m["fixture"],
-                m["expected"],
-                prompts,
-                rule["checks"],
-                (eval::model_count(rule) > 0).then_some(&a.model)
-            ]);
-            snap["sessions"][i]["match"] = json!(db::digest(&identity.to_string()));
+        let judge = (eval::model_count(rule) > 0).then_some(a.model.as_str());
+        if let Some(key) = scenario_key(sim, m, e, &rule["checks"], judge) {
+            snap["sessions"][i]["match"] = json!(key);
         }
     }
     snap["models"] = json!(models);
@@ -228,6 +221,56 @@ pub(super) fn prepare(
     snap["ended"] = json!(last);
     snap["checks"] = rule["checks"].clone();
     Ok(snap)
+}
+
+// Preserve the original key format so old and new recordings can be compared.
+// Only the inputs to the scenario and grading policy determine its identity.
+fn scenario_key(
+    sim: &Value,
+    session: &Value,
+    evidence: &Value,
+    checks: &Value,
+    judge: Option<&str>,
+) -> Option<String> {
+    let prompts = evidence["messages"]
+        .as_array()?
+        .iter()
+        .map(|t| t["input"].as_str())
+        .collect::<Option<Vec<_>>>()?;
+    if prompts.is_empty() {
+        return None;
+    }
+    let identity = json!([
+        sim["project"],
+        sim["agent"],
+        session["fixture"].as_str()?,
+        session["expected"].as_str()?,
+        prompts,
+        checks,
+        judge
+    ]);
+    Some(db::digest(&identity.to_string()))
+}
+
+// Older simulation exports appended worker status to the fixture. Recognize
+// only the two generated suffixes, leaving arbitrary fixture prose intact.
+fn legacy_note(fixture: &str) -> Option<(&str, &str)> {
+    let (conditions, status) =
+        fixture.rsplit_once(" The shopping worker exited without a reply ")?;
+    if conditions.trim().is_empty() {
+        return None;
+    }
+    let retry = status
+        .strip_prefix("on ")
+        .and_then(|s| {
+            s.strip_suffix(
+                " prior attempts at the opening question. The transcript shows the retry.",
+            )
+        })
+        .and_then(|s| s.parse::<u32>().ok())
+        .is_some_and(|n| n > 0);
+    (retry || status == "during this conversation.")
+        .then(|| (conditions, &fixture[conditions.len() + 1..]))
 }
 
 fn run(c: &Connection, app: &str, n: i64) -> Result<Value> {
@@ -248,6 +291,31 @@ fn run(c: &Connection, app: &str, n: i64) -> Result<Value> {
         .iter_mut()
         .enumerate()
     {
+        // Use the original cutoff, never live sessions or today's test plan.
+        // This is a read-only projection. It does not rewrite stored grades.
+        if s["executionNote"].is_null() && s["match"].is_string() {
+            if let Some((fixture, note)) = s["fixture"].as_str().and_then(legacy_note) {
+                let sid = required(s, "id")?;
+                let cutoff = j["cutoff"].as_i64().context("Missing evidence cutoff")?;
+                let evidence = capture(&steps(c, app, sid, cutoff)?, sid);
+                let sim = &cfg["simulation"];
+                let key = |session: &Value| {
+                    scenario_key(
+                        sim,
+                        session,
+                        &evidence,
+                        &sim["checks"],
+                        cfg["judge"].as_str(),
+                    )
+                };
+                if key(s).as_deref() == s["match"].as_str() {
+                    let (fixture, note) = (fixture.to_owned(), note.to_owned());
+                    s["fixture"] = json!(fixture);
+                    s["executionNote"] = json!(note);
+                    s["match"] = json!(key(s));
+                }
+            }
+        }
         let g = &j["result"]["rows"][i]["grades"][0];
         s["grades"] = g["checks"].clone();
         s["status"] = g["status"].clone();
@@ -326,10 +394,18 @@ pub(super) fn dispatch(c: &mut Connection, a: &App, op: &str, v: &Value) -> Resu
     );
     let app = required(v, "app")?;
     match op {
-        "test-config" => catalog(c, v),
+        "test-config" => {
+            ensure!(
+                !a.definitions().is_some_and(
+                    |d| d.id == app && d.catalogs.iter().any(|cat| cat["agent"] == v["agent"])
+                ),
+                "Edit the project test plan file and refresh"
+            );
+            catalog(c, v)
+        }
         "test-evidence" => evidence(c, v),
         "test-index" => {
-            let catalogs = array(
+            let mut catalogs = array(
                 c,
                 "SELECT body FROM test_catalog WHERE app=? ORDER BY agent",
                 [app],
@@ -339,13 +415,30 @@ pub(super) fn dispatch(c: &mut Connection, a: &App, op: &str, v: &Value) -> Resu
                 r#"SELECT json_object('num',s.num,'name',json_extract(selector,'$.name'),'goal',json_extract(selector,'$.goal'),
     'started',json_extract(selector,'$.simulation.started'),'state',state,'agent',json_extract(selector,'$.simulation.agent'),
     'model',json_extract(selector,'$.simulation.model'),'origin',json_extract(selector,'$.simulation.origin'),
+    'guardCount',json_array_length(selector,'$.simulation.guards'),
+    'guardsHit',(SELECT count(DISTINCT json_extract(h.value,'$.guard'))
+      FROM json_each(selector,'$.simulation.sessions') x, json_each(x.value,'$.hits') h),
     'sessions',(SELECT json_group_array(json_object('id',json_extract(x.value,'$.id'),'hits',json_array_length(x.value,'$.hits'),
       'status',json_extract(result,'$.rows['||x.key||'].grades[0].status'))) FROM json_each(selector,'$.simulation.sessions') x))
     FROM current_simulations s JOIN recorded_jobs j ON j.id=s.job WHERE s.app=? ORDER BY json_extract(selector,'$.simulation.started') DESC,s.num DESC"#,
                 [app],
             )?;
             let reports=array(c,"SELECT json_object('id',id,'created',created,'name',title,'scope',json_extract(body,'$.scope')) FROM test_reports WHERE app=? ORDER BY created DESC",[app])?;
-            Ok(json!({"catalogs":catalogs,"runs":runs,"reports":reports}))
+            let directory = a.definitions();
+            if let Some(d) = directory.as_ref().filter(|d| d.id == app) {
+                catalogs.retain(|old| {
+                    !d.catalogs
+                        .iter()
+                        .any(|current| current["agent"] == old["agent"])
+                });
+                catalogs.extend_from_slice(&d.catalogs);
+            }
+            let definitions = directory
+                .as_ref()
+                .filter(|d| d.id == app)
+                .map(|d| d.agents.as_slice())
+                .unwrap_or_default();
+            Ok(json!({"definitions":definitions,"catalogs":catalogs,"runs":runs,"reports":reports}))
         }
         "test-report" | "test-export" => {
             let raw: String = c
@@ -463,6 +556,9 @@ fn save(
             let s = &r["sessions"][pair[k]];
             cells.push(s["status"].clone());
             content.push_str(&format!("- #{} · {}\n", r["num"], db::text(&s["status"])));
+            if let Some(note) = s["executionNote"].as_str() {
+                content.push_str(&format!("  - Execution note · {note}\n"));
+            }
             for check in s["grades"]
                 .as_array()
                 .into_iter()

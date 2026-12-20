@@ -3,7 +3,38 @@ import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { RecordingOptions } from './types.js';
-import type { RunRecord } from './run-record.js';
+import type { GuardrailEvidence, RunRecord } from './run-record.js';
+
+/** For apps assembling one customer turn from multiple execution attempts.
+ * Feed only the journal events of this turn. Never serialize callback inputs. */
+export function observeGuardrails(
+  events: Iterable<Pick<import('./types.js').JournalEvent, 'type' | 'data'>>,
+): GuardrailEvidence | undefined {
+  const decisions: GuardrailEvidence['decisions'] = [];
+  const configured = new Map<string, [string, string]>();
+  let known = false;
+  for (const { type, data } of events) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) continue;
+    if (type === 'turn_started' && Array.isArray(data.guardrails)) {
+      known = true;
+      for (const pair of data.guardrails) {
+        if (Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string')
+          configured.set(JSON.stringify(pair), [pair[0], pair[1]]);
+      }
+    }
+    if (type === 'safety_evaluation' && data.phase !== 'event') {
+      const { check, version, phase, outcome, tool } = data;
+      if (
+        typeof check === 'string' &&
+        typeof version === 'string' &&
+        typeof phase === 'string' &&
+        typeof outcome === 'string'
+      )
+        decisions.push({ check, version, phase, outcome, tool: typeof tool === 'string' ? tool : null });
+    }
+  }
+  return known ? { configured: [...configured.values()], decisions } : undefined;
+}
 
 export interface BuiltInObserve {
   /** Private loopback URL. Its fragment authorizes reads. */
@@ -179,6 +210,7 @@ export async function exportObserveTurn(record: RunRecord, options: ObserveExpor
     attributes: attrs({
       ...shared,
       'observe.complete': options.complete,
+      'observe.guardrails': record.guardrails,
       'observe.turn.complete': true,
       'observe.tools.complete': record.coverage.toolCalls === 'complete',
       'gen_ai.agent.name': record.config?.agent,

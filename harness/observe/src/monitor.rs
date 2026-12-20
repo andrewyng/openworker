@@ -23,7 +23,7 @@ fn report(c: &Connection, v: &Value, save: bool) -> Result<Value> {
     )?;
     let groups = array(
         c,
-        r#"SELECT json_object('variation',coalesce(json_extract(report,'$.variation'),'Unlabeled'),
+        r#"SELECT json_object('variation',coalesce(json_extract(report,'$.variation'),'Default'),
      'total',count(*),'passed',sum(status='pass'),'failed',sum(status='fail'),
      'unknown',sum(status NOT IN ('pass','fail')),'flagged',sum(r.id IS NOT NULL),
      'confirmed',sum(coalesce(r.state='Confirmed',0)),'units',sum(o.units))
@@ -98,12 +98,8 @@ fn activity(c: &Connection, v: &Value) -> Result<Value> {
     )?;
     let events = array(
         c,
-        r#"SELECT json_object('sid',sid,'at',start,'span',span,'tool',coalesce(json_extract(data,'$.attributes."observe.guardrail.tool"'),json_extract(data,'$.tool')),
- 'point',json_extract(data,'$.operation'),'name',json_extract(data,'$.attributes."observe.guardrail.name"'),
- 'action',coalesce(json_extract(data,'$.attributes."observe.guardrail.action"'),json_extract(data,'$.enforcement'),json_extract(data,'$.outcome')))
- FROM spans WHERE app=? AND start>=? AND
- (json_extract(data,'$.outcome') IN ('blocked','denied','rejected') OR json_extract(data,'$.attributes."observe.guardrail.action"') IN ('block','blocked','redact','flag','deny') OR json_extract(data,'$.enforcement') IN ('blocked','denied','rejected','redacted','flagged'))
- ORDER BY start DESC LIMIT 5001"#,
+        r#"SELECT json_object('sid',sid,'at',start,'span',span,'tool',tool,'point',point,'name',name,'action',action)
+            FROM guardrail_hits WHERE app=? AND start>=? ORDER BY start DESC LIMIT 5001"#,
         params![app, since],
     )?;
     let mut guards: BTreeMap<(String, String, String), Vec<&Value>> = BTreeMap::new();

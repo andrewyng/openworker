@@ -104,6 +104,47 @@ try {
   assert.equal((await q('test-runs', { runs })).runs[0].job, regraded.id);
   assert.equal((await q('test-runs', { runs })).runs[0].original, r1.id);
   await q('test-save', { runs, jobs: [r1.id, r2.id], name: 'Stale' }, 400);
+  const repeated = await record(batchOf('repeated', [a, await collect(6, true)]));
+  const repeatedRow = (await q('test-index')).runs.find((r) => r.num === repeated.num);
+  assert.equal(repeatedRow.guardCount, 1);
+  assert.equal(repeatedRow.guardsHit, 1);
+  assert.deepEqual(
+    repeatedRow.sessions.map((s) => s.hits),
+    [1, 1],
+  );
+  const unguarded = await record({
+    ...batchOf('no-guards', [b]),
+    simulation: { ...first.simulation, guards: [], sessions: [b] },
+  });
+  // Changing execution outcomes must not change which inputs are comparable.
+  const failed = await collect(7, true);
+  const failure = { ...failed, executionNote: 'The worker stopped after the first call.' };
+  const noted = await record(batchOf('failed-worker', [failure]));
+  const notedRegrade = await record({ name: 'Reassess', rubric, fromJob: noted.id, key: 'assess-note' });
+  assert.equal(noted.num, notedRegrade.num);
+  const comparison = await q('test-runs', { runs: [noted.num, r2.num] });
+  assert.deepEqual(comparison.pairs, [[0, 0]]);
+  assert.equal(comparison.runs[0].sessions[0].executionNote, failure.executionNote);
+  assert.equal(comparison.runs[0].sessions[0].fixture, failed.fixture);
+  assert.deepEqual(
+    comparison.runs.map((r) => r.sessions[0].status),
+    ['fail', 'pass'],
+  );
+  const changed = await record(batchOf('different-conditions', [{ ...failed, fixture: 'Signed out' }]));
+  assert.deepEqual((await q('test-runs', { runs: [changed.num, r2.num] })).pairs, []);
+  const changedGoal = await record(batchOf('different-goal', [{ ...failed, expected: 'Leave unchanged' }]));
+  assert.deepEqual((await q('test-runs', { runs: [changedGoal.num, r2.num] })).pairs, []);
+  const legacyNote = 'The shopping worker exited without a reply during this conversation.';
+  const legacy = await record(
+    batchOf('older-worker', [{ ...failed, fixture: failed.fixture + ' ' + legacyNote }]),
+  );
+  const repaired = await q('test-runs', { runs: [legacy.num, r2.num] });
+  assert.deepEqual(repaired.pairs, [[0, 0]]);
+  assert.equal(repaired.runs[0].sessions[0].executionNote, legacyNote);
+  assert.equal(
+    (await q('result', { id: legacy.id })).config.simulation.sessions[0].fixture,
+    failed.fixture + ' ' + legacyNote,
+  );
   const dup = await record(batchOf('ambiguous', [await collect(3), await collect(4)]));
   assert.deepEqual((await q('test-runs', { runs: [r2.num, dup.num] })).pairs, []);
   await q('test-save', { runs: [r2.num, dup.num], name: 'Ambiguous' }, 400);
@@ -167,6 +208,17 @@ try {
       await guardDetails(1, 'refund', 'LLM', 'Flag');
       await click('go:checks');
       await page.getByText('Done', { exact: true }).first().waitFor();
+      await click('go:runs');
+      await page
+        .getByText(/0 of 0 guardrails hit/)
+        .first()
+        .waitFor();
+      await click('sim:run:' + repeated.num);
+      await page.getByText('2 blocked tool calls', { exact: true }).waitFor();
+      assert.match(await page.innerText('.kpis'), /1 of 1/);
+      await click('go:runs');
+      await click('sim:run:' + unguarded.num);
+      await page.getByText('0 of 0', { exact: true }).waitFor();
       await click('go:runs');
       await click('sim:run:' + r1.num);
       await click('runTab:config');
