@@ -17,18 +17,17 @@ Open the private Serve dashboard URL printed on startup. Give the **application*
 
 ## Connect an application
 
-Use Node 20.3 or later, the existing `@openworkerai/harness-sdk` and [the local registration helper](client/serve.mjs). The helper is part of this source tree. Adjust its import path for your app. Use a stable, lowercase agent name containing letters, digits and hyphens. Supply your model ID as `MODEL`.
+Use Node 20.3 or later and the SDK built from this checkout. Older SDKs can call the [portable registration helper](../typescript-sdk/src/registration.mjs) with their connected Service handle. The original [source import](client/serve.mjs) remains available in the repository. Use a stable, lowercase agent name containing letters, digits and hyphens. Supply your model ID as `MODEL`.
 
 ```js
 import { Harness } from '@openworkerai/harness-sdk';
-import { registerAgent } from './server/client/serve.mjs';
 
 const service = await Harness.connect({
   url: 'http://127.0.0.1:8090',
   namespace: 'default',
   credentials: { tokenEnv: 'OW_APP_TOKEN' },
 });
-const binding = await registerAgent(service, {
+const binding = await service.registerAgent({
   name: 'support',
   variation: 'Policy first',
   model: process.env.MODEL,
@@ -66,7 +65,35 @@ try {
 
 For a long-running application, keep the binding open across sessions. Observe `binding.done` for connection loss. On shutdown close the binding before disconnecting. For a new connection register the same descriptor to resume its current revision. A changed descriptor creates a new revision. Bump a tool's `version` when the implementation changes. An old session retains its pin and cannot run on a different revision. One active registration owns each agent and variation. All connected clients sharing the app bearer are trusted peers.
 
-An optional `requireApproval: true` pauses each turn before inference. Use the SDK's interaction binding and `control` receipt as shown in [the service test](tests/serve.mjs). The read-only console cannot approve turns.
+## Decisions and reconnects
+
+Set `toolApprovals: true` to see each proposed tool and its arguments before dispatch.
+The optional `reviewerModel` uses the server's configured provider. Uncertain decisions
+wait for the application. `requireApproval: true` separately gates the entire model
+request. Both can be enabled. The read-only console cannot authorize a call.
+
+Keep the binding alive while a separate decision client disconnects. Save the session
+reference and the run's submission ID. A new connected client can call
+`service.resume(reference)` and `session.resumeRun(submissionId)`. Read
+`run.result()` again after responding to an interruption. For example, this
+handler declines a proposed action and leaves other interactions for the host.
+
+```js
+const result = await run.result();
+const item = result.interruptions[0];
+if (item?.kind === 'approval') {
+  await session.respond(item, { decision: 'deny' });
+}
+```
+
+Display the tool and arguments from the pending call before approving. Treat a
+completed conversation and verified tool effects separately. The same application
+loop works with a locally started agent and with a connected service. See the
+[shared example](../tests/parity/application.mjs) and [qualification guide](../tests/parity/README.md).
+Use `shutdown()` for a runtime you started. Use `disconnect()` to detach from a
+running service. For Cluster use the existing managed release and worker policies.
+Use `service.capabilities.features` to check optional features before requesting
+them. The service rejects unsupported registration and decision options.
 
 ## Monitor a served agent
 

@@ -238,8 +238,8 @@ try {
     const rr = await review.send(instructions);
     assert.equal((await rr.result()).status, 'interrupted');
     const verdicts = [];
-    for await (const { event } of rr.events())
-      if (event.type === 'approval_decision') verdicts.push(event.data);
+    for await (const { event, approvalDecision } of rr.events())
+      if (event.type === 'approval_decision') verdicts.push(approvalDecision);
     assert.equal(verdicts.length, 1);
     assert.equal(verdicts[0].verdict, 'unsure');
     await review.control(rr.id, { kind: 'cancel' });

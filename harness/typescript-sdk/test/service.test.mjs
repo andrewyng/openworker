@@ -405,3 +405,58 @@ test("a managed channel follows promotion while exact handles stay pinned", asyn
   assert.equal(original.reference().agent,"support@1");
   assert.deepEqual(submissions,["support","support","support@1"]);
 });
+
+test("old services reject unsupported workflows before any mutation", async t => {
+  let mutations = 0;
+  const url = await server(t, (req, res) => {
+    if (handshake(req, res)) return;
+    if (req.method !== "GET") ++mutations;
+    if (req.url === "/v1/agents/helper") return res.end('{"id":"helper"}');
+    if (req.url === "/v1/sessions/one")
+      return res.end('{"session":{"environment":{"environment_id":"local"}},"service":{"releaseId":"helper"}}');
+    res.writeHead(400).end();
+  });
+  const service = await Harness.connect(options(url));
+  try {
+    const agent = await service.agent("helper");
+    const ref = { serviceId: "service-one", namespace: "test", sessionId: "one", agent: "helper", environmentId: "local" };
+    const session = await agent.resumeSession(ref);
+    await assert.rejects(agent.resumeSession({...ref, agent:"different"}), /release_identity_mismatch/);
+    await assert.rejects(service.registerAgent({name:"helper",tools:{}}), /Serve/);
+    await assert.rejects(session.steer("run","notice"), /steering/);
+    await assert.rejects(session.send("later",{runAt:123}), /scheduled turns/);
+    await assert.rejects(session.respond({kind:"approval"},{decision:"once"}), /interactive controls/);
+    assert.equal(mutations,0);
+  } finally { service.disconnect(); }
+});
+
+test("approval responses preserve pins and reject unsupported decision options", async t => {
+  let posts=0;
+  const url=await server(t,(req,res)=>{
+    headers(res);
+    if(req.url==="/v1/capabilities")return res.end(JSON.stringify({apiVersion:"1",namespace:"test",serviceId:"service-one",agent:"helper",features:{controls:true,standalone:true}}));
+    if(handshake(req,res))return;
+    if(req.url==="/v1/sessions/one")return res.end('{"session":{"environment":{"environment_id":"local"}}}');
+    assert.equal(req.url,"/v1/sessions/one/controls");
+    assert.equal(req.headers["idempotency-key"],"answer-1");
+    ++posts;
+    let raw="";
+    req.on("data",chunk=>raw+=chunk);
+    req.on("end",()=>{
+      assert.deepEqual(JSON.parse(raw),{runId:"run",action:{kind:"response",interaction_id:"tool",response:"once",binding:pins}});
+      res.end('{"status":"applied"}');
+    });
+  });
+  const service=await Harness.connect(options(url));
+  const pins={bundle_digest:"b",schema_digest:"s",policy_digest:"p",resource_policy_digest:"r"};
+  const item={id:"tool",turn_id:"run",kind:"approval",...pins};
+  try{
+    const session=await service.resume({serviceId:"service-one",namespace:"test",sessionId:"one",agent:"helper",environmentId:"local"});
+    await session.respond(item,{defer:true});
+    await assert.rejects(session.respond(item,{answer:"yes"}),/Approve or deny/);
+    await assert.rejects(session.respond(item,{decision:"session"}),/Unsupported/);
+    await assert.rejects(session.respond(item,{decision:"deny",reason:"why"}),/Unsupported/);
+    await session.respond(item,{decision:"once"},{idempotencyKey:"answer-1"});
+    assert.equal(posts,1);
+  }finally{service.disconnect();}
+});

@@ -112,3 +112,27 @@ remain application-owned. Cluster keeps its native team and worker APIs.
 
 Run the PostgreSQL service contract tests with a disposable OW_PG_TEST_URL
 and `cargo test -p openworker-store-postgres --test teams --test scheduling --test standalone_subagents -- --ignored`.
+
+## M7 application compatibility
+
+Build the TypeScript SDK with `npm --prefix typescript-sdk run build`.
+Run `node tests/parity/application.mjs` for managed start and Standalone.
+Use an isolated OW_PG_TEST_URL for
+`cargo test -p openworker-server-reference --test sdk_parity -- --ignored --nocapture`.
+This launches an authenticated API and a deterministic test worker using
+the real PostgreSQL command and event stores. The worker starts with a
+pre-admitted session. The API talks to the same Node application loop.
+Run `sh tests/parity/package.sh` to check the packed consumer and type declarations.
+
+| Application operation | Managed runtime | Standalone | Cluster |
+| --- | --- | --- | --- |
+| Bootstrap | setModelProvider, registerTools, createAgent | registerAgent and hold binding | use a managed agent and permitted runtime profile |
+| Restore | agent.resumeSession | agent.resumeSession or service.resume | agent.resumeSession or service.resume |
+| Interaction | session.respond | session.respond with bound decision | session.respond waits for worker receipt |
+| Progress | run.events | run.events with cursor replay | run.events with cursor replay |
+| Stop using service | shutdown | close own binding then disconnect | disconnect |
+
+The test covers a common subset. Deployment administration, identity,
+credential ownership, cancellation scope, native teams, resource provisioning
+and process lifetime remain explicit. The CLI and live provider trials
+belong to M8. Live Cluster sandbox qualification belongs to M10.
