@@ -152,6 +152,14 @@ fn check(ok: bool, error: SubmissionError) -> Result<(), ApiError> {
 }
 pub(crate) fn router() -> Router<App> {
     openworker_service_core::read_routes::<App, App>()
+        .merge(openworker_service_core::lifecycle(
+            get(agent),
+            post(create).get(crate::http::session_page),
+            post(send),
+            post(close),
+            post(control),
+            get(crate::http::events),
+        ))
         .route("/v1/evals/datasets", get(crate::evals::datasets))
         .route("/v1/evals/runs", get(crate::evals::runs))
         .route("/v1/evals/datasets/:id", get(crate::evals::dataset))
@@ -327,14 +335,11 @@ pub(crate) fn router() -> Router<App> {
             "/v1/credentials/:id/rotate",
             post(crate::authorization::rotate_app),
         )
-        .route("/v1/agents/:id", get(agent))
         .route("/v1/worker-pools", get(pools))
         .route("/v1/worker-pools/:id/scale", post(scale_pool))
         .route("/v1/configuration", get(configuration).put(configure))
-        .route("/v1/sessions", post(create).get(crate::http::session_page))
         .route("/v1/sessions/:sid/events/page", get(event_page))
         .route("/v1/submissions", post(submit))
-        .route("/v1/sessions/:sid/close", post(close))
         .route(
             "/v1/sessions/:sid/team",
             post(crate::agent_teams::create).get(crate::agent_teams::snapshot),
@@ -353,13 +358,10 @@ pub(crate) fn router() -> Router<App> {
             post(crate::management::delete_environment),
         )
         .route("/v1/sessions/:sid/runs/:id", get(run_result))
-        .route("/v1/sessions/:sid/events", get(crate::http::events))
         .route(
             "/v1/sessions/:sid/attachments/:id",
             post(crate::input_attachments::upload).layer(DefaultBodyLimit::max(1_048_576)),
         )
-        .route("/v1/sessions/:sid/turns", post(send))
-        .route("/v1/sessions/:sid/controls", post(control))
         .route(
             "/v1/sessions/:sid/artifacts",
             get(crate::artifacts::list).post(crate::artifacts::register),
@@ -462,7 +464,16 @@ async fn create(
             .attach(reference, &receipt.session_id)
             .await?;
     }
-    let mut response = json!({"serviceId":cfg(&app).id,"namespace":cfg(&app).namespace,"sessionId":receipt.session_id,"agent":cfg(&app).agent,"environmentId":body.environment_id});
+    let mut response = openworker_service_core::session_reference(
+        &cfg(&app).id,
+        &cfg(&app).namespace,
+        &receipt.session_id,
+        &cfg(&app).agent,
+        body.environment_id
+            .as_deref()
+            .ok_or(SubmissionError::InvalidRequest)
+            .map_err(|e| ApiError(e.into()))?,
+    );
     if let Some(reference) = body.workspace_id {
         response["workspaceId"] = json!(reference);
     }
@@ -514,12 +525,10 @@ async fn send(
     } else {
         app.store.submit_service_turn(request)?
     };
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(
-            json!({"sessionId":r.session_id,"runId":r.turn_id,"submissionId":r.submission_id,"status":r.status}),
-        ),
-    ))
+    let mut receipt =
+        openworker_service_core::submission(&r.session_id, &r.turn_id, &r.submission_id);
+    receipt["status"] = json!(r.status);
+    Ok((StatusCode::ACCEPTED, Json(receipt)))
 }
 type Control = openworker_service_core::Control<openworker_runtime::control::Action>;
 async fn control(

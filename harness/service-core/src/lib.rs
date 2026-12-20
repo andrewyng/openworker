@@ -118,3 +118,70 @@ pub fn read_routes<S: Clone + Send + Sync + 'static, R: Repository>() -> Router<
             store.read(sid,Read::Receipt(id)).await.map(Json)
         }))
 }
+
+pub fn valid_text(text: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= TEXT_BYTES && !text.contains('\0')
+}
+
+/// Session references always name the resolved release. Selectors are for
+/// admission only and must never be re-resolved when resuming a session.
+pub fn session_reference(
+    service: &str,
+    namespace: &str,
+    sid: &str,
+    pin: &str,
+    environment: &str,
+) -> Value {
+    json!({"serviceId":service,"namespace":namespace,"sessionId":sid,"agent":pin,"environmentId":environment})
+}
+
+pub fn submission(sid: &str, rid: &str, submission: &str) -> Value {
+    json!({"sessionId":sid,"runId":rid,"submissionId":submission})
+}
+
+/// A route set shared by both profiles. Admission remains transactional in
+/// each store, including the profile's provider and workspace policy checks.
+pub fn lifecycle<S: Clone + Send + Sync + 'static>(
+    agents: axum::routing::MethodRouter<S>,
+    sessions: axum::routing::MethodRouter<S>,
+    turns: axum::routing::MethodRouter<S>,
+    close: axum::routing::MethodRouter<S>,
+    controls: axum::routing::MethodRouter<S>,
+    events: axum::routing::MethodRouter<S>,
+) -> Router<S> {
+    Router::new()
+        .route("/v1/agents/:id", agents)
+        .route("/v1/sessions", sessions)
+        .route("/v1/sessions/:sid/turns", turns)
+        .route("/v1/sessions/:sid/close", close)
+        .route("/v1/sessions/:sid/controls", controls)
+        .route("/v1/sessions/:sid/events", events)
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    #[test]
+    fn text_limit_is_in_bytes() {
+        assert!(valid_text(&"é".repeat(16000)));
+        assert!(!valid_text(&"é".repeat(16001)));
+        assert!(!valid_text("abc\0ignored"));
+        assert!(!valid_text("   "));
+    }
+}
+
+/// Only the host can resolve names to implementations. Reject ambiguous
+/// tool sets before looking up a release, model credential or callback.
+pub fn valid_agent<'a>(instructions: &str, tools: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    valid_text(instructions)
+        && tools
+            .into_iter()
+            .all(|name| !name.trim().is_empty() && seen.insert(name) && seen.len() <= 64)
+}
+#[test]
+fn rejects_ambiguous_registrations() {
+    assert!(!valid_agent("do work", ["edit", "edit"]));
+    assert!(!valid_agent("", ["read"]));
+    assert!(valid_agent("do work", ["read", "edit"]));
+}

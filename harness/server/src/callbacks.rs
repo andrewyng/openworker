@@ -2,10 +2,7 @@
 // the run instead of retrying a possibly irreversible application operation.
 use super::*;
 use openworker_sdk::{agents::Harness, Tool};
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Mutex,
-};
+use std::{collections::HashMap, sync::Mutex};
 use tokio::sync::{mpsc, oneshot};
 type Reply = Result<Json<Value>, StatusCode>;
 const LEASE: i64 = 15_000;
@@ -81,14 +78,16 @@ pub fn validate(d: &Definition) -> Result<()> {
         "Invalid agent"
     );
     ensure!(
-        r.tools.len() <= 64 && r.checks.len() <= 32 && r.checks.iter().all(|n| short(n)),
+        openworker_service_core::valid_agent(
+            &d.instructions,
+            r.tools.iter().map(|t| t.name.as_str())
+        ) && r.checks.len() <= 32
+            && r.checks.iter().all(|n| short(n)),
         "Invalid registration"
     );
-    let mut names = HashSet::new();
     for tool in &r.tools {
         ensure!(
-            names.insert(&tool.name)
-                && short(&tool.name)
+            short(&tool.name)
                 && tool.name.len() <= 48
                 && tool
                     .name

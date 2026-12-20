@@ -99,13 +99,15 @@ pub fn routes(s: Shared) -> Router {
             "/v1/auth/me",
             get(|| async { Json(json!({"principal":"local-app"})) }),
         )
-        .route("/v1/agents/:agent", get(agent))
-        .route("/v1/agents/:agent/variations", get(variations))
-        .route("/v1/sessions", post(create))
-        .route("/v1/sessions/:sid/close", post(close))
-        .route("/v1/sessions/:sid/turns", post(send))
-        .route("/v1/sessions/:sid/events", get(events))
-        .route("/v1/sessions/:sid/controls", post(control));
+        .route("/v1/agents/:id/variations", get(variations))
+        .merge(openworker_service_core::lifecycle(
+            get(agent),
+            post(create),
+            post(send),
+            post(close),
+            post(control),
+            get(events),
+        ));
     #[cfg(feature = "combined-preview")]
     let router = router.route("/v1/catalog", post(save_configuration));
     #[cfg(not(feature = "combined-preview"))]
@@ -179,18 +181,30 @@ async fn create(State(s): State<Shared>, h: HeaderMap, Json(body): Json<Value>) 
         let agent = catalog::resolve(tx, name)?;
         let spec: Definition = serde_json::from_str(&store::definition(tx, &agent)?)?;
         conflict(spec.endpoint == s.active.endpoint && capabilities::validate(&spec).is_ok())?;
-        #[cfg(not(feature="combined-preview"))]
+        #[cfg(not(feature = "combined-preview"))]
         conflict(s.connections.online(&agent))?;
         let sid = id();
-        tx.execute("INSERT INTO sessions(sid,agent) VALUES(?,?)", params![sid, agent])?;
+        tx.execute(
+            "INSERT INTO sessions(sid,agent) VALUES(?,?)",
+            params![sid, agent],
+        )?;
         if let Some(value) = b.get("tag") {
-            let tag=value.as_str().unwrap_or_default();
-            valid(!tag.is_empty()&&tag.len()<=128&&tag.trim()==tag&&!tag.chars().any(char::is_control))?;
-            tx.execute("INSERT INTO session_tags VALUES(?,?)",params![sid,tag])?;
+            let tag = value.as_str().unwrap_or_default();
+            valid(
+                !tag.is_empty()
+                    && tag.len() <= 128
+                    && tag.trim() == tag
+                    && !tag.chars().any(char::is_control),
+            )?;
+            tx.execute("INSERT INTO session_tags VALUES(?,?)", params![sid, tag])?;
         }
         tx.execute("INSERT INTO origins VALUES(?,?)", params![sid, origin])?;
         store::event(tx, &sid, None, "session_created", json!({"agent":agent}))?;
-        Ok(json!({"serviceId":s.service,"namespace":"default","sessionId":sid,"agent":agent,"releaseId":agent,"environmentId":"local"}))
+        let mut reference = openworker_service_core::session_reference(
+            &s.service, "default", &sid, &agent, "local",
+        );
+        reference["releaseId"] = json!(agent);
+        Ok(reference)
     })
     .await
 }
@@ -228,7 +242,7 @@ async fn send(
     mutate(s, h, format!("send:{sid}"), body, move |tx, s, b, _| {
         fields(&b, &["text"])?;
         let text = b["text"].as_str().unwrap_or_default();
-        valid(!text.trim().is_empty() && text.len() <= openworker_service_core::TEXT_BYTES)?;
+        valid(openworker_service_core::valid_text(text))?;
         let (agent, closed) = lookup(tx, &sid)?;
         conflict(!closed && !store::active(tx, &sid)?)?;
         let spec: Definition = serde_json::from_str(&store::definition(tx, &agent)?)?;
@@ -251,7 +265,7 @@ async fn send(
         if let Some(a) = approval {
             store::event(tx, &sid, Some(&rid), "approval_requested", a)?;
         }
-        Ok(json!({"sessionId":sid,"runId":rid,"submissionId":submission}))
+        Ok(openworker_service_core::submission(&sid,&rid,&submission))
     })
     .await
 }
