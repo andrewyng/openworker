@@ -40,6 +40,7 @@ export interface Definition {
   /** Optional reviewer on the configured endpoint. Requires toolApprovals. */
   reviewerModel?: string;
   askUser?: boolean;
+  workflow?: boolean;
   tools?: Record<string, Tool>;
   checks?: Record<string, (turn: Turn, signal: AbortSignal) => Awaitable<{ pass: boolean; reason?: string }>>;
 }

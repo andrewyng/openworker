@@ -86,8 +86,9 @@ async fn claim(s: &Server) -> Result<Option<Work>> {
     let Some(rid) = s
         .db(|c| {
             Ok(c.query_row(
-                "SELECT rid FROM runs WHERE status='queued' ORDER BY rowid LIMIT 1",
-                [],
+                "SELECT rid FROM runs WHERE status='queued' AND NOT EXISTS
+                 (SELECT 1 FROM run_options WHERE run=rid AND due>?) ORDER BY rowid LIMIT 1",
+                [now()],
                 |r| r.get::<_, String>(0),
             )
             .optional()?)
@@ -182,6 +183,10 @@ async fn infer(
         };
         (mode, r.ask_user)
     };
+    #[cfg(feature = "combined-preview")]
+    let workflow = false;
+    #[cfg(not(feature = "combined-preview"))]
+    let workflow = d.registration.workflow;
     let agent = h
         .create_agent(
             Agent::new(agent_name)
@@ -189,12 +194,12 @@ async fn infer(
                 .model("Local", d.model.clone())
                 .tools(d.tools.iter().map(|k| format!("{namespace}.{k}")))
                 .approvals(approvals)
-                .planning(false)
-                .memory(false)
+                .planning(workflow)
+                .memory(workflow)
                 .scheduling(false)
                 .builtin_tools(BuiltinTools {
                     ask_user: Some(ask_user),
-                    read_history: Some(false),
+                    read_history: Some(workflow),
                 }),
         )
         .await?;
@@ -230,13 +235,55 @@ async fn infer(
     if cancelled().await? {
         bail!("Cancelled before submission")
     }
+    if workflow {
+        let rid = work.rid.clone();
+        let compact = s
+            .db(move |c| {
+                Ok(
+                    c.query_row("SELECT compact FROM run_options WHERE run=?", [rid], |r| {
+                        r.get::<_, bool>(0)
+                    })
+                    .optional()?
+                    .unwrap_or(false),
+                )
+            })
+            .await?;
+        if compact {
+            let report = session
+                .compact_with_options(openworker_sdk::ManualCompactionOptions {
+                    additional_instructions: None,
+                    keep_recent_tokens: Some(0),
+                })
+                .await;
+            #[cfg(not(feature = "combined-preview"))]
+            let report = report
+                .map_err(|_| interactions::WaitError("Compaction failed before submission"))?;
+            #[cfg(feature = "combined-preview")]
+            let report = report?;
+            let sid = work.sid.clone();
+            let rid = work.rid.clone();
+            s.write(move |tx| {
+                store::event(
+                    tx,
+                    &sid,
+                    Some(&rid),
+                    "context_compaction",
+                    json!({"compacted":report.is_some()}),
+                )
+            })
+            .await?;
+        }
+    }
+    if cancelled().await? {
+        bail!("Cancelled before submission")
+    }
     let run = session.send_with_id(&work.rid, &work.input).await?;
     #[cfg(not(feature = "combined-preview"))]
     let mut reported = std::collections::HashSet::new();
     let response = loop {
         let result = async {
             #[cfg(not(feature = "combined-preview"))]
-            if work.definition.registration.reviewer_model.is_some() {
+            if workflow || work.definition.registration.reviewer_model.is_some() {
                 interactions::review_events(s, &work, &run, &mut reported).await?;
             }
             Ok::<_, anyhow::Error>(run.result().await?)
@@ -245,7 +292,11 @@ async fn infer(
         let outcome = loop {
             tokio::select! {
                 result=&mut result=>break result?,
-                _=updates.changed()=>if cancelled().await?{session.cancel().await?;bail!("Cancelled")}
+                _=updates.changed()=>{
+                    if cancelled().await?{session.cancel().await?;bail!("Cancelled")}
+                    #[cfg(not(feature="combined-preview"))]
+                    workflow::deliver(s,h,&session,&work).await?;
+                }
             }
         };
         #[cfg(not(feature = "combined-preview"))]
@@ -262,6 +313,7 @@ async fn infer(
                     session.cancel().await?;
                     bail!("Cancelled")
                 }
+                workflow::deliver(s, h, &session, &work).await?;
                 session.respond(item, decision).await?;
             }
             continue;

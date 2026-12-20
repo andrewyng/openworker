@@ -77,7 +77,7 @@ async fn auth(State(s): State<Shared>, req: Request<Body>, next: Next) -> Respon
 }
 async fn capabilities_v1(State(s): State<Shared>) -> Reply {
     #[cfg(not(feature = "combined-preview"))]
-    let profile = json!({"features":{"standalone":true,"agentVariations":true,"sessionTags":true,"applicationCallbacks":true,"toolApprovals":true,"questions":true}});
+    let profile = json!({"features":{"standalone":true,"agentVariations":true,"sessionTags":true,"applicationCallbacks":true,"toolApprovals":true,"questions":true,"workflow":true}});
     #[cfg(feature = "combined-preview")]
     let profile = {
         let agent = s
@@ -240,7 +240,10 @@ async fn send(
     Json(body): Json<Value>,
 ) -> Reply {
     mutate(s, h, format!("send:{sid}"), body, move |tx, s, b, _| {
+        #[cfg(feature="combined-preview")]
         fields(&b, &["text"])?;
+        #[cfg(not(feature="combined-preview"))]
+        fields(&b, &["text","runAt","compactBefore"])?;
         let text = b["text"].as_str().unwrap_or_default();
         valid(openworker_service_core::valid_text(text))?;
         let (agent, closed) = lookup(tx, &sid)?;
@@ -251,11 +254,23 @@ async fn send(
         let (safe, hits) = capabilities::redact(&spec, text);
         let text = safe.as_str();
         let (rid, submission) = (id(), id());
+        #[cfg(not(feature="combined-preview"))]
+        if b.get("runAt").is_some() || b.get("compactBefore").is_some() {
+            valid(spec.registration.workflow)?;
+            valid(b.get("runAt").is_none_or(|v|v.as_i64().is_some_and(|n|n>=0 && n<=now()+86_400_000)))?;
+            valid(b.get("compactBefore").is_none_or(Value::is_boolean))?;
+        }
         capabilities::record(tx, &rid, &hits)?;
         let approval = (s.active.require_approval||spec.require_approval).then(|| store::approval(&sid, &rid, &agent, text));
         tx.execute("INSERT INTO runs(rid,sid,submission,request,status,approval,started,capture) VALUES(?,?,?,?,?,?,?,?)", params![rid, sid, submission, text, if approval.is_some() { "waiting" } else { "queued" }, approval.as_ref().map(Value::to_string), now(), s.observe.captures_content()])?;
         #[cfg(not(feature="combined-preview"))]
         {
+            if spec.registration.workflow {
+                let due=b["runAt"].as_i64().unwrap_or_default();
+                let compact=b["compactBefore"].as_bool().unwrap_or_default();
+                tx.execute("INSERT INTO run_options VALUES(?,?,?)",params![rid,due,compact])?;
+                if due>now(){store::event(tx,&sid,Some(&rid),"turn_scheduled",json!({"runAt":due}))?;}
+            }
             let key=s.connections.identity(&agent).map_err(|_|Reject(StatusCode::CONFLICT))?;
             let dest=s.observe.destination_key();
             tx.execute("INSERT INTO dispatch VALUES(?,?,?)",params![rid,key,dest])?;
@@ -312,6 +327,22 @@ async fn control(
         let (phase, pending): (String, Option<String>) = tx.query_row("SELECT status,approval FROM runs WHERE sid=? AND rid=?", params![sid, rid], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let pending: Option<Value> = pending.as_deref().map(serde_json::from_str).transpose()?;
         match action["kind"].as_str() {
+            #[cfg(not(feature="combined-preview"))]
+            Some("steer")=>{
+                fields(action,&["kind","text"])?;
+                let text=action["text"].as_str().unwrap_or_default();
+                valid(text.len()<=4000 && openworker_service_core::valid_text(text))?;
+                conflict(phase=="running" || (phase=="waiting" && pending.as_ref().is_some_and(|a|a["native"]==true)))?;
+                let (pin,_) = lookup(tx,&sid)?;
+                let spec:Definition=serde_json::from_str(&store::definition(tx,&pin)?)?;
+                valid(spec.registration.workflow)?;
+                let (safe,hits)=capabilities::redact(&spec,text);
+                capabilities::record(tx,rid,&hits)?;
+                conflict(tx.query_row("SELECT count(*) FROM notices WHERE run=?",[rid],|r|r.get::<_,i64>(0))?<32)?;
+                tx.execute("INSERT INTO notices VALUES(?,?,?)",params![rid,key,safe])?;
+                store::event(tx,&sid,Some(rid),"steering_queued",json!({"noticeId":key}))?;
+                return Ok(json!({"status":"queued","noticeId":key,"runId":rid}));
+            }
             Some("cancel") => {
                 fields(action, &["kind"])?;
                 conflict(matches!(phase.as_str(), "waiting" | "queued" | "running"))?;

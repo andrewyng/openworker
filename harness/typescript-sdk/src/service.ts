@@ -894,9 +894,12 @@ export class ServiceSession {
   }
   async send(
     text: string | UserInput,
-    options: { idempotencyKey?: string; limits?: TurnLimits } = {},
+    options: { idempotencyKey?: string; limits?: TurnLimits; runAt?: number; compactBefore?: boolean } = {},
   ): Promise<ServiceRun> {
     const key = options.idempotencyKey ?? randomUUID();
+    if ((options.runAt !== undefined || options.compactBefore !== undefined) &&
+        this.service.capabilities.features?.workflow !== true)
+      throw new HarnessError("Setup", "Server does not support scheduled turns or compaction");
     let content:Record<string,unknown>[]|undefined;
     if(typeof text!=="string"){
       if(this.service.capabilities.features?.attachments!==true)throw new HarnessError("Setup","Service does not support attachments");
@@ -905,10 +908,16 @@ export class ServiceSession {
     const r = await this.service.json(
       "POST",
       `/v1/sessions/${segment(this.id)}/turns`,
-      { text:typeof text==="string"?text:undefined, content, limits: options.limits },
+      { text:typeof text==="string"?text:undefined, content, limits: options.limits, runAt: options.runAt, compactBefore: options.compactBefore },
       key,
     );
     return new ServiceRun(this.service, this.ref, r.submissionId, r.runId);
+  }
+  /** Queue a notice on this exact active run. Check steering_result for acceptance. */
+  async steer(runId: string, text: string, noticeId: string = randomUUID()): Promise<{status:"queued";noticeId:string;runId:string}> {
+    if (this.service.capabilities.features?.workflow !== true)
+      throw new HarnessError("Setup", "Server does not support steering");
+    return this.control(runId, {kind:"steer",text}, {idempotencyKey:noticeId});
   }
   async resumeSafety(runId:string,idempotencyKey?:string):Promise<any>{return this.control(runId,{kind:"resume_safety"},{idempotencyKey});}
   async resumeRun(submissionId: string): Promise<ServiceRun> {

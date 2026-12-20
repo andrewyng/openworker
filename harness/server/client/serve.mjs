@@ -16,6 +16,8 @@ export async function registerAgent(service, definition) {
   if ((toolApprovals || reviewerModel) && !service.capabilities.features.toolApprovals)
     throw Error('Service does not support tool approvals');
   if (askUser && !service.capabilities.features.questions) throw Error('Service does not support questions');
+  if (definition.workflow && (!toolApprovals || !service.capabilities.features.workflow))
+    throw Error('Workflow requires server support and tool approvals');
   const callbacks = new Map();
   const descriptors = Object.entries(tools).map(([name, spec]) => {
     if (spec.requireDecision && !toolApprovals) throw Error('Workspace tools require tool approvals');
@@ -43,6 +45,7 @@ export async function registerAgent(service, definition) {
     registration: {
       ...(toolApprovals && { toolApprovals }),
       ...(askUser && { askUser }),
+      ...(definition.workflow && { workflow: true }),
       reviewerModel,
       title,
       tools: descriptors,

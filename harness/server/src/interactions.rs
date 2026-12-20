@@ -113,7 +113,15 @@ pub async fn review_events(
     use openworker_sdk::agents::RunEvent;
     let mut events = run.events();
     while let Some(next) = events.next().await {
-        if let RunEvent::ApprovalDecision { decision, .. } = next? {
+        let event = next?;
+        if let RunEvent::PlanUpdated { plan, .. } = &event {
+            if reported.insert(("plan".into(), digest(&plan.to_string()))) {
+                let (sid, rid, plan) = (work.sid.clone(), work.rid.clone(), plan.clone());
+                s.write(move |tx| store::event(tx, &sid, Some(&rid), "plan_updated", plan))
+                    .await?;
+            }
+        }
+        if let RunEvent::ApprovalDecision { decision, .. } = event {
             if reported.insert((decision.interaction_id.clone(), decision.origin.clone())) {
                 let sid = work.sid.clone();
                 let rid = work.rid.clone();

@@ -87,3 +87,28 @@ runs with the application's privileges. Even a fixed test command can run
 code from the checkout. Use a separate execution boundary for untrusted
 code. Standalone text attachment callbacks are distinct from native multipart
 uploads, which remain capability-gated.
+
+## M6 long assignments
+
+Run `node tests/parity/workflow.mjs`. Enable workflow and toolApprovals
+together on the registration. These options activate the runtime's session
+plan, memory and history tools. Memory is scoped to the session's private
+runtime. A fixed peer can receive an approved handoff via handoffTool.
+Its session reference and submission ID are in the tool effect. Resume the
+peer and check the outcome before claiming verification. Board tickets
+remain application-owned. Cluster keeps its native team and worker APIs.
+
+- Send a message with runAt (Unix milliseconds, up to 24 hours ahead)
+  for a one-shot wake. It occupies that session's pending turn and can be
+  cancelled. Keep the service and registration owner online. This is not
+  a recurring job scheduler. An offline decision client can reattach.
+- compactBefore asks the runtime to summarize earlier history before
+  processing the next input. Inspect context_compaction for the outcome.
+  Raw history remains available. The same summary quality checks apply.
+- Use session.steer(run.id, text, noticeId) on an active turn. Reuse the
+  same notice ID on retry. A queued receipt confirms admission only.
+  Check steering_result for acceptance by the targeted runtime turn.
+  Notices never roll into an unrelated assignment.
+
+Run the PostgreSQL service contract tests with a disposable OW_PG_TEST_URL
+and `cargo test -p openworker-store-postgres --test teams --test scheduling --test standalone_subagents -- --ignored`.

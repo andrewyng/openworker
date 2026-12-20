@@ -1,5 +1,6 @@
 // The execution router and the read-only inspector have separate listeners and credentials.
 mod callbacks;
+mod workflow;
 #[path = "registrations.rs"]
 mod catalog;
 mod inspection;

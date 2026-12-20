@@ -27,6 +27,8 @@ pub struct Descriptor {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Registration {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workflow: bool,
     pub title: String,
     pub tools: Vec<Descriptor>,
     pub checks: Vec<String>,
@@ -84,6 +86,10 @@ struct Register {
 pub fn validate(d: &Definition) -> Result<()> {
     d.validate()?;
     let r = &d.registration;
+    ensure!(
+        !r.workflow || r.tool_approvals,
+        "Workflow requires tool decisions"
+    );
     if let Some(model) = &r.reviewer_model {
         ensure!(
             r.tool_approvals && !model.trim().is_empty() && model.len() <= 128,
