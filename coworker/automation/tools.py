@@ -14,7 +14,7 @@ from typing import Any, Callable, Optional
 import aisuite as ai
 
 from .models import Schedule, ScheduledTask, grant_entries
-from .store import TaskStore
+from .store import TaskStore, schedule_error
 
 _CREATE_SCHEMA = {
     "type": "function",
@@ -171,6 +171,9 @@ def scheduling_tools(
             fire_at=fire_at,
             timezone=timezone or "local",
         )
+        problem = schedule_error(schedule)
+        if problem:
+            return {"error": problem}
         workspace = origin.get("workspace") or default_workspace
         # The agent PROPOSES permissions; the human granted them by approving this gated
         # call (the consent card rendered the proposal). Only validated write grants stick:

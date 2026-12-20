@@ -19,6 +19,7 @@ from coworker.automation import (
     TaskRun,
     TaskStore,
     compute_next_run,
+    schedule_error,
 )
 from coworker.automation.tools import scheduling_tools
 
@@ -601,3 +602,70 @@ async def test_cancelled_completion_notification_preserves_success(
     assert updated is not None
     assert updated.run_count == 1
     assert updated.last_status == "ok"
+
+
+# -- schedule validation at creation -------------------------------------------
+_NOW = datetime(2026, 6, 5, 12, 0, tzinfo=timezone.utc).timestamp()
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [
+        Schedule(kind="cron", cron="0 9 * * *"),
+        Schedule(kind="cron", cron="0 9 * * *", timezone="Local"),
+        Schedule(kind="cron", cron="0 9 * * *", timezone="Asia/Kolkata"),
+        Schedule(kind="once", fire_at="2026-06-05T12:00:01+00:00"),
+        Schedule(kind="once", fire_at="2026-06-05T18:00:00", timezone="Asia/Kolkata"),
+    ],
+)
+def test_schedule_error_accepts_schedules_that_can_fire(schedule):
+    assert schedule_error(schedule, now=_NOW) is None
+
+
+@pytest.mark.parametrize(
+    "schedule, expected",
+    [
+        (Schedule(kind="cron", cron="0 9 * * *", timezone="IST"), "unknown timezone: IST"),
+        (
+            Schedule(kind="cron", cron="0 9 * * *", timezone="Asia/Calcuta"),
+            "unknown timezone: Asia/Calcuta",
+        ),
+        (Schedule(kind="once", fire_at="tomorrow 9am"), "invalid fire_at: tomorrow 9am"),
+        (Schedule(kind="once", fire_at=None), "invalid fire_at"),
+        (Schedule(kind="once", fire_at="2026-06-05T12:00:00+00:00"), "in the past"),
+        # 17:00 in Kolkata is 11:30 UTC, half an hour before `now`.
+        (
+            Schedule(kind="once", fire_at="2026-06-05T17:00:00", timezone="Asia/Kolkata"),
+            "in the past",
+        ),
+    ],
+)
+def test_schedule_error_names_what_cannot_fire(schedule, expected):
+    assert expected in schedule_error(schedule, now=_NOW)
+
+
+def test_create_tool_refuses_schedules_that_cannot_fire(tmp_path):
+    """Each of these used to return ok and store a task that never ran, or ran on the
+    machine's clock instead of the requested zone."""
+    store = TaskStore(tmp_path / "auto.db")
+    tools = {
+        t.__name__: t
+        for t in scheduling_tools(
+            store, origin={"workspace": "/tmp/ws"}, default_workspace="/tmp/ws"
+        )
+    }
+    create = tools["create_scheduled_task"]
+
+    cases = [
+        ({"fire_at": "tomorrow 9am"}, "invalid fire_at"),
+        ({"fire_at": "2020-01-01T09:00:00"}, "in the past"),
+        ({"cron": "0 9 * * *", "timezone": "IST"}, "unknown timezone"),
+    ]
+    for kwargs, expected in cases:
+        out = create(title="x", instructions="y", **kwargs)
+        assert expected in out["error"]
+        assert "ok" not in out
+    assert store.list() == []
+
+    out = create(title="x", instructions="y", fire_at="2999-01-01T09:00:00+00:00")
+    assert out["ok"] is True and out["next_run"] is not None

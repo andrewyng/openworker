@@ -71,3 +71,19 @@ def test_create_automation_requires_schedule(tmp_path, monkeypatch):
     )
     assert out["ok"] is False
     assert manager.task_store.list() == []
+
+
+def test_create_automation_refuses_schedules_that_cannot_fire(tmp_path, monkeypatch):
+    manager = _manager(tmp_path, monkeypatch)
+    cases = [
+        ({"fire_at": "tomorrow 9am"}, "invalid fire_at"),
+        ({"fire_at": "2020-01-01T09:00:00"}, "in the past"),
+        ({"cron": "0 8 * * *", "timezone": "Asia/Calcuta"}, "unknown timezone"),
+    ]
+    for schedule, expected in cases:
+        out = manager.create_automation(
+            {"title": "Bad", "instructions": "do something", **schedule}
+        )
+        assert out["ok"] is False
+        assert expected in out["error"]
+    assert manager.task_store.list() == []
