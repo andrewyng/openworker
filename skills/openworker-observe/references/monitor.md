@@ -5,8 +5,8 @@ Run the checks against the same evidence you would expect from deployment. Send 
 ## Pick a launch configuration
 
 - `openworker-server` opens Test. Project discovery alone does not start monitoring.
-- `openworker-server --monitor --project ./openworker --state-dir "$PRIVATE_DIR"` enables Test and Monitor on the same development database. Use the switcher at the top right. Changing views never turns on a policy. Use fresh traffic with a dedicated tag to rehearse.
-- `openworker-server --mode monitor --project ./openworker --state-dir "$PROD_DIR"` starts a headless server. Add `--dashboard` for the operator UI on loopback. Production uses separate storage and exposes Monitor. Keep tokens private and separate. Development data is never copied to this database on startup.
+- `openworker-server --monitor --project ./openworker --state-dir "$PRIVATE_DIR"` starts Monitor with the operator dashboard on 8092 and OTLP/HTTP on 8091. Add `--headless` to disable the dashboard and its APIs. Test data remains separate.
+- `openworker-server --serve --project ./openworker` also runs SDK-registered agents on port 8090. Completed turns go to local Monitor. `--only-serve` omits the collector and monitoring worker. Choose `--runtime-port`, `--telemetry-port` and `--ui-port` independently.
 
 Enable `--capture-content` only for authorized conversation data. Without content, checks that require text or tool outputs can be ungraded. Set the same policy in the producer. Use opaque project, service, session and agent IDs.
 
@@ -68,7 +68,7 @@ Extract into a fresh directory on the receiving machine. Configure operator and 
 ```sh
 unzip monitor.zip -d ./monitor-project
 openworker-server validate ./monitor-project
-openworker-server --mode monitor --project ./monitor-project --state-dir "$PRIVATE_DIR" --dashboard
+openworker-server --monitor --project ./monitor-project --state-dir "$PRIVATE_DIR"
 ```
 
 Add `--capture-content` only with authorization on both ends when an evaluator requires the text. Match project, service, agent, optional tag and completion metadata in the producer. Policies keep their enabled state, sample percentage and intervals. A changed policy requires restart. Test refresh never changes active production policies.

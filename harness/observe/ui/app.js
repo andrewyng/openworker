@@ -306,6 +306,7 @@ async function go(view, values = {}) {
     {
       view,
       doc: null,
+      runtimeList: false,
       run: null,
       diff: 'All cases',
       choice: 0,
@@ -368,7 +369,8 @@ function guard(s) {
   return blocked(s) || /guardrail|approval|policy/.test(s.operation) || s.enforcement;
 }
 async function readSession(sid, inspection) {
-  const data = inspection || await request('session', { app: state.service, sid });
+  const data = inspection || (typeof runtimeUI !== 'undefined' && space?.runtime && runtimeUI.hasSession(sid)
+    ? await runtimeUI.read(sid) : await request('session', { app: state.service, sid }));
   const groups = groupSteps(data.steps);
   for (const g of groups) {
     g.record = data.evidence.findLast((e) => e.turn === g.key);
@@ -437,8 +439,8 @@ function detail(heading = head) {
     back('back', titles[state.origin?.view] || 'Sessions') +
     heading(
       'Session ' + short(state.sid),
-      feed.builtin || d.temporary ? '' : (typeof perspectiveContext==='function'?btn('ow:grade:one','Evaluate session','FlaskConical'):'')+btn('capture', 'Save case', 'Plus'),
-      (d.temporary ? 'Temporary inspection · ' : '') + esc(state.sid),
+      feed.builtin || d.temporary || d.runtimeOnly ? '' : (typeof perspectiveContext==='function'?btn('ow:grade:one','Evaluate session','FlaskConical'):'')+btn('capture', 'Save case', 'Plus'),
+      d.meta && typeof runtimeUI !== 'undefined' ? runtimeUI.description(d.meta) : (d.temporary ? 'Temporary inspection · ' : '') + esc(state.sid),
     ) +
     `<div class="detmeta">${headline} · ${tokens.length ? fmt(sum(tokens, 'input') + sum(tokens, 'output')) + ' tokens' : 'Tokens unavailable'}</div>` +
     tabs(
@@ -513,6 +515,19 @@ function tree() {
     ),
   )}<div class="tracebody ${state.waterfall ? 'waterfall' : ''}">${tree}</div></section><section class="panel call">${inspector}</section></div>`;
 }
+// Keep the raw payload in Trace. In transcript and lists, unwrap the common
+// structured chat envelope only when it contains an actual user message.
+function chatText(value, role = 'user') {
+  if (typeof value !== 'string' || !value.trimStart().startsWith('{')) return value;
+  try {
+    const doc = JSON.parse(value);
+    const text = role === 'user' && Array.isArray(doc.messages)
+      ? doc.messages.findLast(m => m?.role === 'user')?.content
+      : role === 'assistant' && Array.isArray(doc.products) ? doc.reply : null;
+    if (typeof text === 'string' && text.trim()) return text;
+  } catch { /* Truncated previews and ordinary text stay verbatim. */ }
+  return value;
+}
 function transcript() {
   const line = (role, text, tone) => '<div class="talkLine '+tone+'"><strong>'+role+'</strong>'+show(text)+'</div>';
   const turns = state.detail.groups.map((g, i) => {
@@ -532,7 +547,7 @@ function transcript() {
     if (!messages.length && !tools) return '';
     return '<section class="panel conversationTurn">'+cardHead('Turn '+(i+1),link('step:'+i+':0','Open trace','ArrowUpRight'))+
       '<div class="talkThread">'+(messages.length ? messages.map((m,n) =>
-        line('User',m.input,'customer')+(n===0?tools:'')+line('Agent',m.output,'assistant')).join('') : tools)+
+        line('User',chatText(m.input),'customer')+(n===0?tools:'')+line('Agent',chatText(m.output,'assistant'),'assistant')).join('') : tools)+
       (g.record?.approvals?.length ? show(g.record.approvals) : '')+'</div></section>';
   }).join('');
   return turns || none('Message content was not recorded. Check the producer’s capture settings.');
@@ -730,7 +745,7 @@ function findings(key) {
 }
 function render() {
   if (feed?.renderSession) return feed.renderSession();
-  document.title = titles[state.view] + ' · OpenWorker Observe';
+  document.title = titles[state.view] + (document.body.dataset.runtime ? ' · OpenWorker Serve' : ' · OpenWorker Observe');
   const view =
     { home, list, detail, inline: () => findings('scores'), guard: () => findings('guards') }[state.view] ||
     pages[state.view];
@@ -739,7 +754,7 @@ function render() {
       none(
         feed.builtin
           ? 'No recordings yet. Run your agent and refresh.'
-          : `Send OTLP/HTTP traces to ${location.origin}/v1/traces with the ingest bearer printed on startup.`,
+          : `Send OTLP/HTTP traces to ${esc(feed.telemetry)} with the ingest bearer printed on startup.`,
         btn('reload', 'Refresh') + (feed.builtin ? '' : btn('newapp', 'New application', 'Plus')),
       )
     : view();
@@ -817,7 +832,7 @@ async function act(action, target) {
     case 'help':
       showDialog(
         'OpenWorker Observe',
-        `<p>${feed.builtin ? 'Read-only local recordings. Start standalone Observe and forward OTLP traces to create test sets and evaluate saved answers.' : `Loopback service · ${esc(location.origin)}/v1/traces. Use the separate ingest bearer printed on startup. Content capture is ${feed.capture ? 'enabled' : 'disabled'}.`}</p><p><a href="/assets/Inter-OFL.txt" target="_blank" rel="noreferrer">Inter font license</a></p>${btn('close', 'Done')}`,
+        `<p>${feed.builtin ? 'Read-only local recordings. Start standalone Observe and forward OTLP traces to create test sets and evaluate saved answers.' : `Loopback service · ${esc(feed.telemetry)}. Use the separate ingest bearer printed on startup. Content capture is ${feed.capture ? 'enabled' : 'disabled'}.`}</p><p><a href="/assets/Inter-OFL.txt" target="_blank" rel="noreferrer">Inter font license</a></p>${btn('close', 'Done')}`,
       );
       return;
     case 'view':

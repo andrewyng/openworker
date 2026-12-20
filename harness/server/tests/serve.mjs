@@ -67,7 +67,7 @@ const model = createServer(async (req, res) => {
 });
 model.listen(0, '127.0.0.1');
 await once(model, 'listening');
-let child, url, service;
+let child, url, runtime, service, collectorUI;
 const op = randomUUID(),
   ingest = randomUUID();
 const processes = [];
@@ -79,24 +79,31 @@ async function read(path, t = viewer, base = url) {
   return response.json();
 }
 async function observe(mode, port = '0') {
-  const proc = spawn(bin, ['--mode', mode, '--capture-content', '--port', port], {
+  const proc = spawn(bin, ['--mode', mode, '--capture-content', '--ui-port', '0', '--telemetry-port', port], {
     cwd: root,
     stdio: ['ignore', 'pipe', 'inherit'],
     env: { HOME: root, OW_OBSERVE_TOKEN: op, OW_OBSERVE_INGEST_TOKEN: ingest },
   });
   processes.push(proc);
-  const lines = createInterface({ input: proc.stdout });
-  const [line] = await Promise.race([
-    once(lines, 'line'),
-    once(proc, 'exit').then(() => {
-      throw Error('Observe startup failed');
-    }),
-  ]);
-  const origin = new URL(line.split(' ').at(-1)).origin;
+  const endpoints = await addresses(proc, ['Observe', 'OTLP']);
+  const origin = endpoints.Observe;
+  if (mode === 'test') collectorUI = origin;
+  assert.notEqual(origin, endpoints.OTLP);
+  assert.equal((await fetch(endpoints.OTLP + '/api/v1/overview', headers(op))).status, 404);
+  assert.equal((await fetch(origin + '/v1/traces', { method: 'POST', ...headers(ingest) })).status, 404);
   assert.equal((await read('/api/v1/overview', op, origin)).prod, mode === 'monitor');
-  assert.equal((await fetch(origin)).status, mode === 'monitor' ? 404 : 200);
+  assert.equal((await fetch(origin)).status, 200);
   assert.equal((await fetch(origin + '/v1/capabilities', headers(op))).status, 404);
-  return origin;
+  return endpoints.OTLP;
+}
+async function addresses(proc, keys) {
+  const urls = {};
+  for await (const line of createInterface({ input: proc.stdout })) {
+    const [role, address] = line.split(' ');
+    if (keys.includes(role)) urls[role] = new URL(address).origin;
+    if (keys.every((k) => urls[k])) return urls;
+  }
+  throw Error('Server exited before all endpoints were ready');
 }
 async function browserTest() {
   const { chromium } = createRequire(import.meta.url)(process.env.OBSERVE_PLAYWRIGHT);
@@ -149,16 +156,25 @@ async function browserTest() {
     await browser.close();
   }
 }
-async function start(capture = true) {
+async function start(capture = true, combined = false) {
   child = spawn(
     bin,
-    ['--mode', 'serve', '--state-dir', join(root, 'state'), ...(capture ? ['--capture-content'] : [])],
+    [
+      ...(combined ? ['--serve', '--telemetry-port', '0'] : ['--only-serve']),
+      '--runtime-port',
+      '0',
+      '--ui-port',
+      '0',
+      '--state-dir',
+      join(root, 'state'),
+      ...(capture ? ['--capture-content'] : []),
+    ],
     {
       cwd: root,
       stdio: ['ignore', 'pipe', 'inherit'],
       env: {
         HOME: root,
-        OW_SERVE_OTLP_URL: collector + '/v1/traces',
+        OW_SERVE_OTLP_URL: combined ? undefined : collector + '/v1/traces',
         OW_OBSERVE_INGEST_TOKEN: ingest,
         OW_APP_TOKEN: token,
         OW_SERVE_VIEW_TOKEN: viewer,
@@ -166,16 +182,14 @@ async function start(capture = true) {
       },
     },
   );
-  const lines = createInterface({ input: child.stdout });
-  const [line] = await Promise.race([
-    once(lines, 'line'),
-    once(child, 'exit').then(() => {
-      throw Error('Failed to start');
-    }),
-  ]);
-  url = new URL(line.split(' ')[1]).origin;
+  const endpoints = await addresses(child, ['Serve', 'Server']);
+  url = endpoints.Serve;
+  runtime = endpoints.Server;
+  assert.notEqual(url, runtime);
+  assert.equal((await fetch(runtime + '/api/serve?hours=24', headers(viewer))).status, 404);
+  assert.equal((await fetch(url + '/v1/capabilities', headers(token))).status, 404);
   service = await Harness.connect({
-    url,
+    url: runtime,
     namespace: 'default',
     credentials: { getToken: async () => token },
   });
@@ -226,7 +240,7 @@ try {
   assert.equal((await fetch(url + '/api/serve?hours=24', headers(token))).status, 401);
   assert.equal(
     (
-      await fetch(url + '/v1/capabilities', {
+      await fetch(runtime + '/v1/capabilities', {
         headers: { authorization: 'Bearer ' + viewer, 'x-openworker-namespace': 'default' },
       })
     ).status,
@@ -271,13 +285,13 @@ try {
   assert.equal(detail.steps.filter((x) => x.operation === 'model.attempt').length, 4);
   let exported;
   for (let i = 0; i < 40; i++) {
-    exported = await read('/api/sessions', op, collector);
+    exported = await read('/api/sessions', op, collectorUI);
     if (exported.sessions[0]?.turns === 2) break;
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   assert.equal(exported.sessions[0]?.turns, 2);
   assert.equal(exported.sessions[0].scores, 2);
-  const trace = await read('/api/session?app=support&sid=' + chat.id, op, collector);
+  const trace = await read('/api/session?app=support&sid=' + chat.id, op, collectorUI);
   assert.ok(
     trace.steps.some(
       (x) => x.attributes?.['observe.guardrail.tool'] === 'refund' && x.enforcement === 'blocked',
@@ -378,6 +392,74 @@ try {
   await other.close();
   console.log('PASS simultaneous variations, in-flight disconnect and no callback redelivery');
   console.log('PASS private restart, reconnect, pinning and revision changes');
+  await stop();
+  await start(true, true);
+  const combinedAgent = await registerAgent(service, { ...agent, name: 'travel', title: 'Travel' });
+  const overview = () => read('/api/v1/overview?app=serve');
+  const before = await overview();
+  assert.equal(before.prod, true);
+  assert.equal(before.runtimeService, 'serve');
+  assert.equal(before.sessions.length, 0, 'Serve-only history must remain private');
+  const combinedChat = await combinedAgent.agent.newSession({ tag: 'billing' });
+  const reply = await (await combinedChat.send('Refund 5001')).result();
+  assert.equal(reply.finalOutput, 'Ask Customer Care');
+  let evidence;
+  for (let i = 0; i < 50; i++) {
+    evidence = await overview();
+    if (evidence.sessions.length) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.equal(evidence.sessions.length, 1);
+  const [observation] = evidence.sessions;
+  assert.equal(observation.id, combinedChat.id);
+  assert.equal(observation.agent, 'travel');
+  assert.equal(observation.variation, agent.variation);
+  assert.equal(observation.guards, 1);
+  assert.equal(observation.guardCount, 1);
+  assert.equal(observation.scores, 1);
+  const inspect = await read('/api/serve/session?sid=' + combinedChat.id);
+  assert.equal(inspect.meta.pin, observation.revision);
+  if (process.env.OBSERVE_PLAYWRIGHT) {
+    const { chromium } = createRequire(import.meta.url)(process.env.OBSERVE_PLAYWRIGHT);
+    const browser = await chromium.launch({ channel: process.env.OBSERVE_BROWSER || 'chrome' });
+    try {
+      const page = await browser.newPage({ viewport: { width: 1066, height: 769 } });
+      page.setDefaultTimeout(7000);
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      const click = (key) =>
+        page
+          .locator('[data-do="' + key + '"]')
+          .first()
+          .click();
+      await page.goto(url + '/#' + viewer);
+      await page.locator('tr[data-do^="ow:agent:"]').filter({ hasText: 'Travel' }).click();
+      await click('ow:tab:configuration');
+      await page.locator('.resources summary').first().click();
+      await page.locator('details.entry').first().waitFor();
+      await click('view:list');
+      assert.equal(await page.locator('.starts b').innerText(), '1');
+      await click('rt:runtime');
+      await page.locator('#runtimeRows tr[data-do]').filter({ hasText: 'Travel' }).first().click();
+      await click('tab:checks');
+      await page
+        .getByText(/1 of 1 triggered/)
+        .first()
+        .waitFor();
+      await page.reload();
+      await page.locator('.event').first().waitFor();
+      await click('back');
+      await click('rt:monitor');
+      await page.locator('.usagePair').waitFor();
+      await click('view:guard');
+      await page.locator('.hitMark').first().waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await browser.close();
+    }
+  }
+  await combinedAgent.close();
+  console.log('PASS combined Serve, no backfill, runtime inspector and monitored session correlation');
 } finally {
   for (const proc of processes) if (proc.exitCode === null && !proc.signalCode) proc.kill();
   await stop();

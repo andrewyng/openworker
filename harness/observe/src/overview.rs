@@ -22,6 +22,11 @@ fn summary(c: &mut Connection, a: &App, name: &str) -> Result<Value> {
         sources.retain(|s| s.as_str() != Some(project.id.as_str()));
         sources.insert(0, json!(project.id));
     }
+    let runtime_service = a.combined.then(|| a.project.as_deref().unwrap_or("serve"));
+    if let Some(id) = runtime_service {
+        sources.retain(|s| s.as_str() != Some(id));
+        sources.insert(0, json!(id));
+    }
     let service = if name.is_empty() {
         sources.first().and_then(Value::as_str).unwrap_or("")
     } else {
@@ -52,7 +57,7 @@ fn summary(c: &mut Connection, a: &App, name: &str) -> Result<Value> {
         [service],
     )?;
     Ok(
-        json!({"app":service,"projectName":project_name,"sources":sources,"prod":a.production,"monitoring":a.monitoring,"partial":partial,
+        json!({"app":service,"runtimeService":runtime_service,"projectName":project_name,"sources":sources,"prod":a.production,"monitoring":a.monitoring,"partial":partial,
        "sessions":rows,"reports":reports,"issues":issues}),
     )
 }

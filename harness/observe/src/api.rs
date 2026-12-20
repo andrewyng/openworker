@@ -122,7 +122,7 @@ fn sessions_data(c: &mut Connection, a: &App, f: Filter) -> Result<Value> {
  FROM records GROUP BY sid HAVING instr(lower(sid),lower(?2)) OR max(instr(lower(json_extract(data,'$.model')),lower(?2))) OR max(instr(lower(json_extract(data,'$.tag')),lower(?2))) OR max(instr(lower(json_extract(data,'$.release')),lower(?2))) ORDER BY max(end) DESC,sid LIMIT 101 OFFSET ?3");
     let rows = array(c, &sql, params![name, f.q, f.offset])?;
     Ok(
-        json!({"services":services,"service":name,"builtin":a.builtin,"capture":a.capture,"sessions":rows,
+        json!({"telemetry":format!("http://{}/v1/traces",a.telemetry_address),"services":services,"service":name,"builtin":a.builtin,"capture":a.capture,"sessions":rows,
  "judge":a.judge.as_ref().map(|_|&a.model),"sdk":sdk,"versions":a.choices(&name)?.into_iter().map(|x|x.0).collect::<Vec<_>>()}),
     )
 }

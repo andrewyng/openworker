@@ -1,14 +1,23 @@
 # OpenWorker Server · Test, Monitor and Serve
 
-Use [Test](../observe/TEST.md) for agent development. Add --monitor with an explicit project for [local monitoring](../observe/MONITOR.md). Production keeps its separate database.
+Choose a role at launch. The dashboard never changes what the process can execute.
 
-Use [Serve](SERVE.md) to host registered agents with the standalone runtime. Test and Monitor receive recordings and evaluate saved evidence. Use the [Observe walkthrough](../observe/README.md#development-and-production) for session tags, review and comparison. Use the [quality CLI](../../skills/openworker-observe/references/quality.md) to automate a run.
+| Command | SDK runtime | OTLP/HTTP | Dashboard and operator APIs |
+|---|---|---|---|
+| `openworker-server` | Off | 8091 | [Test](../observe/TEST.md) on 8092 |
+| `openworker-server --monitor` | Off | 8091 | [Monitor](../observe/MONITOR.md) on 8092 |
+| `openworker-server --serve` | 8090 | 8091 | [Serve with Monitor](SERVE.md) on 8092 |
+| `openworker-server --only-serve` | 8090 | Off | Read-only Serve on 8092 |
+
+Use `--runtime-port`, `--telemetry-port` and `--ui-port` to change active listeners. Choose 0 for an available port. All bind to 127.0.0.1. Use `--headless` to omit the dashboard, including its APIs. Background checks continue. Set distinct ports and private state directories when running multiple instances on one host.
+
+- Give the application the runtime URL and `OW_APP_TOKEN`. Keep the telemetry endpoint independent of `Harness.connect()`.
+- Send OTLP/HTTP traces to `http://127.0.0.1:8091/v1/traces` with the separate `OW_OBSERVE_INGEST_TOKEN`. A producer does not need SDK credentials.
+- Use the private dashboard address printed at startup. The [quality CLI](../../skills/openworker-observe/references/quality.md) connects to the UI port. Protect startup output. Set `OW_OBSERVE_TOKEN` for a persistent operator credential. Serve prefers `OW_SERVE_VIEW_TOKEN` when set. The combined operator can review and grade sessions but cannot execute agents through the dashboard.
 
 ## Local use
 
-Use [file-managed online evaluations](../observe/ONLINE-EVALS.md) to validate a project offline, check saved sessions and start headless monitoring.
-
-Run `openworker-server` or `openworker-server --mode test` for Test. Open the private URL printed at startup. `openworker-server --mode monitor --project ./openworker` starts headless monitoring with file-managed policies. For a local rehearsal use the same command with `--dashboard --state-dir "$(mktemp -d)"` and send fresh synthetic traffic. The mode is fixed at startup. Each database is bound to one mode. The local endpoints bind to loopback. The operator credential has full access to every application in this database. Give producers only the separate OTLP ingest credential. Keep startup output private. Configure `--capture-content` only for evidence authorized for storage and grading.
+Start `openworker-server --monitor --project ./openworker` to apply [file-managed online evaluations](../observe/ONLINE-EVALS.md). For unattended monitoring add `--headless`. Use `--capture-content` only for evidence authorized for storage and grading. Test and Monitor keep separate databases. The legacy `--mode dev|prod|test|monitor|serve` spellings map to the corresponding new role. Use `--only-serve` for the previous runtime-only behavior. The old `--port` sets the runtime port when serving and the UI port otherwise. It never selects the telemetry port.
 
 State defaults to `~/.openworker/server/development.sqlite` or `production.sqlite`. Use `--state-dir` for a separate private directory, or `--db` for an explicit path. On Unix use a directory with permissions 0700. Use distinct files for independent projects or trust boundaries. Service names organize the view. The same local operator can access all services. Test and Monitor do not need an agent provider key, an installed SDK, runtime helper, executor service, Docker or Kubernetes. Model checks require a configured judge.
 

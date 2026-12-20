@@ -62,18 +62,18 @@ Validation reads files offline. Check the service, agent, evaluator, enabled fla
 For a local rehearsal, start Production with a fresh private directory and send new synthetic sessions to its ingest endpoint. Use the exact policy bundle intended for deployment. Check automatic sampling, closure and review routing under **Online Evals** and **Review queue**. An operator can pause or resume a policy. Change the definitions in the project and restart to apply them.
 
 ```sh
-openworker-server --mode prod --dashboard --project ./openworker --state-dir "$(mktemp -d)" --capture-content
+openworker-server --monitor --project ./openworker --state-dir "$(mktemp -d)" --capture-content
 ```
 
-The dashboard flag controls visibility. The monitoring worker and policy rules are identical with or without it. Keep the rehearsal store separate from deployed state. A database initialized in one mode cannot be opened in the other.
+The headless flag disables the dashboard listener. The monitoring worker and policy rules are identical with or without it. Keep the rehearsal store separate from deployed state. A database initialized in one mode cannot be opened in the other.
 
 For production, deploy the reviewed directory read-only and pass its path explicitly. Choose a private state directory separate from development. Only enable content capture for authorized data. Text checks and judges require the relevant messages in both the exporter and the server.
 
 ```sh
-openworker-server --mode prod --project ./openworker --state-dir "$PRIVATE_STATE" --capture-content
+openworker-server --monitor --headless --project ./openworker --state-dir "$PRIVATE_STATE" --capture-content
 ```
 
-Production starts headless. Add `--dashboard` for the local operator UI. Production runs file-managed online policies only. The server binds to loopback. A local collector or application sends OTLP/HTTP traces to `/v1/traces` using the ingest credential. Keep operator credentials separate. No production write API is needed to provision policies.
+Omit `--headless` for the local operator UI on 8092. Production runs file-managed online policies only. The server binds to loopback. A local collector or application sends OTLP/HTTP traces to `http://127.0.0.1:8091/v1/traces` using the ingest credential. Keep operator credentials separate. No production write API is needed to provision policies.
 
 ## Match incoming evidence
 

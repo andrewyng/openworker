@@ -743,7 +743,7 @@ function conversation(c, collapsed = false) {
         values,
       ) => `<li class="conversation-event"><span class="event-icon ${user ? '' : 'blue'}">${icon(user ? 'UserRound' : 'Bot')}</span><div>
      <strong>${user ? 'User' : 'Agent'}</strong>${user ? '' : ` <small>· ${esc(state.service)}</small>`}
-     ${values.length ? values.map((v) => show(decoded(v))).join('') : '<div><small>Not captured</small></div>'}
+     ${values.length ? values.map((v) => show(decoded(chatText(v, user ? 'user' : 'assistant')))).join('') : '<div><small>Not captured</small></div>'}
     </div></li>`;
       const input = messages.map((m) => m.input).filter((v) => v != null);
       const output = messages.map((m) => m.output).filter((v) => v != null);
@@ -787,7 +787,7 @@ function reviewPage() {
   return (
     title +
     `<div class="detailgrid"><section class="panel review-pane queue-list">${cardHead('Flagged sessions', `<small>${list.length}</small>`)}
- ${list.map((x) => button('review:' + x.id, `<i class="dot red"></i><span class="grow"><strong>${esc(limit(x.report.case.input || x.sid, 75))}</strong><small>${esc(typeof perspectiveContext==='function'?variationName(space.byID.get(x.sid)||{}):x.report.name)} · ${date(x.created)}</small></span>`, 'event ' + (r.id === x.id ? 'active' : ''))).join('')}</section>
+ ${list.map((x) => button('review:' + x.id, `<i class="dot red"></i><span class="grow"><strong>${esc(limit(chatText(x.report.case.messages?.[0]?.input ?? x.report.case.input) || x.sid, 75))}</strong><small>${esc(typeof perspectiveContext==='function'?variationName(space.byID.get(x.sid)||{}):x.report.name)} · ${date(x.created)}</small></span>`, 'event ' + (r.id === x.id ? 'active' : ''))).join('')}</section>
  <section class="panel">${cardHead(esc(r.report.name), link('reviewtrace', 'Open trace', 'ArrowUpRight'))}<div class="cardbody stack">
  <div class="subline">${[esc(typeof perspectiveContext==='function'?variationName(space.byID.get(r.sid)||{}):c.release || ''), ms(c.ms), quantity(c.tools.length, 'tool call'), date(r.created)].filter(Boolean).join(' · ')}</div>
  <details class="review-reasons"><summary>${icon('ChevronRight')}${flag(`${failed.length} of ${g.checks.length} checks failed`, 'red')}<span>${esc(failed.map((c) => c.name).join(' · '))}</span></summary>

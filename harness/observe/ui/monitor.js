@@ -38,6 +38,7 @@ const monitoring = (() => {
   function switcher() {
     const m = isMonitor();
     if (!space.monitoring) return button('go:runs', icon('FlaskConical') + 'Test', 'lens', 'Simulated runs');
+    if (space.runtimeService) return flag('Serve + Monitor', 'green', 'Server');
     if (space.prod) return flag('Monitor', 'green', 'Radio');
     const item = (key, label, desc, ic, active) =>
       button(

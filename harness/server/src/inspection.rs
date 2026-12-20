@@ -11,15 +11,54 @@ pub fn routes(s: Shared) -> Router {
         .route("/assets/:path", get(asset))
         .route("/api/serve", get(summary))
         .route("/api/session", get(session))
-        .layer(middleware::from_fn_with_state(s.clone(), gate))
+        .route_layer(middleware::from_fn_with_state(s.clone(), gate))
+        .with_state(s)
+}
+
+pub fn combined_routes(s: Shared) -> Router {
+    Router::new()
+        .route("/api/serve", get(summary))
+        .route("/api/serve/session", get(session))
+        .route(
+            "/registration.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../ui/serve.js"),
+                )
+            }),
+        )
+        .route(
+            "/runtime.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../ui/runtime.js"),
+                )
+            }),
+        )
+        .route(
+            "/runtime.css",
+            get(|| async {
+                (
+                    [("content-type", "text/css")],
+                    concat!(
+                        ".runtimePane {",
+                        include_str!("../ui/serve.css"),
+                        "}",
+                        include_str!("../ui/runtime.css")
+                    ),
+                )
+            }),
+        )
+        .route_layer(middleware::from_fn_with_state(s.clone(), gate))
         .with_state(s)
 }
 
 async fn gate(State(s): State<Shared>, req: Request<Body>, next: Next) -> Response {
     let h = req.headers();
-    if header(h, "host") != s.observe.address()
-        || (h.contains_key("origin")
-            && header(h, "origin") != format!("http://{}", s.observe.address()))
+    if header(h, "host") != s.observe.ui
+        || (h.contains_key("origin") && header(h, "origin") != format!("http://{}", s.observe.ui))
     {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -144,7 +183,7 @@ fn recent(c: &Connection, snapshot: &Server, hours: u32) -> Result<Json<Value>> 
     let truncated = sessions.len() > 1000;
     sessions.truncate(1000);
     Ok(Json(
-        json!({"agents":agents.into_values().collect::<Vec<_>>(),"sessions":sessions,"truncated":truncated,"capture":snapshot.observe.capture,"export":snapshot.observe.destination.is_some()}),
+        json!({"runtimeUrl":format!("http://{}",snapshot.observe.address()),"agents":agents.into_values().collect::<Vec<_>>(),"sessions":sessions,"truncated":truncated,"capture":snapshot.observe.capture,"export":snapshot.observe.destination.is_some()}),
     ))
 }
 fn internal(e: anyhow::Error) -> StatusCode {
@@ -200,7 +239,12 @@ fn read_session(c: &Connection, sid: &str, capture: bool) -> Result<Option<Value
                 turn["usage"] = serde_json::from_str(&raw)?;
             }
         }
-        for (i, item) in capabilities::effects(c, &rid)?.into_iter().enumerate() {
+        let effects = capabilities::effects(c, &rid)?;
+        let mut guards = d.registration.guard_evidence(&effects);
+        let mut decisions = guards["decisions"].take();
+        guards["decisions"] = json!([]);
+        turn["guardrails"] = guards;
+        for (i, item) in effects.into_iter().enumerate() {
             if let Some(name) = item.get("evaluation") {
                 scores.push(json!({"turn":rid,"span":root,"name":name,"status":item["status"],"reason":if show{&item["reason"]}else{&Value::Null}}));
                 continue;
@@ -219,6 +263,12 @@ fn read_session(c: &Connection, sid: &str, capture: bool) -> Result<Option<Value
                     "guardrail · {}",
                     item["rule"].as_str().unwrap_or_default()
                 ));
+                if let Some(list) = decisions.as_array_mut() {
+                    if let Some(index) = list.iter().position(|x| x["tool"] == item["target"]) {
+                        step["guardrails"] =
+                            json!({"configured":[],"decisions":[list.remove(index)]});
+                    }
+                }
                 step["enforcement"] = item["action"].clone();
                 step["outcome"] = item["action"].clone();
                 step["target"] = item["target"].clone();

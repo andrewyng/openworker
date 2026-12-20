@@ -97,6 +97,8 @@ struct Config {
     token: String,
     otlp: String,
     address: String,
+    telemetry_address: String,
+    combined: bool,
     judge: Option<String>,
     model: String,
     executors: Vec<String>,
@@ -134,8 +136,13 @@ type Reply = std::result::Result<Json<Value>, Problem>;
 async fn gate(State(app): State<App>, req: Request<Body>, next: Next) -> Response {
     let headers = req.headers();
     let header = |k: &str| headers.get(k).and_then(|s| s.to_str().ok()).unwrap_or("");
-    if header("host") != app.address
-        || (!header("origin").is_empty() && header("origin") != format!("http://{}", app.address))
+    let address = if req.uri().path() == "/v1/traces" {
+        &app.telemetry_address
+    } else {
+        &app.address
+    };
+    if header("host") != address
+        || (!header("origin").is_empty() && header("origin") != format!("http://{address}"))
     {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -193,21 +200,48 @@ pub async fn asset(axum::extract::Path(path): axum::extract::Path<String>) -> Re
     };
     ([(header::CONTENT_TYPE, mime)], data).into_response()
 }
-fn router(app: App) -> Router {
+fn guarded(api: Router<App>, app: App) -> Router {
+    api.layer(DefaultBodyLimit::max(4 * 1024 * 1024))
+        .route_layer(middleware::from_fn_with_state(app.clone(), gate))
+        .with_state(app)
+}
+fn traces() -> Router<App> {
+    Router::new().route("/v1/traces", post(ingest::receive))
+}
+async fn index(State(app): State<App>) -> Html<String> {
+    let mut html = include_str!("../ui/index.html").to_owned();
+    let quality = r#"<script src="/assets/quality.js"></script>"#;
+    if app.workspace.get().is_some() {
+        html = html.replace("</head>",r#"<link rel="stylesheet" href="/workspace.css"></head>"#)
+            .replace(quality,r#"<script src="/assets/quality.js" data-workspace="true"></script><script src="/workspace.js"></script>"#);
+    } else if app.perspectives {
+        let mut scripts =
+            String::from(r#"<script src="/assets/quality.js" data-perspectives="true"></script>"#);
+        for name in ["handoff", "perspectives", "testing", "monitor"] {
+            scripts.push_str(&format!(r#"<script src="/assets/{name}.js"></script>"#));
+        }
+        if app.combined {
+            html = html
+                .replace("<body>", r#"<body data-runtime="true">"#)
+                .replace("OpenWorker Observe</title>", "OpenWorker Serve</title>")
+                .replace(
+                    "</head>",
+                    r#"<link rel="stylesheet" href="/runtime.css"></head>"#,
+                );
+            scripts.push_str(
+                r#"<script src="/registration.js"></script><script src="/runtime.js"></script>"#,
+            );
+        }
+        // reports starts the initial navigation after the optional adapters are installed.
+        scripts.push_str(r#"<script src="/assets/reports.js"></script>"#);
+        html = html.replace("</head>",r#"<link rel="stylesheet" href="/assets/perspectives.css"><link rel="stylesheet" href="/assets/testing.css"></head>"#)
+            .replace(quality,&scripts);
+    }
+    Html(html)
+}
+fn router(app: App, split: bool) -> Router {
     let mut api = Router::new()
-        .route(
-            "/",
-            get(|State(app):State<App>| async move {
-    let html=include_str!("../ui/index.html");
-    Html(if app.workspace.get().is_some(){
-        html.replace("</head>",r#"<link rel="stylesheet" href="/workspace.css"></head>"#)
-        .replace("<script src=\"/assets/quality.js\"></script>",r#"<script src="/assets/quality.js" data-workspace="true"></script><script src="/workspace.js"></script>"#)
-    }else if app.perspectives {
-        html.replace("</head>",r#"<link rel="stylesheet" href="/assets/perspectives.css"><link rel="stylesheet" href="/assets/testing.css"></head>"#)
-            .replace("<script src=\"/assets/quality.js\"></script>",r#"<script src="/assets/quality.js" data-perspectives="true"></script><script src="/assets/handoff.js"></script><script src="/assets/perspectives.js"></script><script src="/assets/testing.js"></script><script src="/assets/monitor.js"></script><script src="/assets/reports.js"></script>"#)
-    }else{html.to_owned()})
-}),
-        )
+        .route("/", get(index))
         .route("/assets/:file", get(asset))
         .route("/api/sessions", get(api::sessions))
         .route("/api/session", get(api::session));
@@ -222,14 +256,17 @@ fn router(app: App) -> Router {
                 .route("/api/v1/monitor/:op", post(monitor::handle));
         }
         if !app.production {
-            api = api
-                .route("/api/v1/import", post(ingest::import))
-                .route("/api/v1/definitions/refresh", post(online::definitions::refresh));
+            api = api.route("/api/v1/import", post(ingest::import)).route(
+                "/api/v1/definitions/refresh",
+                post(online::definitions::refresh),
+            );
         }
     }
     if !app.builtin {
+        if !split {
+            api = api.merge(traces());
+        }
         api = api
-            .route("/v1/traces", post(ingest::receive))
             .route("/api/v1/quality/:operation", post(recorded::handle))
             .route("/api/library", get(api::library))
             .route("/api/save", post(api::save))
@@ -244,9 +281,7 @@ fn router(app: App) -> Router {
             api = api.route("/api/scan", post(jobs::scan));
         }
     }
-    api.layer(DefaultBodyLimit::max(4 * 1024 * 1024))
-        .layer(middleware::from_fn_with_state(app.clone(), gate))
-        .with_state(app)
+    guarded(api, app)
 }
 fn setting(key: &str) -> Option<String> {
     env::var(key).ok().filter(|s| !s.trim().is_empty())
@@ -266,6 +301,9 @@ impl Recorder {
             .reserved_service
             .set(name.to_owned())
             .map_err(|_| anyhow::anyhow!("Service already reserved"))
+    }
+    pub fn project(&self) -> Option<&str> {
+        self.0.project.as_deref()
     }
     pub fn address(&self) -> &str {
         &self.0.address
@@ -287,8 +325,26 @@ impl Recorder {
     }
 }
 
+/// The standalone server pre-binds all requested sockets before opening any APIs.
+/// Embedded SDK viewers keep the original single-listener entry point.
+pub struct Listeners {
+    pub ui: Option<tokio::net::TcpListener>,
+    pub telemetry: tokio::net::TcpListener,
+    pub combined: bool,
+    pub viewer: String,
+    pub ingest: String,
+}
+
 pub async fn serve(
     args: Vec<String>,
+    extension: impl FnOnce(Recorder) -> Result<Router>,
+) -> Result<()> {
+    serve_with_listeners(args, None, extension).await
+}
+
+pub async fn serve_with_listeners(
+    args: Vec<String>,
+    listeners: Option<Listeners>,
     extension: impl FnOnce(Recorder) -> Result<Router>,
 ) -> Result<()> {
     let mut args = args.into_iter().peekable();
@@ -379,12 +435,30 @@ pub async fn serve(
         "--monitor requires --mode dev and an explicit project"
     );
     let path = path.unwrap_or_else(|| PathBuf::from("observe.sqlite"));
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    let address = listener.local_addr()?.to_string();
-    let token = setting("OW_OBSERVE_TOKEN")
-        .filter(|_| !builtin)
-        .unwrap_or_else(id);
-    let otlp = setting("OW_OBSERVE_INGEST_TOKEN").unwrap_or_else(id);
+    let (listener, telemetry, combined, token, otlp) = match listeners {
+        Some(l) => (l.ui, Some(l.telemetry), l.combined, l.viewer, l.ingest),
+        None => (
+            Some(tokio::net::TcpListener::bind(("127.0.0.1", port)).await?),
+            None,
+            false,
+            setting("OW_OBSERVE_TOKEN")
+                .filter(|_| !builtin)
+                .unwrap_or_else(id),
+            setting("OW_OBSERVE_INGEST_TOKEN").unwrap_or_else(id),
+        ),
+    };
+    let address = listener
+        .as_ref()
+        .map(|l| l.local_addr())
+        .transpose()?
+        .map(|a| a.to_string())
+        .unwrap_or_default();
+    let telemetry_address = telemetry
+        .as_ref()
+        .map(|l| l.local_addr())
+        .transpose()?
+        .map(|a| a.to_string())
+        .unwrap_or_else(|| address.clone());
     ensure!(
         token.len() >= 24
             && otlp.len() >= 24
@@ -415,11 +489,14 @@ pub async fn serve(
         },
         production: mode.as_deref() == Some("prod"),
         monitoring: monitor || mode.as_deref() == Some("prod"),
-        dashboard: mode.as_deref() != Some("prod") || dashboard,
+        dashboard: listener.is_some()
+            && (telemetry.is_some() || mode.as_deref() != Some("prod") || dashboard),
         deployment,
         token,
         otlp,
         address,
+        telemetry_address,
+        combined,
         judge: setting("OW_OBSERVE_JUDGE_URL"),
         model: setting("OW_OBSERVE_JUDGE_MODEL").unwrap_or_default(),
         executors: setting("OW_OBSERVE_VERSIONS")
@@ -485,8 +562,9 @@ pub async fn serve(
         api::sdk_channel(app.clone());
     } else {
         if app.dashboard {
-            println!("Observe {url}");
-        } else {
+            let name = if combined { "Serve" } else { "Observe" };
+            println!("{name} {url}");
+        } else if listener.is_some() {
             println!(
                 "Observe API http://{}\nOperator bearer {}",
                 app.address, app.token
@@ -495,17 +573,35 @@ pub async fn serve(
         if !builtin {
             println!(
                 "OTLP http://{}/v1/traces\nIngest bearer {}",
-                app.address, app.otlp
+                app.telemetry_address, app.otlp
             );
         }
     }
     if !builtin {
         tokio::spawn(jobs::worker(app.clone()));
     }
-    axum::serve(listener, router(app).merge(extra))
+    if let Some(collector) = telemetry {
+        let ingest = guarded(traces(), app.clone());
+        let ui = async move {
+            match listener {
+                Some(socket) => axum::serve(socket, router(app, true).merge(extra)).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            result = ui => result?,
+            result = axum::serve(collector, ingest) => result?,
+            _ = tokio::signal::ctrl_c() => (),
+        }
+    } else {
+        axum::serve(
+            listener.context("Missing listener")?,
+            router(app, false).merge(extra),
+        )
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })
         .await?;
+    }
     Ok(())
 }

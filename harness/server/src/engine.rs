@@ -257,6 +257,7 @@ fn next_batch(
     c: &Connection,
     destination: Option<String>,
     allow_content: bool,
+    project: Option<String>,
 ) -> Result<Option<(String, Value)>> {
     #[cfg(feature = "combined-preview")]
     let eligible = "?1 IS NULL";
@@ -274,7 +275,11 @@ fn next_batch(
     let status: String = r.get(2)?;
     let d: Definition = serde_json::from_str(&r.get::<_, String>(8)?)?;
     let capture = allow_content && r.get::<_, bool>(9)?;
+    let service = project.unwrap_or_else(|| d.service());
     let mut common = vec![
+        attr("openworker.project.id", &service),
+        attr("openworker.agent.id", &d.family),
+        attr("openworker.variation.id", &d.variation),
         attr("gen_ai.conversation.id", &sid),
         attr("gen_ai.turn.id", &rid),
         attr("gen_ai.agent.name", &d.family),
@@ -309,6 +314,12 @@ fn next_batch(
     for k in ["observe.turn.complete", "observe.tools.complete"] {
         attrs.push(json!({"key":k,"value":{"boolValue":true}}))
     }
+    let effects = capabilities::effects(c, &rid)?;
+    #[cfg(not(feature = "combined-preview"))]
+    attrs.push(attr(
+        "observe.guardrails",
+        &d.registration.guard_evidence(&effects).to_string(),
+    ));
     let start = r.get::<_, i64>(5)?;
     let end = r.get::<_, i64>(6)?.max(start);
     let parent = &digest(&rid)[..16];
@@ -316,7 +327,7 @@ fn next_batch(
         json!({"traceId":rid,"spanId":parent,"name":"agent.turn","attributes":attrs,
     "startTimeUnixNano":format!("{start}000000"),"endTimeUnixNano":format!("{end}000000"),"status":{"code":if status=="completed"{1}else{2}}}),
     ];
-    for (i, item) in capabilities::effects(c, &rid)?.into_iter().enumerate() {
+    for (i, item) in effects.into_iter().enumerate() {
         let mut fields = common.clone();
         let operation = if let Some(name) = item["evaluation"].as_str() {
             fields.push(attr("observe.eval.name", name));
@@ -377,7 +388,7 @@ fn next_batch(
         spans.push(json!({"traceId":rid,"parentSpanId":parent,"spanId":&digest(&format!("{rid}-{i}"))[..16],"name":operation,"attributes":fields,
         "startTimeUnixNano":format!("{at}000000"),"endTimeUnixNano":format!("{until}000000"),"status":{"code":1}}));
     }
-    let batch = json!({"resourceSpans":[{"resource":{"attributes":[attr("service.name",&d.service())]},"scopeSpans":[{"scope":{"name":"openworker.sdk"},"spans":spans}]}]});
+    let batch = json!({"resourceSpans":[{"resource":{"attributes":[attr("service.name",&service)]},"scopeSpans":[{"scope":{"name":"openworker.sdk"},"spans":spans}]}]});
     Ok(Some((rid, batch)))
 }
 // Stable span IDs make the outbox idempotent across a crash after ingest.
@@ -385,13 +396,16 @@ async fn export_one(s: &Server) -> Result<bool> {
     #[cfg(feature = "combined-preview")]
     let destination = None;
     #[cfg(not(feature = "combined-preview"))]
-    let destination = s
-        .observe
-        .destination
-        .as_ref()
-        .map(|(url, _)| digest(url.as_str()));
+    let destination = s.observe.destination_key();
+    #[cfg(not(feature = "combined-preview"))]
+    let project = s.observe.project.clone();
+    #[cfg(feature = "combined-preview")]
+    let project = None;
     let capture = s.observe.captures_content();
-    let Some((rid, batch)) = s.db(move |c| next_batch(c, destination, capture)).await? else {
+    let Some((rid, batch)) = s
+        .db(move |c| next_batch(c, destination, capture, project))
+        .await?
+    else {
         return Ok(false);
     };
     s.observe.record(batch).await?;

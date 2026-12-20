@@ -141,7 +141,7 @@ try {
 }
 const prod = await fixture('prod');
 try {
-  assert.equal((await fetch(prod.url())).status, 404);
+  assert.equal((await fetch(prod.url())).status, /openworker-server(\.exe)?$/.test(process.env.OBSERVE_BIN || '') ? 200 : 404);
   await prod.api('api/v1/import', {}, 404);
   assert.equal((await prod.api('api/v1/overview')).prod, true);
 } finally {

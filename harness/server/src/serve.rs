@@ -1,4 +1,4 @@
-// The execution router and the read-only inspector share a listener, never an identity.
+// The execution router and the read-only inspector have separate listeners and credentials.
 mod callbacks;
 #[path = "registrations.rs"]
 mod catalog;
@@ -19,13 +19,25 @@ type Shared = Arc<Server>;
 
 struct Delivery {
     address: String,
+    ui: String,
     viewer: String,
+    project: Option<String>,
     capture: bool,
     destination: Option<(reqwest::Url, String)>,
     client: reqwest::Client,
 }
 
 impl Delivery {
+    // A local collector belongs to this locked Serve store, even if the port
+    // changes. Never drain a local queue into an external destination.
+    fn destination_key(&self) -> Option<String> {
+        self.destination
+            .as_ref()
+            .map(|(url, _)| match &self.project {
+                Some(project) => digest(&format!("local-monitor:{project}")),
+                None => digest(url.as_str()),
+            })
+    }
     fn address(&self) -> &str {
         &self.address
     }
@@ -60,7 +72,7 @@ fn secret(name: &str) -> Result<String> {
     Ok(value)
 }
 
-async fn serve(state: Option<PathBuf>, port: u16, capture: bool) -> Result<()> {
+fn serve_root(state: Option<PathBuf>) -> Result<PathBuf> {
     let root = match state {
         Some(p) => p,
         None => env::home_dir()
@@ -84,6 +96,24 @@ async fn serve(state: Option<PathBuf>, port: u16, capture: bool) -> Result<()> {
             "Select a private --state-dir (0700)"
         );
     }
+    ensure!(
+        !["observe.sqlite", "development.sqlite", "production.sqlite"]
+            .iter()
+            .any(|p| root.join(p).exists()),
+        "Use a separate Serve state directory"
+    );
+    Ok(root)
+}
+
+fn runtime(
+    state: Option<PathBuf>,
+    address: String,
+    ui: String,
+    viewer: String,
+    capture: bool,
+    local: Option<(reqwest::Url, String, String)>,
+) -> Result<Shared> {
+    let root = serve_root(state)?;
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -91,19 +121,23 @@ async fn serve(state: Option<PathBuf>, port: u16, capture: bool) -> Result<()> {
         .read(true)
         .open(root.join("server.lock"))?;
     fs2::FileExt::try_lock_exclusive(&lock).context("Serve state already in use")?;
-    ensure!(
-        !["observe.sqlite", "development.sqlite", "production.sqlite"]
-            .iter()
-            .any(|p| root.join(p).exists()),
-        "Use a separate Serve state directory"
-    );
     let token = secret("OW_APP_TOKEN")?;
-    let viewer = secret("OW_SERVE_VIEW_TOKEN")?;
+    ensure!(
+        viewer.len() >= 24
+            && viewer
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
+        "Invalid viewer token"
+    );
     ensure!(
         token != viewer,
         "Use distinct application and viewer tokens"
     );
-    let destination = if let Ok(raw) = env::var("OW_SERVE_OTLP_URL") {
+    let project = local.as_ref().map(|(_, _, p)| p.clone());
+    let destination = if let Some((url, key, _)) = local {
+        ensure!(key != viewer && key != token, "Use a separate ingest token");
+        Some((url, key))
+    } else if let Ok(raw) = env::var("OW_SERVE_OTLP_URL") {
         let url = reqwest::Url::parse(&raw)?;
         ensure!(
             url.path() == "/v1/traces"
@@ -142,14 +176,16 @@ async fn serve(state: Option<PathBuf>, port: u16, capture: bool) -> Result<()> {
         require_approval: false,
     };
     active.validate()?;
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    let address = listener.local_addr()?.to_string();
+
     let observe = Delivery {
         address,
+        ui,
+        project,
         viewer,
         capture,
         destination,
         client: reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(10))
             .build()?,
@@ -166,15 +202,31 @@ async fn serve(state: Option<PathBuf>, port: u16, capture: bool) -> Result<()> {
         updates: tokio::sync::watch::channel(0).0,
         _lock: lock,
     });
-    let router = inspection::routes(server.clone()).merge(api::routes(server.clone()));
+    Ok(server)
+}
+
+async fn run_runtime(
+    server: Shared,
+    listener: tokio::net::TcpListener,
+    ui: Option<tokio::net::TcpListener>,
+) -> Result<()> {
+    let router = api::routes(server.clone());
     println!(
-        "Serve http://{}/#{}\nServer http://{}\nApp bearer {}",
-        server.observe.address(),
-        server.observe.viewer,
+        "Server http://{}\nApp bearer {}",
         server.observe.address(),
         server.token
     );
-    engine::start(server);
-    axum::serve(listener, router).await?;
+    engine::start(server.clone());
+    let dashboard = async move {
+        match ui {
+            Some(socket) => axum::serve(socket, inspection::routes(server)).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        result=axum::serve(listener,router)=>result?,
+        result=dashboard=>result?,
+        _=tokio::signal::ctrl_c()=>(),
+    }
     Ok(())
 }

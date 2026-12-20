@@ -38,11 +38,12 @@ try {
   } finally {
     await off.close();
   }
-  const f = await fixture('dev', project, ['--monitor']);
+  const split = /openworker-server(\.exe)?$/.test(process.env.OBSERVE_BIN || '');
+  const f = split ? await fixture('prod',project) : await fixture('dev', project, ['--monitor']);
   try {
     const mon = (op, body = {}, code = 200) => f.api('api/v1/monitor/' + op, { app, ...body }, code);
     const ctx = await f.api('api/v1/overview');
-    assert(ctx.monitoring && !ctx.prod);
+    assert(ctx.monitoring && ctx.prod === split);
     const record = (i, variant, tag, answer) =>
       span(
         i,

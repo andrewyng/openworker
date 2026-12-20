@@ -109,7 +109,7 @@ pub fn routes(s: Shared) -> Router {
     let router = router.merge(callbacks::routes());
     router
         .layer(DefaultBodyLimit::max(160000))
-        .layer(middleware::from_fn_with_state(s.clone(), auth))
+        .route_layer(middleware::from_fn_with_state(s.clone(), auth))
         .with_state(s)
 }
 
@@ -255,7 +255,7 @@ async fn send(
         #[cfg(not(feature="combined-preview"))]
         {
             let key=s.connections.identity(&agent).map_err(|_|Reject(StatusCode::CONFLICT))?;
-            let dest=s.observe.destination.as_ref().map(|(url,_)|digest(url.as_str()));
+            let dest=s.observe.destination_key();
             tx.execute("INSERT INTO dispatch VALUES(?,?,?)",params![rid,key,dest])?;
             if dest.is_none(){tx.execute("UPDATE runs SET exported=1 WHERE rid=?",[&rid])?;}
         }

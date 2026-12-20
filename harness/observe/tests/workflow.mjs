@@ -129,7 +129,8 @@ export async function fixture(mode, project, extra = []) {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const url = 'http://127.0.0.1:' + server.address().port;
-  let child, origin;
+  const split = binary.endsWith('openworker-server') || binary.endsWith('openworker-server.exe');
+  let child, origin, collector;
   async function stop() {
     if (child && child.exitCode === null && !child.signalCode)
       await new Promise((done) => {
@@ -139,7 +140,7 @@ export async function fixture(mode, project, extra = []) {
   }
   async function start(capture = true, judgeLimit) {
     await stop();
-    child = spawn(binary, [...extra,...(project ? ["--project",project] : []),...(mode ? ['--mode',mode] : []),'--db', join(dir, 'store.sqlite'), ...(capture ? ['--capture-content'] : [])], {
+    child = spawn(binary, [...(split?['--ui-port','0','--telemetry-port','0']:[]),...extra,...(project ? ["--project",project] : []),...(mode ? ['--mode',mode] : []),'--db', join(dir, 'store.sqlite'), ...(capture ? ['--capture-content'] : [])], {
       env: {
         PATH: process.env.PATH,
         OW_OBSERVE_TOKEN: token,
@@ -155,12 +156,19 @@ export async function fixture(mode, project, extra = []) {
     });
     const lines = createInterface({ input: child.stdout });
     origin = await new Promise((resolve, reject) => {
-      lines.once('line', (s) => resolve(new URL(s.split(' ').find(v=>v.startsWith('http://'))).origin));
+      let dashboard;
+      lines.on('line', (s) => {
+        if (s.startsWith('Observe ')) dashboard = new URL(s.split(' ').find(v=>v.startsWith('http://'))).origin;
+        if (s.startsWith('OTLP ')) {
+          collector = new URL(s.split(' ')[1]).origin;
+          resolve(dashboard);
+        }
+      });
       child.once('exit', () => reject(new Error('Startup failed')));
     });
   }
   async function api(path, body, status = 200, bearer, headers = {}) {
-    const res = await fetch(origin + '/' + path, {
+    const res = await fetch((path === 'v1/traces' ? collector : origin) + '/' + path, {
       method: body ? 'POST' : 'GET',
       headers: {
         'content-type': 'application/json',

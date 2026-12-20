@@ -39,6 +39,7 @@ const handoff = {
   saved() {
     if (state.view==='testing') return this.set(testing.route());
     const values = monitoring.query();
+    if (space.runtime && state.runtimeList && ['list','detail'].includes(state.view)) values.runtime='1';
     if (agentFilter) values.agent = agentFilter;
     if (state.search) values.q = state.search;
     if (state.view === 'recorded') return;
@@ -71,6 +72,7 @@ const handoff = {
     const q = reportQuery,
       get = (k) => q.get(k);
     if (!get('app')) return refresh();
+    state.runtimeList=get('runtime')==='1';
     agentFilter = get('agent') || '';
     state.search = get('q') || '';
     this.variation = get('variation') || '';
@@ -195,7 +197,7 @@ const handoff = {
     } else if (agentFilter) {
       inspectedAgent = agentFilter;
       state.view = 'edit';
-      agentTab = ['summary', 'variations', 'sessions', 'evaluations'].includes(get('tab'))
+      agentTab = ['summary', 'variations', 'sessions', 'evaluations', 'configuration'].includes(get('tab'))
         ? get('tab')
         : 'summary';
     }

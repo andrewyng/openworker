@@ -1,0 +1,34 @@
+.runtimeStats {
+  margin-bottom: 20px;
+}
+.runtimeStats .summarygrid {
+  margin: 0;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 20px;
+}
+.runtimePane .inspector {
+  padding: 20px;
+  border: 0;
+}
+.runtimePane .sinfo {
+  font-size: 14px;
+}
+.runtimePane select {
+  max-width: 100%;
+}
+.runtimeFilters {
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.runtimeFilters .field {
+  flex: 1;
+  min-width: 160px;
+}
+@media (max-width: 680px) {
+  .runtimeStats .summarygrid {
+    grid-template-columns: 1fr 1fr;
+  }
+  .runtimePane .sinfo {
+    display: block;
+  }
+}

@@ -226,7 +226,7 @@ const serveView = (() => {
             'trace:' + s.id,
             tile('MessagesSquare', 'blue') +
               '<span class="grow"><b>' +
-              esc(s.text || 'Session ' + short(s.id)) +
+              esc(chatText(s.text) || 'Session ' + short(s.id)) +
               '</b><small>' +
               esc(s.title) +
               ' · ' +
@@ -289,6 +289,13 @@ const serveView = (() => {
     $('#main').innerHTML = detail((name) =>
       head(name, statusTag({ state: statuses.includes(status) ? status : 'Active' }), description),
     );
+  }
+  // The combined dashboard owns its own navigation. Share just the read-only inspector.
+  if (document.body.dataset.runtime) {
+    return { connected, p95, statusTag, inspect(a, rows, variation) {
+      params = {variation};
+      return inspector(a, rows);
+    }, copy: el => action('copy',el) };
   }
   feed = { sdk: true, builtin: true, renderSession };
   state.service = 'serve';
@@ -386,7 +393,7 @@ const serveView = (() => {
         showDialog(
           'Server settings',
           panelInfo('Serve', [
-            ['Listener', esc(location.host)],
+            ['Runtime', esc(snapshot.runtimeUrl)], ['Dashboard', esc(location.origin)],
             ['Registration', 'Agent harness SDK'],
             ['Tool execution', 'Connected application'],
             ['Storage', 'Local SQLite'],
@@ -440,6 +447,4 @@ const serveView = (() => {
   load();
   return { action };
 })();
-function perspectiveAction(name, el) {
-  return serveView.action(name, el);
-}
+if (!document.body.dataset.runtime) window.perspectiveAction = serveView.action;

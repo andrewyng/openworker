@@ -6,16 +6,22 @@ use std::{
     time::Duration,
 };
 
-const HELP: &str = "openworker-server [--mode test|monitor] [--dashboard] [--monitor] [--port PORT]
-                  [--state-dir PRIVATE_DIR | --db FILE] [--capture-content]
-openworker-server --mode serve [--state-dir PRIVATE_DIR] [--port PORT] [--capture-content]
+const HELP: &str = "openworker-server [--monitor | --serve | --only-serve] [--headless]
+    [--runtime-port 8090] [--telemetry-port 8091] [--ui-port 8092]
+    [--state-dir PRIVATE_DIR] [--project DIRECTORY] [--capture-content]
 openworker-server validate ./openworker
-openworker-server --project ./openworker [--mode test|monitor]
 openworker-server quality help
 openworker-server migrate SOURCE.sqlite NEW.sqlite
-Test is the default. Monitor is headless unless --dashboard is set. dev and prod are aliases.
-Local connections only. Protect the operator URL and separate OTLP bearer.
-Only Serve executes SDK-registered agents. Set OW_MODEL_URL to a Chat Completions base URL.";
+Test (default) and Monitor accept OTLP only. Serve runs registered agents and Monitor.
+Serve-only runs agents without local telemetry. Headless disables the UI and operator API.
+Ports are loopback-only. Use 0 for an ephemeral listener. Protect all startup credentials.
+Set OW_MODEL_URL to a Chat Completions base URL for serving.";
+
+async fn bind(role: &str, port: u16) -> Result<tokio::net::TcpListener> {
+    tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .with_context(|| format!("Cannot bind {role} port {port}"))
+}
 
 fn directory(path: Option<PathBuf>, production: bool) -> Result<PathBuf> {
     let path = match path {
@@ -96,7 +102,7 @@ pub async fn run(mut args: Vec<String>) -> Result<()> {
         }
         Some("--capabilities") => {
             println!(
-                r#"{{"api":"v1","modes":["test","monitor","serve"],"default":"test","executionMode":"serve"}}"#
+                r#"{{"api":"v1","modes":["test","monitor","serve","only-serve"],"default":"test","executionModes":["serve","only-serve"],"ports":{{"runtime":8090,"telemetry":8091,"ui":8092}}}}"#
             );
             return Ok(());
         }
@@ -123,11 +129,11 @@ pub async fn run(mut args: Vec<String>) -> Result<()> {
         }
         _ => {}
     }
-    let mut project = None;
-    let mut port = None;
+    let (mut project, mut state, mut file, mut mode) = (None, None, None, None);
+    let (mut runtime_port, mut telemetry_port, mut ui_port, mut legacy) = (None, None, None, None);
+    let (mut headless, mut dashboard, mut capture, mut recorded_only) =
+        (false, false, false, false);
     let mut iter = args.into_iter();
-    let mut flags = vec!["--recorded-only".to_owned()];
-    let (mut state, mut file, mut mode) = (None, None, None);
     while let Some(flag) = iter.next() {
         let mut value = || {
             iter.next()
@@ -138,53 +144,174 @@ pub async fn run(mut args: Vec<String>) -> Result<()> {
             "--state-dir" if state.is_none() => state = Some(PathBuf::from(value()?)),
             "--db" if file.is_none() => file = Some(PathBuf::from(value()?)),
             "--mode" if mode.is_none() => mode = Some(value()?),
-            "--port" if port.is_none() => port = Some(value()?.parse::<u16>()?),
-            "--monitor" | "--dashboard" | "--capture-content" | "--recorded-only" => {
-                flags.push(flag)
+            "--monitor" | "--serve" | "--only-serve" if mode.is_none() => {
+                mode = Some(flag[2..].into())
             }
-            _ => bail!("Unknown or repeated option. See openworker-server --help"),
+            "--runtime-port" if runtime_port.is_none() => {
+                runtime_port = Some(value()?.parse::<u16>()?)
+            }
+            "--telemetry-port" if telemetry_port.is_none() => {
+                telemetry_port = Some(value()?.parse::<u16>()?)
+            }
+            "--ui-port" if ui_port.is_none() => ui_port = Some(value()?.parse::<u16>()?),
+            "--port" if legacy.is_none() => legacy = Some(value()?.parse::<u16>()?),
+            "--dashboard" if !dashboard => dashboard = true,
+            "--headless" if !headless => headless = true,
+            "--capture-content" if !capture => capture = true,
+            "--recorded-only" if !recorded_only => recorded_only = true,
+            _ => bail!("Unknown, repeated or conflicting option {flag}. See --help"),
         }
+    }
+    let mode = match mode.as_deref().unwrap_or("test") {
+        "test" | "dev" => "test",
+        "monitor" | "prod" => "monitor",
+        "only-serve" => "only-serve",
+        "serve" => "serve",
+        _ => bail!("Use test, monitor, serve or only-serve"),
+    };
+    let execution = matches!(mode, "serve" | "only-serve");
+    ensure!(
+        !execution || !recorded_only,
+        "Recorded-only mode cannot execute agents"
+    );
+    let combined = mode == "serve";
+    let collect = mode != "only-serve";
+    ensure!(
+        file.is_none() || (!execution && state.is_none()),
+        "--db requires Test or Monitor without --state-dir"
+    );
+    ensure!(
+        collect || (project.is_none() && telemetry_port.is_none()),
+        "--only-serve has no local telemetry or policy project"
+    );
+    ensure!(
+        execution || runtime_port.is_none(),
+        "Runtime port requires Serve"
+    );
+    ensure!(
+        !combined || env::var_os("OW_SERVE_OTLP_URL").is_none(),
+        "Use --only-serve for an external collector"
+    );
+    if let Some(port) = legacy {
+        let target = if execution {
+            &mut runtime_port
+        } else {
+            &mut ui_port
+        };
+        ensure!(target.replace(port).is_none(), "Conflicting --port");
     }
     ensure!(
-        state.is_none() || file.is_none(),
-        "Choose --db or --state-dir"
+        !headless || (!dashboard && ui_port.is_none()),
+        "--headless disables the UI"
     );
-    let mode = match mode.as_deref().unwrap_or("test") {
-        "dev" | "test" => "dev",
-        "prod" | "monitor" => "prod",
-        "serve" => {
-            ensure!(
-                file.is_none()
-                    && project.is_none()
-                    && flags.iter().skip(1).all(|f| f == "--capture-content"),
-                "Serve only accepts --port, --state-dir and --capture-content"
+    let runtime = if execution {
+        Some(bind("runtime", runtime_port.unwrap_or(8090)).await?)
+    } else {
+        None
+    };
+    let ui = if headless {
+        None
+    } else {
+        Some(bind("UI", ui_port.unwrap_or(8092)).await?)
+    };
+    let viewer = if execution && env::var_os("OW_SERVE_VIEW_TOKEN").is_some() {
+        crate::secret("OW_SERVE_VIEW_TOKEN")?
+    } else {
+        env::var("OW_OBSERVE_TOKEN").unwrap_or_else(|_| crate::id())
+    };
+    let ui_address = ui
+        .as_ref()
+        .map(|l| l.local_addr())
+        .transpose()?
+        .map(|a| a.to_string())
+        .unwrap_or_default();
+    if !collect {
+        let listener = runtime.context("Missing runtime listener")?;
+        let server = crate::runtime(
+            state,
+            listener.local_addr()?.to_string(),
+            ui_address,
+            viewer,
+            capture,
+            None,
+        )?;
+        if ui.is_some() {
+            println!(
+                "Serve http://{}/#{}",
+                server.observe.ui, server.observe.viewer
             );
-            return crate::serve(state, port.unwrap_or(0), flags.len() > 1).await;
         }
-        _ => bail!("Use --mode test, monitor or serve"),
+        return crate::run_runtime(server, listener, ui).await;
     }
-    .to_owned();
-    if let Some(port) = port {
-        flags.extend(["--port".into(), port.to_string()]);
+    let telemetry = bind("telemetry", telemetry_port.unwrap_or(8091)).await?;
+    let ingest = env::var("OW_OBSERVE_INGEST_TOKEN").unwrap_or_else(|_| crate::id());
+    let destination =
+        reqwest::Url::parse(&format!("http://{}/v1/traces", telemetry.local_addr()?))?;
+    let listeners = openworker_observe::Listeners {
+        ui,
+        telemetry,
+        combined,
+        viewer: viewer.clone(),
+        ingest: ingest.clone(),
+    };
+    let mut flags = vec!["--recorded-only".into()];
+    if capture {
+        flags.push("--capture-content".into());
     }
-    if mode == "dev"
+    if mode == "test"
         && project.is_none()
         && Path::new("openworker/quality/online-evaluations").is_dir()
     {
-        project = Some("openworker".to_owned());
+        project = Some("openworker".into());
     }
     if let Some(folder) = project {
-        flags.extend(["--project".to_owned(), folder]);
+        flags.extend(["--project".into(), folder]);
     }
+    let observe_state = if combined {
+        Some(crate::serve_root(state.clone())?.join("monitor"))
+    } else {
+        state.clone()
+    };
     let db = match file {
         Some(p) => p,
-        None => directory(state, mode == "prod")?,
+        None => directory(observe_state, mode != "test")?,
     };
     flags.extend([
         "--mode".into(),
-        mode,
+        if mode == "test" { "dev" } else { "prod" }.into(),
         "--db".into(),
         db.to_str().context("Use a UTF-8 path")?.into(),
     ]);
-    openworker_observe::serve(flags, |_| Ok(axum::Router::new())).await
+    let Some(listener) = runtime else {
+        return openworker_observe::serve_with_listeners(flags, Some(listeners), |_| {
+            Ok(axum::Router::new())
+        })
+        .await;
+    };
+    // Only publish the runtime once Monitor has validated its project and locked its own store.
+    let (ready, start) = tokio::sync::oneshot::channel();
+    let monitor =
+        openworker_observe::serve_with_listeners(flags, Some(listeners), move |recorder| {
+            let project = recorder.project().unwrap_or("serve").to_owned();
+            let server = crate::runtime(
+                state,
+                listener.local_addr()?.to_string(),
+                ui_address,
+                viewer,
+                capture,
+                Some((destination, ingest, project)),
+            )?;
+            let extra = crate::inspection::combined_routes(server.clone());
+            ready
+                .send((server, listener))
+                .map_err(|_| anyhow::anyhow!("Runtime startup cancelled"))?;
+            Ok(extra)
+        });
+    tokio::select! {
+        result=monitor=>result,
+        result=async {
+            let (server,listener)=start.await?;
+            crate::run_runtime(server,listener,None).await
+        }=>result,
+    }
 }

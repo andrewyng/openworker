@@ -34,6 +34,26 @@ pub struct Registration {
     pub tools: Vec<Descriptor>,
     pub checks: Vec<String>,
 }
+impl Registration {
+    // Each registered tool can have one pre-call guard. Free-form names and
+    // descriptions stay out of the typed OTLP identifier fields.
+    pub fn guard_evidence(&self, effects: &[Value]) -> Value {
+        let mut configured = Vec::new();
+        let mut decisions = Vec::new();
+        for tool in &self.tools {
+            let Some(guard) = &tool.guard else { continue };
+            let check = format!("tool.{}", tool.name);
+            let version = digest(&json!([tool.version, guard]).to_string());
+            let version = &version[..12];
+            configured.push(json!([check, version]));
+            for effect in effects.iter().filter(|e| e["target"] == tool.name) {
+                decisions.push(json!({"check":check,"version":version,"phase":"toolCall",
+                    "outcome":if effect["action"]=="blocked" {"blocked"}else{"allow"},"tool":tool.name}));
+            }
+        }
+        json!({"configured":configured,"decisions":decisions})
+    }
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Register {
