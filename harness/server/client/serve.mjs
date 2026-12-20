@@ -18,6 +18,7 @@ export async function registerAgent(service, definition) {
   if (askUser && !service.capabilities.features.questions) throw Error('Service does not support questions');
   const callbacks = new Map();
   const descriptors = Object.entries(tools).map(([name, spec]) => {
+    if (spec.requireDecision && !toolApprovals) throw Error('Workspace tools require tool approvals');
     const { execute, description, inputSchema, version = '1', guard } = spec;
     if (typeof execute !== 'function' || (guard && typeof guard.check !== 'function'))
       throw Error('Expected a tool handler and a callable guard if supplied');

@@ -68,3 +68,22 @@ exercise does not provision real Cluster workers. Those run in M10.
 - A completed turn can include denied or failed operations. Check
   interaction_resolved and tool_finished plus actual artifact evidence.
   A valid shell result with a nonzero exit is distinct from an RPC error.
+
+## M5 coding exercise
+
+Run `node tests/parity/coding.mjs` with Python 3 on PATH. The loopback model
+scripts a checkout regression, an approved edit and a second test execution.
+The application maps the session ID to a stable workspace object and owns
+the exact check commands, text attachments and MCP client. The fixture
+uses a test double for MCP. No live remote MCP service is required.
+Run the PostgreSQL test executor with the controls command above, replacing
+the test filter with checkout_edit_requires_current_decision_and_revision.
+
+Use workspaceTools only in a trusted private directory with exclusive write
+ownership. It accepts top-level, allowlisted regular files up to 48 KiB.
+It checks the current revision before editing and refuses links, stale edits
+and unknown sessions. Keep the same object until revocation. A callback
+runs with the application's privileges. Even a fixed test command can run
+code from the checkout. Use a separate execution boundary for untrusted
+code. Standalone text attachment callbacks are distinct from native multipart
+uploads, which remain capability-gated.

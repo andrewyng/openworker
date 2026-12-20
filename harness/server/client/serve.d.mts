@@ -8,6 +8,7 @@ export interface ToolContext {
   signal: AbortSignal;
 }
 export interface Tool {
+  requireDecision?: boolean;
   description: string;
   inputSchema: Arguments & { type: 'object' };
   version?: string;
