@@ -92,7 +92,8 @@ async fn capabilities_v1(State(s): State<Shared>) -> Reply {
 }
 
 pub fn routes(s: Shared) -> Router {
-    let router = Router::new()
+    let router = openworker_service_core::read_routes::<Shared, SqliteReads>()
+        .layer(axum::Extension(SqliteReads(s.clone())))
         .route("/v1/capabilities", get(capabilities_v1))
         .route(
             "/v1/auth/me",
@@ -101,13 +102,10 @@ pub fn routes(s: Shared) -> Router {
         .route("/v1/agents/:agent", get(agent))
         .route("/v1/agents/:agent/variations", get(variations))
         .route("/v1/sessions", post(create))
-        .route("/v1/sessions/:sid", get(snapshot))
         .route("/v1/sessions/:sid/close", post(close))
         .route("/v1/sessions/:sid/turns", post(send))
-        .route("/v1/sessions/:sid/turns/:submission", get(result))
         .route("/v1/sessions/:sid/events", get(events))
-        .route("/v1/sessions/:sid/controls", post(control))
-        .route("/v1/sessions/:sid/controls/:key", get(receipt));
+        .route("/v1/sessions/:sid/controls", post(control));
     #[cfg(feature = "combined-preview")]
     let router = router.route("/v1/catalog", post(save_configuration));
     #[cfg(not(feature = "combined-preview"))]
@@ -203,15 +201,6 @@ fn lookup(c: &Connection, sid: &str) -> Result<(String, bool)> {
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?)
 }
-async fn snapshot(State(s): State<Shared>, Path(sid): Path<String>) -> Reply {
-    s.db(move |c| {
-        let (agent, closed) = lookup(c, &sid)?;
-        Ok(json!({"session":{"id":sid,"closed":closed,"environment":{"environment_id":"local"}},"service":{"releaseId":agent},"cursor":store::cursor(c,&sid)?}))
-    })
-    .await
-    .map(Json)
-    .map_err(status)
-}
 async fn close(
     State(s): State<Shared>,
     Path(sid): Path<String>,
@@ -266,26 +255,6 @@ async fn send(
     })
     .await
 }
-async fn result(State(s): State<Shared>, Path((sid, sub)): Path<(String, String)>) -> Reply {
-    s.db(move |c| {
-        // Read state and cursor from one snapshot so clients never skip a terminal event.
-        let tx = c.unchecked_transaction()?;
-        let (rid, phase, answer, failure, approval): (String, String, Option<String>, Option<String>, Option<String>) = tx.query_row("SELECT rid,status,answer,failure,approval FROM runs WHERE sid=? AND submission=?", params![sid, sub], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
-        let mut interruptions: Vec<Value> = vec![];
-        let state = match phase.as_str() {
-            "waiting" => {
-                interruptions.push(serde_json::from_str(&approval.context("Approval missing")?)?);
-                "interrupted"
-            }
-            "queued" | "cancelling" => "running",
-            v => v,
-        };
-        Ok(json!({"sessionId":sid,"runId":rid,"submissionId":sub,"status":state,"finalOutput":answer,"failure":failure,"interruptions":interruptions,"cursor":store::cursor(&tx,&sid)?,"effects":capabilities::effects(&tx,&rid)?}))
-    })
-    .await
-    .map(Json)
-    .map_err(status)
-}
 async fn control(
     State(s): State<Shared>,
     Path(sid): Path<String>,
@@ -330,19 +299,6 @@ async fn control(
         Ok(json!({"status":"applied","command":{"session_id":sid,"turn_id":rid,"request_id":key,"actor":"local-app","action":action},"reason":null}))
     })
     .await
-}
-async fn receipt(State(s): State<Shared>, Path((sid, key)): Path<(String, String)>) -> Reply {
-    s.db(move |c| {
-        let reply: String = c.query_row(
-            "SELECT reply FROM receipts WHERE scope=? AND key=?",
-            params![format!("control:{sid}"), key],
-            |r| r.get(0),
-        )?;
-        Ok(serde_json::from_str(&reply)?)
-    })
-    .await
-    .map(Json)
-    .map_err(status)
 }
 async fn events(
     State(s): State<Shared>,
@@ -439,4 +395,64 @@ async fn save_configuration(
         Ok(json!({"pin":pin,"name":variation}))
     })
     .await
+}
+
+#[derive(Clone)]
+struct SqliteReads(Shared);
+impl openworker_service_core::Repository for SqliteReads {
+    type Error = StatusCode;
+    async fn read(
+        &self,
+        sid: String,
+        query: openworker_service_core::Read,
+    ) -> Result<Value, StatusCode> {
+        use openworker_service_core::Read;
+        self.0.db(move |c| {
+            let tx = c.unchecked_transaction()?;
+            match query {
+                Read::Session => {
+                    let (agent,closed) = lookup(&tx,&sid)?;
+                    Ok(json!({"session":{"id":sid,"closed":closed,"environment":{"environment_id":"local"}},
+                        "service":{"releaseId":agent},"cursor":store::cursor(&tx,&sid)?}))
+                }
+                Read::Receipt(key) => {
+                    let reply:String = tx.query_row("SELECT reply FROM receipts WHERE scope=? AND key=?",
+                        params![format!("control:{sid}"),key], |r|r.get(0))?;
+                    Ok(serde_json::from_str(&reply)?)
+                }
+                Read::Turn(sub) => turn_snapshot(&tx,&sid,&sub),
+            }
+        }).await.map_err(status)
+    }
+}
+
+// Read state and cursor from one snapshot so clients never skip a terminal event.
+fn turn_snapshot(tx: &Transaction, sid: &str, sub: &str) -> Result<Value> {
+    let (rid, phase, answer, failure, approval): (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = tx.query_row(
+        "SELECT rid,status,answer,failure,approval FROM runs WHERE sid=? AND submission=?",
+        params![sid, sub],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    )?;
+    let mut interruptions: Vec<Value> = vec![];
+    let state = match phase.as_str() {
+        "waiting" => {
+            interruptions.push(serde_json::from_str(
+                &approval.context("Approval missing")?,
+            )?);
+            "interrupted"
+        }
+        "queued" | "cancelling" => "running",
+        v => v,
+    };
+    Ok(
+        json!({"sessionId":sid,"runId":rid,"submissionId":sub,"status":state,
+        "finalOutput":answer,"failure":failure,"interruptions":interruptions,
+        "cursor":store::cursor(tx,sid)?,"effects":capabilities::effects(tx,&rid)?}),
+    )
 }

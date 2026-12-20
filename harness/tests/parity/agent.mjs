@@ -103,6 +103,8 @@ try {
     const decide = ()=>resumed.control(run.id,action,{idempotencyKey:'answer'});
     const receipt = await decide();
     assert.deepEqual(await decide(),receipt);
+    assert.deepEqual(await resumed.controlReceipt('answer'),receipt);
+    await assert.rejects(resumed.control(run.id,{kind:'cancel'},{idempotencyKey:'answer'}));
     const end = await recovered.result();
     assert.equal(end.status, response==='once'||supported?'completed':'cancelled');
     const events = async()=>{const rows=[];for await(const e of recovered.events())rows.push(e.event);return rows;};

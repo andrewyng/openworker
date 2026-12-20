@@ -86,3 +86,35 @@ mod tests {
         .is_err());
     }
 }
+
+use axum::{extract::Path, response::IntoResponse, routing::get, Extension, Router};
+use std::future::Future;
+
+/// Resolve only through the request's authorized store. The run and its event
+/// cursor must come from one snapshot. Mutations stay in native transactions.
+pub enum Read {
+    Session,
+    Turn(String),
+    Receipt(String),
+}
+pub trait Repository: Clone + Send + Sync + 'static {
+    type Error: IntoResponse;
+    fn read(
+        &self,
+        session: String,
+        query: Read,
+    ) -> impl Future<Output = Result<Value, Self::Error>> + Send;
+}
+
+pub fn read_routes<S: Clone + Send + Sync + 'static, R: Repository>() -> Router<S> {
+    Router::new()
+        .route("/v1/sessions/:sid",get(|Extension(store):Extension<R>,Path(sid):Path<String>|async move{
+            store.read(sid,Read::Session).await.map(Json)
+        }))
+        .route("/v1/sessions/:sid/turns/:id",get(|Extension(store):Extension<R>,Path((sid,id)):Path<(String,String)>|async move{
+            store.read(sid,Read::Turn(id)).await.map(Json)
+        }))
+        .route("/v1/sessions/:sid/controls/:id",get(|Extension(store):Extension<R>,Path((sid,id)):Path<(String,String)>|async move{
+            store.read(sid,Read::Receipt(id)).await.map(Json)
+        }))
+}

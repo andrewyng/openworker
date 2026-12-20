@@ -151,7 +151,7 @@ fn check(ok: bool, error: SubmissionError) -> Result<(), ApiError> {
     }
 }
 pub(crate) fn router() -> Router<App> {
-    Router::new()
+    openworker_service_core::read_routes::<App, App>()
         .route("/v1/evals/datasets", get(crate::evals::datasets))
         .route("/v1/evals/runs", get(crate::evals::runs))
         .route("/v1/evals/datasets/:id", get(crate::evals::dataset))
@@ -353,16 +353,13 @@ pub(crate) fn router() -> Router<App> {
             post(crate::management::delete_environment),
         )
         .route("/v1/sessions/:sid/runs/:id", get(run_result))
-        .route("/v1/sessions/:sid", get(snapshot))
         .route("/v1/sessions/:sid/events", get(crate::http::events))
         .route(
             "/v1/sessions/:sid/attachments/:id",
             post(crate::input_attachments::upload).layer(DefaultBodyLimit::max(1_048_576)),
         )
         .route("/v1/sessions/:sid/turns", post(send))
-        .route("/v1/sessions/:sid/turns/:id", get(result))
         .route("/v1/sessions/:sid/controls", post(control))
-        .route("/v1/sessions/:sid/controls/:id", get(control_receipt))
         .route(
             "/v1/sessions/:sid/artifacts",
             get(crate::artifacts::list).post(crate::artifacts::register),
@@ -478,17 +475,6 @@ async fn create(
         Json(response),
     ))
 }
-async fn snapshot(
-    Extension(app): Extension<App>,
-    Path(sid): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    let mut snapshot = app.store.read_snapshot(&sid)?;
-    snapshot["service"] = app
-        .store
-        .service_session_identity(&sid)?
-        .unwrap_or(Value::Null);
-    Ok(Json(snapshot))
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Send {
@@ -535,12 +521,6 @@ async fn send(
         ),
     ))
 }
-async fn result(
-    Extension(app): Extension<App>,
-    Path((sid, id)): Path<(String, String)>,
-) -> Result<Json<Value>, ApiError> {
-    Ok(Json(app.store.service_run(&sid, &id)?))
-}
 type Control = openworker_service_core::Control<openworker_runtime::control::Action>;
 async fn control(
     Extension(app): Extension<App>,
@@ -561,13 +541,6 @@ async fn control(
         })?;
     Ok((StatusCode::ACCEPTED, Json(json!(record))))
 }
-async fn control_receipt(
-    Extension(app): Extension<App>,
-    Path((sid, id)): Path<(String, String)>,
-) -> Result<Json<Value>, ApiError> {
-    Ok(Json(json!(app.store.control_receipt(&sid, &id)?)))
-}
-
 async fn submit(
     Extension(app): Extension<App>,
     headers: HeaderMap,
@@ -798,4 +771,29 @@ async fn compliance_delivery(
     Path(sid): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(app.store.compliance_delivery_health(&sid)?))
+}
+
+// Authentication installs a request-scoped App with the caller's store.
+// Using State<App> here would bypass principal scoping.
+impl openworker_service_core::Repository for App {
+    type Error = ApiError;
+    async fn read(
+        &self,
+        sid: String,
+        query: openworker_service_core::Read,
+    ) -> Result<Value, ApiError> {
+        use openworker_service_core::Read;
+        match query {
+            Read::Session => {
+                let mut snapshot = self.store.read_snapshot(&sid)?;
+                snapshot["service"] = self
+                    .store
+                    .service_session_identity(&sid)?
+                    .unwrap_or(Value::Null);
+                Ok(snapshot)
+            }
+            Read::Turn(sub) => Ok(self.store.service_run(&sid, &sub)?),
+            Read::Receipt(key) => Ok(json!(self.store.control_receipt(&sid, &key)?)),
+        }
+    }
 }

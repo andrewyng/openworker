@@ -271,7 +271,7 @@ async fn ready(Extension(app): Extension<App>) -> Result<Json<Value>, ApiError> 
         json!({"status":"ready","recovery_read_only":app.recovery_read_only,"telemetry_enabled":app.runtime.telemetry.enabled(),"telemetry":app.runtime.telemetry.snapshot(),"recording":app.config.recording_stats.as_ref().map(|s|s.snapshot())}),
     ))
 }
-pub(crate) struct ApiError(pub(crate) anyhow::Error);
+pub struct ApiError(pub(crate) anyhow::Error);
 impl From<anyhow::Error> for ApiError {
     fn from(e: anyhow::Error) -> Self {
         Self(e)
