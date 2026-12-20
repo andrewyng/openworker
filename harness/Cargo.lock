@@ -2400,6 +2400,7 @@ dependencies = [
  "fs2",
  "openworker-observe",
  "openworker-sdk",
+ "openworker-service-core",
  "regex",
  "reqwest 0.12.28",
  "ring",
@@ -2428,6 +2429,7 @@ dependencies = [
  "openworker-runtime",
  "openworker-sdk",
  "openworker-security-adapters",
+ "openworker-service-core",
  "openworker-store-postgres",
  "openworker-telemetry",
  "openworker-tools",
@@ -2463,6 +2465,15 @@ dependencies = [
  "tokio",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "openworker-service-core"
+version = "0.1.0-beta.7"
+dependencies = [
+ "axum",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -75,23 +75,29 @@ async fn auth(State(s): State<Shared>, req: Request<Body>, next: Next) -> Respon
         .insert("cache-control", "no-store".parse().unwrap());
     res
 }
+async fn capabilities_v1(State(s): State<Shared>) -> Reply {
+    #[cfg(not(feature = "combined-preview"))]
+    let profile = json!({"features":{"standalone":true,"agentVariations":true,"sessionTags":true,"applicationCallbacks":true}});
+    #[cfg(feature = "combined-preview")]
+    let profile = {
+        let agent = s
+            .db(|c| catalog::resolve(c, "support-assistant"))
+            .await
+            .map_err(status)?;
+        json!({"agent":agent,"features":{"standalone":true,"agentVariations":true,"sessionTags":true,"attachments":false,"workspaceProviders":false}})
+    };
+    Ok(openworker_service_core::capabilities(
+        &s.service, "default", profile,
+    ))
+}
+
 pub fn routes(s: Shared) -> Router {
     let router = Router::new()
+        .route("/v1/capabilities", get(capabilities_v1))
         .route(
-            "/v1/capabilities",
-            get(|State(s): State<Shared>| async move {
-                #[cfg(not(feature="combined-preview"))]
-                return Ok::<_, StatusCode>(Json(json!({"apiVersion":"1","serviceId":s.service,"namespace":"default","features":{"sessions":true,"events":"sse","controls":true,"standalone":true,"agentVariations":true,"sessionTags":true,"applicationCallbacks":true},"limits":{"textBytes":32000,"idempotencyKeyBytes":100}})));
-                #[cfg(feature="combined-preview")]
-                {
-                let agent = s.db(|c| catalog::resolve(c, "support-assistant")).await.map_err(status)?;
-                Ok::<_, StatusCode>(Json(
-                    json!({"apiVersion":"1","serviceId":s.service,"namespace":"default","agent":agent,"features":{"sessions":true,"events":"sse","controls":true,"standalone":true,"agentVariations":true,"sessionTags":true,"attachments":false,"workspaceProviders":false},"limits":{"textBytes":32000,"idempotencyKeyBytes":100}}),
-                ))
-                }
-            }),
+            "/v1/auth/me",
+            get(|| async { Json(json!({"principal":"local-app"})) }),
         )
-        .route("/v1/auth/me", get(|| async { Json(json!({"principal":"local-app"})) }))
         .route("/v1/agents/:agent", get(agent))
         .route("/v1/agents/:agent/variations", get(variations))
         .route("/v1/sessions", post(create))
@@ -101,8 +107,7 @@ pub fn routes(s: Shared) -> Router {
         .route("/v1/sessions/:sid/turns/:submission", get(result))
         .route("/v1/sessions/:sid/events", get(events))
         .route("/v1/sessions/:sid/controls", post(control))
-        .route("/v1/sessions/:sid/controls/:key", get(receipt))
-        ;
+        .route("/v1/sessions/:sid/controls/:key", get(receipt));
     #[cfg(feature = "combined-preview")]
     let router = router.route("/v1/catalog", post(save_configuration));
     #[cfg(not(feature = "combined-preview"))]
@@ -132,15 +137,9 @@ async fn mutate(
     body: Value,
     apply: impl FnOnce(&Transaction, &Server, Value, &str) -> Result<Value> + Send + 'static,
 ) -> Reply {
-    let key = header(&h, "idempotency-key").to_string();
-    if key.is_empty()
-        || key.len() > 100
-        || !key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-    {
-        return Err(StatusCode::BAD_REQUEST);
-    }
+    let key = openworker_service_core::request_key(&h, openworker_service_core::KeyFormat::Segment)
+        .map_err(|_| StatusCode::BAD_REQUEST)?
+        .to_owned();
     let hash = digest(&body.to_string());
     let state = s.clone();
     s.write(move |tx| {
@@ -240,7 +239,7 @@ async fn send(
     mutate(s, h, format!("send:{sid}"), body, move |tx, s, b, _| {
         fields(&b, &["text"])?;
         let text = b["text"].as_str().unwrap_or_default();
-        valid(!text.trim().is_empty() && text.len() <= 32000)?;
+        valid(!text.trim().is_empty() && text.len() <= openworker_service_core::TEXT_BYTES)?;
         let (agent, closed) = lookup(tx, &sid)?;
         conflict(!closed && !store::active(tx, &sid)?)?;
         let spec: Definition = serde_json::from_str(&store::definition(tx, &agent)?)?;
@@ -294,9 +293,10 @@ async fn control(
     Json(body): Json<Value>,
 ) -> Reply {
     mutate(s, h, format!("control:{sid}"), body, move |tx, _, b, key| {
-        fields(&b, &["runId", "action"])?;
-        let rid = b["runId"].as_str().unwrap_or_default();
-        let action = &b["action"];
+        let command: openworker_service_core::Control<Value> = serde_json::from_value(b)
+            .map_err(|_| Reject(StatusCode::BAD_REQUEST))?;
+        let rid = command.run_id.as_str();
+        let action = &command.action;
         let (phase, pending): (String, Option<String>) = tx.query_row("SELECT status,approval FROM runs WHERE sid=? AND rid=?", params![sid, rid], |r| Ok((r.get(0)?, r.get(1)?)))?;
         match action["kind"].as_str() {
             Some("cancel") => {

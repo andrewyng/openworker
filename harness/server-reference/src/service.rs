@@ -388,8 +388,10 @@ fn cfg(app: &App) -> &ServiceConfig {
     app.service.as_ref().expect("authenticated service")
 }
 async fn capabilities(Extension(app): Extension<App>) -> Json<Value> {
-    Json(
-        json!({"configuredIntegrations":app.runtime.integrations.configured_ids().collect::<Vec<_>>(),"integrations":app.runtime.integrations.catalog.catalog(),"apiVersion":"1","serviceId":cfg(&app).id,"namespace":cfg(&app).namespace,"agent":cfg(&app).agent,"features":{"managedAgents":true,"appAgents":true,"modelRegistry":true,"sandboxedLoop":app.config.openshell.loop_inference.is_some(),"workspaceProviders":app.runtime.workspaces.available(),"attachments":cfg!(feature="attachments"),"compliance":cfg!(feature="compliance"),"turnLimits":true,"toolArgumentRecovery":true,"environmentProcesses":cfg!(target_os="linux"),"sessions":true,"events":"sse","controls":true,"artifacts":app.artifacts.is_some(),"combinedSubmission":true,"runtimeProfiles":true,"agentDeployment":true,"credentialExpiry":true,"configuration":true,"workerPools":true,"humanLogin":"token-file","approvedReleasesOnly":!cfg(&app).legacy_compatibility,"teams":true,"standaloneSubagents":true,"singleNamespace":true},"limits":{"jsonBytes":160000,"textBytes":32000,"idempotencyKeyBytes":100,"catalogEntries":64,"pendingOperations":128,"environments":64,"environmentsPerPrincipal":16}}),
+    openworker_service_core::capabilities(
+        &cfg(&app).id,
+        &cfg(&app).namespace,
+        json!({"configuredIntegrations":app.runtime.integrations.configured_ids().collect::<Vec<_>>(),"integrations":app.runtime.integrations.catalog.catalog(),"agent":cfg(&app).agent,"features":{"managedAgents":true,"appAgents":true,"modelRegistry":true,"sandboxedLoop":app.config.openshell.loop_inference.is_some(),"workspaceProviders":app.runtime.workspaces.available(),"attachments":cfg!(feature="attachments"),"compliance":cfg!(feature="compliance"),"turnLimits":true,"toolArgumentRecovery":true,"environmentProcesses":cfg!(target_os="linux"),"artifacts":app.artifacts.is_some(),"combinedSubmission":true,"runtimeProfiles":true,"agentDeployment":true,"credentialExpiry":true,"configuration":true,"workerPools":true,"humanLogin":"token-file","approvedReleasesOnly":!cfg(&app).legacy_compatibility,"teams":true,"standaloneSubagents":true,"singleNamespace":true},"limits":{"jsonBytes":160000,"catalogEntries":64,"pendingOperations":128,"environments":64,"environmentsPerPrincipal":16}}),
     )
 }
 async fn agent(
@@ -413,14 +415,9 @@ async fn agent(
     ))
 }
 pub(crate) fn key(app: &App, headers: &HeaderMap, kind: &str) -> Result<String> {
-    let raw = headers
-        .get("idempotency-key")
-        .and_then(|s| s.to_str().ok())
-        .ok_or(SubmissionError::InvalidRequest)?;
-    ensure!(
-        !raw.is_empty() && raw.len() <= 100 && raw.bytes().all(|b| b.is_ascii_graphic()),
-        SubmissionError::InvalidRequest
-    );
+    let raw =
+        openworker_service_core::request_key(headers, openworker_service_core::KeyFormat::Opaque)
+            .map_err(|_| SubmissionError::InvalidRequest)?;
     Ok(openworker_runtime::bundle::digest(&serde_json::to_vec(
         &json!([cfg(app).namespace, app.actor, kind, raw]),
     )?))
@@ -544,12 +541,7 @@ async fn result(
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(app.store.service_run(&sid, &id)?))
 }
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Control {
-    run_id: String,
-    action: openworker_runtime::control::Action,
-}
+type Control = openworker_service_core::Control<openworker_runtime::control::Action>;
 async fn control(
     Extension(app): Extension<App>,
     Path(sid): Path<String>,
