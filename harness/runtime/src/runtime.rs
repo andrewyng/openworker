@@ -2638,7 +2638,7 @@ impl Runtime {
             }
             jobs.insert(sid.into(), token.clone());
         }
-        let (span, turn_id) = match self.begin_segment(sid) {
+        let (mut span, turn_id) = match self.begin_segment(sid) {
             Ok(v) => v,
             Err(e) => {
                 self.jobs.lock().unwrap().remove(sid);
@@ -2659,7 +2659,7 @@ impl Runtime {
                     match prepared {
                         Ok((client, tools)) => tokio::select! {biased;
                             _=token.cancelled()=>{rt.cancel_finish(&sid).await},
-                            r=Box::pin(rt.drive(&sid,client,tools))=>r
+                            r=Box::pin(rt.drive_segment(&sid,client,tools,Some(&mut span)))=>r
                         },
                         Err(e) => match rt.remove_sandbox(&sid).await {
                             Ok(()) => Err(e),
@@ -4992,8 +4992,50 @@ impl Runtime {
         }
     }
 
+    #[cfg(test)]
     async fn drive(&self, sid: &str, clients: Clients, tools: Vec<Value>) -> Result<()> {
-        self.update(sid, "turn_started", json!({}), |s| {
+        self.drive_segment(sid, clients, tools, None).await
+    }
+
+    async fn drive_segment(
+        &self,
+        sid: &str,
+        clients: Clients,
+        tools: Vec<Value>,
+        span: Option<&mut crate::telemetry::Span>,
+    ) -> Result<()> {
+        // Pin metadata at execution time. Never expose detectors or callback configuration.
+        let safety = self.effective_safety(sid)?;
+        let g = &safety.guardrails;
+        let rules: std::collections::BTreeSet<_> = g
+            .user_input
+            .iter()
+            .chain(&g.model_output)
+            .chain(
+                g.tool_calls
+                    .iter()
+                    .chain(&g.tool_results)
+                    .flat_map(|s| &s.rules),
+            )
+            .map(|r| (&r.name, &r.version))
+            .chain(
+                safety
+                    .hooks
+                    .iter()
+                    .filter(|h| h.when != crate::safety::HookPhase::OnEvent)
+                    .map(|h| (&h.name, &h.version)),
+            )
+            .collect();
+        if let Some(span) = span {
+            span.guardrails(&crate::telemetry::GuardrailEvidence {
+                configured: rules
+                    .iter()
+                    .map(|(k, v)| ((*k).clone(), (*v).clone()))
+                    .collect(),
+                decisions: vec![],
+            });
+        }
+        self.update(sid, "turn_started", json!({"guardrails":rules}), |s| {
             let t = s.turn.as_mut().context("No turn")?;
             if t.status == "cancelling" {
                 bail!("Turn cancelling");

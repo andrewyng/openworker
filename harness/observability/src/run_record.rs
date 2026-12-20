@@ -64,6 +64,39 @@ pub enum Outcome {
     Unknown,
 }
 
+pub use openworker_telemetry::{GuardrailDecision, GuardrailEvidence};
+
+fn guardrail_evidence(entries: &[Entry]) -> Option<GuardrailEvidence> {
+    let mut configured = std::collections::BTreeSet::new();
+    let mut known = false;
+    let mut decisions = Vec::new();
+    for entry in entries {
+        match entry.kind.as_str() {
+            "turn_started" => {
+                let rules: Vec<(String, String)> =
+                    serde_json::from_value(entry.data["guardrails"].clone()).ok()?;
+                configured.extend(rules);
+                known = true;
+            }
+            "safety_evaluation" if entry.data["phase"] != "event" => {
+                let data = &entry.data;
+                decisions.push(GuardrailDecision {
+                    check: data["check"].as_str()?.into(),
+                    version: data["version"].as_str()?.into(),
+                    phase: data["phase"].as_str()?.into(),
+                    outcome: data["outcome"].as_str()?.into(),
+                    tool: data["tool"].as_str().map(String::from),
+                });
+            }
+            _ => {}
+        }
+    }
+    known.then(|| GuardrailEvidence {
+        configured: configured.into_iter().collect(),
+        decisions,
+    })
+}
+
 /// One journal entry of the turn: its number in the session, its kind and its body.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
@@ -256,6 +289,9 @@ pub struct RunRecord {
     pub replies: Vec<Reply>,
     pub final_output: Option<String>,
     pub steps: Vec<RunStep>,
+    /// Rule identities and decisions from this turn. Older journals lack a roster.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guardrails: Option<GuardrailEvidence>,
     /// One record per run of a sub-agent this run started. A sub-agent's tool calls,
     /// approvals and tokens are here and nowhere else in the record.
     pub sub_runs: Vec<RunRecord>,
@@ -565,6 +601,7 @@ fn journal_usage(entries: &[Entry]) -> JournalUsage {
 /// Build the record of one turn. Never fails: what is missing is labelled as missing, never
 /// reported as "nothing happened".
 pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
+    let guardrails = guardrail_evidence(&turn.entries);
     use Coverage::{Partial, Unavailable};
     let mut labels = Labels::new();
 
@@ -1153,6 +1190,7 @@ pub fn build(turn: TurnData, policy: Policy) -> RunRecord {
         replies,
         final_output,
         steps,
+        guardrails,
         sub_runs: turn.sub_runs.records,
         approvals,
         usage,

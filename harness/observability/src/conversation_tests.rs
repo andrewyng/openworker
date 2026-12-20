@@ -124,6 +124,7 @@ fn record(n: usize, input: &str, reply: &str, tool: &str) -> RunRecord {
             text: reply.into(),
         }],
         final_output: Some(reply.into()),
+        guardrails: None,
         steps: vec![RunStep {
             id: "tool:c".into(),
             call_id: Some("c".into()),

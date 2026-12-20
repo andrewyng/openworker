@@ -258,6 +258,13 @@
       "metric_dimension": false
     },
     {
+      "constant": "GUARDRAILS",
+      "key": "observe.guardrails",
+      "type": "string",
+      "capture": "typed",
+      "metric_dimension": false
+    },
+    {
       "constant": "POLICY_DIGEST",
       "key": "openworker.policy.digest",
       "type": "string",

@@ -160,6 +160,7 @@ fn kept(kind: &str) -> bool {
             kind,
             "tool_started"
                 | "tool_finished"
+                | "safety_evaluation"
                 | "assistant_message"
                 // Token counts and the number of model calls, kept durably in the journal.
                 | "model_request"

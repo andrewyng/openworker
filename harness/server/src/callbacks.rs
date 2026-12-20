@@ -1,0 +1,396 @@
+// Per-pin leases. A callback is handed out at most once. Losing a response fails
+// the run instead of retrying a possibly irreversible application operation.
+use super::*;
+use openworker_sdk::{agents::Harness, Tool};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex,
+};
+use tokio::sync::{mpsc, oneshot};
+type Reply = Result<Json<Value>, StatusCode>;
+const LEASE: i64 = 15_000;
+const STALE: StatusCode = StatusCode::CONFLICT;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Guard {
+    name: String,
+    method: String,
+    description: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Descriptor {
+    name: String,
+    description: String,
+    input_schema: Value,
+    version: String,
+    guard: Option<Guard>,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Registration {
+    pub title: String,
+    pub tools: Vec<Descriptor>,
+    pub checks: Vec<String>,
+}
+impl Registration {
+    // Each registered tool can have one pre-call guard. Free-form names and
+    // descriptions stay out of the typed OTLP identifier fields.
+    pub fn guard_evidence(&self, effects: &[Value]) -> Value {
+        let mut configured = Vec::new();
+        let mut decisions = Vec::new();
+        for tool in &self.tools {
+            let Some(guard) = &tool.guard else { continue };
+            let check = format!("tool.{}", tool.name);
+            let version = digest(&json!([tool.version, guard]).to_string());
+            let version = &version[..12];
+            configured.push(json!([check, version]));
+            for effect in effects.iter().filter(|e| e["target"] == tool.name) {
+                decisions.push(json!({"check":check,"version":version,"phase":"toolCall",
+                    "outcome":if effect["action"]=="blocked" {"blocked"}else{"allow"},"tool":tool.name}));
+            }
+        }
+        json!({"configured":configured,"decisions":decisions})
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Register {
+    family: String,
+    variation: String,
+    model: String,
+    instructions: String,
+    #[serde(default, rename = "requireApproval")]
+    require_approval: bool,
+    registration: Registration,
+}
+
+pub fn validate(d: &Definition) -> Result<()> {
+    d.validate()?;
+    let r = &d.registration;
+    let short = |v: &str| !v.trim().is_empty() && v.len() <= 96 && !v.chars().any(char::is_control);
+    ensure!(
+        !d.family.is_empty()
+            && d.family.len() <= 56
+            && d.family
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && short(&d.variation)
+            && short(&r.title),
+        "Invalid agent"
+    );
+    ensure!(
+        r.tools.len() <= 64 && r.checks.len() <= 32 && r.checks.iter().all(|n| short(n)),
+        "Invalid registration"
+    );
+    let mut names = HashSet::new();
+    for tool in &r.tools {
+        ensure!(
+            names.insert(&tool.name)
+                && short(&tool.name)
+                && tool.name.len() <= 48
+                && tool
+                    .name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && tool.input_schema["type"] == "object"
+                && short(&tool.version)
+                && !tool.description.trim().is_empty(),
+            "Invalid descriptor"
+        );
+        if let Some(g) = &tool.guard {
+            ensure!(
+                short(&g.name)
+                    && matches!(g.method.as_str(), "Code" | "Regex" | "LLM")
+                    && !g.description.trim().is_empty(),
+                "Invalid guard"
+            )
+        }
+    }
+    Ok(())
+}
+
+struct Call {
+    body: Value,
+    expires: i64,
+    answer: oneshot::Sender<Value>,
+}
+struct Lease {
+    key: String,
+    seen: i64,
+    sender: mpsc::Sender<Call>,
+    receiver: Arc<tokio::sync::Mutex<mpsc::Receiver<Call>>>,
+    pending: HashMap<String, oneshot::Sender<Value>>,
+}
+#[derive(Default)]
+pub struct Connections {
+    leases: Mutex<HashMap<String, Lease>>,
+    registering: tokio::sync::Mutex<()>,
+}
+impl Connections {
+    pub fn online(&self, pin: &str) -> bool {
+        self.leases
+            .lock()
+            .unwrap()
+            .get(pin)
+            .is_some_and(|l| now() - l.seen < LEASE)
+    }
+    fn with<T>(
+        &self,
+        owner: &Owner,
+        f: impl FnOnce(&mut Lease) -> Result<T, StatusCode>,
+    ) -> Result<T, StatusCode> {
+        let mut map = self.leases.lock().unwrap();
+        let l = map
+            .get_mut(&owner.pin)
+            .filter(|l| l.key == owner.key && now() - l.seen < LEASE)
+            .ok_or(STALE)?;
+        f(l)
+    }
+    fn owner(&self, pin: &str) -> Result<Owner> {
+        let map = self.leases.lock().unwrap();
+        let l = map
+            .get(pin)
+            .filter(|l| now() - l.seen < LEASE)
+            .context("Application offline")?;
+        Ok(Owner {
+            pin: pin.to_string(),
+            key: l.key.clone(),
+        })
+    }
+    pub fn identity(&self, pin: &str) -> Result<String> {
+        Ok(digest(&self.owner(pin)?.key))
+    }
+    async fn call(&self, owner: &Owner, body: Value) -> Result<Value> {
+        let (answer, rx) = oneshot::channel();
+        self.with(owner, |l| {
+            l.sender
+                .try_send(Call {
+                    body,
+                    expires: now() + 45000,
+                    answer,
+                })
+                .map_err(|_| STALE)
+        })
+        .map_err(|_| anyhow::anyhow!("Application unavailable"))?;
+        let result = tokio::time::timeout(Duration::from_secs(45), rx)
+            .await
+            .context("Callback timed out")?
+            .context("Callback disconnected")?;
+        ensure!(result["ok"] == true, "Application callback failed");
+        Ok(result)
+    }
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Owner {
+    pin: String,
+    key: String,
+}
+#[derive(Deserialize)]
+struct ResponseBody {
+    owner: Owner,
+    call: String,
+    result: Value,
+}
+pub fn routes() -> Router<Shared> {
+    Router::new()
+        .route("/v1/registrations", post(register))
+        .route("/v1/callbacks/poll", post(poll))
+        .route("/v1/callbacks/result", post(answer))
+        .route("/v1/callbacks/close", post(close))
+}
+async fn register(State(s): State<Shared>, Json(body): Json<Register>) -> Reply {
+    let mut d = s.active.clone();
+    d.family = body.family;
+    d.variation = body.variation;
+    d.model = body.model;
+    d.instructions = body.instructions;
+    d.registration = body.registration;
+    d.require_approval = body.require_approval;
+    d.tools = d
+        .registration
+        .tools
+        .iter()
+        .map(|t| t.name.clone())
+        .collect();
+    validate(&d).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let _lock = s.connections.registering.lock().await;
+    let service = s.clone();
+    let pin = s
+        .write(move |tx| {
+            let prior = tx
+                .query_row(
+                    "SELECT pin FROM variants WHERE family=? AND label=?",
+                    params![d.family, d.variation],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?;
+            ensure!(
+                !prior.is_some_and(|p| service.connections.online(&p)),
+                "Already connected"
+            );
+            let pin = catalog::register(tx, d)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO last_seen VALUES(?,?)",
+                params![pin, now()],
+            )?;
+            Ok(pin)
+        })
+        .await
+        .map_err(|_| STALE)?;
+    let key = id();
+    let (sender, rx) = mpsc::channel(32);
+    let mut leases = s.connections.leases.lock().unwrap();
+    leases.retain(|_, l| now() - l.seen < LEASE);
+    leases.insert(
+        pin.clone(),
+        Lease {
+            key: key.clone(),
+            seen: now(),
+            sender,
+            receiver: Arc::new(tokio::sync::Mutex::new(rx)),
+            pending: HashMap::new(),
+        },
+    );
+    Ok(Json(json!({"pin":pin,"key":key})))
+}
+async fn poll(State(s): State<Shared>, Json(owner): Json<Owner>) -> Reply {
+    let receiver = s.connections.with(&owner, |l| {
+        l.seen = now();
+        l.pending.retain(|_, p| !p.is_closed());
+        Ok(l.receiver.clone())
+    })?;
+    let mut rx = receiver.try_lock().map_err(|_| STALE)?;
+    let pin = owner.pin.clone();
+    s.write(move |tx| {
+        tx.execute(
+            "UPDATE last_seen SET seen=? WHERE pin=?",
+            params![now(), pin],
+        )?;
+        Ok(())
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let call = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+    let Ok(Some(call)) = call else {
+        return Ok(Json(json!({})));
+    };
+    if call.answer.is_closed() {
+        return Ok(Json(json!({})));
+    }
+    let key = id();
+    s.connections.with(&owner, |l| {
+        l.pending.insert(key.clone(), call.answer);
+        Ok(())
+    })?;
+    Ok(Json(
+        json!({"id":key,"request":call.body,"expires":call.expires}),
+    ))
+}
+async fn answer(State(s): State<Shared>, Json(r): Json<ResponseBody>) -> Reply {
+    s.connections.with(&r.owner, |l| {
+        l.pending
+            .remove(&r.call)
+            .ok_or(STALE)?
+            .send(r.result)
+            .map_err(|_| STALE)
+    })?;
+    Ok(Json(json!({})))
+}
+async fn close(State(s): State<Shared>, Json(owner): Json<Owner>) -> Reply {
+    let mut map = s.connections.leases.lock().unwrap();
+    if map.get(&owner.pin).is_some_and(|l| l.key == owner.key) {
+        map.remove(&owner.pin);
+    }
+    Ok(Json(json!({})))
+}
+
+// Never transfer an admitted turn to a new handler after a disconnect.
+async fn owner_for(s: &Shared, pin: &str, rid: &str) -> Result<Owner> {
+    let owner = s.connections.owner(pin)?;
+    let rid = rid.to_owned();
+    let expected = s
+        .db(move |c| {
+            Ok(
+                c.query_row("SELECT owner FROM dispatch WHERE run=?", [rid], |r| {
+                    r.get::<_, String>(0)
+                })?,
+            )
+        })
+        .await?;
+    ensure!(
+        expected == digest(&owner.key),
+        "Application reconnected during turn"
+    );
+    Ok(owner)
+}
+pub async fn install(h: &Harness, s: &Shared, d: &Definition, sid: &str, rid: &str) -> Result<()> {
+    let owner = owner_for(s, &d.name(), rid).await?;
+    let mut tools = Vec::new();
+    for spec in &d.registration.tools {
+        let (service, sid, rid, owner, name, guard) = (
+            s.clone(),
+            sid.to_owned(),
+            rid.to_owned(),
+            owner.clone(),
+            spec.name.clone(),
+            spec.guard.clone(),
+        );
+        tools.push(Tool::new(&spec.name).description(&spec.description).version(&spec.version).input_schema(spec.input_schema.clone()).handler(move|args,ctx|{
+            let (s,sid,rid,owner,name,guard)=(service.clone(),sid.clone(),rid.clone(),owner.clone(),name.clone(),guard.clone());
+            async move {
+                let start=now();
+                let cancel=ctx.cancellation();
+                let body=json!({"kind":"tool","tool":name,"arguments":args,"sessionId":sid,"turnId":rid,"callId":ctx.call_id});
+                let result=tokio::select!{
+                    biased;
+                    _=cancel.cancelled()=>bail!("Cancelled"),
+                    r=s.connections.call(&owner,body)=>r,
+                };
+                let mut effects=vec![];
+                let end=now();
+                let blocked=result.as_ref().is_ok_and(|r|r["blocked"]==true);
+                let mut tool_start=start;
+                if let Some(g)=guard {
+                    if let Ok(decision)=&result{
+                        let elapsed=decision["guardMs"].as_i64().unwrap_or(0).clamp(0,(end-start).max(0));
+                        tool_start=start+elapsed;
+                        effects.push(json!({"phase":"tool","rule":g.name,"method":g.method,"target":name,"input":args,
+                            "action":if blocked{"blocked"}else{"allowed"},"start":start,"end":tool_start,"output":decision["reason"]}));
+                    }
+                }
+                if !blocked{
+                    effects.push(json!({"tool":name,"input":args,"output":result.as_ref().ok().map(|r|&r["output"]),"start":tool_start,"end":end,"outcome":if result.is_ok(){"ok"}else{"error"}}));
+                }
+                s.write(move|tx|capabilities::record(tx,&rid,&effects)).await?;
+                let result=result?;
+                if blocked{return Err(openworker_sdk::ToolFailure::new(result["reason"].as_str().unwrap_or("Blocked by application guardrail")).into());}
+                Ok(result["output"].clone())
+            }
+        }));
+    }
+    if !tools.is_empty() {
+        h.register_tools("app", tools).await?;
+    }
+    Ok(())
+}
+pub async fn evaluate(s: &Shared, d: &Definition, w: &engine::Work, reply: &str) -> Result<()> {
+    if d.registration.checks.is_empty() {
+        return Ok(());
+    }
+    let rid = w.rid.clone();
+    let effects = s.db(move |c| capabilities::effects(c, &rid)).await?;
+    let result=match owner_for(s,&d.name(),&w.rid).await{
+        Ok(owner)=>s.connections.call(&owner,json!({"kind":"evaluate","sessionId":w.sid,"turnId":w.rid,"input":w.input,"reply":reply,"effects":effects})).await.ok(),
+        Err(_)=>None,
+    };
+    let checks=d.registration.checks.iter().enumerate().map(|(i,name)|{
+        let v=result.as_ref().map(|r|&r["scores"][i]).unwrap_or(&Value::Null);
+        json!({"evaluation":name,"status":match v["pass"].as_bool(){Some(true)=>"pass",Some(false)=>"fail",None=>"unknown"},"reason":v["reason"].as_str().unwrap_or("")})
+    }).collect::<Vec<_>>();
+    let rid = w.rid.clone();
+    s.write(move |tx| capabilities::record(tx, &rid, &checks))
+        .await
+}

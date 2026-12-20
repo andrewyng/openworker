@@ -585,3 +585,29 @@ pub mod trends;
 
 mod attachments;
 pub use attachments::{Attachment, InputContent, UserInput};
+
+/// Choose once per conversation. Mirrors TypeScript selectVariation, using integer percentages.
+pub fn select_variation<'a, T>(key: &str, choices: &'a [(u8, T)]) -> Result<&'a T> {
+    if key.is_empty()
+        || choices.len() < 2
+        || choices.len() > 100
+        || choices.iter().map(|(n, _)| u32::from(*n)).sum::<u32>() != 100
+    {
+        return Err(Error::InvalidInput(
+            "Supply a stable key and whole percentages totaling 100".into(),
+        ));
+    }
+    let digest = openworker_runtime::bundle::digest(format!("ow-route-v1:{key}").as_bytes());
+    let bucket = u32::from_str_radix(&digest[..8], 16).expect("hex digest") % 100;
+    let mut end = 0;
+    for (weight, value) in choices {
+        end += u32::from(*weight);
+        if bucket < end {
+            return Ok(value);
+        }
+    }
+    unreachable!("validated distribution")
+}
+
+pub mod project;
+pub use project::{load_project, ProjectBindings};

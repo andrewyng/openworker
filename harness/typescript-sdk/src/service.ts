@@ -568,6 +568,14 @@ export class Service {
     return new ServiceAgent(this, entry.releaseId);
   }
 
+  /** The standalone operator credential is required for publishing. */
+  async saveVariation(input: import("./variations.js").ServerVariation, key:string=randomUUID()):Promise<ServiceAgent>{
+    const {pin}=await this.json("POST","/v1/catalog",{description:"",tools:[],rules:[],skills:[],...input,action:"save"},key);
+    return this.agent(pin);
+  }
+  async variations(family:string):Promise<{active:string;variations:{name:string;pin:string}[]}>{
+    return this.json("GET","/v1/agents/"+segment(family)+"/variations");
+  }
   async agent(id: string): Promise<ServiceAgent> {
     const a = await this.json("GET", `/v1/agents/${segment(id)}`);
     if (typeof a.id !== "string" || !a.id)
@@ -780,14 +788,14 @@ export class ServiceAgent {
   }
 
   async newSession(
-    options: Omit<ServiceSessionOptions, "limits"> = {},
+    options: Omit<ServiceSessionOptions, "limits"> & { /** Non-sensitive category for online evaluation. */ tag?: string } = {},
   ): Promise<ServiceSession> {
     validateIntegrationOptions(options.integrations);
     if (
       Object.keys(options).some(
         (k) =>
           ![
-            "memory", "memoryScope", "conversationSinks",
+            "memory", "memoryScope", "conversationSinks", ...(this.service.capabilities.features?.sessionTags ? ["tag"] : []),
             "workspaceId",
             "environmentId",
             "runtimeProfile",
@@ -813,7 +821,7 @@ export class ServiceAgent {
     let r = await this.service.json(
       "POST",
       "/v1/sessions",
-      { agent: this.selector ?? this.id, ...parameters },
+      { agent: this.selector ?? this.id, ...(this.service.capabilities.features?.agentVariations ? {origin:"sdk"}:{}), ...parameters },
       idempotencyKey,
     );
     if (r.operation) {

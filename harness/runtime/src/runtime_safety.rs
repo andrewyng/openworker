@@ -445,6 +445,28 @@ impl Runtime {
             cancel,
         )
         .await;
+        if let Ok(r) = &result {
+            if phase != Phase::Event && !r.findings.is_empty() {
+                observation.guardrails(&crate::telemetry::GuardrailEvidence {
+                    configured: vec![],
+                    decisions: r
+                        .findings
+                        .iter()
+                        .map(|f| crate::telemetry::GuardrailDecision {
+                            check: f.check.clone(),
+                            version: f.version.clone(),
+                            outcome: f.outcome.clone(),
+                            tool: f.tool.clone(),
+                            phase: serde_json::to_value(f.phase)
+                                .unwrap_or_default()
+                                .as_str()
+                                .unwrap_or("unknown")
+                                .into(),
+                        })
+                        .collect(),
+                });
+            }
+        }
         observation.finish(match &result {
             Ok(r) if r.unavailable => Outcome::Error,
             Ok(r) if r.block.is_some() => Outcome::Denied,

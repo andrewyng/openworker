@@ -142,6 +142,15 @@ jobs:
         run: |
           cargo fmt --all --check
           cargo clippy --locked --workspace --all-targets --features openworker-sdk/test-support,openworker-server-reference/team-test -- -D warnings
+      - name: Observe and local SDK recording
+        working-directory: harness/observe
+        run: |
+          cargo test --locked -p openworker-observe
+          cargo build --locked -p openworker-observe -p openworker-sdk --features openworker-sdk/evaluations
+          npm --prefix ../typescript-sdk ci
+          npm --prefix ../typescript-sdk run build
+          node tests/sdk.mjs
+          node tests/workflow.mjs
       - name: Test lifecycle delivery without security features
         run: cargo test --locked -p openworker-sdk --no-default-features --features test-support --test runtime_observer
       - name: Test Prisma AIRS registration and scanning

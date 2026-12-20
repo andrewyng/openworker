@@ -1,0 +1,72 @@
+name: Observe private package checks
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+            exe: openworker-server
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            exe: openworker-server
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            exe: openworker-server.exe
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            exe: openworker-server.exe
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            exe: openworker-server
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            exe: openworker-server
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@1.96.0
+      - name: Configure standalone Windows runtimes
+        if: runner.os == 'Windows'
+        # Avoid a VC++ redistributable prerequisite; keep flags off host proc macros.
+        env:
+          OW_RELEASE_TARGET: ${{ matrix.target }}
+        run: |
+          node -e 'const fs=require("fs"),t=process.env.OW_RELEASE_TARGET,k="CARGO_TARGET_"+t.toUpperCase().replaceAll("-","_")+"_RUSTFLAGS";fs.appendFileSync(process.env.GITHUB_ENV,`CARGO_BUILD_TARGET=${t}\n${k}=-Ctarget-feature=+crt-static\n`);'
+      - name: Build only the recorded server
+        working-directory: harness
+        run: |
+          cargo tree --locked -p openworker-server --edges normal --prefix none > server-tree.txt
+          if grep -E '^openworker-(sdk|runtime) ' server-tree.txt; then exit 1; fi
+          cargo build --locked --release -p openworker-server --target ${{ matrix.target }}
+          cargo test --locked -p openworker-server -p openworker-observe --target ${{ matrix.target }}
+      - name: Check offline install, upgrade snapshot and headless auth
+        working-directory: harness
+        run: |
+          node server/npm/pack.mjs target/${{ matrix.target }}/release/${{ matrix.exe }} private-pack
+          node server/npm/check.mjs private-pack
+      - name: Exercise recorded jobs and recovery
+        working-directory: harness/observe
+        env:
+          OBSERVE_TEST_MODE: dev
+          OBSERVE_BIN: ../target/${{ matrix.target }}/release/${{ matrix.exe }}
+        run: |
+          node tests/recorded.mjs
+          node tests/migration.mjs
+          node tests/schedules.mjs
+          node tests/inactivity.mjs

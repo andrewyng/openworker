@@ -58,6 +58,7 @@ pub const TOOL_NAME: &str = "gen_ai.tool.name";
 pub const MEMORY_PROVIDER: &str = "openworker.memory.provider";
 pub const SANDBOX_PROVIDER: &str = "openworker.sandbox.provider";
 pub const SANDBOX_ENFORCEMENT: &str = "openworker.sandbox.enforcement";
+pub const GUARDRAILS: &str = "observe.guardrails";
 pub const POLICY_DIGEST: &str = "openworker.policy.digest";
 pub const PROMPT: &str = "gen_ai.prompt";
 pub const COMPLETION: &str = "gen_ai.completion";
@@ -273,6 +274,12 @@ pub static FIELDS: &[Field] = &[
         key: SANDBOX_ENFORCEMENT,
         kind: Kind::String,
         capture: CaptureClass::Metadata,
+        metric_dimension: false,
+    },
+    Field {
+        key: GUARDRAILS,
+        kind: Kind::String,
+        capture: CaptureClass::Typed,
         metric_dimension: false,
     },
     Field {

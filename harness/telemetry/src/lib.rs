@@ -40,7 +40,47 @@ fn bounded_identifier(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_-./:".contains(&b))
         && redact(value) == value
 }
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuardrailEvidence {
+    pub configured: Vec<(String, String)>,
+    pub decisions: Vec<GuardrailDecision>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuardrailDecision {
+    pub check: String,
+    pub version: String,
+    pub phase: String,
+    pub outcome: String,
+    pub tool: Option<String>,
+}
+
+impl GuardrailEvidence {
+    pub fn valid(&self) -> bool {
+        self.configured.len() <= 4096
+            && self.decisions.len() <= 4096
+            && self
+                .configured
+                .iter()
+                .all(|(id, v)| bounded_identifier(id) && bounded_identifier(v))
+            && self.decisions.iter().all(|d| {
+                bounded_identifier(&d.check)
+                    && bounded_identifier(&d.version)
+                    && bounded_identifier(&d.phase)
+                    && bounded_identifier(&d.outcome)
+                    && d.tool.as_deref().is_none_or(bounded_identifier)
+            })
+    }
+}
+
 pub fn export_attribute(key: &str, value: &str) -> bool {
+    #[cfg(feature = "otlp")]
+    if key == attributes::GUARDRAILS {
+        return value.len() <= 65536
+            && serde_json::from_str::<GuardrailEvidence>(value).is_ok_and(|e| e.valid());
+    }
     metadata_attribute(key, value)
         || (key == attributes::MODEL_REQUEST_ID && bounded_identifier(value))
         || attributes::field(key)
@@ -843,6 +883,19 @@ impl Span {
                 r.attributes.push((key, value));
             }
         }
+    }
+    /// Only identifiers and outcomes are eligible for metadata capture.
+    pub fn guardrails(&mut self, evidence: &GuardrailEvidence) {
+        #[cfg(feature = "otlp")]
+        if self.policy().is_some() && evidence.valid() {
+            if let Ok(value) = serde_json::to_string(evidence) {
+                if value.len() <= 65536 {
+                    self.push_attribute(attributes::GUARDRAILS, value);
+                }
+            }
+        }
+        #[cfg(not(feature = "otlp"))]
+        let _ = evidence;
     }
     pub fn first_output(&mut self) {
         if let Some(r) = &mut self.record {

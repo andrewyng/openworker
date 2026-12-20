@@ -258,6 +258,13 @@ impl Agent {
         self.builtin_tools = Some(tools);
         self
     }
+    /// Copy this configuration under a fresh, immutable agent identity.
+    pub fn variation(&self, id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            ..self.clone()
+        }
+    }
     pub fn id(&self) -> &str {
         &self.id
     }

@@ -32,6 +32,7 @@ fn record(input: Option<&str>, replies: &[&str]) -> RunRecord {
             })
             .collect(),
         final_output: replies.last().map(|r| (*r).to_owned()),
+        guardrails: None,
         steps: vec![RunStep {
             id: "tool:c".into(),
             call_id: Some("c".into()),
