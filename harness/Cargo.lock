@@ -2398,6 +2398,7 @@ dependencies = [
  "async-stream",
  "axum",
  "fs2",
+ "futures-util",
  "openworker-observe",
  "openworker-sdk",
  "openworker-service-core",

@@ -12,6 +12,10 @@ export async function registerAgent(service, definition) {
     checks = {},
     requireApproval = false,
   } = definition;
+  const { toolApprovals = false, askUser = false, reviewerModel } = definition;
+  if ((toolApprovals || reviewerModel) && !service.capabilities.features.toolApprovals)
+    throw Error('Service does not support tool approvals');
+  if (askUser && !service.capabilities.features.questions) throw Error('Service does not support questions');
   const callbacks = new Map();
   const descriptors = Object.entries(tools).map(([name, spec]) => {
     const { execute, description, inputSchema, version = '1', guard } = spec;
@@ -35,7 +39,14 @@ export async function registerAgent(service, definition) {
     instructions,
     model,
     requireApproval,
-    registration: { title, tools: descriptors, checks: evaluations.map(([key]) => key) },
+    registration: {
+      ...(toolApprovals && { toolApprovals }),
+      ...(askUser && { askUser }),
+      reviewerModel,
+      title,
+      tools: descriptors,
+      checks: evaluations.map(([key]) => key),
+    },
   });
   const controller = new AbortController();
   const { signal } = controller;

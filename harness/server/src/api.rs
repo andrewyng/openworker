@@ -77,7 +77,7 @@ async fn auth(State(s): State<Shared>, req: Request<Body>, next: Next) -> Respon
 }
 async fn capabilities_v1(State(s): State<Shared>) -> Reply {
     #[cfg(not(feature = "combined-preview"))]
-    let profile = json!({"features":{"standalone":true,"agentVariations":true,"sessionTags":true,"applicationCallbacks":true}});
+    let profile = json!({"features":{"standalone":true,"agentVariations":true,"sessionTags":true,"applicationCallbacks":true,"toolApprovals":true,"questions":true}});
     #[cfg(feature = "combined-preview")]
     let profile = {
         let agent = s
@@ -269,23 +269,53 @@ async fn send(
     })
     .await
 }
+fn response_for<'a>(pending: &Value, action: &'a Value, now_ms: i64) -> Result<&'a Value> {
+    conflict(pending["id"] == action["interaction_id"])?;
+    let pins = [
+        "bundle_digest",
+        "schema_digest",
+        "policy_digest",
+        "resource_policy_digest",
+    ];
+    fields(&action["binding"], &pins)?;
+    conflict(
+        pins.iter()
+            .all(|k| action["binding"][k].is_string() && action["binding"][k] == pending[k]),
+    )?;
+    if pending["native"] == true {
+        conflict(pending["expiresAt"].as_i64().is_some_and(|t| t > now_ms))?;
+    }
+    let decision = &action["response"];
+    if pending["kind"] == "question" {
+        valid(
+            decision
+                .as_str()
+                .is_some_and(openworker_service_core::valid_text),
+        )?;
+    } else {
+        valid(decision == "once" || decision == "deny")?;
+    }
+    Ok(decision)
+}
+
 async fn control(
     State(s): State<Shared>,
     Path(sid): Path<String>,
     h: HeaderMap,
     Json(body): Json<Value>,
 ) -> Reply {
-    mutate(s, h, format!("control:{sid}"), body, move |tx, _, b, key| {
+    mutate(s, h, format!("control:{sid}"), body, move |tx, _server, b, key| {
         let command: openworker_service_core::Control<Value> = serde_json::from_value(b)
             .map_err(|_| Reject(StatusCode::BAD_REQUEST))?;
         let rid = command.run_id.as_str();
         let action = &command.action;
         let (phase, pending): (String, Option<String>) = tx.query_row("SELECT status,approval FROM runs WHERE sid=? AND rid=?", params![sid, rid], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let pending: Option<Value> = pending.as_deref().map(serde_json::from_str).transpose()?;
         match action["kind"].as_str() {
             Some("cancel") => {
                 fields(action, &["kind"])?;
                 conflict(matches!(phase.as_str(), "waiting" | "queued" | "running"))?;
-                if phase == "running" {
+                if phase == "running" || (phase=="waiting" && pending.as_ref().is_some_and(|v|v["native"]==true)) {
                     tx.execute("UPDATE runs SET status='cancelling' WHERE rid=?", [rid])?;
                 } else {
                     store::finish(tx, rid, "cancelled", None, None, None)?;
@@ -294,15 +324,19 @@ async fn control(
             Some("response") => {
                 fields(action, &["kind", "interaction_id", "response", "binding"])?;
                 conflict(phase == "waiting")?;
-                let a: Value = serde_json::from_str(&pending.context("Approval missing")?)?;
-                conflict(a["id"] == action["interaction_id"])?;
-                let pins = ["bundle_digest", "schema_digest", "policy_digest", "resource_policy_digest"];
-                fields(&action["binding"], &pins)?;
-                conflict(pins.iter().all(|k| action["binding"][k] == a[k]))?;
-                let decision = &action["response"];
-                valid(decision == "once" || decision == "deny")?;
+                let a = pending.context("Approval missing")?;
+                let decision = response_for(&a,action,now())?;
                 store::event(tx, &sid, Some(rid), "interaction_resolved", json!({"id":a["id"],"response":decision}))?;
-                if decision == "once" {
+                if a["native"]==true {
+                    #[cfg(not(feature="combined-preview"))]
+                    {
+                        let (pin,_) = lookup(tx,&sid)?;
+                        conflict(_server.connections.identity(&pin).ok().as_deref()==a["policy_digest"].as_str())?;
+                    }
+                    let mut answered=a;
+                    answered["response"]=decision.clone();
+                    tx.execute("UPDATE runs SET status='running',approval=? WHERE rid=?",params![answered.to_string(),rid])?;
+                } else if decision == "once" {
                     tx.execute("UPDATE runs SET status='queued' WHERE rid=?", [rid])?;
                 } else {
                     store::finish(tx, rid, "cancelled", None, Some("Request denied"), None)?;
@@ -469,4 +503,28 @@ fn turn_snapshot(tx: &Transaction, sid: &str, sub: &str) -> Result<Value> {
         "finalOutput":answer,"failure":failure,"interruptions":interruptions,
         "cursor":store::cursor(tx,sid)?,"effects":capabilities::effects(tx,&rid)?}),
     )
+}
+
+#[test]
+fn native_decision_requires_current_binding_and_valid_deadline() {
+    let mut pending = store::approval("s", "r", "agent", "prompt");
+    let mut action = json!({"interaction_id":pending["id"],"response":"once","binding":{}});
+    for key in [
+        "bundle_digest",
+        "schema_digest",
+        "policy_digest",
+        "resource_policy_digest",
+    ] {
+        action["binding"][key] = pending[key].clone();
+    }
+    pending["native"] = json!(true);
+    assert!(response_for(&pending, &action, 1).is_err());
+    pending["expiresAt"] = json!(10);
+    assert!(response_for(&pending, &action, 9).is_ok());
+    assert!(response_for(&pending, &action, 10).is_err());
+    action["response"] = json!("session");
+    assert!(response_for(&pending, &action, 9).is_err());
+    action["response"] = json!("once");
+    action["binding"]["resource_policy_digest"] = json!("stale");
+    assert!(response_for(&pending, &action, 9).is_err());
 }

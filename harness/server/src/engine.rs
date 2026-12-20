@@ -49,15 +49,22 @@ pub fn start(s: Shared) {
                 Ok(Some(work)) => {
                     let state = s.clone();
                     tokio::spawn(async move {
-                        let _permit = permit;
+                        let mut slot = Some(permit);
                         let rid = work.rid.clone();
-                        let result = execute(&state, work, None).await;
+                        let result = execute(&state, work, None, &mut slot).await;
                         if let Err(e) = state
                             .write(move |tx| match result {
                                 Ok((answer, usage)) => store::finish(tx, &rid, "completed", Some(&answer), None, usage),
                                 Err(e) => {
                                     eprintln!("Turn {rid} failed: {e}");
-                                    store::finish(tx, &rid, "failed", None, Some("Inference failed. Check the configured model and server logs."), None)
+                                    let reason="Inference failed. Check the configured model and server logs.";
+                                    #[cfg(not(feature="combined-preview"))]
+                                    let reason=e.downcast_ref::<interactions::WaitError>().map_or(reason,|e|e.0);
+                                    #[cfg(not(feature="combined-preview"))]
+                                    let reason = if capabilities::effects(tx,&rid)?.iter().any(|e|e["outcome"]=="error") {
+                                        "Application callback failed. Reconcile any effects before retrying."
+                                    } else { reason };
+                                    store::finish(tx, &rid, "failed", None, Some(reason), None)
                                 }
                             })
                             .await
@@ -104,6 +111,7 @@ pub(super) async fn execute(
     s: &Shared,
     work: Work,
     trial: Option<&std::path::Path>,
+    slot: &mut Option<tokio::sync::OwnedSemaphorePermit>,
 ) -> Result<(String, Option<Value>)> {
     let d = &work.definition;
     ensure!(
@@ -127,13 +135,18 @@ pub(super) async fn execute(
     #[cfg(not(feature = "combined-preview"))]
     let builder = builder.executable(env::current_exe()?);
     let h = builder.embedded().await?;
-    let result = infer(s, &h, work).await;
+    let result = infer(s, &h, work, slot).await;
     if let Err(e) = h.shutdown().await {
         eprintln!("Host shutdown failed: {e}")
     }
     result
 }
-async fn infer(s: &Shared, h: &Harness, work: Work) -> Result<(String, Option<Value>)> {
+async fn infer(
+    s: &Shared,
+    h: &Harness,
+    work: Work,
+    _slot: &mut Option<tokio::sync::OwnedSemaphorePermit>,
+) -> Result<(String, Option<Value>)> {
     let d = work.definition.clone();
     capabilities::install(h, s, &d, &work.sid, &work.rid).await?;
     let mut prompt = d.instructions.clone();
@@ -146,22 +159,41 @@ async fn infer(s: &Shared, h: &Harness, work: Work) -> Result<(String, Option<Va
     let (agent_name, namespace) = ("support", "support");
     #[cfg(not(feature = "combined-preview"))]
     let (agent_name, namespace) = (d.family.as_str(), "app");
+    let approvals = if d.tools.is_empty() {
+        Approvals::default()
+    } else {
+        Approvals::Never
+    };
+    #[cfg(feature = "combined-preview")]
+    let ask_user = false;
+    #[cfg(not(feature = "combined-preview"))]
+    let (approvals, ask_user) = {
+        let r = &d.registration;
+        let mode = if let Some(model) = &r.reviewer_model {
+            Approvals::Auto(openworker_sdk::agents::ModelChoice {
+                connection: "Local".into(),
+                model: model.clone(),
+                notify_on_session_state: None,
+            })
+        } else if r.tool_approvals {
+            Approvals::Always
+        } else {
+            approvals
+        };
+        (mode, r.ask_user)
+    };
     let agent = h
         .create_agent(
             Agent::new(agent_name)
                 .instructions(prompt)
                 .model("Local", d.model.clone())
                 .tools(d.tools.iter().map(|k| format!("{namespace}.{k}")))
-                .approvals(if d.tools.is_empty() {
-                    Approvals::default()
-                } else {
-                    Approvals::Never
-                })
+                .approvals(approvals)
                 .planning(false)
                 .memory(false)
                 .scheduling(false)
                 .builtin_tools(BuiltinTools {
-                    ask_user: Some(false),
+                    ask_user: Some(ask_user),
                     read_history: Some(false),
                 }),
         )
@@ -199,13 +231,42 @@ async fn infer(s: &Shared, h: &Harness, work: Work) -> Result<(String, Option<Va
         bail!("Cancelled before submission")
     }
     let run = session.send_with_id(&work.rid, &work.input).await?;
-    let result = run.result();
-    tokio::pin!(result);
+    #[cfg(not(feature = "combined-preview"))]
+    let mut reported = std::collections::HashSet::new();
     let response = loop {
-        tokio::select! {
-            result=&mut result=>break result?,
-            _=updates.changed()=>if cancelled().await?{session.cancel().await?;bail!("Cancelled")}
+        let result = async {
+            #[cfg(not(feature = "combined-preview"))]
+            if work.definition.registration.reviewer_model.is_some() {
+                interactions::review_events(s, &work, &run, &mut reported).await?;
+            }
+            Ok::<_, anyhow::Error>(run.result().await?)
+        };
+        tokio::pin!(result);
+        let outcome = loop {
+            tokio::select! {
+                result=&mut result=>break result?,
+                _=updates.changed()=>if cancelled().await?{session.cancel().await?;bail!("Cancelled")}
+            }
+        };
+        #[cfg(not(feature = "combined-preview"))]
+        if outcome.status == RunStatus::Interrupted && !outcome.interruptions.is_empty() {
+            for item in &outcome.interruptions {
+                let decision = match interactions::decide(s, &work, item, _slot).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let _ = session.cancel().await;
+                        return Err(e);
+                    }
+                };
+                if cancelled().await? {
+                    session.cancel().await?;
+                    bail!("Cancelled")
+                }
+                session.respond(item, decision).await?;
+            }
+            continue;
         }
+        break outcome;
     };
     ensure!(
         response.status == RunStatus::Completed,

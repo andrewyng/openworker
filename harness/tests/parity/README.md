@@ -29,3 +29,42 @@ HTTP processes and two disposable PostgreSQL databases. This covers scoped
 read, revocation and outage behavior. The callback fixture is initially
 unavailable in Cluster. Test the service boundary separately from M10.
 Observe export is optional and must be tested separately from the file effect.
+
+## M4 decision contract
+
+With a current server the fixture requires the toolApprovals capability.
+PARITY_BASELINE=1 permits measuring an older pre-turn-only server. Use
+PARITY_CONTROLS=1 for an additional user question, reviewer escalation,
+cancellation and disconnected handler check. PARITY_SERVED_ONLY=1 skips
+the managed start control when iterating on the service. The long check
+keeps the registration owner online, drops only the credentials-bearing
+decision client, and recovers the same proposal with a fresh connection.
+
+Run the PostgreSQL equivalent with an isolated local OW_PG_TEST_URL and
+`PARITY_DELAY_MS=300000 cargo test -p openworker-store-postgres --test controls reconnect_before_tool_dispatch -- --ignored`.
+The test executor applies a stored decision to a temporary file. The
+PostgreSQL store handles binding validation, receipts and replay. This
+exercise does not provision real Cluster workers. Those run in M10.
+
+### Standalone registration
+
+- Existing requireApproval asks before inference. Add toolApprovals to
+  pause after the model proposes a call. These flags are independent.
+  Old registrations keep their original behavior. A reviewerModel uses the
+  configured provider and requires toolApprovals. Uncertain reviews wait
+  for the operator. Enable askUser for questions.
+- Respond using the exact interaction ID, four binding fields and a stable
+  idempotency key. Approvals accept once or deny. Questions take text.
+  The service checks the pinned handler lease and a 30-minute decision
+  window. Waiting releases the execution permit. Application guards still
+  run after authorization. The 45-second callback deadline starts at RPC
+  dispatch. File versions must be checked by the workspace owner at write time.
+- The SQLite service stores the proposal and response transactionally.
+  The local application bearer represents one operator. A fresh decision
+  client may resume. Losing the registration owner or restarting the
+  whole server ends the outstanding run, since its handler lease is gone.
+  Reconcile any started effect before retrying. This does not guarantee
+  exactly-once external delivery.
+- A completed turn can include denied or failed operations. Check
+  interaction_resolved and tool_finished plus actual artifact evidence.
+  A valid shell result with a nonzero exit is distinct from an RPC error.

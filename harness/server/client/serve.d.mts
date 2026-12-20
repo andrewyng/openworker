@@ -32,7 +32,13 @@ export interface Definition {
   variation?: string;
   model: string;
   instructions: string;
+  /** Ask before the model request. Independent of per-tool decisions. */
   requireApproval?: boolean;
+  /** Pause on the actual tool arguments before invoking the handler. */
+  toolApprovals?: boolean;
+  /** Optional reviewer on the configured endpoint. Requires toolApprovals. */
+  reviewerModel?: string;
+  askUser?: boolean;
   tools?: Record<string, Tool>;
   checks?: Record<string, (turn: Turn, signal: AbortSignal) => Awaitable<{ pass: boolean; reason?: string }>>;
 }

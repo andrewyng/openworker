@@ -24,6 +24,8 @@ use uuid::Uuid;
 mod api;
 mod capabilities;
 mod engine;
+#[cfg(not(feature = "combined-preview"))]
+mod interactions;
 mod store;
 fn id() -> String {
     Uuid::new_v4().simple().to_string()
