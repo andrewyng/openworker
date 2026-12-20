@@ -1,4 +1,26 @@
-# OpenWorker Server · Test, Monitor and Serve
+# OpenWorker Agent harness Server · Test, Monitor and Serve
+
+## Build from a Git checkout
+
+Use a full source checkout that includes `harness/` and `surfaces/gui/`. Install Rust via rustup and the native build tools for your platform. The [toolchain file](../rust-toolchain.toml) pins the Rust version. On macOS use Xcode Command Line Tools. On Ubuntu install `build-essential`, `pkg-config` and `libssl-dev`. See the [Windows prerequisites](../WINDOWS.md) for MSVC.
+
+From the repository root, enter the Rust workspace and build just the server.
+
+```sh
+cd harness
+cargo build --locked --release -p openworker-server
+```
+
+The executable is `target/release/openworker-server` (`openworker-server.exe` on Windows). The Rust runtime and dashboard assets are built in. Building and starting the server requires no Node.js, npm, Docker or separate runtime installation. The first build downloads Rust dependencies if they are not cached.
+
+```sh
+./target/release/openworker-server --capabilities
+./target/release/openworker-server --serve
+```
+
+Open the private dashboard address printed at startup. The Agents page shows registrations once an application connects. For inference, set `OW_MODEL_URL` to the provider's Chat Completions base URL before starting Serve. See [Serve setup and SDK registration](SERVE.md) for credentials and a client example.
+
+## Startup modes
 
 Choose a role at launch. The dashboard never changes what the process can execute.
 
