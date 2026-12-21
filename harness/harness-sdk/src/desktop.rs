@@ -35,6 +35,11 @@ impl SessionOptions {
         self.data_options.conversation_sinks = Some(sinks);
         self
     }
+    /// Enable automatic recall from the built-in memory bank.
+    pub fn builtin_auto_recall(mut self, auto_recall: crate::AutoRecall) -> Self {
+        self.data_options.memory = Some(crate::conversation::Choice::Builtin { auto_recall });
+        self
+    }
     pub fn memory_provider(mut self, provider: crate::MemoryConfig) -> Self {
         self.data_options.memory = Some(crate::conversation::Choice::Provider(provider));
         self

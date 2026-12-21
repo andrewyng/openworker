@@ -243,8 +243,8 @@ impl Sink for OtelSink {
                     .take(12)
                     .filter(|(key, value)| crate::export_attribute(key, value) && seen.insert(*key))
                     .filter_map(|(key, value)| {
-                        if *key == a::SAFETY_BLOCKED_ITEMS {
-                            return Some(KeyValue::new(*key, value.parse::<i64>().ok()?));
+                        if matches!(*key, a::SAFETY_BLOCKED_ITEMS | a::MEMORY_RECALL_COUNT) {
+                            return value.parse::<i64>().ok().map(|n| KeyValue::new(*key, n));
                         }
                         Some(KeyValue::new(*key, value.clone()))
                     }),

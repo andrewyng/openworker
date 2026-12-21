@@ -82,6 +82,9 @@ pub fn export_attribute(key: &str, value: &str) -> bool {
             && serde_json::from_str::<GuardrailEvidence>(value).is_ok_and(|e| e.valid());
     }
     metadata_attribute(key, value)
+        || (key == attributes::MEMORY_RECALL_COUNT && value.parse::<u8>().is_ok_and(|n| n <= 20))
+        || (key == attributes::MEMORY_RECALL_STATUS
+            && matches!(value, "ok" | "unavailable" | "timeout" | "error"))
         || (key == attributes::SAFETY_BLOCKED_ITEMS && value.parse::<i64>().is_ok_and(|n| n > 0))
         || (key == attributes::MODEL_REQUEST_ID && bounded_identifier(value))
         || attributes::field(key)
@@ -255,6 +258,7 @@ pub enum Operation {
     Tool,
     Policy,
     SafetyCheck,
+    MemoryRecall,
     Environment,
     Storage,
     Worker,
@@ -317,6 +321,7 @@ impl Operation {
             Self::Tool => "tool.execute",
             Self::Policy => "policy.review",
             Self::SafetyCheck => "safety.check",
+            Self::MemoryRecall => "memory.recall",
             Self::Environment => "environment.operation",
             Self::Storage => "storage.call",
             Self::Worker => "worker.activation",
@@ -793,6 +798,18 @@ impl Span {
                 attributes::SAFETY_BLOCKED_ITEMS,
                 count.min(i64::MAX as usize).to_string(),
             );
+        }
+    }
+    pub fn memory_recall(&mut self, status: &str, count: usize) {
+        if self
+            .record
+            .as_ref()
+            .is_some_and(|r| r.operation == Operation::MemoryRecall)
+            && export_attribute(attributes::MEMORY_RECALL_STATUS, status)
+            && count <= 20
+        {
+            self.push_attribute(attributes::MEMORY_RECALL_COUNT, count.to_string());
+            self.push_attribute(attributes::MEMORY_RECALL_STATUS, status.to_owned());
         }
     }
     pub fn purpose(&mut self, purpose: ModelPurpose) {

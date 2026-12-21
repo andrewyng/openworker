@@ -110,9 +110,26 @@ impl memory::MemoryProvider for TestMemory {
     }
     fn call(&self, request: memory::Request) -> memory::Call<'_> {
         Box::pin(async move {
+            if matches!(&request.operation, memory::Operation::Search { query, .. } if query.contains("recall-timeout"))
+            {
+                return std::future::pending().await;
+            }
             let mut banks = self.0.lock().unwrap();
             let bank = banks.entry(request.scope).or_default();
             match request.operation {
+                memory::Operation::Search { query, limit } => {
+                    if query.contains("recall-error") {
+                        return Err(memory::Error::Unavailable);
+                    }
+                    let matches = bank
+                        .entries
+                        .values()
+                        .filter(|m| query.contains(&m.summary))
+                        .take(limit)
+                        .cloned()
+                        .collect();
+                    Ok(memory::Response::Matches(matches))
+                }
                 memory::Operation::Read { id } => bank
                     .entries
                     .get(&id)

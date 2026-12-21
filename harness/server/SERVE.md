@@ -2,6 +2,11 @@
 
 Use [one executable](README.md) for four startup roles. `--serve` runs the standalone runtime and Monitor together. `--only-serve` runs the runtime and its read-only Agents and Sessions console. Both accept `--headless` to turn off the dashboard listener.
 
+For sessions with built-in memory, opt in to automatic recall at session
+creation with `memory: { autoRecall: {} }`. Standalone Serve persists that
+choice on reconnect. See the [memory guide](../harness-sdk/README.md#memory-providers-and-conversation-sinks)
+for limits and retention behavior.
+
 ## Start Serve
 
 Build from the repository's `harness` directory. Use the optimized build for interactive testing.

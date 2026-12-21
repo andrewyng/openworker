@@ -233,6 +233,7 @@ impl Step {
                     | "tool.execute"
                     | "policy.review"
                     | "safety.check"
+                    | "memory.recall"
                     | "environment.operation"
                     | "storage.call"
                     | "worker.activation"

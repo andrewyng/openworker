@@ -150,6 +150,10 @@ pub struct Admission {
     pub bindings: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_recall: Option<crate::conversation::AutoRecall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recall_turn: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conversation_sinks: Vec<crate::conversation::Binding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -157,7 +161,10 @@ pub struct Admission {
 }
 impl Admission {
     pub fn is_empty(&self) -> bool {
-        self.choices.is_empty() && self.bindings.is_empty() && self.conversation_sinks.is_empty()
+        self.auto_recall.is_none()
+            && self.choices.is_empty()
+            && self.bindings.is_empty()
+            && self.conversation_sinks.is_empty()
     }
 }
 

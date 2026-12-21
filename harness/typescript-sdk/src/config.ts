@@ -104,7 +104,7 @@ export function dataOptions(o: import("./types.js").MemoryAndCaptureOptions, age
   const conversationSinks = o.conversationSinks;
   if (memory === undefined && memoryScope === undefined && conversationSinks === undefined) return undefined;
   if (memory !== undefined && typeof memory !== "boolean" &&
-    (!memory || typeof memory.provider !== "string"))
+    (!memory || (typeof memory.provider !== "string" && !memory.autoRecall)))
     throw new HarnessError("InvalidInput", "Specify a memory provider");
   const ids = new Set<string>();
   for (const sink of conversationSinks ?? []) {

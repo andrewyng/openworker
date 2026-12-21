@@ -312,6 +312,20 @@
       "type": "int",
       "capture": "typed",
       "metric_dimension": false
+    },
+    {
+      "constant": "MEMORY_RECALL_COUNT",
+      "key": "openworker.memory.recall.count",
+      "type": "int",
+      "capture": "typed",
+      "metric_dimension": false
+    },
+    {
+      "constant": "MEMORY_RECALL_STATUS",
+      "key": "openworker.memory.recall.status",
+      "type": "string",
+      "capture": "typed",
+      "metric_dimension": false
     }
   ]
 }

@@ -160,6 +160,9 @@ async fn content_off_generations_have_usage_identity_and_links_without_names_or_
             span.first_output();
             span.finish(outcome);
         }
+        let mut recall = t.span(Operation::MemoryRecall, Some("PRIVATE_SESSION"), None);
+        recall.memory_recall("ok", 3);
+        recall.finish(Outcome::Ok);
         let mut guard = t.span(Operation::SafetyCheck, Some("PRIVATE_SESSION"), None);
         guard.blocked_items(2);
         guard.finish(Outcome::Denied);
@@ -227,7 +230,13 @@ async fn content_off_generations_have_usage_identity_and_links_without_names_or_
             _ => panic!(),
         }
     }
-    assert_eq!(spans.len(), 10);
+    assert_eq!(spans.len(), 11);
+    let recall = spans.iter().find(|s| s.name == "memory.recall").unwrap();
+    assert_eq!(
+        attr(&recall.attributes, a::MEMORY_RECALL_COUNT),
+        Some(&V::IntValue(3))
+    );
+    assert_eq!(string(&recall.attributes, a::MEMORY_RECALL_STATUS), "ok");
     let guard = spans.iter().find(|s| s.name == "safety.check").unwrap();
     assert_eq!(
         attr(&guard.attributes, a::SAFETY_BLOCKED_ITEMS),

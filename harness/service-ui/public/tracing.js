@@ -84,6 +84,7 @@ const name = (s) =>
     "model.requested": "Request started",
     "policy.review": "Policy check",
     "safety.check": "Guardrail check",
+    "memory.recall": "Memory recall",
     "approval.wait": "Approval wait",
     "question.wait": "Question wait",
     "environment.operation": "Prepare environment",

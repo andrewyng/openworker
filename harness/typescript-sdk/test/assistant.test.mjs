@@ -161,3 +161,43 @@ test("a provider and conversation sinks are independent, with session overrides"
     if(file==="audit") assert.equal(db.includes("TEST_RESOURCE_GRANTS"),false);
   }
 });
+
+test("automatic recall persists across restart and provider failures leave the turn usable", async t => {
+  const root = await mkdtemp(join(tmpdir(), "ow-recall-"));
+  const options = { executable: process.env.OW_TS_TEST_HOST, stateDir: join(root, "state"), sandbox: "off", scripted: true };
+  let h = await Harness.start(options);
+  t.after(async () => { await h.shutdown(); await rm(root, {recursive:true,force:true}); });
+  const definition = { name: "recall", instructions: "Help.", approvals: {mode:"never"} };
+  const run = async (s, query, status, count) => {
+    const execution = await s.send(plan("memory_read", {id:query}));
+    const terminal = await execution.result();
+    assert.equal(terminal.status, "completed");
+    const {events} = await h.request("event/read", {session_id:s.id,after:0});
+    const rows = events.filter(e => e.type === "memory_recall" && e.turn_id === terminal.turnId);
+    assert.equal(rows.length, 1, JSON.stringify(events.filter(e=>e.type==="memory_recall")));
+    assert.equal(rows[0].data.status, status);
+    assert.equal(rows[0].data.count, count);
+    assert.deepEqual(Object.keys(rows[0].data).sort(), ["count","elapsed_ms","status"]);
+  };
+  const a = h.createAgent(definition);
+  const cfg = {memory:{autoRecall:{}}};
+  const first = await a.newSession(cfg);
+  await first.memory.create({summary:"Color",content:"ocean-blue"});
+  await run(first,"Color","ok",1);
+  const ref = first.reference();
+  await h.shutdown();
+  h = await Harness.start(options);
+  const b = h.createAgent(definition);
+  const resumed = await b.resumeSession(ref);
+  await run(resumed,"Color","ok",0);
+  await run(await b.newSession(cfg),"Color","ok",0);
+  const external = await b.newSession({memory:{provider:"test-notes",providerOptions:{project:"a"},autoRecall:{limit:1,timeoutMs:100}}});
+  const {entries:[entry]} = await external.memory.create({summary:"Color",content:"green"});
+  await run(external,"Color","ok",1);
+  await run(external,"recall-timeout","timeout",0);
+  await run(external,"recall-error","error",0);
+  await external.memory.update(entry.id, entry.revision, {content:"teal"});
+  const {events} = await h.request("event/read", {session_id:external.id,after:0});
+  assert.equal(events.filter(e=>e.type==="memory_recall_invalidated").length,1);
+  await run(external,"Color","ok",1);
+});
