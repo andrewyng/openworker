@@ -648,3 +648,27 @@ npm --prefix workerbots run test:preview
 ```
 
 Pseudo-terminal tests require Python 3 on macOS or Linux. The preview test needs installed Chrome. Live checks consume provider quota. From `workerbots/`, `OW_CLI_LIVE_ENV_FILE=/path/to/model.env npm run test:live` uses real inference. `node scripts/probe-local-team.mjs claude codex` exercises authenticated vendor CLIs in a temporary project.
+
+### Experimental connected Board
+
+Use a trusted local Standalone Serve instance and the SDK built with this checkout.
+Set `OW_APP_TOKEN` to the application bearer in the launching shell. Run in a
+fresh Git repository with a private CLI profile.
+
+```sh
+owteams serve --connect http://127.0.0.1:8090 --model serve/qwen3-coder-next --sandbox off --approval-mode ask
+```
+
+The model ID after `serve/` must exist on the server's configured provider.
+The local SDK host still maintains Board metadata and Git worktrees. The
+Lead and native workers submit model turns through the connected service.
+The CLI owns the callbacks and uses its existing role checks. Browser
+disconnects leave the CLI running. Keep the CLI and server online during
+work. A disconnected handler cannot be silently replaced during a turn.
+Use the same launch options and state roots when resuming an idle Board.
+
+This mode is limited to local native roles, text messages and authorized
+Board tools. It does not expose arbitrary host shell, third-party coding
+agents or project MCP servers through the connected model. The Ask me
+profile is the qualification target. Keep private links and tokens out of
+logs. Local operators sharing an app bearer are trusted peers.

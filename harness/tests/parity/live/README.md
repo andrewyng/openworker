@@ -47,3 +47,16 @@ that turn from its submission ID. The journal confirmed actual context
 compaction. Qwen made a memory search and returned the saved random marker
 and original $54.95 expected total. The registration host and server stayed
 online throughout. This tests forced compaction, not context exhaustion.
+
+### M8.4 · Headless Board
+
+Build workerbots with npm ci and npm run build, and build the matching
+openworker-harness for local Board state. Run `node tests/parity/live/ticket.mjs`.
+The test creates a private Git repository, starts the real CLI without
+stdin and creates a ticket from the Board HTTP API. It verifies that the
+Lead posted the random marker from the ticket body without assigning it.
+
+On Spark a conditional read initially hid the request. The revision in a
+triage notice does not establish that the agent has read the body. The
+connected adapter now requests the full ticket and requires the revision
+on comments. The rerun produced the correct comment at revision 2.

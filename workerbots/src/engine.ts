@@ -73,6 +73,7 @@ export interface TurnResult {
 }
 
 export interface EngineOptions {
+  connected?:import("./connected-board.js").ConnectedBoard;
   outputLimits?: ModelOutputLimits;
   resumeLocalAppTools?: boolean;
   procedureDirectory?: string;
@@ -375,6 +376,7 @@ export class Engine {
         });
         const registrations = work && options.localWorkerPaths ? team.sharedRegistrations(mail, work)
           : [mail, ...(work ? [work] : []), ...team.leadTools()];
+        if(options.connected) options.connected.registrations=registrations;
         for (const tools of registrations) {
           if (options.resumeLocalAppTools && harness.capabilities.local_application_tool_revisions === true)
             await harness.registerTools(tools);
@@ -857,7 +859,7 @@ export class Conversation {
       return { project, guide, procedure, preferences: preferences ? "## Workspace Lead preferences\n\n" + preferences : undefined };
     };
     const leadRuntime=this.engine.options.leadRuntime ?? (this.engine.options.harnessProtocol ? "openworker" : undefined);
-    if (leadRuntime) {
+    if (leadRuntime || this.engine.options.connected) {
       const {project, guide, procedure, preferences} = guidance();
       const addendum = [project, guide, procedure, preferences].filter(Boolean).join("\n\n");
       if (options.attachments?.length) throw new UsageError("The managed Lead currently accepts text messages.");
@@ -873,8 +875,17 @@ export class Conversation {
       let finalOutput: string | null = null;
       let failure: string | undefined;
       try {
+        const connected=this.engine.options.connected;
+        if(connected){
+          if(this.choice.model.provider!=="serve")throw new UsageError("Select a Serve model for this Board.");
+          await this.bindBoardPolicy(this.session!,handlers);
+          const definition=cliAgentDefinition(this.engine,this.choice,!!this.engine.options.git,this.verifies);
+          finalOutput=await connected.run({session:this.id!,turn,model:this.choice.model.name,
+            text:[addendum,text].filter(Boolean).join("\n\n"),workspace:this.folder,definition,
+            submission:options.submissionId,signal:controller.signal,trace:this.trace,handlers,ready:()=>options.onStarted?.()});
+        } else {
         const run = (resume:string|undefined, guidance:string) => runManagedLead({
-          protocol:this.engine.options.harnessProtocol ?? this.engine.options.teamProtocol,target:openshell,runtime:leadRuntime,
+          protocol:this.engine.options.harnessProtocol ?? this.engine.options.teamProtocol,target:openshell,runtime:leadRuntime!,
           native:leadRuntime==="openworker" ? {model:this.choice.model,limits:this.engine.outputLimits.forModel(formatModel(this.choice.model)),provider:this.engine.options.specs.find(s=>s.id===this.choice.model.provider)!,keyless:!!openshell?.keyless} : undefined, team: this.engine.team!, board: this.workBoard!, session: this.id!, turn, workspace: this.folder,
           signal: controller.signal, cancel: () => controller.abort(), trace: this.trace, handlers, env: this.engine.options.externalWorkerEnv ?? process.env,
           model:this.entry?.leadModel,limits:this.entry?.leadLimits,approvalMode:this.approvalMode, resume, granted: this.managedGrants, onReady: () => options.onStarted?.(),
@@ -895,6 +906,7 @@ export class Conversation {
             .map(t=>({request:t.request?.slice(0,1200),reply:t.result?.slice(0,1200),status:t.status}));
           finalOutput=await run(undefined,[addendum,notice,"Read the Board and existing ticket receipts before taking action.",
             "Recent conversation history for context: "+JSON.stringify(history)].filter(Boolean).join("\n"));
+        }
         }
         handlers.onEvent({ type: "text", text: finalOutput });
         handlers.onEvent({ type: "text_end" });
