@@ -22,3 +22,18 @@ Node 22.23.5 connected to headless Standalone Serve on loopback. The existing
 Qwen3-Coder-Next Q4_K_M endpoint reported a 65,536-token context and one
 inference slot. The exact marker and resumed result matched. No runtime
 containers or external inference were needed.
+
+### M8.2 · Live checkout
+
+Run `node tests/parity/live/checkout.mjs` with Git and Python 3 installed.
+The operator fixture accepts the two fixture filenames, a fixed test
+command and only the expected one-expression patch against the exact
+revision. It never supplies the solution to the model. It also denies
+a command in a second session and checks that the handler did not run.
+
+Qwen made five approved calls on Spark. It read both files, reproduced
+the failure, changed the shipping threshold calculation and reran the
+four tests. The exit codes were 1 then 0. The test source remained
+unchanged, Git's whitespace check passed, and a separate loop checked
+39,409 price and coupon combinations. Denial produced no additional
+test invocation.
