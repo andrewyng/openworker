@@ -47,6 +47,8 @@ Paste this into the Lead chat. To start from the browser instead, press **F2** o
 @work-10 Give tied scores the same rank. Keep both players on the leaderboard.
 ```
 
+**Discuss the design.** For a bigger project, ask the Lead to outline a user journey or technical approach before building. It can suggest choices, explain its assumptions and revise a draft. Choose **Just build it** to skip a proposal. A question on a ticket can be answered right in chat.
+
 **Try the result.** Open the preview URL the Lead shares. Play a round, switch games, and check the leaderboard. The team’s built-in browser checks need Chrome installed locally. Ask the Lead to stop the preview when you’re done.
 
 **Find the code.** The team integrates work on its own branch. Your original checkout can look unchanged. Ask the Lead for the branch and checkout path, or run `git worktree list` in another terminal. [Inspect the result](docs/cli-reference.md#inspect-the-result)

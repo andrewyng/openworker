@@ -136,11 +136,12 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
   }
   // Bind replies to the revision displayed at the prompt. A later Board update
   // must never reinterpret a draft as an answer to a different question.
-  let questions: {id:string;revision:number}[] = [];
+  let questions: {id:string;revision:number;choices?:string[]}[] = [];
   const answerTicket = (ticket:typeof questions[number], note:string) => {
     const board=conversation.workBoard;
     if (!board) throw new UsageError("No active Board.");
-    board.respondAsOperator(ticket.id,{revision:ticket.revision,action:"answer",note});
+    const choice=ticket.choices && /^[1-5]$/.test(note) ? ticket.choices[Number(note)-1] : undefined;
+    board.respondAsOperator(ticket.id,{revision:ticket.revision,action:"answer",note:choice ?? note});
     say(style.dim("Answered · "+ticket.id));
   };
   function idleStatus(){
@@ -990,8 +991,9 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
           for (const ticket of board.snapshot().items) {
             const request=ticket.humanRequest;
             if(request?.kind!=="question") continue;
-            questions.push({id:ticket.id,revision:ticket.revision});
-            say(style.cyan(ticket.id+" · "+request.by)+"  "+request.prompt);
+            questions.push({id:ticket.id,revision:ticket.revision,choices:request.choices});
+            say(style.cyan(ticket.id+" · "+request.by)+"  "+request.prompt.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g,""));
+            request.choices?.forEach((choice,i)=>say(style.dim("  "+(i+1)+". ")+choice));
           }
           if(questions.length>1) say(style.dim("Choose a ticket with /answer CARD TEXT, or use /chat TEXT."));
         }

@@ -1418,7 +1418,7 @@ test("scheduler regression: one answer in Lead chat unblocks planning without st
   const lead=(name,args)=>board.execute({role:"lead"},name,args,{sessionId:"s",turnId:"t",callId:crypto.randomUUID()});
   const task=lead("create",{title:"Build me a scheduler app",criteria:"Build me a scheduler app"}).item;
   const ask=(card)=>lead("request_input",{id:card.id,revision:card.revision,kind:"question",
-    prompt:"What kind of scheduler should I build: a personal calendar, an appointment booking app, or a staff shift planner?"}).item;
+    choices:["Personal calendar","Appointment booking","Staff shifts"],prompt:"What kind of scheduler should I build: a personal calendar, an appointment booking app, or a staff shift planner?"}).item;
   const pending=ask(task);
   const plan=revision=>lead("plan_milestones",{id:task.id,revision,milestones:[
     {title:"Build the personal weekly calendar",criteria:"Edit events"},{title:"Verify and submit",criteria:"Events survive reload"}]});
@@ -1426,6 +1426,8 @@ test("scheduler regression: one answer in Lead chat unblocks planning without st
   await page.goto(view.url+"#write="+view.writeKey+"&view=lead");
   await page.locator("#ticket-reply").getByText(/personal calendar/).waitFor();
   const answer="start with a personal calendar with a weekly view, editable events, and storage in your browser.";
+  await page.getByRole("button",{name:"Personal calendar",exact:true}).click();
+  assert.equal(await page.locator("#agent-text").inputValue(),"Personal calendar");
   await page.locator("#agent-text").fill(answer);
   await page.locator("#agent-text").press("Enter");
   await page.locator("#ticket-reply").waitFor({state:"hidden"});

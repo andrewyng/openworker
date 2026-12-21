@@ -446,16 +446,20 @@ test("scheduler: a terminal reply resolves the displayed ticket question and wak
   execFileSync("git",["init","-q",s.work]);
   execFileSync("git",["-C",s.work,"-c","user.name=Fixture","-c","user.email=test@localhost","commit","--allow-empty","-qm","Base"]);
   const prompt=plan([call("work__create",{title:"Build me a scheduler app",criteria:"Weekly view"}),
-    call("work__request_input",{id:"work-1",revision:1,kind:"question",prompt:"What kind of scheduler?"})]);
+    call("work__request_input",{id:"work-1",revision:1,kind:"question",prompt:"What kind of scheduler?",choices:["Calendar","Booking"]})]);
   const screen=await terminal(s,[
     {expect:PROMPT,send:prompt+"\r"},
-    {expect:"Answer work-1",send:"Personal calendar with editable events and browser storage\r",timeout:30},
+    {expect:"Answer work-1",send:"1\r",timeout:30},
     // The scripted provider asks its standard example question on every
     // non-scripted turn. Reaching it proves the Board woke the Lead.
     {expect:"Answered .*work-1.*You answered the question.*Hello ExampleApp",send:"\x1b",timeout:30},
     {expect:PROMPT,send:"/exit\r",timeout:30},
   ],["--board","--approval-mode","bypass-approvals"]);
   assert.match(screen.slice(-1600),/\[pty\] ok/);
+  assert.match(screen,/1\. Calendar/);
+  const root=join(s.home,"projects",readdirSync(join(s.home,"projects"))[0]);
+  const board=JSON.parse(readFileSync(join(root,readdirSync(root).find(f=>f.startsWith("work-board-")))));
+  assert.equal(board.items[0].humanHistory[0].note,"Calendar");
 });
 
 test("Esc closes a command menu first and live commands never steer the running turn",opts,async t=>{

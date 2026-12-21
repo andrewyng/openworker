@@ -494,3 +494,24 @@ test("operator answers survive restart and stale sign-offs cannot approve a diff
   assert.ok(f.board.pendingNotices().some(n=>n.text.includes("approved")));
   assert.equal(f.room.snapshot().tasks.length,0);
 });
+
+test("Lead proposal choices survive restart and permit revision or a direct build",async t=>{
+  const f=await fixture(t);
+  const id=f.create({title:"Scheduler",criteria:"Weekly calendar"});
+  const choices=["User journey","Technical approach","Both","Just build it"];
+  const ask=(values,kind="question")=>f.change(id,"request_input",{kind,prompt:"Would a short proposal help?",choices:values});
+  assert.match(ask(choices,"review").error,/question only/);
+  assert.match(ask(["Duplicate","Duplicate"]).error,/distinct/);
+  const pending=ask(choices).item;
+  f.restart();
+  assert.deepEqual(f.get(id).humanRequest.choices,choices);
+  assert.match(f.change(id,"assign",{worker:"dev"}).error,/operator/);
+  f.board.respondAsOperator(id,{revision:pending.revision,action:"answer",note:"Both"});
+  const second=ask(["Start building","Request changes"]).item;
+  f.board.respondAsOperator(id,{revision:second.revision,action:"answer",note:"Revise the mobile flow first"});
+  const last=ask(choices).item;
+  f.board.respondAsOperator(id,{revision:last.revision,action:"answer",note:"Just build it"});
+  assert.deepEqual(f.get(id).humanHistory.map(h=>h.note),["Both","Revise the mobile flow first","Just build it"]);
+  await f.finish(id);
+  await f.finish(f.create({title:"Fix typo"}));
+});

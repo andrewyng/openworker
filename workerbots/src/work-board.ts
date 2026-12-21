@@ -44,7 +44,7 @@ type WorkReport = {
   git?: NonNullable<WorkItem["pushed"]>;
 };
 
-type HumanRequest = { kind:"question"|"review"; prompt:string; by:string; taskId?:string; at:string };
+type HumanRequest = { kind:"question"|"review"; prompt:string; choices?:string[]; by:string; taskId?:string; at:string };
 export type WorkItem = {
   humanTask?: boolean;
   humanRequest?: HumanRequest;
@@ -170,7 +170,8 @@ export const workTools = {
   ...milestoneTools,
   request_input: {
     roles:["lead","worker"], description:"Ask the local operator a question or request design sign-off on your current ticket. Include the artifact or preview location. End your turn after posting. The answer resumes the assignment. This never grants tool permissions.",
-    properties:{id:{type:"string"},revision:{type:"integer"},kind:{type:"string",enum:["question","review"]},prompt:{type:"string"}},
+    properties:{id:{type:"string"},revision:{type:"integer"},kind:{type:"string",enum:["question","review"]},prompt:{type:"string"},
+      choices:{type:"array",items:{type:"string"},maxItems:5,description:"Optional short suggested answers to a question. Free text remains available."}},
     required:["id","revision","kind","prompt"],
   },
   share_screenshot: {roles:["lead","worker"],description:"Post one of your captured Board screenshots to a channel or conversation with a short message.",properties:{channel:channelName,screenshot:{type:"string"},text:{type:"string"}},required:["channel","screenshot","text"]},
@@ -1741,6 +1742,17 @@ export class WorkBoard {
         case "request_input": {
           const prompt=shortText(args.prompt,4000);
           if (!prompt || (args.kind!=="question" && args.kind!=="review")) return {error:"Provide a question or review request."};
+          const choices:string[]=[];
+          if(args.choices!=null){
+            if(!Array.isArray(args.choices) || args.choices.length>5 || (args.kind==="review" && args.choices.length))
+              return {error:"Use up to five choices for a question only."};
+            for(const value of args.choices){
+              const label=shortText(value,120);
+              if(!label || /[\x00-\x1f\x7f-\x9f]/.test(label) || choices.includes(label))
+                return {error:"Use distinct, short, single-line answers."};
+              choices.push(label);
+            }
+          }
           const worker=actor.role==="worker";
           if (item.resolution || item.closes || item.verifies || item.subtaskGroup || item.report || item.submission || item.pushed ||
               (worker ? this.assignment(actor.taskId)?.id!==item.id || item.execution?.source==="joined" ||
@@ -1749,7 +1761,7 @@ export class WorkBoard {
                 item.status!=="backlog" && !(item.status==="running" && item.assignee==="Lead")))
             return {error:"Ask on a Lead backlog ticket or your own active, resumable assignment before submission."};
           const by=worker ? actor.name : "Lead";
-          item.humanRequest={kind:args.kind,prompt,by,at:new Date().toISOString(),taskId:worker ? actor.taskId : undefined};
+          item.humanRequest={kind:args.kind,prompt,by,...(choices.length ? {choices} : {}),at:new Date().toISOString(),taskId:worker ? actor.taskId : undefined};
           const action=by+(args.kind==="review" ? " requested your review" : " asked you a question");
           if (!this.saveItem(item,operation,undefined,undefined,undefined,{action,tool:"work.request_input",turn:ctx.turnId}))
             return {error:saveError};

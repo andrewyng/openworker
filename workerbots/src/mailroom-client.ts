@@ -1948,6 +1948,23 @@ find<HTMLFormElement>("board-question").onsubmit=async event=>{
 // Keep the target pinned to the displayed revision while the user types.
 // An answer from a second tab must not turn this draft into a regular message.
 const replyTargets = new Map<string,string>();
+function suggestedAnswers(choices:string[],input:HTMLTextAreaElement) {
+  const row=element("div",undefined,"question-choices");
+  for(const answer of choices){
+    const button=element("button",answer,"task-action");
+    button.type="button";
+    button.onclick=()=>{
+      if(!input.value.trim()){
+        input.value=answer;
+        input.dispatchEvent(new Event("input"));
+      }
+      input.focus();
+    };
+    row.append(button);
+  }
+  return row;
+}
+
 function renderTicketReply(name:string, items:WorkItem[]) {
   const panel=find("ticket-reply");
   panel.hidden=true;
@@ -1990,8 +2007,9 @@ function renderTicketReply(name:string, items:WorkItem[]) {
     if(chatInput.value.trim() || composeFiles.has(selected))return chatInput.focus();
     chatInput.value="You decide";chatInput.dispatchEvent(new Event("input"));compose.requestSubmit();
   };
-  header.append(decide);
+  if(!ticket.humanRequest!.choices?.length)header.append(decide);
   panel.append(element("div",ticket.humanRequest!.prompt));
+  if(ticket.humanRequest!.choices)panel.append(suggestedAnswers(ticket.humanRequest!.choices,chatInput));
   chatInput.placeholder="Answer "+ticket.id+"…";
   find("agent-send").setAttribute("aria-label","Send answer");
 }
@@ -5604,6 +5622,7 @@ function operatorPanel(card:WorkItem,board:NonNullable<typeof data.workBoard>) {
     };
     actions.append(button);
   }
+  if(request?.choices)panel.append(suggestedAnswers(request.choices,input));
   panel.append(input,actions,status);
   return panel;
 }

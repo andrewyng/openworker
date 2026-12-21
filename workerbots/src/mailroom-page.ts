@@ -712,7 +712,10 @@ input, select, textarea { accent-color: var(--accent); }
 #ticket-reply { margin:8px clamp(12px,3vw,38px) 0; padding:12px 16px; border:1px solid var(--line); border-radius:12px; max-height:22vh; overflow:auto; font-size:14px; overflow-wrap:anywhere }
 #ticket-reply header { display:flex; align-items:center; flex-wrap:wrap; gap:10px; color:var(--muted); margin-bottom:6px }
 #ticket-reply select { font:inherit; max-width:100% }
-#ticket-reply button { margin-left:auto }
+#ticket-reply header button { margin-left:auto }
+.question-choices {display:flex; flex-wrap:wrap; gap:6px; margin-top:8px}
+.question-choices button {font:inherit; font-size:13px; padding:5px 10px; border:1px solid var(--line); border-radius:14px; background:var(--surface); color:var(--ink)}
+.question-choices button:hover {background:var(--accent-hover)}
 .chat-compose { flex:none; margin:8px clamp(12px,3vw,38px) 18px; padding:10px 12px; background:var(--surface); border:1px solid var(--control-border); border-radius:12px; box-shadow:0 3px 12px var(--shadow) }
 .chat-compose:focus-within { border-color:var(--accent-edge) }
 .chat-compose textarea { box-sizing:border-box; width:100%; border:0; outline:0; resize:vertical; min-height:44px; max-height:20vh; font:inherit; font-size:14px; background:transparent; color:inherit }
