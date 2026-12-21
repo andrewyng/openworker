@@ -82,3 +82,19 @@ reports and integrated both changes. All four tickets were Done on refresh.
 During earlier trials the Board correctly rejected reports missing the
 commit argument. The connected verification schema now requires it. Qwen
 also retried after submitting GitHub fields in a local worktree report.
+
+### M8.6 · Observe correlation
+
+Run `node tests/parity/live/ticket.mjs --monitor` and then
+`node tests/parity/live/ticket.mjs` in separate fresh directories.
+The first command starts Standalone Serve with its bundled Monitor.
+After the Board exits, the test resumes the saved service reference,
+reads the private runtime journal and compares it with the Monitor
+overview and exported OTLP steps. It checks the session, agent, revision,
+model, trace, tool names and parent span. Content capture stays off.
+The second command uses headless Serve alone with no collector configured.
+
+Both passed on Spark with Qwen. The exported turn contained work_get and
+work_comment. The random receipt appeared in the ticket and was absent
+from both viewer responses. This checks the built-in collector for one
+Lead turn. It does not qualify an external telemetry deployment.
