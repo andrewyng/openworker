@@ -1117,14 +1117,7 @@ impl StateStore for LookupCountingStore {
 fn observer_hook_config(reference: &crate::safety::HandlerRef) -> Config {
     use crate::safety::{Hook, HookPhase};
     Config {
-        hooks: vec![Hook {
-            name: "activity".into(),
-            version: "1".into(),
-            when: HookPhase::OnEvent,
-            tools: vec![],
-            handler: reference.clone(),
-            timeout_ms: 100,
-        }],
+        hooks: vec![Hook::new("activity", HookPhase::OnEvent, reference.clone())],
         ..Default::default()
     }
 }
@@ -1222,7 +1215,13 @@ async fn idle_observer_pass_does_not_scan_sessions_without_pending_receipts() {
     lookups.lock().unwrap().clear();
     let (passes_before, scans_before) =
         (passes.load(Ordering::SeqCst), scans.load(Ordering::SeqCst));
-    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while passes.load(Ordering::SeqCst) < passes_before + 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("observer loop stopped polling");
     let seen = lookups.lock().unwrap().clone();
     assert!(
         seen.iter().all(|sid| !idle.contains(sid)),
@@ -1233,10 +1232,6 @@ async fn idle_observer_pass_does_not_scan_sessions_without_pending_receipts() {
         scans.load(Ordering::SeqCst),
         scans_before,
         "full metadata scan while idle"
-    );
-    assert!(
-        passes.load(Ordering::SeqCst) >= passes_before + 2,
-        "observer loop stopped polling"
     );
     rt.shutdown().await.unwrap();
 }

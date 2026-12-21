@@ -662,6 +662,9 @@ impl StateStore for PostgresStore {
         self.call(move |db| db.input_blob(&sid, &id, request))
     }
 
+    fn observer_sessions(&self) -> Result<Vec<Session>> {
+        self.call(db::Database::observer_sessions)
+    }
     fn pending_observers(&self, sid: &str) -> Result<Vec<Value>> {
         let sid = sid.to_owned();
         self.call(move |db| db.pending_observers(&sid))

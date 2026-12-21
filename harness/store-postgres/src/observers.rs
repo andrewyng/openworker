@@ -1,8 +1,32 @@
 use crate::db;
 use anyhow::{Context, Result};
+use openworker_runtime::store::Session;
 use serde_json::json;
 use serde_json::Value;
 impl db::Database {
+    pub(crate) fn observer_sessions(&mut self) -> Result<Vec<Session>> {
+        if self.leases.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Discover work without locking every session. Reading and settling receipts
+        // still check the lease under the session lock.
+        let rows = self.client.query(
+            "SELECT s.id, s.epoch, s.data, s.revision
+             FROM (SELECT DISTINCT session_id FROM safety_observers) pending
+             JOIN sessions s ON s.id = pending.session_id
+             WHERE s.owner = $1 AND s.expires > statement_timestamp()
+             ORDER BY s.id",
+            &[&self.owner],
+        )?;
+        rows.iter()
+            .filter(|row| {
+                let id: &str = row.get("id");
+                self.leases.get(id).copied() == Some(row.get("epoch"))
+            })
+            .map(db::metadata)
+            .collect()
+    }
+
     pub(crate) fn pending_observers(&mut self, sid: &str) -> Result<Vec<Value>> {
         {
             let epoch = self.epoch(sid)?;
