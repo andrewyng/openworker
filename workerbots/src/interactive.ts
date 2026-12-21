@@ -149,7 +149,6 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     if(questions.length===1) return "Answer "+questions[0]!.id+" · /chat for a separate message";
     if(questions.length>1) return "/answer CARD TEXT · /chat TEXT";
     const parts=[modeStatus()];
-    if(engine.options.boardRoles) parts.push("F2 Board");
     parts.push(conversation.workBoard?"Lead":"OpenWorker",conversation.statusModel.replace(/ \(.*?\)$/,""));
     if(engine.team){
       const tasks=conversation.mailroom.snapshot().tasks;
@@ -158,6 +157,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       const pending=engine.team.approvalsFor(conversation.mailroom).length;
       if(pending)parts.push(pending+" awaiting approval");
     }
+    if(engine.options.boardRoles) parts.push("F2 Board");
     return parts.join(" · ");
   }
   function switchFromTerminal(mode: ApprovalMode){

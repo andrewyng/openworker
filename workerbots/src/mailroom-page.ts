@@ -4,6 +4,8 @@ const viewIcon = '<svg class="mode-icon icon-view" viewBox="0 0 24 24" aria-hidd
 const modeCheck = '<svg class="mode-icon mode-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg>';
 const operatorIcon = '<svg class="mode-icon icon-operator" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16-1 5 5-1L21 7l-4-4L4 16Zm10-10 4 4"/></svg>';
 
+const sidebarIcon = '<svg class="rail-icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="3"/><path d="M8 3v14"/></svg>';
+
 export const page = `<!doctype html>
 <html lang="en">
 <head>
@@ -15,7 +17,8 @@ export const page = `<!doctype html>
 </head>
 <body>
   <div class="shell">
-    <aside class="sidebar">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-heading">
       <div class="brand" role="img" aria-label="OpenWorker Agent Teams CLI">
         <span>OpenWorker</span>
         <span class="brand-product">
@@ -26,6 +29,8 @@ export const page = `<!doctype html>
           </svg>
           <span>Teams CLI</span>
         </span>
+      </div>
+      <button class="sidebar-toggle" id="hide-sidebar" type="button" aria-controls="sidebar" aria-label="Hide sidebar" title="Hide sidebar">${sidebarIcon}</button>
       </div>
       <nav aria-label="Workspace">
         <div class="nav-group">
@@ -62,6 +67,7 @@ export const page = `<!doctype html>
     <main class="workspace">
       <header class="toolbar">
         <div class="header-content">
+          <button class="sidebar-toggle" id="show-sidebar" type="button" aria-controls="sidebar" aria-label="Show sidebar" title="Show sidebar" hidden>${sidebarIcon}</button>
           <a id="back-board" href="#work" hidden aria-label="Back to board">← Work board</a>
           <h1><span id="thread-icon" aria-hidden="true"></span><span id="thread-title">Work board</span></h1>
           <span id="agent-subtitle" hidden></span>
@@ -409,6 +415,7 @@ export const page = `<!doctype html>
 
       </div>
     </main>
+    <aside id="reference-preview" role="tooltip" hidden></aside>
     <dialog id="plan-dialog" aria-labelledby="plan-title">
       <h2 id="plan-title">Attach plan to ticket</h2>
       <label>Ticket <select id="plan-ticket"></select></label>
@@ -716,9 +723,11 @@ input, select, textarea { accent-color: var(--accent); }
 .chat-message summary,.event-log summary { cursor:pointer }
 .chat-note { display:block; margin:4px 0 }
 .event-log { margin:0 0 18px 41px; padding:10px 13px; border:1px solid var(--line); border-radius:7px; font-size:12px; color:var(--muted) }
-#ticket-reply { margin:8px clamp(12px,3vw,38px) 0; padding:12px 16px; border:1px solid var(--line); border-radius:12px; max-height:22vh; overflow:auto; font-size:14px; overflow-wrap:anywhere }
+#ticket-reply { width:min(var(--session-width),100% - 2 * var(--session-gutter)); margin:8px auto 0; padding:12px 16px; border:1px solid var(--line); border-radius:12px; max-height:22vh; overflow:auto; font-size:14px; overflow-wrap:anywhere }
 #ticket-reply header { display:flex; align-items:center; flex-wrap:wrap; gap:10px; color:var(--muted); margin-bottom:6px }
-#ticket-reply select { font:inherit; max-width:100% }
+#ticket-reply select { color:inherit; background:var(--surface); border:0; border-radius:5px; margin-left:-5px; font:inherit; font-size:13px; padding:3px; cursor:pointer; max-width:100% }
+#ticket-reply select:hover {background:var(--surface-muted)}
+#ticket-reply [role="status"] {color:var(--muted)}
 #ticket-reply header button { margin-left:auto }
 .question-choices {display:flex; flex-wrap:wrap; gap:6px; margin-top:8px}
 .question-choices button {font:inherit; font-size:13px; padding:5px 10px; border:1px solid var(--line); border-radius:14px; background:var(--surface); color:var(--ink)}
@@ -1079,7 +1088,7 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
  .agent-facts[open]>summary { margin-bottom:8px }
 }
 /* Workspace navigation and team inspector */
-.sidebar { display:flex; flex-direction:column; max-height:100dvh; padding:20px 12px 12px; overflow:auto }
+.sidebar { display:flex; flex-direction:column; max-height:100dvh; padding:12px; overflow:auto }
 .sidebar nav { min-height:0; overflow:auto; }
 .sidebar .brand,#settings-link { flex:none }
 .sidebar .nav-scroll {
@@ -1276,10 +1285,17 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
  #room-navigation .nav-group:has(.room-nav-empty) { display:none }
  #settings-link { grid-area:1 / 2; margin:0; }
 }
+.shell.sidebar-hidden {grid-template-columns:minmax(0,1fr);padding-left:8px}
+.sidebar-heading {display:flex;justify-content:space-between;align-items:flex-start;gap:4px;margin-bottom:12px}
+.sidebar-toggle {display:grid;place-items:center;background:none;border:0;border-radius:6px;color:var(--muted);width:28px;height:28px;flex:none}
+.sidebar-toggle:hover {background:var(--accent-soft);color:var(--ink)}
+#reference-preview {position:fixed;z-index:50;max-width:min(320px,90vw);padding:12px 15px;background:var(--surface);color:var(--ink);border:1px solid var(--line);box-shadow:0 5px 20px var(--shadow);border-radius:12px;pointer-events:none;font-size:13px;overflow-wrap:anywhere;line-height:1.5}
+#reference-preview small {display:block;font-size:12px;color:var(--muted);margin-top:3px}
+#agent-feed .local-ref {color:var(--link);text-decoration:underline;text-decoration-color:var(--control-border);text-underline-offset:3px}
 .brand {
   display:flex; flex-direction:column; align-items:flex-start; gap:3px;
-  padding:2px 8px 0; margin:0 0 18px; color:var(--ink);
-  font-size:1.24em; font-weight:700; letter-spacing:-.052em; white-space:nowrap;
+  padding:2px 0 0 8px; margin:0; color:var(--ink);
+  font-size:18px; font-weight:700; letter-spacing:-.052em; white-space:nowrap;
 }
 .brand-product { display:flex; align-items:center; gap:5px; color:var(--muted); font-size:13px; font-weight:600; letter-spacing:-.018em }
 .brand-product .brand-icon { width:14px; height:14px }
@@ -1826,6 +1842,17 @@ ${portraitCrops}
 .patch-remove { background:light-dark(#ffebea,#3d2329) }
 .turn-tool-label { overflow-wrap:anywhere }
 .turn-tool small { font-size:11px; padding:1px 6px; border-radius:4px; background:var(--surface-muted) }
+.activity-group summary {display:flex;align-items:center;gap:7px;cursor:pointer;color:var(--muted);font-size:13px;list-style:none}
+.activity-group summary::-webkit-details-marker {display:none}
+.activity-group>summary::after {content:"";width:5px;height:5px;border:solid currentColor;border-width:0 1px 1px 0;transform:rotate(-45deg)}
+.activity-group[open]>summary::after {transform:rotate(45deg)}
+.activity-group>ol {list-style:none; padding-left:18px;margin:5px 0 0}
+.lead-work[data-live=true] .turn-commentary {font-size:14px;line-height:1.5}
+.lead-thread-message .lead-work[data-live=true] .lead-work-body {border:0; padding:0}
+.lead-thread-message .lead-work[data-live=true] .turn-steps>li {border:0}
+.lead-work[data-live=true] .turn-commentary .turn-event-time {position:absolute;clip-path:inset(50%)}
+.lead-work[data-live=true] .turn-filter-row {display:none}
+.lead-work .activity-errors {color:var(--warning);margin-left:6px}
 .turn-commentary { color:var(--ink); font-size:13px }
 .lead-thread-message.agent .chat-body { flex:1 }
 .lead-thread-message.agent .chat-body header > strong { font-weight:500 }

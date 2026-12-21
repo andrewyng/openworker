@@ -87,6 +87,20 @@ let workRevision = "";
 let chooseInitialView = true;
 let agentRevision = "";
 
+const sidebar=find("sidebar"), hideSidebar=find("hide-sidebar"), showSidebar=find("show-sidebar");
+function sidebarVisible(visible:boolean, remember:boolean) {
+  sidebar.hidden=!visible;
+  showSidebar.hidden=visible;
+  sidebar.parentElement!.classList.toggle("sidebar-hidden",!visible);
+  if(remember) {
+    (visible ? hideSidebar : showSidebar).focus();
+    try { localStorage.setItem("openworker.sidebar",visible?"shown":"hidden"); } catch { /* Storage is optional. */ }
+  }
+}
+hideSidebar.onclick=()=>sidebarVisible(false,true);
+showSidebar.onclick=()=>sidebarVisible(true,true);
+try { sidebarVisible(localStorage.getItem("openworker.sidebar")!=="hidden",false); } catch { /* Start expanded. */ }
+
 function workerNames(): string[] {
   return [...new Set([...(data.workers ?? (data.worker ? [data.worker] : [])), ...Object.keys(data.workBoard?.roles ?? {})])];
 }
@@ -1112,6 +1126,7 @@ function elapsedText(start: number, finish: number) {
 
 function activityStatus(status: TraceStatus | MailroomTask["status"], start: number, finish: number | undefined, pending: boolean) {
   const label=element("span",undefined,"work-status");
+  label.dataset.state=status;
   const live=status==="running" || status==="waiting";
   if (live && pending) label.textContent="Waiting for your approval";
   else if (status==="running") {
@@ -1428,10 +1443,39 @@ function turnSteps(calls: ToolCall[], updates: {time:string; text:string; order?
   return steps;
 }
 
+// Use recorded operations only. Never infer success from a command string.
+function activityCategory(step:TurnStep) {
+  const call=step.call;
+  if(call?.outcome==="Failed" || call?.decision?.startsWith("Denied"))return;
+  if(step.scope==="changes")return "Board updates";
+  if(!call || call.outcome!=="Finished")return;
+  if(step.scope==="board")return "Board calls";
+  if(["coding.read_file","coding.search_files","coding.list_files"].includes(call.tool))return "file lookups";
+  if(["coding.write_file","coding.apply_patch","coding.edit_file"].includes(call.tool))return "file edits";
+  if(call.tool.startsWith("coding.git_"))return "Git operations";
+  if(call.tool==="coding.run_shell")return "shell commands";
+  return "other tool calls";
+}
+
 function activityList(steps:TurnStep[], empty:string) {
   if (!steps.length) return element("p",empty,"turn-empty");
   const list = element("ol",undefined,"turn-steps");
-  list.append(...steps.map(step=>step.node));
+  for(let i=0;i<steps.length;){
+    const first=steps[i]!,category=activityCategory(first);
+    let end=i+1;
+    while(category && end<steps.length && activityCategory(steps[end]!)===category)end++;
+    if(end===i+1)list.append(first.node);
+    else {
+      const row=element("li"), group=element("details",undefined,"activity-group");
+      group.dataset.group=first.call?.id ?? first.time+"/"+first.order+"/"+category;
+      const summary=element("summary");
+      summary.append(activityIcon(first.call?.tool ?? "work.assign"),document.createTextNode((end-i)+" "+category));
+      const events=element("ol");
+      events.append(...steps.slice(i,end).map(step=>step.node));
+      group.append(summary,events);row.append(group);list.append(row);
+    }
+    i=end;
+  }
   return list;
 }
 
@@ -1485,6 +1529,9 @@ function activityDisclosure(key:string, status:HTMLElement, steps:TurnStep[], wo
   }
   const summary=element("summary");
   summary.append(status);
+  block.dataset.live=String(status.dataset.state==="running" || status.dataset.state==="waiting");
+  const failures=steps.filter(s=>s.call?.outcome==="Failed" || s.call?.decision?.startsWith("Denied")).length;
+  if(failures)summary.append(element("span",failures+" failed or denied","activity-errors"));
   block.append(summary);
   appendActivityFilter(block,key,steps);
   return block;
@@ -1567,6 +1614,81 @@ function workerTurn(task:MailroomTask, entry:AssignmentTimelineEntry|undefined, 
   return row;
 }
 
+// Resolve only references present in the current local Board snapshot.
+type LocalRef = {route:string;title:string;detail:string};
+let localRefs=new Map<string,LocalRef>();
+function indexReferences(board:SessionViewSnapshot["workBoard"]){
+  localRefs=new Map();
+  if(!board)return;
+  const ambiguous=new Set<string>();
+  for(const item of board.items){
+    const route="task/"+item.id;
+    localRefs.set(item.id,{route,title:item.title,detail:[item.id,workLabels[item.status],item.assignee ?? "Unassigned"].join(" · ")});
+    for(const hash of [item.integrated?.commit,item.submission?.commit]){
+      if(!hash || !/^[\da-f]{40,64}$/.test(hash))continue;
+      const label=item.integrated?.commit===hash?"Integrated":"Submitted";
+      const entry={route,title:label+" · "+hash.slice(0,12),detail:item.id+" · "+item.title};
+      for(const token of [hash,hash.slice(0,7),hash.slice(0,8),hash.slice(0,12)]){
+        const old=localRefs.get(token);
+        if(old && old.route!==route)ambiguous.add(token);
+        else localRefs.set(token,entry);
+      }
+    }
+  }
+  for(const token of ambiguous)localRefs.delete(token);
+  for(const name of ["Lead",...workerNames()]){
+    const agent=name==="Lead"?"lead":"worker:"+name;
+    const info=agentInfo(agent);
+    const task=info.current[0] ?? info.waiting[0];
+    const detail=[fieldLabel(info.role),info.model && modelName(info.model),task ? task.id+" · "+task.title : info.status].filter(Boolean).join(" · ");
+    if(!localRefs.has(name))localRefs.set(name,{route:chatRoute(agent),title:name,detail});
+  }
+}
+
+function appendLocalText(container:HTMLElement,text:string) {
+  let offset=0;
+  for(const match of text.matchAll(/(?<![\w./-])@?([a-zA-Z0-9][\w-]*)(?![\w/-])/g)){
+    const ref=localRefs.get(match[1]!);
+    if(!ref)continue;
+    const link=routeLink(match[0],ref.route,"local-ref");
+    link.dataset.reference=match[1];
+    container.append(document.createTextNode(text.slice(offset,match.index)),link);
+    offset=match.index+match[0].length;
+  }
+  container.append(document.createTextNode(text.slice(offset)));
+}
+
+const tip=find("reference-preview");
+let previewLink:HTMLAnchorElement|undefined;
+function dismissPreview(){
+  previewLink?.removeAttribute("aria-describedby");
+  previewLink=undefined;
+  tip.hidden=true;
+}
+function previewReference(event:Event){
+  const link=(event.target as Element).closest<HTMLAnchorElement>("a");
+  if(!link || link===previewLink)return;
+  const ref=localRefs.get(link.dataset.reference ?? link.textContent?.trim() ?? "");
+  if(!ref || link.getAttribute("href")!=="#"+ref.route)return;
+  dismissPreview();
+  previewLink=link;
+  tip.replaceChildren(element("strong",ref.title),element("small",ref.detail));
+  tip.hidden=false;
+  link.setAttribute("aria-describedby",tip.id);
+  const box=link.getBoundingClientRect();
+  tip.style.left=Math.max(8,Math.min(box.left,innerWidth-tip.offsetWidth-10))+"px";
+  tip.style.top=Math.max(8,box.bottom+tip.offsetHeight+12<innerHeight ? box.bottom+6 : box.top-tip.offsetHeight-6)+"px";
+}
+const sessionFeed=find("agent-feed");
+sessionFeed.addEventListener("mouseover",previewReference);
+sessionFeed.addEventListener("focusin",previewReference);
+sessionFeed.addEventListener("mouseout",()=>{if(previewLink!==document.activeElement)dismissPreview();});
+sessionFeed.addEventListener("focusout",dismissPreview);
+sessionFeed.addEventListener("scroll",dismissPreview);
+window.addEventListener("hashchange",dismissPreview);
+window.addEventListener("resize",dismissPreview);
+window.addEventListener("keydown",e=>{if(e.key==="Escape")dismissPreview();});
+
 function appendChatLinks(container:HTMLElement,text:string){
   const pattern=/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>`]+)/gi;
   let offset=0;
@@ -1574,13 +1696,13 @@ function appendChatLinks(container:HTMLElement,text:string){
     const raw=match[2] ?? match[3]!;
     const href=match[2] ? raw : raw.replace(/[.,!?)]+$/,"");
     if(!URL.canParse(href))continue;
-    container.append(document.createTextNode(text.slice(offset,match.index)));
+    appendLocalText(container,text.slice(offset,match.index));
     const link=element("a",match[1] ?? href);
     link.href=href;link.target="_blank";link.rel="noopener noreferrer";
     container.append(link,document.createTextNode(raw.slice(href.length)));
     offset=match.index+match[0].length;
   }
-  container.append(document.createTextNode(text.slice(offset)));
+  appendLocalText(container,text.slice(offset));
 }
 
 // Render the common inline markup without interpreting message text as HTML.
@@ -1701,6 +1823,8 @@ function renderAgent(): void {
   const key = JSON.stringify([selected,historyMode,runId,chatTaskId,board,approvals,data.approvalSettings,data.approvalGrants,data.modelSettings?.roleConnectors,data.modelSettings?.lead,data.modelSettings?.nativeDefault,!!writeKey,data.sessionTrace,data.messages,data.tasks,usageHour]);
   if (key === agentRevision) return;
   agentRevision = key;
+  dismissPreview();
+  indexReferences(board);
   const feed = find("agent-feed");
   const changed = feed.dataset.thread !== selected;
   const previousTop = feed.scrollTop;
@@ -1713,6 +1837,7 @@ function renderAgent(): void {
   const focused = document.activeElement;
   const focusedTab = focused instanceof HTMLSelectElement && focused.closest(".turn-filter-row") ? focused.id : undefined;
   const focusedSummary = focused?.closest<HTMLDetailsElement>("#agent-feed details")?.dataset.key;
+  const previous = new Map([...feed.querySelectorAll<HTMLDetailsElement>("details.lead-work")].map(d=>[d.dataset.key,d]));
   const expanded = new Set([...feed.querySelectorAll<HTMLDetailsElement>("details[open]")].map(d=>d.dataset.key));
   feed.dataset.thread=selected;
   const changes=board?.leadActivity ?? [];
@@ -1739,19 +1864,20 @@ function renderAgent(): void {
         add(turn.time,"req-"+turn.id,leadMessage("You",turn.request,turn.time,"user","CLI"));
       const pendingTools = new Set(approvals.filter(request => (request.turnId ?? activeTurnId) === turn.id)
         .map(request => request.tool.replace("__",".")));
-      if (!expanded.has("work-"+turn.id)) leadFilters.delete(turn.id);
+      if (!expanded.has("work-"+turn.id) || (turn.finishedAt && previous.get("work-"+turn.id)?.dataset.live==="true")) leadFilters.delete(turn.id);
       const updates = [...(turn.messages ?? []), ...(!turn.finishedAt && turn.draft ? [turn.draft] : [])]
         .filter(update=>update.text !== turn.result);
-      const intro = updates.shift();
+      // Progress belongs inside the disclosure, including the first message.
+      // When the final answer arrives the whole progress stream folds together.
+      const replyText=turn.result || (turn.status==="completed" ? updates.pop()?.text : undefined);
       const disclosure = leadDisclosure(turn,changes.filter(change=>change.turn===turn.id),pendingTools,updates);
-      if (intro || disclosure || turn.result) {
-        const reply=leadMessage("Lead",turn.result ?? "",turn.time,"agent",automatic?"Board update":undefined);
+      if (disclosure || replyText) {
+        const reply=leadMessage("Lead",replyText ?? "",turn.time,"agent",automatic?"Board update":undefined);
         const body=reply.querySelector(".chat-body")!;
         const result=body.lastElementChild!;
-        if (intro) body.insertBefore(publicMessageText(intro.text),result);
         if (disclosure) body.insertBefore(disclosure,result);
-        if (!turn.result) result.remove();
-        else if(writeKey && board && turn.status==="completed"){
+        if (!replyText) result.remove();
+        else if(writeKey && board && turn.result && turn.status==="completed"){
           const attached=board.items.filter(c=>c.plans?.some(p=>p.turn===turn.id));
           for(const c of attached)body.append(routeLink("Plan on "+c.id,"task/"+c.id,"chat-plan"));
           const button=element("button",attached.length?"Attach elsewhere":"Attach as plan","chat-plan");
@@ -1787,7 +1913,7 @@ function renderAgent(): void {
       assigned.append(activityIcon("work.assign"),document.createTextNode("Assigned to "+name+" · "),
         card ? routeLink(card.id+" · "+card.title,"task/"+card.id) : element("span",runTitle(task.text,"Worker assignment")));
       add(entry?.time || task.createdAt,"assigned-"+task.id,assigned);
-      if(!expanded.has("activity-"+task.id))leadFilters.delete("worker-"+task.id);
+      if(!expanded.has("activity-"+task.id) || (task.status!=="running" && task.status!=="waiting" && previous.get("activity-"+task.id)?.dataset.live==="true"))leadFilters.delete("worker-"+task.id);
       add(task.createdAt,"activity-"+task.id,workerTurn(task,entry,approvals,number));
     }
   }
@@ -1814,7 +1940,16 @@ function renderAgent(): void {
     const heading=time ? formatDate.format(date) : "Assignment date unavailable";
     if (heading!==day) {day=heading;content.append(element("div",heading,"chat-day"));}
     const details=node instanceof HTMLDetailsElement ? node : node.querySelector("details");
-    if (details) {details.dataset.key=key;details.open=expanded.has(key);}
+    if (details) {
+      details.dataset.key=key;
+      const old=previous.get(key);
+      const live=details.dataset.live==="true";
+      details.open=live ? old?.open ?? true : old?.dataset.live!=="true" && expanded.has(key);
+      if(old && details.open){
+        const opened=new Set([...old.querySelectorAll<HTMLDetailsElement>(".activity-group[open]")].map(group=>group.dataset.group));
+        for(const group of details.querySelectorAll<HTMLDetailsElement>(".activity-group"))group.open=opened.has(group.dataset.group);
+      }
+    }
     if (node.matches(".chat-message")) node.dataset.message = selected + "/" + key;
     node.dataset.chatRow = key;
     content.append(node);

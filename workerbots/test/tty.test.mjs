@@ -322,7 +322,7 @@ test("tmux keeps both Lead replies visible after resizing a detached session", {
   assert.equal(rendered.match(/Resource fixture finished/g)?.length,2);
   assert.equal(rendered.match(/TEST_RESOURCE_GRANTS/g)?.length,2);
   assert.doesNotMatch(rendered,/@ tickets|\/ commands/);
-  assert.match(rendered.trimEnd().split("\n").at(-1),/Ask me · Shift\+Tab to switch · Lead/);
+  assert.match(rendered.trimEnd().split("\n").at(-1),/Ask me · Shift\+Tab to switch · Lead .*F2 Board/);
   send("/exit");
 });
 

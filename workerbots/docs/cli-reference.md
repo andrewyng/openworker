@@ -300,13 +300,17 @@ For eligible requests in Lead chat or **Approvals**, a timed permission can cove
 
 The host serves a loopback Board while the CLI runs. `/board` opens **Operator mode**. The private link grants editing, messaging and approval access. Do not paste it into a ticket, commit or shared log. With redirected output, the CLI prints the location of a private links file. `/board view-only` opens **View mode** even in a browser previously authorized to operate this Board. An authorized tab can switch modes. Viewers can still read the Board and its evidence. A loopback link only works on the host unless you arrange a separate connection.
 
+Use **Hide sidebar** next to OpenWorker to reclaim the left panel. **Show sidebar** in the header restores it. The browser remembers the setting. Hover over a linked ticket, agent or known local commit in chat, or focus it with the keyboard, to preview its Board details. Press Esc to dismiss the preview.
+
+While an agent works, expand groups of related operations to see individual commands, results and times. Completed progress folds under **Worked for**. Open it to inspect failures or filter for Board changes. Questions and approvals stay actionable above the composer.
+
 Open an agent’s chat and select the **Inspect session** sidebar icon in the upper right to see current and queued tickets, milestone progress, recent completions, context usage, skills and approvals. **Agent messages** links handoffs and replies to their assignments and opens the agent’s DMs and group chats. On a ticket, **Activity** keeps the assignment, submission and review together.
 
 In **Tools & MCP**, Operator mode shows registered native session tools and MCP tools assigned to the role. External runtimes and View mode show tools seen in recorded activity. Context estimates, token totals and compaction counts depend on what the runtime reports.
 
 In **New task**, choose Unassigned, Let Lead assign, a role or a named worker. Routing to the Lead requests triage and dispatch. A reserved card waits if the worker is busy or offline. Change routing while the card is in Backlog. A direct operator message can steer an active native task or wait for the next assignment. Compatible chats accept one UTF-8 text file up to 64 KiB or one PNG, JPEG or WebP up to 1 MiB.
 
-Use **Team → Add agent** to add a managed worker or invite another client. Custom roles save instructions, a capability summary, tags and skill references. **Tiles**, **List** and **Canvas** show the roster. **Readiness** helps diagnose runtime and model configuration. Pause idle workers, drain busy ones or resume them from Team. Draining lets the active task finish and releases unstarted assignments to Backlog.
+Use **Team → Add agent** to add a managed worker or invite another client. Custom roles save instructions, a capability summary, tags and skill references. **Tiles**, **List** and **Canvas** show the roster. Pause idle workers, drain busy ones or resume them from Team. Draining lets the active task finish and releases unstarted assignments to Backlog.
 
 ### Take a task or review a mock
 
@@ -390,7 +394,7 @@ Use up to 12 actions. A click matches exact visible text. Key choices are Tab, E
 
 ### Activity and usage
 
-Open a ticket’s **Activity** to inspect assignments, evidence, reviews and retries. The agent view groups tools and decisions by turn. **Diagnostics** exposes Mailroom and session traces. Use `/board usage` for measured session totals or `/board usage work-1` for a single ticket. Each attempt has its own record. Verification usage contributes once to its source ticket. Unattributed Lead usage stays under coordination.
+Open a ticket’s **Activity** to inspect assignments, evidence, reviews and retries. The agent view groups tools and decisions by turn. Use **Inspect session** for agent messages, tools and usage. Use `/board usage` for measured session totals or `/board usage work-1` for a single ticket. Each attempt has its own record. Verification usage contributes once to its source ticket. Unattributed Lead usage stays under coordination.
 
 Usage receipts live in `telemetry.sqlite` alongside project journals. Cached input is part of input. A context estimate for the most recent call is separate from cumulative usage. Missing measurements appear as **Not reported** or **partial**. These counts cannot tell you how much of an account’s subscription allowance remains.
 

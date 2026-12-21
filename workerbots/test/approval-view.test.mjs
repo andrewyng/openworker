@@ -1122,6 +1122,15 @@ test("desktop sidebar gives agent names room and leaves the composer usable with
   const {page,view,errors}=await inspectorFixture(t);
   await page.goto(view.url+"#write="+view.writeKey+"&view=lead");
   const sidebar=page.locator(".sidebar"),inspect=page.locator("#agent-tasks");
+  await page.locator("#hide-sidebar").focus();
+  await page.keyboard.press("Enter");
+  await sidebar.waitFor({state:"hidden"});
+  assert.ok(await page.locator("#show-sidebar").evaluate(el=>el===document.activeElement));
+  await page.reload();
+  await page.locator("#show-sidebar").waitFor();
+  assert.ok((await page.locator(".workspace").boundingBox()).width>1200);
+  await page.locator("#show-sidebar").click();
+  await sidebar.waitFor();
   await page.locator("#agent-inspect").click();
   await inspect.waitFor();
   for(const [width,expected] of [[1440,260],[1260,260],[1100,231],[920,200]]){
@@ -1297,7 +1306,7 @@ test("agent chat shows elapsed work, safe links in bold text and a live clock in
   const clock=feed.locator("[data-working-since]");
   const initial=await clock.innerText();
   await page.waitForFunction(value=>document.querySelector("#agent-feed [data-working-since]").textContent!==value,initial);
-  assert.equal(await feed.locator(".lead-work[open]").count(),1);
+  assert.equal(await feed.locator(".lead-work[open]").count(),2);
   const dot=feed.locator(".working-dots span").first();
   await page.emulateMedia({reducedMotion:"no-preference"});
   assert.equal(await dot.evaluate(el=>getComputedStyle(el).animationName),"work-pulse");
@@ -1494,4 +1503,41 @@ test("operator previews a Lead reply and explicitly attaches Markdown to the cho
   assert.equal(await page.getByText("Download Markdown").getAttribute("download"),"work-1-plan-v1.md");
   assert.equal(board.snapshot().items[1].plans,undefined);
   assert.equal(room.snapshot().tasks.length,0);
+});
+
+test("live tools group around commentary, fold on completion and preview only known local references",async t=>{
+  const {page,view,snapshot,errors}=await inspectorFixture(t);
+  const time=i=>new Date(Date.now()-20000+i*1000).toISOString();
+  const events=[1,2,4,5,6].map(i=>({kind:"tool",label:"coding.run_shell",detail:i===6?"Failed":"Finished",
+    time:time(i),callId:"call-"+i,commandName:"git status"}));
+  const turn={id:"tools",time:time(0),status:"running",model:"test",events,messages:[
+    {time:time(3),text:"Checking the second folder."}]};
+  snapshot.sessionTrace.turns=[turn];
+  snapshot.workBoard.items[0].integrated={commit:"abcdef12"+"0".repeat(32),branch:"demo"};
+  await page.goto(view.url+"#lead");
+  const feed=page.locator("#agent-feed"),groups=feed.locator(".activity-group");
+  await groups.first().waitFor();
+  assert.equal(await groups.count(),2);
+  assert.equal(await groups.first().locator("summary").first().innerText(),"2 shell commands");
+  await feed.getByText("Checking the second folder.").waitFor();
+  await groups.first().locator("summary").first().click();
+  assert.equal(await groups.first().locator(".turn-tool:visible").count(),2);
+  Object.assign(turn,{status:"completed",finishedAt:time(9),result:"Ask finch about work-1 and \x60abcdef12\x60. No link for work-99."});
+  await feed.getByText(/Worked for 9s/).waitFor();
+  assert.equal(await feed.locator("details.lead-work[open]").count(),0);
+  await feed.getByText("1 failed or denied").waitFor();
+  const ref=name=>feed.getByRole("link",{name,exact:true});
+  const tip=page.getByRole("tooltip");
+  await ref("finch").hover();
+  await tip.getByText(/Implementer/).waitFor();
+  await ref("work-1").focus();
+  await tip.getByText("Keyboard navigation").waitFor();
+  await page.keyboard.press("Escape");
+  await tip.waitFor({state:"hidden"});
+  await ref("abcdef12").hover();
+  await tip.getByText(/Integrated/).waitFor();
+  assert.equal(await ref("work-99").count(),0);
+  await ref("work-1").click();
+  await page.waitForURL(/#task\/work-1$/);
+  assert.deepEqual(errors,[]);
 });
