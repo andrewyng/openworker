@@ -82,6 +82,7 @@ pub fn export_attribute(key: &str, value: &str) -> bool {
             && serde_json::from_str::<GuardrailEvidence>(value).is_ok_and(|e| e.valid());
     }
     metadata_attribute(key, value)
+        || (key == attributes::SAFETY_BLOCKED_ITEMS && value.parse::<i64>().is_ok_and(|n| n > 0))
         || (key == attributes::MODEL_REQUEST_ID && bounded_identifier(value))
         || attributes::field(key)
             .is_some_and(|f| f.capture == attributes::CaptureClass::Full && value.len() <= 65539)
@@ -778,6 +779,20 @@ impl Span {
             && bounded_identifier(id)
         {
             self.push_attribute(attributes::MODEL_REQUEST_ID, id.to_owned());
+        }
+    }
+    /// Total withheld items reported by enforcing result hooks. No payload data.
+    pub fn blocked_items(&mut self, count: usize) {
+        if count > 0
+            && self
+                .record
+                .as_ref()
+                .is_some_and(|r| r.operation == Operation::SafetyCheck)
+        {
+            self.push_attribute(
+                attributes::SAFETY_BLOCKED_ITEMS,
+                count.min(i64::MAX as usize).to_string(),
+            );
         }
     }
     pub fn purpose(&mut self, purpose: ModelPurpose) {

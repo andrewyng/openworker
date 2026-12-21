@@ -65,6 +65,7 @@ pub const COMPLETION: &str = "gen_ai.completion";
 pub const TOOL_ARGUMENTS: &str = "gen_ai.tool.call.arguments";
 pub const TOOL_RESULT: &str = "gen_ai.tool.call.result";
 pub const ERROR_TYPE: &str = "error.type";
+pub const SAFETY_BLOCKED_ITEMS: &str = "openworker.safety.blocked_items";
 pub static FIELDS: &[Field] = &[
     Field {
         key: SERVICE_NAME,
@@ -315,6 +316,12 @@ pub static FIELDS: &[Field] = &[
     Field {
         key: ERROR_TYPE,
         kind: Kind::String,
+        capture: CaptureClass::Typed,
+        metric_dimension: false,
+    },
+    Field {
+        key: SAFETY_BLOCKED_ITEMS,
+        kind: Kind::Int,
         capture: CaptureClass::Typed,
         metric_dimension: false,
     },

@@ -160,6 +160,9 @@ async fn content_off_generations_have_usage_identity_and_links_without_names_or_
             span.first_output();
             span.finish(outcome);
         }
+        let mut guard = t.span(Operation::SafetyCheck, Some("PRIVATE_SESSION"), None);
+        guard.blocked_items(2);
+        guard.finish(Outcome::Denied);
         let mut tool = t.span(Operation::Tool, Some("PRIVATE_SESSION"), None);
         tool.usage(88888, 88888);
         tool.metadata(a::TOOL_NAME, "PRIVATE_TOOL");
@@ -224,7 +227,12 @@ async fn content_off_generations_have_usage_identity_and_links_without_names_or_
             _ => panic!(),
         }
     }
-    assert_eq!(spans.len(), 9); // two segments, three completions/starts, one tool; skewed wait withheld
+    assert_eq!(spans.len(), 10);
+    let guard = spans.iter().find(|s| s.name == "safety.check").unwrap();
+    assert_eq!(
+        attr(&guard.attributes, a::SAFETY_BLOCKED_ITEMS),
+        Some(&V::IntValue(2))
+    );
     let generations: Vec<_> = spans
         .iter()
         .filter(|s| string(&s.attributes, a::OBSERVATION_TYPE) == "generation")

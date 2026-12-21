@@ -305,6 +305,13 @@
       "type": "string",
       "capture": "typed",
       "metric_dimension": false
+    },
+    {
+      "constant": "SAFETY_BLOCKED_ITEMS",
+      "key": "openworker.safety.blocked_items",
+      "type": "int",
+      "capture": "typed",
+      "metric_dimension": false
     }
   ]
 }

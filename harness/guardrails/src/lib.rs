@@ -494,6 +494,11 @@ pub struct Context {
 )]
 pub enum Decision {
     Allow,
+    /// An enforcing AfterTool hook reports items already withheld by the
+    /// application. This releases the existing result without editing it.
+    AllowWithBlockedItems {
+        blocked_items: usize,
+    },
     Alert,
     Block {
         code: String,
@@ -511,6 +516,9 @@ impl Decision {
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::Allow | Self::Alert => {}
+            Self::AllowWithBlockedItems { blocked_items } => {
+                ensure!(*blocked_items > 0, "Missing withheld item count")
+            }
             Self::Block {
                 code,
                 feedback_to_model,
@@ -580,6 +588,14 @@ pub struct Finding {
     pub match_count: usize,
     pub duration_ms: u64,
 }
+const CONTENT_WITHHELD: &str = "CONTENT_WITHHELD";
+
+impl Finding {
+    pub fn reports_blocked_items(&self) -> bool {
+        self.outcome == "allow" && self.code.as_deref() == Some(CONTENT_WITHHELD)
+    }
+}
+
 #[cfg(feature = "engine")]
 fn unavailable(context: &Context, name: &str, version: &str) -> Finding {
     Finding {

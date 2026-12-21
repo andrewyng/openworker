@@ -467,9 +467,18 @@ impl Runtime {
                 });
             }
         }
+        let withheld = result.as_ref().map_or(0, |r| {
+            r.findings
+                .iter()
+                .filter(|f| f.reports_blocked_items())
+                .fold(0usize, |n, f| n.saturating_add(f.match_count))
+        });
+        if withheld > 0 {
+            observation.blocked_items(withheld);
+        }
         observation.finish(match &result {
             Ok(r) if r.unavailable => Outcome::Error,
-            Ok(r) if r.block.is_some() => Outcome::Denied,
+            Ok(r) if r.block.is_some() || withheld > 0 => Outcome::Denied,
             Ok(_) => Outcome::Ok,
             Err(_) => Outcome::Error,
         });

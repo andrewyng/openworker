@@ -242,7 +242,12 @@ impl Sink for OtelSink {
                     .iter()
                     .take(12)
                     .filter(|(key, value)| crate::export_attribute(key, value) && seen.insert(*key))
-                    .map(|(key, value)| KeyValue::new(*key, value.clone())),
+                    .filter_map(|(key, value)| {
+                        if *key == a::SAFETY_BLOCKED_ITEMS {
+                            return Some(KeyValue::new(*key, value.parse::<i64>().ok()?));
+                        }
+                        Some(KeyValue::new(*key, value.clone()))
+                    }),
             );
             // Cross-worker wall clocks can disagree. Preserve the unknown wait in
             // recording/logs; do not export an invalid negative-duration span.

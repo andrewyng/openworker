@@ -186,7 +186,7 @@ pub async fn apply_scoped(
                 {
                     Ok(d)
                         if d.validate().is_ok()
-                            && !matches!(&d, Decision::Allow | Decision::Alert) =>
+                            && matches!(&d, Decision::Block { .. } | Decision::Replace { .. }) =>
                     {
                         d
                     }
@@ -206,15 +206,12 @@ pub async fn apply_scoped(
             },
         };
         match decision {
-            Decision::Allow | Decision::Alert => out.findings.push(finding(
-                &context,
-                &rule.name,
-                &rule.version,
-                "allow",
-                None,
-                count,
-                started,
-            )),
+            Decision::Allow | Decision::Alert | Decision::AllowWithBlockedItems { .. } => {
+                out.findings
+                    .push(unavailable(&context, &rule.name, &rule.version));
+                out.unavailable = true;
+                return Ok(out);
+            }
             Decision::Replace { text } => {
                 ensure!(text.len() <= MAX_TEXT, "Replacement exceeds safety limit");
                 out.text = text;
@@ -323,6 +320,19 @@ pub async fn apply_scoped(
                 0,
                 started,
             )),
+            Ok(Decision::AllowWithBlockedItems { blocked_items })
+                if hook.when == HookPhase::AfterTool && !shadow && blocked_items > 0 =>
+            {
+                out.findings.push(finding(
+                    &context,
+                    &hook.name,
+                    &hook.version,
+                    "allow",
+                    Some(CONTENT_WITHHELD.into()),
+                    blocked_items,
+                    started,
+                ));
+            }
             Ok(Decision::Alert) => {
                 out.findings.push(finding(
                     &context,
