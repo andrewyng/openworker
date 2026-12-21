@@ -5067,6 +5067,34 @@ impl Runtime {
         self.drive_segment(sid, clients, tools, None).await
     }
 
+    async fn start_with_recall(&self, sid: &str, event_data: Value) -> Result<()> {
+        let mut recall = None;
+        let started = self.update(sid, "turn_started", event_data, |s| {
+            let t = s.turn.as_mut().context("No turn")?;
+            if t.status == "cancelling" {
+                bail!("Turn cancelling");
+            }
+            t.status = "running".into();
+            if let Some(config) = s.integrations.auto_recall {
+                // Claim once with the durable start, before any external I/O.
+                if s.integrations.recall_turn.as_ref() != Some(&t.id)
+                    && t.iterations == 0
+                    && s.history
+                        .last()
+                        .is_some_and(|v| v["role"] == "user" && v["_runtime_notice"].is_null())
+                {
+                    s.integrations.recall_turn = Some(t.id.clone());
+                    recall = Some(config);
+                }
+            }
+            Ok(())
+        })?;
+        if let Some(config) = recall {
+            Box::pin(self.recall_memories(&started, config)).await?;
+        }
+        Ok(())
+    }
+
     async fn drive_segment(
         &self,
         sid: &str,
@@ -5105,31 +5133,9 @@ impl Runtime {
                 decisions: vec![],
             });
         }
-        let mut recall = None;
-        let started = self.update(sid, "turn_started", json!({"guardrails":rules}), |s| {
-            let t = s.turn.as_mut().context("No turn")?;
-            if t.status == "cancelling" {
-                bail!("Turn cancelling");
-            }
-            t.status = "running".into();
-            if let Some(config) = s.integrations.auto_recall {
-                // Claim once with the durable start, before any external I/O.
-                if s.integrations.recall_turn.as_ref() != Some(&t.id)
-                    && t.iterations == 0
-                    && s.history
-                        .last()
-                        .is_some_and(|v| v["role"] == "user" && v["_runtime_notice"].is_null())
-                {
-                    s.integrations.recall_turn = Some(t.id.clone());
-                    recall = Some(config);
-                }
-            }
-            Ok(())
-        })?;
-        if let Some(config) = recall {
-            Box::pin(self.recall_memories(&started, config)).await?;
-        }
-        drop(started);
+        // Keep the session snapshot used by recall out of the turn loop's
+        // future. Nested child cleanup needs that stack space even with recall off.
+        Box::pin(self.start_with_recall(sid, json!({"guardrails":rules}))).await?;
         loop {
             match Box::pin(self.drain_tool_queue(sid, &clients, &tools)).await? {
                 AfterTools::Wait => return Ok(()),
