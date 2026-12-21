@@ -75,6 +75,14 @@ fn install_trigger(db: &Connection) -> Result<()> {
     Ok(())
 }
 impl Store {
+    /// Same order as `list_metadata`, limited to sessions with outbox rows.
+    pub fn observer_sessions(&self) -> Result<Vec<Session>> {
+        let mut q = self.db.prepare(
+            "SELECT data FROM sessions WHERE id IN (SELECT session_id FROM safety_observers) ORDER BY rowid DESC",
+        )?;
+        let rows = q.query_map([], |r| r.get::<_, String>(0))?;
+        rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+    }
     pub fn pending_observers(&self, sid: &str) -> Result<Vec<Value>> {
         {
             self.metadata(sid)?;

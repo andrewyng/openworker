@@ -46,7 +46,8 @@ impl Runtime {
         handle.spawn(async move {
             loop {
                 if stop.is_cancelled() {break;}
-                let sessions=store.lock().unwrap().list_metadata().unwrap_or_default();
+                // Only sessions with outbox rows; idle sessions cost nothing per pass.
+                let sessions=store.lock().unwrap().observer_sessions().unwrap_or_default();
                 let mut batch=tokio::task::JoinSet::new();
                 for s in sessions {
                     let pending=store.lock().unwrap().pending_observers(&s.id).unwrap_or_default();
