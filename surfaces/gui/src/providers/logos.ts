@@ -120,12 +120,13 @@ export const PROVIDER_ORDER = [
   "novita",
   "groq",
   "upstage",
-  // No vendored marks yet for these five: the gallery shows the neutral monogram.
+  // No vendored marks yet for these providers: the gallery shows the neutral monogram.
   "cerebras",
   "huggingface",
   "cohere",
   "siliconflow",
   "sarvam",
+  "inferencenet",
 ];
 
 export function providerRank(name: string): number {
