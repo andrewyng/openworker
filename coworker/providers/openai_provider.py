@@ -433,12 +433,8 @@ class OpenAIProvider(ProviderClient):
         tool_calls = []
         for index in sorted(tool_accum):
             acc = tool_accum[index]
-            try:
-                arguments = json.loads(acc["args"]) if acc["args"] else {}
-            except (TypeError, json.JSONDecodeError):
-                arguments = {"_raw": acc["args"]}
             tool_calls.append(
-                ToolCall(id=acc["id"], name=acc["name"], arguments=arguments)
+                ToolCall(id=acc["id"], name=acc["name"], arguments=_parse_arguments(acc["args"]))
             )
 
         text, tool_calls = _maybe_salvage_tool_calls(
@@ -459,17 +455,29 @@ class OpenAIProvider(ProviderClient):
         )
 
 
+def _parse_arguments(raw: Any) -> dict[str, Any]:
+    """A tool call's arguments as a dict. Text that is not JSON, or is JSON but not an
+    object (an array, a bare string, an object encoded twice), becomes `{"_raw": text}`:
+    the engine answers that with a corrective tool error, where a list or a string in
+    `ToolCall.arguments` broke the turn. `null` means no arguments, as an empty string does."""
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        # Surface unparseable arguments rather than dropping the call; the engine
+        # can return a tool-error so the model corrects itself.
+        return {"_raw": raw}
+    if parsed is None:
+        return {}
+    return parsed if isinstance(parsed, dict) else {"_raw": raw}
+
+
 def _parse_tool_calls(raw_tool_calls: Any) -> list[ToolCall]:
     calls: list[ToolCall] = []
     for tc in raw_tool_calls or []:
         function = tc.function
-        raw_args = getattr(function, "arguments", None)
-        try:
-            arguments = json.loads(raw_args) if raw_args else {}
-        except (TypeError, json.JSONDecodeError):
-            # Surface unparseable arguments rather than dropping the call; the engine
-            # can return a tool-error so the model corrects itself.
-            arguments = {"_raw": raw_args}
+        arguments = _parse_arguments(getattr(function, "arguments", None))
         calls.append(
             ToolCall(id=getattr(tc, "id", ""), name=function.name, arguments=arguments)
         )
