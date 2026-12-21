@@ -1,3 +1,6 @@
+import { approvalDecisionOf } from "./approval-decision.js";
+import {registerAgent, type Definition as ConnectedAgentDefinition} from "./registration.mjs";
+export type {Definition as ConnectedAgentDefinition, Tool as ConnectedTool} from "./registration.mjs";
 import { validateIntegrationOptions } from "./integration-options.js";
 import {stageInput,type UserInput} from "./attachments.js";
 import {HarnessError} from "./types.js";
@@ -157,6 +160,8 @@ export interface ServiceResult {
   limitReached?: import("./types.js").LimitReached | null;
   failure: string | null;
   interruptions: ServiceInteraction[];
+  /** Application callback evidence when supplied by the server. */
+  effects?: Json[];
 }
 export class ServiceError extends Error {
   constructor(
@@ -576,6 +581,12 @@ export class Service {
   async variations(family:string):Promise<{active:string;variations:{name:string;pin:string}[]}>{
     return this.json("GET","/v1/agents/"+segment(family)+"/variations");
   }
+  /** Register application-owned callbacks on a capable server. Keep the
+   * returned binding alive until outstanding calls have been reconciled. */
+  registerAgent(definition: ConnectedAgentDefinition) {
+    return registerAgent<ServiceAgent>(this, definition);
+  }
+
   async agent(id: string): Promise<ServiceAgent> {
     const a = await this.json("GET", `/v1/agents/${segment(id)}`);
     if (typeof a.id !== "string" || !a.id)
@@ -779,6 +790,11 @@ export class ServiceAgent {
     private readonly selector?: string,
   ) {}
 
+  async resumeSession(ref: ServiceSessionRef): Promise<ServiceSession> {
+    if (!this.matchesRelease(ref.agent)) throw new ServiceError("release_identity_mismatch", 0);
+    return this.service.resume(ref);
+  }
+
   private matchesRelease(release: unknown): boolean {
     if (!this.selector) return release === this.id;
     if (typeof release !== "string") return false;
@@ -894,9 +910,12 @@ export class ServiceSession {
   }
   async send(
     text: string | UserInput,
-    options: { idempotencyKey?: string; limits?: TurnLimits } = {},
+    options: { idempotencyKey?: string; limits?: TurnLimits; runAt?: number; compactBefore?: boolean } = {},
   ): Promise<ServiceRun> {
     const key = options.idempotencyKey ?? randomUUID();
+    if ((options.runAt !== undefined || options.compactBefore !== undefined) &&
+        this.service.capabilities.features?.workflow !== true)
+      throw new HarnessError("Setup", "Server does not support scheduled turns or compaction");
     let content:Record<string,unknown>[]|undefined;
     if(typeof text!=="string"){
       if(this.service.capabilities.features?.attachments!==true)throw new HarnessError("Setup","Service does not support attachments");
@@ -905,10 +924,16 @@ export class ServiceSession {
     const r = await this.service.json(
       "POST",
       `/v1/sessions/${segment(this.id)}/turns`,
-      { text:typeof text==="string"?text:undefined, content, limits: options.limits },
+      { text:typeof text==="string"?text:undefined, content, limits: options.limits, runAt: options.runAt, compactBefore: options.compactBefore },
       key,
     );
     return new ServiceRun(this.service, this.ref, r.submissionId, r.runId);
+  }
+  /** Queue a notice on this exact active run. Check steering_result for acceptance. */
+  async steer(runId: string, text: string, noticeId: string = randomUUID()): Promise<{status:"queued";noticeId:string;runId:string}> {
+    if (this.service.capabilities.features?.workflow !== true)
+      throw new HarnessError("Setup", "Server does not support steering");
+    return this.control(runId, {kind:"steer",text}, {idempotencyKey:noticeId});
   }
   async resumeSafety(runId:string,idempotencyKey?:string):Promise<any>{return this.control(runId,{kind:"resume_safety"},{idempotencyKey});}
   async resumeRun(submissionId: string): Promise<ServiceRun> {
@@ -930,6 +955,44 @@ export class ServiceSession {
       options.idempotencyKey ?? randomUUID(),
     );
   }
+  /** Same decision shape as Session.respond. The service rechecks all
+   * binding fields against the pending interaction before executing. */
+  async respond(
+    item: ServiceInteraction,
+    response: import("./types.js").Response,
+    options: { idempotencyKey?: string; signal?: AbortSignal } = {},
+  ): Promise<void> {
+    if ("defer" in response) return;
+    if (this.service.capabilities.features?.controls !== true)
+      throw new HarnessError("Setup", "Service does not support interactive controls");
+    const approval = item.kind === "approval" && "decision" in response;
+    const question = (item.kind === "question" || item.kind === "compaction") && "answer" in response;
+    if (!approval && !question)
+      throw new HarnessError("InvalidInput", "Approve or deny an approval, or answer a question");
+    if (("decision" in response && (response.reason !== undefined ||
+          (response.decision === "session" && this.service.capabilities.features?.standalone))) ||
+        ("customAnswer" in response && response.customAnswer))
+      throw new HarnessError("Setup", "Unsupported service decision option");
+    const { bundle_digest, schema_digest, policy_digest, resource_policy_digest } = item;
+    const key = options.idempotencyKey ?? randomUUID();
+    options.signal?.throwIfAborted();
+    let receipt = await this.control(item.turn_id, {
+      kind:"response", interaction_id:item.id,
+      response:"decision" in response ? response.decision : response.answer,
+      binding:{bundle_digest,schema_digest,policy_digest,resource_policy_digest},
+    }, {idempotencyKey:key});
+    // Distributed workers apply commands asynchronously. Poll the server's
+    // receipt ID (which can differ from the client idempotency key).
+    const deadline = Date.now()+30000;
+    while (receipt.status === "pending") {
+      options.signal?.throwIfAborted();
+      if (!receipt.command?.request_id || Date.now() >= deadline)
+        throw new ServiceError("control_pending", 0, key);
+      await new Promise(resolve=>setTimeout(resolve,100));
+      receipt = await this.controlReceipt(receipt.command.request_id);
+    }
+    if (receipt.status !== "applied") throw new ServiceError("control_rejected", 409, key);
+  }
   controlReceipt(id: string): Promise<any> {
     return this.service.json(
       "GET",
@@ -937,6 +1000,18 @@ export class ServiceSession {
     );
   }
 }
+function serviceSummary(event: JournalEvent): RunEvent["summary"] {
+  const data = event.data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  if (event.type === "plan_updated") return {type: "plan_updated", plan: data.plan ?? data};
+  if (event.type === "assistant_message" && typeof data.text === "string")
+    return {type: "message", text: data.text};
+  if ((event.type === "tool_started" || event.type === "tool_finished") &&
+      typeof data.name === "string" && typeof data.call_id === "string")
+    return {type: event.type, tool: data.name, callId: data.call_id};
+  return null;
+}
+
 export class ServiceRun {
   constructor(
     private service: Service,
@@ -956,11 +1031,13 @@ export class ServiceRun {
     if (state.status !== "running" && after >= state.cursor) return;
     for await (const event of this.service.events(this.ref.sessionId, after)) {
       if (event.turn_id === this.id) {
+        const decision = event.type === "approval_decision" ? approvalDecisionOf(event.data) : undefined;
         yield {
+          ...(decision ? {approvalDecision: decision} : {}),
           agent: this.ref.agent,
           sessionId: this.ref.sessionId,
           event,
-          summary: null,
+          summary: serviceSummary(event),
         };
         if (
           event.type === "turn_completed" ||

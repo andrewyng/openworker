@@ -59,7 +59,7 @@ impl openworker_observe::Workspace for Bridge {
                         input: input.clone(),
                         definition: definition.clone(),
                     };
-                    let (answer, usage) = execute(&s, work, Some(root.path())).await.context("Trial inference failed. Check model availability.")?;
+                    let (answer, usage) = execute(&s, work, Some(root.path()), &mut None).await.context("Trial inference failed. Check model availability.")?;
                     let effects = s.db(move |c| capabilities::effects(c, &rid)).await?;
                     tools.extend(effects.into_iter().filter(|e| e["tool"].is_string()));
                     tokens = tokens.and_then(|n| {

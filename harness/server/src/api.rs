@@ -75,34 +75,39 @@ async fn auth(State(s): State<Shared>, req: Request<Body>, next: Next) -> Respon
         .insert("cache-control", "no-store".parse().unwrap());
     res
 }
+async fn capabilities_v1(State(s): State<Shared>) -> Reply {
+    #[cfg(not(feature = "combined-preview"))]
+    let profile = json!({"features":{"standalone":true,"agentVariations":true,"sessionTags":true,"applicationCallbacks":true,"toolApprovals":true,"questions":true,"workflow":true}});
+    #[cfg(feature = "combined-preview")]
+    let profile = {
+        let agent = s
+            .db(|c| catalog::resolve(c, "support-assistant"))
+            .await
+            .map_err(status)?;
+        json!({"agent":agent,"features":{"standalone":true,"agentVariations":true,"sessionTags":true,"attachments":false,"workspaceProviders":false}})
+    };
+    Ok(openworker_service_core::capabilities(
+        &s.service, "default", profile,
+    ))
+}
+
 pub fn routes(s: Shared) -> Router {
-    let router = Router::new()
+    let router = openworker_service_core::read_routes::<Shared, SqliteReads>()
+        .layer(axum::Extension(SqliteReads(s.clone())))
+        .route("/v1/capabilities", get(capabilities_v1))
         .route(
-            "/v1/capabilities",
-            get(|State(s): State<Shared>| async move {
-                #[cfg(not(feature="combined-preview"))]
-                return Ok::<_, StatusCode>(Json(json!({"apiVersion":"1","serviceId":s.service,"namespace":"default","features":{"sessions":true,"events":"sse","controls":true,"standalone":true,"agentVariations":true,"sessionTags":true,"applicationCallbacks":true},"limits":{"textBytes":32000,"idempotencyKeyBytes":100}})));
-                #[cfg(feature="combined-preview")]
-                {
-                let agent = s.db(|c| catalog::resolve(c, "support-assistant")).await.map_err(status)?;
-                Ok::<_, StatusCode>(Json(
-                    json!({"apiVersion":"1","serviceId":s.service,"namespace":"default","agent":agent,"features":{"sessions":true,"events":"sse","controls":true,"standalone":true,"agentVariations":true,"sessionTags":true,"attachments":false,"workspaceProviders":false},"limits":{"textBytes":32000,"idempotencyKeyBytes":100}}),
-                ))
-                }
-            }),
+            "/v1/auth/me",
+            get(|| async { Json(json!({"principal":"local-app"})) }),
         )
-        .route("/v1/auth/me", get(|| async { Json(json!({"principal":"local-app"})) }))
-        .route("/v1/agents/:agent", get(agent))
-        .route("/v1/agents/:agent/variations", get(variations))
-        .route("/v1/sessions", post(create))
-        .route("/v1/sessions/:sid", get(snapshot))
-        .route("/v1/sessions/:sid/close", post(close))
-        .route("/v1/sessions/:sid/turns", post(send))
-        .route("/v1/sessions/:sid/turns/:submission", get(result))
-        .route("/v1/sessions/:sid/events", get(events))
-        .route("/v1/sessions/:sid/controls", post(control))
-        .route("/v1/sessions/:sid/controls/:key", get(receipt))
-        ;
+        .route("/v1/agents/:id/variations", get(variations))
+        .merge(openworker_service_core::lifecycle(
+            get(agent),
+            post(create),
+            post(send),
+            post(close),
+            post(control),
+            get(events),
+        ));
     #[cfg(feature = "combined-preview")]
     let router = router.route("/v1/catalog", post(save_configuration));
     #[cfg(not(feature = "combined-preview"))]
@@ -132,15 +137,9 @@ async fn mutate(
     body: Value,
     apply: impl FnOnce(&Transaction, &Server, Value, &str) -> Result<Value> + Send + 'static,
 ) -> Reply {
-    let key = header(&h, "idempotency-key").to_string();
-    if key.is_empty()
-        || key.len() > 100
-        || !key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-    {
-        return Err(StatusCode::BAD_REQUEST);
-    }
+    let key = openworker_service_core::request_key(&h, openworker_service_core::KeyFormat::Segment)
+        .map_err(|_| StatusCode::BAD_REQUEST)?
+        .to_owned();
     let hash = digest(&body.to_string());
     let state = s.clone();
     s.write(move |tx| {
@@ -182,18 +181,30 @@ async fn create(State(s): State<Shared>, h: HeaderMap, Json(body): Json<Value>) 
         let agent = catalog::resolve(tx, name)?;
         let spec: Definition = serde_json::from_str(&store::definition(tx, &agent)?)?;
         conflict(spec.endpoint == s.active.endpoint && capabilities::validate(&spec).is_ok())?;
-        #[cfg(not(feature="combined-preview"))]
+        #[cfg(not(feature = "combined-preview"))]
         conflict(s.connections.online(&agent))?;
         let sid = id();
-        tx.execute("INSERT INTO sessions(sid,agent) VALUES(?,?)", params![sid, agent])?;
+        tx.execute(
+            "INSERT INTO sessions(sid,agent) VALUES(?,?)",
+            params![sid, agent],
+        )?;
         if let Some(value) = b.get("tag") {
-            let tag=value.as_str().unwrap_or_default();
-            valid(!tag.is_empty()&&tag.len()<=128&&tag.trim()==tag&&!tag.chars().any(char::is_control))?;
-            tx.execute("INSERT INTO session_tags VALUES(?,?)",params![sid,tag])?;
+            let tag = value.as_str().unwrap_or_default();
+            valid(
+                !tag.is_empty()
+                    && tag.len() <= 128
+                    && tag.trim() == tag
+                    && !tag.chars().any(char::is_control),
+            )?;
+            tx.execute("INSERT INTO session_tags VALUES(?,?)", params![sid, tag])?;
         }
         tx.execute("INSERT INTO origins VALUES(?,?)", params![sid, origin])?;
         store::event(tx, &sid, None, "session_created", json!({"agent":agent}))?;
-        Ok(json!({"serviceId":s.service,"namespace":"default","sessionId":sid,"agent":agent,"releaseId":agent,"environmentId":"local"}))
+        let mut reference = openworker_service_core::session_reference(
+            &s.service, "default", &sid, &agent, "local",
+        );
+        reference["releaseId"] = json!(agent);
+        Ok(reference)
     })
     .await
 }
@@ -203,15 +214,6 @@ fn lookup(c: &Connection, sid: &str) -> Result<(String, bool)> {
         [sid],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?)
-}
-async fn snapshot(State(s): State<Shared>, Path(sid): Path<String>) -> Reply {
-    s.db(move |c| {
-        let (agent, closed) = lookup(c, &sid)?;
-        Ok(json!({"session":{"id":sid,"closed":closed,"environment":{"environment_id":"local"}},"service":{"releaseId":agent},"cursor":store::cursor(c,&sid)?}))
-    })
-    .await
-    .map(Json)
-    .map_err(status)
 }
 async fn close(
     State(s): State<Shared>,
@@ -238,9 +240,12 @@ async fn send(
     Json(body): Json<Value>,
 ) -> Reply {
     mutate(s, h, format!("send:{sid}"), body, move |tx, s, b, _| {
+        #[cfg(feature="combined-preview")]
         fields(&b, &["text"])?;
+        #[cfg(not(feature="combined-preview"))]
+        fields(&b, &["text","runAt","compactBefore"])?;
         let text = b["text"].as_str().unwrap_or_default();
-        valid(!text.trim().is_empty() && text.len() <= 32000)?;
+        valid(openworker_service_core::valid_text(text))?;
         let (agent, closed) = lookup(tx, &sid)?;
         conflict(!closed && !store::active(tx, &sid)?)?;
         let spec: Definition = serde_json::from_str(&store::definition(tx, &agent)?)?;
@@ -249,11 +254,23 @@ async fn send(
         let (safe, hits) = capabilities::redact(&spec, text);
         let text = safe.as_str();
         let (rid, submission) = (id(), id());
+        #[cfg(not(feature="combined-preview"))]
+        if b.get("runAt").is_some() || b.get("compactBefore").is_some() {
+            valid(spec.registration.workflow)?;
+            valid(b.get("runAt").is_none_or(|v|v.as_i64().is_some_and(|n|n>=0 && n<=now()+86_400_000)))?;
+            valid(b.get("compactBefore").is_none_or(Value::is_boolean))?;
+        }
         capabilities::record(tx, &rid, &hits)?;
         let approval = (s.active.require_approval||spec.require_approval).then(|| store::approval(&sid, &rid, &agent, text));
         tx.execute("INSERT INTO runs(rid,sid,submission,request,status,approval,started,capture) VALUES(?,?,?,?,?,?,?,?)", params![rid, sid, submission, text, if approval.is_some() { "waiting" } else { "queued" }, approval.as_ref().map(Value::to_string), now(), s.observe.captures_content()])?;
         #[cfg(not(feature="combined-preview"))]
         {
+            if spec.registration.workflow {
+                let due=b["runAt"].as_i64().unwrap_or_default();
+                let compact=b["compactBefore"].as_bool().unwrap_or_default();
+                tx.execute("INSERT INTO run_options VALUES(?,?,?)",params![rid,due,compact])?;
+                if due>now(){store::event(tx,&sid,Some(&rid),"turn_scheduled",json!({"runAt":due}))?;}
+            }
             let key=s.connections.identity(&agent).map_err(|_|Reject(StatusCode::CONFLICT))?;
             let dest=s.observe.destination_key();
             tx.execute("INSERT INTO dispatch VALUES(?,?,?)",params![rid,key,dest])?;
@@ -263,46 +280,73 @@ async fn send(
         if let Some(a) = approval {
             store::event(tx, &sid, Some(&rid), "approval_requested", a)?;
         }
-        Ok(json!({"sessionId":sid,"runId":rid,"submissionId":submission}))
+        Ok(openworker_service_core::submission(&sid,&rid,&submission))
     })
     .await
 }
-async fn result(State(s): State<Shared>, Path((sid, sub)): Path<(String, String)>) -> Reply {
-    s.db(move |c| {
-        // Read state and cursor from one snapshot so clients never skip a terminal event.
-        let tx = c.unchecked_transaction()?;
-        let (rid, phase, answer, failure, approval): (String, String, Option<String>, Option<String>, Option<String>) = tx.query_row("SELECT rid,status,answer,failure,approval FROM runs WHERE sid=? AND submission=?", params![sid, sub], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
-        let mut interruptions: Vec<Value> = vec![];
-        let state = match phase.as_str() {
-            "waiting" => {
-                interruptions.push(serde_json::from_str(&approval.context("Approval missing")?)?);
-                "interrupted"
-            }
-            "queued" | "cancelling" => "running",
-            v => v,
-        };
-        Ok(json!({"sessionId":sid,"runId":rid,"submissionId":sub,"status":state,"finalOutput":answer,"failure":failure,"interruptions":interruptions,"cursor":store::cursor(&tx,&sid)?,"effects":capabilities::effects(&tx,&rid)?}))
-    })
-    .await
-    .map(Json)
-    .map_err(status)
+fn response_for<'a>(pending: &Value, action: &'a Value, now_ms: i64) -> Result<&'a Value> {
+    conflict(pending["id"] == action["interaction_id"])?;
+    let pins = [
+        "bundle_digest",
+        "schema_digest",
+        "policy_digest",
+        "resource_policy_digest",
+    ];
+    fields(&action["binding"], &pins)?;
+    conflict(
+        pins.iter()
+            .all(|k| action["binding"][k].is_string() && action["binding"][k] == pending[k]),
+    )?;
+    if pending["native"] == true {
+        conflict(pending["expiresAt"].as_i64().is_some_and(|t| t > now_ms))?;
+    }
+    let decision = &action["response"];
+    if pending["kind"] == "question" {
+        valid(
+            decision
+                .as_str()
+                .is_some_and(openworker_service_core::valid_text),
+        )?;
+    } else {
+        valid(decision == "once" || decision == "deny")?;
+    }
+    Ok(decision)
 }
+
 async fn control(
     State(s): State<Shared>,
     Path(sid): Path<String>,
     h: HeaderMap,
     Json(body): Json<Value>,
 ) -> Reply {
-    mutate(s, h, format!("control:{sid}"), body, move |tx, _, b, key| {
-        fields(&b, &["runId", "action"])?;
-        let rid = b["runId"].as_str().unwrap_or_default();
-        let action = &b["action"];
+    mutate(s, h, format!("control:{sid}"), body, move |tx, _server, b, key| {
+        let command: openworker_service_core::Control<Value> = serde_json::from_value(b)
+            .map_err(|_| Reject(StatusCode::BAD_REQUEST))?;
+        let rid = command.run_id.as_str();
+        let action = &command.action;
         let (phase, pending): (String, Option<String>) = tx.query_row("SELECT status,approval FROM runs WHERE sid=? AND rid=?", params![sid, rid], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let pending: Option<Value> = pending.as_deref().map(serde_json::from_str).transpose()?;
         match action["kind"].as_str() {
+            #[cfg(not(feature="combined-preview"))]
+            Some("steer")=>{
+                fields(action,&["kind","text"])?;
+                let text=action["text"].as_str().unwrap_or_default();
+                valid(text.len()<=4000 && openworker_service_core::valid_text(text))?;
+                conflict(phase=="running" || (phase=="waiting" && pending.as_ref().is_some_and(|a|a["native"]==true)))?;
+                let (pin,_) = lookup(tx,&sid)?;
+                let spec:Definition=serde_json::from_str(&store::definition(tx,&pin)?)?;
+                valid(spec.registration.workflow)?;
+                let (safe,hits)=capabilities::redact(&spec,text);
+                capabilities::record(tx,rid,&hits)?;
+                conflict(tx.query_row("SELECT count(*) FROM notices WHERE run=?",[rid],|r|r.get::<_,i64>(0))?<32)?;
+                tx.execute("INSERT INTO notices VALUES(?,?,?)",params![rid,key,safe])?;
+                store::event(tx,&sid,Some(rid),"steering_queued",json!({"noticeId":key}))?;
+                return Ok(json!({"status":"queued","noticeId":key,"runId":rid}));
+            }
             Some("cancel") => {
                 fields(action, &["kind"])?;
                 conflict(matches!(phase.as_str(), "waiting" | "queued" | "running"))?;
-                if phase == "running" {
+                if phase == "running" || (phase=="waiting" && pending.as_ref().is_some_and(|v|v["native"]==true)) {
                     tx.execute("UPDATE runs SET status='cancelling' WHERE rid=?", [rid])?;
                 } else {
                     store::finish(tx, rid, "cancelled", None, None, None)?;
@@ -311,15 +355,19 @@ async fn control(
             Some("response") => {
                 fields(action, &["kind", "interaction_id", "response", "binding"])?;
                 conflict(phase == "waiting")?;
-                let a: Value = serde_json::from_str(&pending.context("Approval missing")?)?;
-                conflict(a["id"] == action["interaction_id"])?;
-                let pins = ["bundle_digest", "schema_digest", "policy_digest", "resource_policy_digest"];
-                fields(&action["binding"], &pins)?;
-                conflict(pins.iter().all(|k| action["binding"][k] == a[k]))?;
-                let decision = &action["response"];
-                valid(decision == "once" || decision == "deny")?;
+                let a = pending.context("Approval missing")?;
+                let decision = response_for(&a,action,now())?;
                 store::event(tx, &sid, Some(rid), "interaction_resolved", json!({"id":a["id"],"response":decision}))?;
-                if decision == "once" {
+                if a["native"]==true {
+                    #[cfg(not(feature="combined-preview"))]
+                    {
+                        let (pin,_) = lookup(tx,&sid)?;
+                        conflict(_server.connections.identity(&pin).ok().as_deref()==a["policy_digest"].as_str())?;
+                    }
+                    let mut answered=a;
+                    answered["response"]=decision.clone();
+                    tx.execute("UPDATE runs SET status='running',approval=? WHERE rid=?",params![answered.to_string(),rid])?;
+                } else if decision == "once" {
                     tx.execute("UPDATE runs SET status='queued' WHERE rid=?", [rid])?;
                 } else {
                     store::finish(tx, rid, "cancelled", None, Some("Request denied"), None)?;
@@ -330,19 +378,6 @@ async fn control(
         Ok(json!({"status":"applied","command":{"session_id":sid,"turn_id":rid,"request_id":key,"actor":"local-app","action":action},"reason":null}))
     })
     .await
-}
-async fn receipt(State(s): State<Shared>, Path((sid, key)): Path<(String, String)>) -> Reply {
-    s.db(move |c| {
-        let reply: String = c.query_row(
-            "SELECT reply FROM receipts WHERE scope=? AND key=?",
-            params![format!("control:{sid}"), key],
-            |r| r.get(0),
-        )?;
-        Ok(serde_json::from_str(&reply)?)
-    })
-    .await
-    .map(Json)
-    .map_err(status)
 }
 async fn events(
     State(s): State<Shared>,
@@ -439,4 +474,88 @@ async fn save_configuration(
         Ok(json!({"pin":pin,"name":variation}))
     })
     .await
+}
+
+#[derive(Clone)]
+struct SqliteReads(Shared);
+impl openworker_service_core::Repository for SqliteReads {
+    type Error = StatusCode;
+    async fn read(
+        &self,
+        sid: String,
+        query: openworker_service_core::Read,
+    ) -> Result<Value, StatusCode> {
+        use openworker_service_core::Read;
+        self.0.db(move |c| {
+            let tx = c.unchecked_transaction()?;
+            match query {
+                Read::Session => {
+                    let (agent,closed) = lookup(&tx,&sid)?;
+                    Ok(json!({"session":{"id":sid,"closed":closed,"environment":{"environment_id":"local"}},
+                        "service":{"releaseId":agent},"cursor":store::cursor(&tx,&sid)?}))
+                }
+                Read::Receipt(key) => {
+                    let reply:String = tx.query_row("SELECT reply FROM receipts WHERE scope=? AND key=?",
+                        params![format!("control:{sid}"),key], |r|r.get(0))?;
+                    Ok(serde_json::from_str(&reply)?)
+                }
+                Read::Turn(sub) => turn_snapshot(&tx,&sid,&sub),
+            }
+        }).await.map_err(status)
+    }
+}
+
+// Read state and cursor from one snapshot so clients never skip a terminal event.
+fn turn_snapshot(tx: &Transaction, sid: &str, sub: &str) -> Result<Value> {
+    let (rid, phase, answer, failure, approval): (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = tx.query_row(
+        "SELECT rid,status,answer,failure,approval FROM runs WHERE sid=? AND submission=?",
+        params![sid, sub],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    )?;
+    let mut interruptions: Vec<Value> = vec![];
+    let state = match phase.as_str() {
+        "waiting" => {
+            interruptions.push(serde_json::from_str(
+                &approval.context("Approval missing")?,
+            )?);
+            "interrupted"
+        }
+        "queued" | "cancelling" => "running",
+        v => v,
+    };
+    Ok(
+        json!({"sessionId":sid,"runId":rid,"submissionId":sub,"status":state,
+        "finalOutput":answer,"failure":failure,"interruptions":interruptions,
+        "cursor":store::cursor(tx,sid)?,"effects":capabilities::effects(tx,&rid)?}),
+    )
+}
+
+#[test]
+fn native_decision_requires_current_binding_and_valid_deadline() {
+    let mut pending = store::approval("s", "r", "agent", "prompt");
+    let mut action = json!({"interaction_id":pending["id"],"response":"once","binding":{}});
+    for key in [
+        "bundle_digest",
+        "schema_digest",
+        "policy_digest",
+        "resource_policy_digest",
+    ] {
+        action["binding"][key] = pending[key].clone();
+    }
+    pending["native"] = json!(true);
+    assert!(response_for(&pending, &action, 1).is_err());
+    pending["expiresAt"] = json!(10);
+    assert!(response_for(&pending, &action, 9).is_ok());
+    assert!(response_for(&pending, &action, 10).is_err());
+    action["response"] = json!("session");
+    assert!(response_for(&pending, &action, 9).is_err());
+    action["response"] = json!("once");
+    action["binding"]["resource_policy_digest"] = json!("stale");
+    assert!(response_for(&pending, &action, 9).is_err());
 }

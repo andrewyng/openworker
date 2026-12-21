@@ -31,7 +31,7 @@ pub(crate) async fn inspect_with(
     text: &str,
     extra: Option<&Config>,
 ) -> Result<String, ApiError> {
-    if text.trim().is_empty() || text.len() > 32000 || text.contains('\0') {
+    if !openworker_service_core::valid_text(text) {
         return Err(ApiError(
             openworker_store_postgres::SubmissionError::InvalidRequest.into(),
         ));

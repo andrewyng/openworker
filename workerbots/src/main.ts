@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { ConnectedBoard } from "./connected-board.js";
 import { ModelOutputLimits } from "./output-limits.js";
 import { BoardModelSettings } from "./board-models.js";
 import { ChatGPTPlan } from "./chatgpt-plan.js";
@@ -78,6 +79,7 @@ Choices
       --subagents                Allow a task sub-agent in the same workspace
       --harness-protocol <name>  native (default) or acp for the native OpenShell Lead
       --team-protocol <name>     app-server (new OpenShell Codex teams), native or acp
+      --connect <url>            Headless Board via Standalone Serve (OW_APP_TOKEN, --model serve/ID)
       --lead-runtime <name>      Choose openworker (default), claude or codex for a local Board
       --worker-runtime <name>    Enable claude, codex, opencode or agy for Board workers (repeatable)
       mode=team                  Start the lead, Work board and role-routed workers
@@ -139,6 +141,7 @@ interface Flags {
   "openshell-worker-workspace"?: string;
   board?: boolean;
   "board-role"?: string[];
+  connect?:string;
   "lead-runtime"?: string;
   "harness-protocol"?: string;
   "team-protocol"?: string;
@@ -185,6 +188,7 @@ function parse(argv: string[]): { flags: Flags; words: string[] } {
         "openshell-worker": { type: "string", multiple: true },
         "openshell-worker-workspace": { type: "string" },
         board: { type: "boolean" },
+        connect:{type:"string"},
         "lead-runtime": { type: "string" },
         "harness-protocol": { type: "string" },
         "team-protocol": { type: "string" },
@@ -333,6 +337,15 @@ export async function main(argv: string[]): Promise<number> {
     : undefined;
   if (requestingOpenShell && ["models", "providers", "mcp"].includes(command))
     throw new UsageError("Use OpenShell to configure the sandbox's providers. The OpenWorker models, providers and mcp commands apply to local mode.");
+  let connected:ConnectedBoard|undefined;
+  const bearer=flags.connect!==undefined?process.env.OW_APP_TOKEN:undefined;
+  if(flags.connect!==undefined){
+    if(!serving || !flags.model?.startsWith("serve/") || !flags.model.slice(6) || !bearer || !flags.connect)
+      throw new UsageError("Use serve --connect URL --model serve/MODEL with OW_APP_TOKEN.");
+    if(requestingOpenShell || flags["lead-runtime"] || flags["worker-runtime"] || flags.subagents)
+      throw new UsageError("Connected Boards require native local roles and local worktrees.");
+    delete process.env.OW_APP_TOKEN;
+  }
   const externalWorkerEnv = { ...process.env };
   const env = process.env;
   const home = cliHome(env);
@@ -636,6 +649,13 @@ export async function main(argv: string[]): Promise<number> {
       if (!localCodexReview && !editableNativeBoard && flags["approval-mode"] && flags["approval-mode"] !== entry.mode)
         throw new UsageError(`This session uses approval mode ${entry.mode}. Add --fork to continue in a copy with ${flags["approval-mode"]}.`);
     }
+    if(entry?.model.startsWith("serve/") && !flags.connect) throw new UsageError("Resume this connected Board with serve --connect URL and its original model.");
+    if(flags.connect && bearer){
+      if(openshell || leadRuntime!=="openworker" || protocol!=="native" || !boardRoles)throw new UsageError("Connect requires a native local Board.");
+      connected=new ConnectedBoard(flags.connect,bearer,paths.dir);
+      await connected.check();
+      specs=[{id:"serve",api:"chat-completions",label:"Standalone Serve",baseUrl:flags.connect,defaultModel:parseModel(flags.model!).name}];
+    }
     const workerProviderSpecs = specs;
     if (openshell) {
       const requested = flags.model ?? entry?.model ?? env.OPENWORKER_MODEL ?? config.model;
@@ -752,7 +772,7 @@ export async function main(argv: string[]): Promise<number> {
     if (openshellSettings) rememberSandbox(basePaths, paths, openshellSettings.lead);
     const teamSetup = setup;
     const engine = await Engine.open({
-      paths,
+      paths, connected,
       procedureDirectory:basePaths.dir,
       outputLimits: new ModelOutputLimits(basePaths.dir, config.modelOutputLimits),
       resumeLocalAppTools:!!entry?.boardRoles && !flags.fork && !entry.subagents && !entry.leadRuntime

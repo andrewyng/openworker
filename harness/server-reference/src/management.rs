@@ -254,6 +254,9 @@ pub(crate) async fn put_release(
     )?)))
 }
 pub(crate) fn validate_release(app: &App, r: &Release) -> Result<(), ApiError> {
+    if !openworker_service_core::valid_agent(&r.instructions, r.tools.iter().map(String::as_str)) {
+        return Err(ApiError(SubmissionError::InvalidRequest.into()));
+    }
     crate::model_registry::refresh(app)?;
     if let Some(name) = &r.model_profile {
         app.runtime

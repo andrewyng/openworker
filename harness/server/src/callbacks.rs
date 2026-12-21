@@ -2,10 +2,7 @@
 // the run instead of retrying a possibly irreversible application operation.
 use super::*;
 use openworker_sdk::{agents::Harness, Tool};
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Mutex,
-};
+use std::{collections::HashMap, sync::Mutex};
 use tokio::sync::{mpsc, oneshot};
 type Reply = Result<Json<Value>, StatusCode>;
 const LEASE: i64 = 15_000;
@@ -30,9 +27,29 @@ pub struct Descriptor {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Registration {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workflow: bool,
     pub title: String,
     pub tools: Vec<Descriptor>,
     pub checks: Vec<String>,
+    #[serde(
+        default,
+        rename = "toolApprovals",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub tool_approvals: bool,
+    #[serde(
+        default,
+        rename = "askUser",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub ask_user: bool,
+    #[serde(
+        default,
+        rename = "reviewerModel",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reviewer_model: Option<String>,
 }
 impl Registration {
     // Each registered tool can have one pre-call guard. Free-form names and
@@ -69,6 +86,16 @@ struct Register {
 pub fn validate(d: &Definition) -> Result<()> {
     d.validate()?;
     let r = &d.registration;
+    ensure!(
+        !r.workflow || r.tool_approvals,
+        "Workflow requires tool decisions"
+    );
+    if let Some(model) = &r.reviewer_model {
+        ensure!(
+            r.tool_approvals && !model.trim().is_empty() && model.len() <= 128,
+            "Invalid reviewer"
+        );
+    }
     let short = |v: &str| !v.trim().is_empty() && v.len() <= 96 && !v.chars().any(char::is_control);
     ensure!(
         !d.family.is_empty()
@@ -81,14 +108,16 @@ pub fn validate(d: &Definition) -> Result<()> {
         "Invalid agent"
     );
     ensure!(
-        r.tools.len() <= 64 && r.checks.len() <= 32 && r.checks.iter().all(|n| short(n)),
+        openworker_service_core::valid_agent(
+            &d.instructions,
+            r.tools.iter().map(|t| t.name.as_str())
+        ) && r.checks.len() <= 32
+            && r.checks.iter().all(|n| short(n)),
         "Invalid registration"
     );
-    let mut names = HashSet::new();
     for tool in &r.tools {
         ensure!(
-            names.insert(&tool.name)
-                && short(&tool.name)
+            short(&tool.name)
                 && tool.name.len() <= 48
                 && tool
                     .name
@@ -344,6 +373,8 @@ pub async fn install(h: &Harness, s: &Shared, d: &Definition, sid: &str, rid: &s
                 let start=now();
                 let cancel=ctx.cancellation();
                 let body=json!({"kind":"tool","tool":name,"arguments":args,"sessionId":sid,"turnId":rid,"callId":ctx.call_id});
+                let (session,run,label,call)=(sid.clone(),rid.clone(),name.clone(),ctx.call_id.clone());
+                s.write(move |tx|store::event(tx,&session,Some(&run),"tool_started",json!({"name":label,"call_id":call}))).await?;
                 let result=tokio::select!{
                     biased;
                     _=cancel.cancelled()=>bail!("Cancelled"),
@@ -364,7 +395,13 @@ pub async fn install(h: &Harness, s: &Shared, d: &Definition, sid: &str, rid: &s
                 if !blocked{
                     effects.push(json!({"tool":name,"input":args,"output":result.as_ref().ok().map(|r|&r["output"]),"start":tool_start,"end":end,"outcome":if result.is_ok(){"ok"}else{"error"}}));
                 }
-                s.write(move|tx|capabilities::record(tx,&rid,&effects)).await?;
+                let exit=result.as_ref().ok().and_then(|r|r["output"]["exit"].as_i64().or(r["output"]["exit_code"].as_i64()));
+                let event=json!({"name":name,"call_id":ctx.call_id,"exit_code":exit,
+                    "outcome":if blocked{"blocked"}else if result.is_err(){"callback_failed"}else if exit.is_some_and(|code|code!=0){"nonzero_exit"}else{"ok"}});
+                s.write(move|tx|{
+                    capabilities::record(tx,&rid,&effects)?;
+                    store::event(tx,&sid,Some(&rid),"tool_finished",event)
+                }).await?;
                 let result=result?;
                 if blocked{return Err(openworker_sdk::ToolFailure::new(result["reason"].as_str().unwrap_or("Blocked by application guardrail")).into());}
                 Ok(result["output"].clone())

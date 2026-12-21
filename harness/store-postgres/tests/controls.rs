@@ -7,6 +7,10 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Barrier};
 
 fn fixture() -> (Config, PostgresStore, Command) {
+    fixture_for("test__probe", json!({}))
+}
+
+fn fixture_for(name: &str, arguments: Value) -> (Config, PostgresStore, Command) {
     let mut c = Config::new(
         std::env::var("OW_PG_TEST_URL").expect("disposable DB required"),
         format!("ow_ctl_{}", uuid::Uuid::new_v4().simple()),
@@ -20,8 +24,7 @@ fn fixture() -> (Config, PostgresStore, Command) {
     owner.save(&s, "session_created", json!({})).unwrap();
     let (mut s, _, _) = owner.accept("s_ctl", "turn", "Task").unwrap();
     let tid = s.turn.as_ref().unwrap().id.clone();
-    let call =
-        json!({"type":"function_call","call_id":"call_one","name":"test__probe","arguments":"{}"});
+    let call = json!({"type":"function_call","call_id":"call_one","name":name,"arguments":arguments.to_string()});
     s.history.push(call.clone());
     s.turn.as_mut().unwrap().queue = vec![call.clone()];
     s.turn.as_mut().unwrap().status = "waiting".into();
@@ -494,4 +497,155 @@ fn safety_resume_is_durable_scoped_and_does_not_override_cancellation() {
     admin(&config)
         .batch_execute(&format!("DROP SCHEMA {} CASCADE", config.schema))
         .unwrap();
+}
+
+/// PostgreSQL service boundary. The test worker owns the file, no gateway.
+#[test]
+#[ignore = "requires isolated OW_PG_TEST_URL; full qualification waits five minutes"]
+fn reconnect_before_tool_dispatch() {
+    let cases = ["once", "deny"].map(|response| {
+        let (config, owner, mut command) = fixture();
+        let api = PostgresStore::open(config.clone()).unwrap();
+        let pending = api.service_run("s_ctl", "turn").unwrap();
+        assert_eq!(pending["status"], "interrupted");
+        let interaction = &pending["interruptions"][0];
+        assert_eq!(interaction["call"]["name"], "test__probe");
+        let Action::Response {
+            response: choice, ..
+        } = &mut command.action
+        else {
+            unreachable!()
+        };
+        *choice = response.to_string();
+        (config, owner, command, pending)
+    });
+    let ms = std::env::var("PARITY_DELAY_MS")
+        .map(|v| v.parse().unwrap())
+        .unwrap_or(25);
+    // Only the decision clients go offline. Keep the test workers alive
+    // under their normal leases while the operator is away.
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+        std::thread::sleep(left.min(std::time::Duration::from_secs(5)));
+        for (_, owner, _, _) in &cases {
+            owner.renew("s_ctl").unwrap();
+        }
+    }
+    for (config, mut owner, command, pending) in cases {
+        let api = PostgresStore::open(config.clone()).unwrap();
+        assert_eq!(pending, api.service_run("s_ctl", "turn").unwrap());
+        let mut stale = command.clone();
+        if let Action::Response { binding, .. } = &mut stale.action {
+            binding.policy_digest = "stale".into();
+        }
+        assert!(api.submit_control(stale).is_err());
+        let first = api.submit_control(command.clone()).unwrap();
+        assert_eq!(first, api.submit_control(command.clone()).unwrap());
+        let queued = owner.next_control("s_ctl").unwrap().unwrap();
+        assert_eq!(queued.command, command);
+        applied(&mut owner, &queued.command).unwrap();
+        assert!(owner.next_control("s_ctl").unwrap().is_none());
+        let receipt = api.control_receipt("s_ctl", &command.request_id).unwrap();
+        assert_eq!(receipt.status, Status::Applied);
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("answer");
+        let state = owner.get("s_ctl").unwrap();
+        if state.interactions[0].response.as_deref() == Some("once") {
+            std::fs::write(&target, "after").unwrap();
+            owner
+                .save(
+                    &state,
+                    "tool_finished",
+                    json!({"name":"test__probe","call_id":"call_one","result":"after"}),
+                )
+                .unwrap();
+        }
+        let allowed = matches!(&command.action, Action::Response{response,..} if response=="once");
+        assert_eq!(target.exists(), allowed);
+        let api = PostgresStore::open(config).unwrap();
+        assert_eq!(receipt, api.submit_control(command).unwrap());
+        assert!(owner.next_control("s_ctl").unwrap().is_none());
+        let after = pending["cursor"].as_i64().unwrap();
+        let replay = || {
+            api.read_events("s_ctl", after)
+                .unwrap()
+                .into_iter()
+                .map(|e| (e.event_id, e.kind))
+                .collect::<Vec<_>>()
+        };
+        let rows = replay();
+        assert_eq!(rows, replay());
+        assert_eq!(
+            rows.iter()
+                .filter(|(_, kind)| kind == "tool_finished")
+                .count(),
+            usize::from(allowed)
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires isolated OW_PG_TEST_URL and Python 3"]
+fn checkout_edit_requires_current_decision_and_revision() {
+    use openworker_runtime::bundle::digest;
+    use std::{fs, process::Command as Process};
+    let source = include_str!("../../tests/parity/checkout/shipping.py");
+    let tests = include_str!("../../tests/parity/checkout/test_shipping.py");
+    for mode in ["deny", "stale", "once"] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shipping.py");
+        fs::write(&file, source).unwrap();
+        fs::write(dir.path().join("test_shipping.py"), tests).unwrap();
+        let check = || {
+            Process::new("python3")
+                .args(["-B", "-m", "unittest", "-v"])
+                .current_dir(dir.path())
+                .env_remove("PYTHONPATH")
+                .output()
+                .unwrap()
+        };
+        let initial = check();
+        assert!(String::from_utf8_lossy(&initial.stderr).contains("4800 != 5495"));
+        let args = json!({"name":"shipping.py","revision":digest(source.as_bytes()),"before":"if subtotal_cents >=","after":"if discounted_cents >="});
+        let (cfg, mut worker, mut cmd) = fixture_for("app__edit_file", args.clone());
+        let service = PostgresStore::open(cfg).unwrap();
+        let proposed = service.service_run("s_ctl", "turn").unwrap();
+        let call = &proposed["interruptions"][0]["call"];
+        assert_eq!(call["name"], "app__edit_file");
+        let proposal: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(proposal, args);
+        if mode == "deny" {
+            let Action::Response { response, .. } = &mut cmd.action else {
+                unreachable!()
+            };
+            *response = "deny".into();
+        }
+        if mode == "stale" {
+            fs::write(&file, format!("{source}# changed\n")).unwrap();
+        }
+        let before = fs::read_to_string(&file).unwrap();
+        service.submit_control(cmd).unwrap();
+        let record = worker.next_control("s_ctl").unwrap().unwrap();
+        applied(&mut worker, &record.command).unwrap();
+        let state = worker.get("s_ctl").unwrap();
+        // Test executor accepts only the fixed operation in this disposable directory.
+        if state.interactions[0].response.as_deref() == Some("once")
+            && proposal["revision"] == digest(before.as_bytes())
+        {
+            fs::write(
+                &file,
+                before.replacen(
+                    proposal["before"].as_str().unwrap(),
+                    proposal["after"].as_str().unwrap(),
+                    1,
+                ),
+            )
+            .unwrap();
+        }
+        if mode == "once" {
+            assert!(check().status.success());
+        } else {
+            assert_eq!(fs::read_to_string(&file).unwrap(), before);
+        }
+    }
 }

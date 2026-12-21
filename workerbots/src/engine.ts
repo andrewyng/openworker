@@ -73,6 +73,7 @@ export interface TurnResult {
 }
 
 export interface EngineOptions {
+  connected?:import("./connected-board.js").ConnectedBoard;
   outputLimits?: ModelOutputLimits;
   resumeLocalAppTools?: boolean;
   procedureDirectory?: string;
@@ -104,6 +105,7 @@ export interface EngineOptions {
   provisionWorker?: (name: string, ref: GitTeamRef, saved?: OpenShellSandboxRef, persona?: WorkerPersona) => Promise<{ openshell: OpenShellSession; paths: ProjectPaths }>;
   localWorkerPaths?: (name: string, ref: GitTeamRef) => ProjectPaths;
   workerRole?: boolean;
+  boardWorkerName?: string;
   invitedWorkerEvidence?: boolean;
   subagents?: boolean;
   env: NodeJS.ProcessEnv;
@@ -239,13 +241,13 @@ export class Engine {
     this.outputLimits = options.outputLimits ?? new ModelOutputLimits(options.paths.dir);
     this.index = new SessionIndex(options.paths.indexFile);
     if (options.boardRoles && !options.leadRuntime && !options.harnessProtocol) discoverSkills(options.paths.workspace);
-    const openWorker = async (paths: ProjectPaths, openshell?: OpenShellSession, persona?: WorkerPersona) => {
+    const openWorker = async (name: string, paths: ProjectPaths, openshell?: OpenShellSession, persona?: WorkerPersona) => {
       const workerOptions: EngineOptions = {
         ...options, paths, openshell, outputLimits: this.outputLimits, skillProject: options.paths.workspace,
         workers: undefined, openshellSettings: undefined, boardRoles: undefined, git: undefined,
         provisionWorker: undefined, localWorkerPaths: undefined,
         localPreview: !openshell && !!options.localWorkerPaths && !!options.git,
-        boardWorkerRole: persona?.role, workerPersona: persona, workerRole: true, harnessProtocol: undefined, leadRuntime: undefined, teamProtocol: undefined,
+        boardWorkerName: name, boardWorkerRole: persona?.role, workerPersona: persona, workerRole: true, harnessProtocol: undefined, leadRuntime: undefined, teamProtocol: undefined,
         gitWorker: !!options.git, worktreeProject: openshell ? undefined : options.worktreeProject ?? (options.git?.repository.head ? await options.git.localMetadataProject() : undefined),
         mcp: undefined, roleConnectorTools: !openshell && !!this.team?.connectors,
         specs: (openshell && persona?.model && options.sandboxProviderSpecs
@@ -262,12 +264,12 @@ export class Engine {
         persona.model=options.workerRoles?.[persona.role]?.model;
       }
       return { name, persona, mxcTarget:worker.openshell.transport==="mxc" ? worker.openshell : undefined, appServerTarget:worker.openshell.appServerUrl ? worker.openshell : undefined,
-        open: () => openWorker(worker.paths, worker.openshell, persona) };
+        open: () => openWorker(name, worker.paths, worker.openshell, persona) };
     }), options.paths.dir, options.boardRoles, options.git,
     options.provisionWorker ? async (name, persona, ref, target) => {
       const worker = await options.provisionWorker!(name, ref, target, persona);
-      return openWorker(worker.paths, worker.openshell, persona);
-    } : options.localWorkerPaths ? (name, persona, ref) => openWorker(options.localWorkerPaths!(name, ref), undefined, persona) : undefined,
+      return openWorker(name, worker.paths, worker.openshell, persona);
+    } : options.localWorkerPaths ? (name, persona, ref) => openWorker(name, options.localWorkerPaths!(name, ref), undefined, persona) : undefined,
     !!options.localWorkerPaths, options.workerConcurrency, options.workerRuntimes, options.externalWorkerEnv, options.workerRoles, options.defaultWorkerModel,
     options.provisionWorker && (async (name, ref, saved, persona) => (await options.provisionWorker!(name, ref, saved, persona)).openshell), options.managedRoles, options.openshell,true, options.procedureDirectory, options.teamProtocol, ownedHarness?.capabilities.future_call_approval_mode===true, options.paths.workspace,options.specs,
     options.boardRoles && options.git && options.localWorkerPaths && !options.openshell ? new TeamConnectors(cliHome(options.env)) : undefined, this.outputLimits);
@@ -375,6 +377,7 @@ export class Engine {
         });
         const registrations = work && options.localWorkerPaths ? team.sharedRegistrations(mail, work)
           : [mail, ...(work ? [work] : []), ...team.leadTools()];
+        if(options.connected) options.connected.registrations=registrations;
         for (const tools of registrations) {
           if (options.resumeLocalAppTools && harness.capabilities.local_application_tool_revisions === true)
             await harness.registerTools(tools);
@@ -405,12 +408,12 @@ export class Engine {
     return trace;
   }
 
-  async resumeWorker(id:string, choice:SessionChoice, workspace:string):Promise<Conversation>{
+  async resumeWorker(id:string, choice:SessionChoice, workspace:string, verifies=false):Promise<Conversation>{
     const entry=this.index.find(id);
     if(entry.id!==id || !this.options.workerRole)throw new UsageError("The original worker session is unavailable.");
     const session=await this.harness.resume({session_id:id,agent:entry.agent});
     if(this.options.worktreeProject)await session.registerLocalWorktree(this.options.worktreeProject);
-    return new Conversation(this,choice,session,entry,workspace);
+    return new Conversation(this,choice,session,entry,workspace,verifies);
   }
 
   async resume(entry: SessionEntry): Promise<Conversation> {
@@ -857,7 +860,7 @@ export class Conversation {
       return { project, guide, procedure, preferences: preferences ? "## Workspace Lead preferences\n\n" + preferences : undefined };
     };
     const leadRuntime=this.engine.options.leadRuntime ?? (this.engine.options.harnessProtocol ? "openworker" : undefined);
-    if (leadRuntime) {
+    if (leadRuntime || this.engine.options.connected) {
       const {project, guide, procedure, preferences} = guidance();
       const addendum = [project, guide, procedure, preferences].filter(Boolean).join("\n\n");
       if (options.attachments?.length) throw new UsageError("The managed Lead currently accepts text messages.");
@@ -873,8 +876,19 @@ export class Conversation {
       let finalOutput: string | null = null;
       let failure: string | undefined;
       try {
+        const connected=this.engine.options.connected;
+        if(connected){
+          if(this.choice.model.provider!=="serve")throw new UsageError("Select a Serve model for this Board.");
+          await this.bindBoardPolicy(this.session!,handlers);
+          const definition=cliAgentDefinition(this.engine,this.choice,!!this.engine.options.git,this.verifies);
+          finalOutput=await connected.run({session:this.id!,turn,model:this.choice.model.name,
+            member:this.engine.options.boardWorkerName ?? "Lead",
+            text:[addendum,text].filter(Boolean).join("\n\n"),workspace:this.folder,definition,
+            checkout:this.engine.options.gitWorker && this.workspace ? (this.verifies?"read":"edit"):undefined,
+            submission:options.submissionId,signal:controller.signal,trace:this.trace,handlers,ready:()=>options.onStarted?.()});
+        } else {
         const run = (resume:string|undefined, guidance:string) => runManagedLead({
-          protocol:this.engine.options.harnessProtocol ?? this.engine.options.teamProtocol,target:openshell,runtime:leadRuntime,
+          protocol:this.engine.options.harnessProtocol ?? this.engine.options.teamProtocol,target:openshell,runtime:leadRuntime!,
           native:leadRuntime==="openworker" ? {model:this.choice.model,limits:this.engine.outputLimits.forModel(formatModel(this.choice.model)),provider:this.engine.options.specs.find(s=>s.id===this.choice.model.provider)!,keyless:!!openshell?.keyless} : undefined, team: this.engine.team!, board: this.workBoard!, session: this.id!, turn, workspace: this.folder,
           signal: controller.signal, cancel: () => controller.abort(), trace: this.trace, handlers, env: this.engine.options.externalWorkerEnv ?? process.env,
           model:this.entry?.leadModel,limits:this.entry?.leadLimits,approvalMode:this.approvalMode, resume, granted: this.managedGrants, onReady: () => options.onStarted?.(),
@@ -895,6 +909,7 @@ export class Conversation {
             .map(t=>({request:t.request?.slice(0,1200),reply:t.result?.slice(0,1200),status:t.status}));
           finalOutput=await run(undefined,[addendum,notice,"Read the Board and existing ticket receipts before taking action.",
             "Recent conversation history for context: "+JSON.stringify(history)].filter(Boolean).join("\n"));
+        }
         }
         handlers.onEvent({ type: "text", text: finalOutput });
         handlers.onEvent({ type: "text_end" });

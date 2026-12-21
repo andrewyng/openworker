@@ -36,6 +36,8 @@ pub fn init(root: &std::path::Path, active: &Definition) -> Result<String> {
       request TEXT NOT NULL,status TEXT NOT NULL,approval TEXT,started INTEGER NOT NULL,ended INTEGER,answer TEXT, failure TEXT,usage TEXT,capture INTEGER NOT NULL,exported INTEGER NOT NULL DEFAULT 0);
     CREATE UNIQUE INDEX IF NOT EXISTS active ON runs(sid) WHERE status IN ('queued','running','waiting','cancelling');
     CREATE INDEX IF NOT EXISTS pending ON runs(status,started);
+    CREATE TABLE IF NOT EXISTS run_options(run TEXT PRIMARY KEY REFERENCES runs(rid),due INTEGER NOT NULL,compact INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS notices(run TEXT REFERENCES runs(rid),notice TEXT,body TEXT,PRIMARY KEY(run,notice));
     CREATE TABLE IF NOT EXISTS receipts(scope TEXT, key TEXT,hash TEXT NOT NULL,reply TEXT NOT NULL,PRIMARY KEY(scope,key));
     CREATE TABLE IF NOT EXISTS events(cursor INTEGER PRIMARY KEY AUTOINCREMENT,sid TEXT NOT NULL,rid TEXT,kind TEXT NOT NULL,data TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS stream ON events(sid,cursor);",
@@ -146,6 +148,23 @@ pub fn finish(
         ),
         "Already ended"
     );
+    // A finishing turn may race a queued notice. Report that it was
+    // never accepted by this submission instead of silently losing it.
+    let mut clear = tx.prepare(
+        "UPDATE notices SET body=NULL WHERE run=? AND body IS NOT NULL RETURNING notice",
+    )?;
+    let missed = clear
+        .query_map([rid], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for notice in missed {
+        event(
+            tx,
+            &sid,
+            Some(rid),
+            "steering_result",
+            json!({"noticeId":notice,"accepted":false}),
+        )?;
+    }
     let cancelled = prior == "cancelling" || status == "cancelled";
     let status = if cancelled { "cancelled" } else { status };
     let reply = if cancelled { None } else { answer };

@@ -31,7 +31,7 @@
     "test:coding-presets": "npm run build && node scripts/sync-coding-presets.mjs --check && node --test test/coding-presets.test.mjs",
     "test:team-placement": "npm run build && node --test test/team-placement.test.mjs",
     "test:coding-presets:integration": "npm run build && node --test --test-concurrency=1 test/coding-presets-live.test.mjs",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/stage-registration.mjs",
     "test": "npm run build && node --test test/config.test.mjs test/transport.test.mjs test/attempt-output.test.mjs test/mailroom.test.mjs",
     "test:stream-events": "npm run build && node --test --test-concurrency=1 test/stream-events.test.mjs",
     "test:integration": "npm run build && node --test --test-concurrency=1 test/integration.test.mjs",
