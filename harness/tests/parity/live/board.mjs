@@ -1,11 +1,9 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
-import { serve } from './serve.mjs';
 
 export async function withBoard(context, exercise) {
   const { root, token, model, endpoints } = context;
@@ -17,6 +15,7 @@ export async function withBoard(context, exercise) {
   git('init', '-q');
   git('config', 'user.name', 'Fixture');
   git('config', 'user.email', 'fixture@example.invalid');
+  await context.seed?.(cwd, git);
   git('commit', '--allow-empty', '-qm', 'Initial');
   const cli = spawn(
     process.execPath,
@@ -51,7 +50,7 @@ export async function withBoard(context, exercise) {
   cli.stderr.on('data', (chunk) => (errors += chunk));
   const started = Date.now();
   const alive = () => {
-    if (cli.exitCode !== null || cli.signalCode || Date.now() - started > 480000)
+    if (cli.exitCode !== null || cli.signalCode || Date.now() - started > 720000)
       throw Error(
         'Board unavailable: ' +
           errors
@@ -74,7 +73,7 @@ export async function withBoard(context, exercise) {
     console.log('Board ready on loopback');
     const snapshot = async () => {
       alive();
-      return (await fetch(new URL('snapshot.json', base))).json();
+      return (await fetch(new URL('snapshot.json', base), { headers: { 'X-OpenWorker-Write': key } })).json();
     };
     const post = async (api, body) => {
       const res = await fetch(new URL('api/' + api, base), {

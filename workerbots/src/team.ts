@@ -1336,7 +1336,7 @@ export class CliTeam {
               const model = card?.execution?.model ?? member.persona?.model;
               const override=this.workerApproval(room,member.name);
               const choiceForTask = { ...choice, ...(override ? {mode:override,reviewer:override==="auto-approve" ? choice.reviewer ?? (model ? parseModel(model) : choice.model) : undefined} : {}), ...(model ? {model:parseModel(model)} : {}),limits:card?.execution?.limits };
-              const created = card?.resolution || card?.continuation?.resuming ? await engine.resumeWorker(card.workerSession!,choiceForTask,workspace!.path) : engine.start(choiceForTask, workspace?.path, !!card?.verification);
+              const created = card?.resolution || card?.continuation?.resuming ? await engine.resumeWorker(card.workerSession!,choiceForTask,workspace!.path,!!card.verification) : engine.start(choiceForTask, workspace?.path, !!card?.verification);
               const session = await created.ensureWorkerSession("Worker for " + member.name);
               if(board && this.sharedLocal && !target && engine.harness){
                 const replies=this.handoffs.get(board)??new Map<string,PeerReply>();
@@ -1409,7 +1409,7 @@ export class CliTeam {
                   control.record(event);
                 }
               },
-              onApproval: (approval, _worker, _room, options) => this.approval(member.name, approval, control, room, task.id, false, options?.localWorkspace),
+              onApproval: (approval, _worker, _room, options) => this.approval(member.name, approval, control, room, task.id, options?.onceOnly ?? false, options?.localWorkspace),
               onQuestion: (question) => this.question(member.name, question, control),
             };
             const restoring = card?.continuation?.resuming;

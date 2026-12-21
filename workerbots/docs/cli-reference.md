@@ -668,7 +668,14 @@ work. A disconnected handler cannot be silently replaced during a turn.
 Use the same launch options and state roots when resuming an idle Board.
 
 This mode is limited to local native roles, text messages and authorized
-Board tools. It does not expose arbitrary host shell, third-party coding
+Board tools. In a local Git assignment on macOS or Linux, workers can ask
+to read a tracked text file at the checkout root (up to 32 KiB). An
+Implementer can also request a unique text replacement and a commit of
+that file against the reviewed HEAD. Each checkout action requires a
+one-time decision. Linked Verifiers have read-only checkout tools and
+must report the exact commit they tested.
+
+This mode does not expose arbitrary host shell, third-party coding
 agents or project MCP servers through the connected model. The Ask me
 profile is the qualification target. Keep private links and tokens out of
 logs. Local operators sharing an app bearer are trusted peers.

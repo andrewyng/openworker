@@ -1,5 +1,6 @@
 // Application-owned Board tools stay in the CLI. The connected service
 // owns model turns and stores the corresponding decision and event stream.
+import { checkoutTools } from './connected-checkout.js';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import {
@@ -21,6 +22,7 @@ type Turn = {
   submission?: string;
   text: string;
   workspace: string;
+  checkout?: 'edit' | 'read';
   definition: AgentDefinition;
   trace: SessionTrace;
   signal: AbortSignal;
@@ -72,8 +74,14 @@ export class ConnectedBoard {
     const activity = (label: string, callId: string, detail: string) => {
       trace.managedActivity(turn, { kind: 'tool', label, callId, detail, time: new Date().toISOString() });
     };
-    for (const group of this.registrations) {
-      if (!['team', 'work', 'workspace', 'mailroom'].includes(group.namespace)) continue;
+    const groups = [...this.registrations];
+    if (input.checkout) {
+      const files = checkoutTools(input.checkout === 'read');
+      groups.push(files);
+      for (const name of Object.keys(files.tools)) visible.add('checkout.' + name);
+    }
+    for (const group of groups) {
+      if (!['team', 'work', 'workspace', 'mailroom', 'checkout'].includes(group.namespace)) continue;
       for (const [name, tool] of Object.entries(group.tools)) {
         const qualified = group.namespace + '.' + name;
         if (!visible.has(qualified) || qualified === 'mailroom.wait') continue;
@@ -81,14 +89,43 @@ export class ConnectedBoard {
         names.set('app__' + alias, qualified);
         const schema = tool.inputSchema as ConnectedTool['inputSchema'];
         const comment = qualified === 'work.comment';
+        const report = qualified === 'work.report';
+        const verifying = report && input.checkout === 'read';
         // Connected triage can carry a revision without the ticket body.
         // A conditional read could then hide the user's entire request.
         const read = qualified === 'work.get';
         tools[alias] = {
-          description: comment
-            ? 'Comment on the ticket. Supply id, expected_ticket_revision from work.get and text.'
-            : read ? 'Read the full ticket and its current revision.' : tool.description,
-          inputSchema: read ? {type:'object', properties:{id:{type:'string'}},required:['id'],additionalProperties:false} : comment ? { ...schema, required: ['id', 'expected_ticket_revision', 'text'] } : schema,
+          description:
+            report && input.checkout === 'edit'
+              ? 'Report the local handoff using id, expected_ticket_revision, outcome and short summary. Use commit for the submitted SHA. Omit git.'
+              : verifying
+                ? 'Report your verdict. Set commit to the full SHA returned as head by checkout_read. Summary alone cannot identify the revision.'
+                : comment
+                  ? 'Comment on the ticket. Supply id, expected_ticket_revision from work.get and text.'
+                  : read
+                    ? 'Read the full ticket and its current revision.'
+                    : tool.description,
+          inputSchema: report
+            ? {
+                ...schema,
+                required: [
+                  'id',
+                  'expected_ticket_revision',
+                  'outcome',
+                  'summary',
+                  ...(verifying ? ['commit'] : []),
+                ],
+              }
+            : read
+              ? {
+                  type: 'object',
+                  properties: { id: { type: 'string' } },
+                  required: ['id'],
+                  additionalProperties: false,
+                }
+              : comment
+                ? { ...schema, required: ['id', 'expected_ticket_revision', 'text'] }
+                : schema,
           async execute(args, ctx) {
             const active = AbortSignal.any([signal, ctx.signal]);
             active.throwIfAborted();
@@ -117,7 +154,14 @@ export class ConnectedBoard {
     }
     const instructions =
       definition.instructions.replace(/\b(work|workspace|team|mailroom)\.([a-z_]+)/g, 'app__$1_$2') +
-      '\nUse the exposed functions for Board actions. Never claim an action succeeded without its receipt. If a user asks only for a comment or status, do exactly that yourself. Never assign, spawn, or modify files for that request. Pass the current revision as expected_ticket_revision when commenting. For coding work check app__work_list before creating roles. Return after dispatch. Board updates will resume you.';
+      '\nUse the exposed functions for Board actions. Never claim an action succeeded without its receipt. If a user asks only for a comment or status, do exactly that yourself. Never assign, spawn, or modify files for that request. Pass the current revision as expected_ticket_revision when commenting. For coding work check app__work_list before creating roles. Return after dispatch. Board updates will resume you.' +
+      (input.checkout
+        ? ' You are a worker. Use app__checkout_read to inspect your own tracked file and get head. ' +
+          (input.checkout === 'edit'
+            ? 'Use app__checkout_replace_and_commit once to make your change. Then call app__workspace_submit, read the latest ticket revision and finish with app__work_report outcome ready_for_review.'
+            : 'Read the submitted file and verify the acceptance criteria. Call app__work_report with outcome verification_passed or implementation_changes_required, and pass the exact full head SHA as the separate commit argument. Confirm the report succeeded before finishing.') +
+          ' Every report needs id, expected_ticket_revision and summary. Omit the git object for local worktrees.'
+        : ' For each submitted change requiring verification, call app__work_verify, then assign the new ticket to a verifier. Accept the passing verification ticket with app__work_review before app__workspace_integrate on the original, then read and accept the original. Never repeat a rejected call without correcting the arguments.');
     const key = digest(session);
     const file = join(this.dir, 'serve-' + key + '.json');
     let binding: Awaited<ReturnType<typeof service.registerAgent>> | undefined;

@@ -407,12 +407,12 @@ export class Engine {
     return trace;
   }
 
-  async resumeWorker(id:string, choice:SessionChoice, workspace:string):Promise<Conversation>{
+  async resumeWorker(id:string, choice:SessionChoice, workspace:string, verifies=false):Promise<Conversation>{
     const entry=this.index.find(id);
     if(entry.id!==id || !this.options.workerRole)throw new UsageError("The original worker session is unavailable.");
     const session=await this.harness.resume({session_id:id,agent:entry.agent});
     if(this.options.worktreeProject)await session.registerLocalWorktree(this.options.worktreeProject);
-    return new Conversation(this,choice,session,entry,workspace);
+    return new Conversation(this,choice,session,entry,workspace,verifies);
   }
 
   async resume(entry: SessionEntry): Promise<Conversation> {
@@ -882,6 +882,7 @@ export class Conversation {
           const definition=cliAgentDefinition(this.engine,this.choice,!!this.engine.options.git,this.verifies);
           finalOutput=await connected.run({session:this.id!,turn,model:this.choice.model.name,
             text:[addendum,text].filter(Boolean).join("\n\n"),workspace:this.folder,definition,
+            checkout:this.engine.options.gitWorker && this.workspace ? (this.verifies?"read":"edit"):undefined,
             submission:options.submissionId,signal:controller.signal,trace:this.trace,handlers,ready:()=>options.onStarted?.()});
         } else {
         const run = (resume:string|undefined, guidance:string) => runManagedLead({

@@ -60,3 +60,25 @@ On Spark a conditional read initially hid the request. The revision in a
 triage notice does not establish that the agent has read the body. The
 connected adapter now requests the full ticket and requires the revision
 on comments. The rerun produced the correct comment at revision 2.
+
+### M8.5 · Local worktree handoffs
+
+Run `node tests/parity/live/team.mjs` with the same build as M8.4 on
+macOS or Linux. Two operator-created tickets request separate Implementers.
+The operator fixture permits reads of the two sample files and checks
+the proposed edit against the exact expected bytes and base commit. A
+worker may start from the seed or from the other ticket's accepted change.
+The test checks each submission against its own parent, requires a separate
+Verifier's accepted report for that SHA, reads both files on the integration
+branch and reopens the Board snapshot to check for pending decisions.
+
+Keep the Board, server and registration host online. This covers operator
+reattachment. It does not simulate a restart of the callback process.
+A fresh run creates a new repository and fresh sessions.
+
+On Spark the two Implementers submitted 377fc16e and 5db1248e in parallel.
+One Verifier checked both in separate assignments. The Lead accepted both
+reports and integrated both changes. All four tickets were Done on refresh.
+During earlier trials the Board correctly rejected reports missing the
+commit argument. The connected verification schema now requires it. Qwen
+also retried after submitting GitHub fields in a local worktree report.
