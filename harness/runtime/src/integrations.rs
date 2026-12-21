@@ -882,10 +882,8 @@ impl Configured {
                 }
                 Instance::MemoryProvider(_) => {}
                 Instance::Checks(checks) => {
-                    admitted.may_check_results |= checks
-                        .hooks
-                        .iter()
-                        .any(|h| h.when == safety::HookPhase::AfterTool);
+                    admitted.may_check_results |=
+                        checks.hooks.iter().any(inspects_internal_results);
                 }
             }
         }
@@ -1140,8 +1138,38 @@ impl Configured {
     }
 }
 
+// An integration scoped solely to qualified native tool names cannot
+// inspect transactional tools such as wait_agent or memory_read.
+fn inspects_internal_results(hook: &safety::Hook) -> bool {
+    hook.when == safety::HookPhase::AfterTool
+        && (hook.tools.is_empty()
+            || hook
+                .tools
+                .iter()
+                .any(|name| openworker_tools::qualified_parts(name).is_err()))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn result_inspection_respects_tool_selectors() {
+        let mut hook = safety::Hook::new(
+            "filter",
+            safety::HookPhase::AfterTool,
+            safety::HandlerRef {
+                name: "filter".into(),
+                version: "1".into(),
+            },
+        );
+        assert!(inspects_internal_results(&hook));
+        hook.tools.push("documents.read".into());
+        assert!(!inspects_internal_results(&hook));
+        hook.tools.push("wait_agent".into());
+        assert!(inspects_internal_results(&hook));
+        hook.when = safety::HookPhase::BeforeTool;
+        assert!(!inspects_internal_results(&hook));
+    }
+
     use super::*;
     use std::sync::RwLock;
     struct Sink;

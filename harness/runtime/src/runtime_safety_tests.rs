@@ -952,3 +952,63 @@ async fn explicit_harness_default_and_live_policy_survive_a_runtime_restart() {
     assert!(rt.check_user_input(&fresh, "seven").await.is_ok());
     assert!(rt.check_user_input(&sid, "eight").await.is_ok());
 }
+
+#[tokio::test]
+async fn held_coordination_results_preserve_park_and_resume() {
+    for name in ["create_sub_agent", "team_wait_agent", "wait_agent"] {
+        let (_tmp, rt, sid) = fixture(Config::default(), Model::new("test".into(), true)).await;
+        rt.store
+            .lock()
+            .unwrap()
+            .accept(&sid, "parent", "delegate")
+            .unwrap();
+        let call =
+            json!({"type":"function_call","call_id":"child-call","name":name,"arguments":"{}"});
+        let sync = name == "create_sub_agent";
+        let result = if sync {
+            json!({"status":"completed"})
+        } else {
+            json!({"parked":true})
+        };
+        rt.update(&sid, "fixture", json!({}), |s| {
+            s.integrations.may_check_results = true;
+            s.history.push(call.clone());
+            let t = s.turn.as_mut().unwrap();
+            t.status = "running".into();
+            t.queue = vec![call.clone()];
+            let tid = t.id.clone();
+            if sync {
+                crate::agent_team::finish(s, &tid, &call, &json!({"parked":true}))?;
+                let t = s.turn.as_mut().unwrap();
+                assert_eq!(t.status, "waiting_agents");
+                assert_eq!(t.queue.first(), Some(&call));
+                assert!(t.pending_safety_result.is_none());
+                t.status = "running".into();
+            }
+            crate::agent_team::finish(s, &tid, &call, &result)?;
+            let t = s.turn.as_ref().unwrap();
+            assert!(t.queue.is_empty());
+            assert_eq!(t.status, "checking_result");
+            assert!(t.pending_safety_result.is_some());
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            rt.release_internal_result(&sid, &call, result)
+                .await
+                .unwrap()
+                .0
+        );
+        let s = rt.store.lock().unwrap().get(&sid).unwrap();
+        let t = s.turn.unwrap();
+        assert_eq!(t.status, if sync { "running" } else { "waiting_agents" });
+        assert!(t.pending_safety_result.is_none());
+        assert_eq!(
+            s.history
+                .iter()
+                .filter(|row| row["type"] == "function_call_output")
+                .count(),
+            1
+        );
+    }
+}

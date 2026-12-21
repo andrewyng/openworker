@@ -50,7 +50,7 @@ impl Runtime {
             ensure!(t.id==tid&&t.status=="checking_result"&&t.pending_safety_result.as_ref().is_some_and(|v|v["call_id"]==call["call_id"]),"Internal result became stale or cancelled");
             s.history.push(json!({"type":"function_call_output","call_id":call["call_id"],"output":result.to_string()}));
             t.pending_safety_result=None;
-            t.status=if name=="team_wait_agent" {"waiting_agents"}else{"running"}.into();Ok(())
+            t.status=if matches!(name, "team_wait_agent" | "wait_agent") {"waiting_agents"}else{"running"}.into();Ok(())
         })?;
         if result["safetyUnavailable"] == true {
             return Err(Unavailable.into());
