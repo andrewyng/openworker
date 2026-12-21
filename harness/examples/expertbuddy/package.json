@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "An edge-connected visual inspection workspace built with OpenWorker Harness SDK",
+  "description": "An edge-connected visual inspection workspace built with OpenWorker Agent harness SDK",
   "engines": {
     "node": ">=20.19.5"
   },

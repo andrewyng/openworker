@@ -73,7 +73,12 @@ pub(crate) fn authority(method: &str, path: &str) -> Option<Action> {
         ("GET" | "POST", ["", "v1", "model-providers"])
         | ("POST", ["", "v1", "model-providers", _, "rotate" | "disable"])
         | ("PUT", ["", "v1", "model-profiles", _]) => Some(Action::Admin),
-        ("GET", ["", "v1", "app-agents"]) => Some(Action::Read),
+        ("GET", ["", "v1", "studio", "options"])
+        | ("POST", ["", "v1", "studio", "test-secrets"]) => Some(Action::Publish),
+        ("GET", ["", "v1", "managed-agents"])
+        | ("GET", ["", "v1", "managed-agents", _, "assets", _, _])
+        | ("GET" | "POST", ["", "v1", "managed-agents", _])
+        | ("GET", ["", "v1", "app-agents"]) => Some(Action::Read),
         ("POST", ["", "v1", "app-agents", _]) => Some(Action::Submit),
         ("PUT", ["", "v1", "app-agents", _, "sharing"]) => Some(Action::Admin),
         ("POST", ["", "v1", "workspace-providers"])
@@ -146,7 +151,15 @@ fn check(ok: bool, error: SubmissionError) -> Result<(), ApiError> {
     }
 }
 pub(crate) fn router() -> Router<App> {
-    Router::new()
+    openworker_service_core::read_routes::<App, App>()
+        .merge(openworker_service_core::lifecycle(
+            get(agent),
+            post(create).get(crate::http::session_page),
+            post(send),
+            post(close),
+            post(control),
+            get(crate::http::events),
+        ))
         .route("/v1/evals/datasets", get(crate::evals::datasets))
         .route("/v1/evals/runs", get(crate::evals::runs))
         .route("/v1/evals/datasets/:id", get(crate::evals::dataset))
@@ -210,6 +223,20 @@ pub(crate) fn router() -> Router<App> {
         .route(
             "/v1/model-profiles/:name",
             axum::routing::put(crate::model_registry::profile),
+        )
+        .route("/v1/studio/options", get(crate::managed_agents::options))
+        .route(
+            "/v1/studio/test-secrets",
+            post(crate::managed_agents::test_secrets),
+        )
+        .route("/v1/managed-agents", get(crate::managed_agents::list))
+        .route(
+            "/v1/managed-agents/:id",
+            get(crate::managed_agents::get).post(crate::managed_agents::change),
+        )
+        .route(
+            "/v1/managed-agents/:id/assets/:asset/:revision",
+            get(crate::managed_agents::asset),
         )
         .route("/v1/app-agents", get(crate::app_agents::list))
         .route("/v1/app-agents/:id", post(crate::app_agents::publish))
@@ -308,14 +335,11 @@ pub(crate) fn router() -> Router<App> {
             "/v1/credentials/:id/rotate",
             post(crate::authorization::rotate_app),
         )
-        .route("/v1/agents/:id", get(agent))
         .route("/v1/worker-pools", get(pools))
         .route("/v1/worker-pools/:id/scale", post(scale_pool))
         .route("/v1/configuration", get(configuration).put(configure))
-        .route("/v1/sessions", post(create).get(crate::http::session_page))
         .route("/v1/sessions/:sid/events/page", get(event_page))
         .route("/v1/submissions", post(submit))
-        .route("/v1/sessions/:sid/close", post(close))
         .route(
             "/v1/sessions/:sid/team",
             post(crate::agent_teams::create).get(crate::agent_teams::snapshot),
@@ -334,16 +358,10 @@ pub(crate) fn router() -> Router<App> {
             post(crate::management::delete_environment),
         )
         .route("/v1/sessions/:sid/runs/:id", get(run_result))
-        .route("/v1/sessions/:sid", get(snapshot))
-        .route("/v1/sessions/:sid/events", get(crate::http::events))
         .route(
             "/v1/sessions/:sid/attachments/:id",
             post(crate::input_attachments::upload).layer(DefaultBodyLimit::max(1_048_576)),
         )
-        .route("/v1/sessions/:sid/turns", post(send))
-        .route("/v1/sessions/:sid/turns/:id", get(result))
-        .route("/v1/sessions/:sid/controls", post(control))
-        .route("/v1/sessions/:sid/controls/:id", get(control_receipt))
         .route(
             "/v1/sessions/:sid/artifacts",
             get(crate::artifacts::list).post(crate::artifacts::register),
@@ -369,8 +387,10 @@ fn cfg(app: &App) -> &ServiceConfig {
     app.service.as_ref().expect("authenticated service")
 }
 async fn capabilities(Extension(app): Extension<App>) -> Json<Value> {
-    Json(
-        json!({"configuredIntegrations":app.runtime.integrations.configured_ids().collect::<Vec<_>>(),"integrations":app.runtime.integrations.catalog.catalog(),"apiVersion":"1","serviceId":cfg(&app).id,"namespace":cfg(&app).namespace,"agent":cfg(&app).agent,"features":{"appAgents":true,"modelRegistry":true,"sandboxedLoop":app.config.openshell.loop_inference.is_some(),"workspaceProviders":app.runtime.workspaces.available(),"attachments":cfg!(feature="attachments"),"compliance":cfg!(feature="compliance"),"turnLimits":true,"toolArgumentRecovery":true,"environmentProcesses":cfg!(target_os="linux"),"sessions":true,"events":"sse","controls":true,"artifacts":app.artifacts.is_some(),"combinedSubmission":true,"runtimeProfiles":true,"agentDeployment":true,"credentialExpiry":true,"configuration":true,"workerPools":true,"humanLogin":"token-file","approvedReleasesOnly":!cfg(&app).legacy_compatibility,"teams":true,"standaloneSubagents":true,"singleNamespace":true},"limits":{"jsonBytes":160000,"textBytes":32000,"idempotencyKeyBytes":100,"catalogEntries":64,"pendingOperations":128,"environments":64,"environmentsPerPrincipal":16}}),
+    openworker_service_core::capabilities(
+        &cfg(&app).id,
+        &cfg(&app).namespace,
+        json!({"configuredIntegrations":app.runtime.integrations.configured_ids().collect::<Vec<_>>(),"integrations":app.runtime.integrations.catalog.catalog(),"agent":cfg(&app).agent,"features":{"managedAgents":true,"appAgents":true,"modelRegistry":true,"sandboxedLoop":app.config.openshell.loop_inference.is_some(),"workspaceProviders":app.runtime.workspaces.available(),"attachments":cfg!(feature="attachments"),"compliance":cfg!(feature="compliance"),"turnLimits":true,"toolArgumentRecovery":true,"environmentProcesses":cfg!(target_os="linux"),"artifacts":app.artifacts.is_some(),"combinedSubmission":true,"runtimeProfiles":true,"agentDeployment":true,"credentialExpiry":true,"configuration":true,"workerPools":true,"humanLogin":"token-file","approvedReleasesOnly":!cfg(&app).legacy_compatibility,"teams":true,"standaloneSubagents":true,"singleNamespace":true},"limits":{"jsonBytes":160000,"catalogEntries":64,"pendingOperations":128,"environments":64,"environmentsPerPrincipal":16}}),
     )
 }
 async fn agent(
@@ -383,21 +403,20 @@ async fn agent(
     if id != cfg(&app).agent {
         let release = app.store.catalog_get("release", &id)?;
         check(release.activated, SubmissionError::NotFound)?;
-        return Ok(Json(json!({"id":release.id,"environmentRequired":false})));
+        let mut description = json!({"id":release.id,"environmentRequired":false});
+        if let Some(selector) = app.store.managed_selector(&id, &release.id)? {
+            description["selector"] = json!(selector);
+        }
+        return Ok(Json(description));
     }
     Ok(Json(
         json!({"id":id,"executionDigest":app.runtime.execution_digest(),"environmentRequired":true}),
     ))
 }
 pub(crate) fn key(app: &App, headers: &HeaderMap, kind: &str) -> Result<String> {
-    let raw = headers
-        .get("idempotency-key")
-        .and_then(|s| s.to_str().ok())
-        .ok_or(SubmissionError::InvalidRequest)?;
-    ensure!(
-        !raw.is_empty() && raw.len() <= 100 && raw.bytes().all(|b| b.is_ascii_graphic()),
-        SubmissionError::InvalidRequest
-    );
+    let raw =
+        openworker_service_core::request_key(headers, openworker_service_core::KeyFormat::Opaque)
+            .map_err(|_| SubmissionError::InvalidRequest)?;
     Ok(openworker_runtime::bundle::digest(&serde_json::to_vec(
         &json!([cfg(app).namespace, app.actor, kind, raw]),
     )?))
@@ -445,7 +464,16 @@ async fn create(
             .attach(reference, &receipt.session_id)
             .await?;
     }
-    let mut response = json!({"serviceId":cfg(&app).id,"namespace":cfg(&app).namespace,"sessionId":receipt.session_id,"agent":cfg(&app).agent,"environmentId":body.environment_id});
+    let mut response = openworker_service_core::session_reference(
+        &cfg(&app).id,
+        &cfg(&app).namespace,
+        &receipt.session_id,
+        &cfg(&app).agent,
+        body.environment_id
+            .as_deref()
+            .ok_or(SubmissionError::InvalidRequest)
+            .map_err(|e| ApiError(e.into()))?,
+    );
     if let Some(reference) = body.workspace_id {
         response["workspaceId"] = json!(reference);
     }
@@ -457,17 +485,6 @@ async fn create(
         },
         Json(response),
     ))
-}
-async fn snapshot(
-    Extension(app): Extension<App>,
-    Path(sid): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    let mut snapshot = app.store.read_snapshot(&sid)?;
-    snapshot["service"] = app
-        .store
-        .service_session_identity(&sid)?
-        .unwrap_or(Value::Null);
-    Ok(Json(snapshot))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -508,25 +525,12 @@ async fn send(
     } else {
         app.store.submit_service_turn(request)?
     };
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(
-            json!({"sessionId":r.session_id,"runId":r.turn_id,"submissionId":r.submission_id,"status":r.status}),
-        ),
-    ))
+    let mut receipt =
+        openworker_service_core::submission(&r.session_id, &r.turn_id, &r.submission_id);
+    receipt["status"] = json!(r.status);
+    Ok((StatusCode::ACCEPTED, Json(receipt)))
 }
-async fn result(
-    Extension(app): Extension<App>,
-    Path((sid, id)): Path<(String, String)>,
-) -> Result<Json<Value>, ApiError> {
-    Ok(Json(app.store.service_run(&sid, &id)?))
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Control {
-    run_id: String,
-    action: openworker_runtime::control::Action,
-}
+type Control = openworker_service_core::Control<openworker_runtime::control::Action>;
 async fn control(
     Extension(app): Extension<App>,
     Path(sid): Path<String>,
@@ -546,13 +550,6 @@ async fn control(
         })?;
     Ok((StatusCode::ACCEPTED, Json(json!(record))))
 }
-async fn control_receipt(
-    Extension(app): Extension<App>,
-    Path((sid, id)): Path<(String, String)>,
-) -> Result<Json<Value>, ApiError> {
-    Ok(Json(json!(app.store.control_receipt(&sid, &id)?)))
-}
-
 async fn submit(
     Extension(app): Extension<App>,
     headers: HeaderMap,
@@ -783,4 +780,29 @@ async fn compliance_delivery(
     Path(sid): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(app.store.compliance_delivery_health(&sid)?))
+}
+
+// Authentication installs a request-scoped App with the caller's store.
+// Using State<App> here would bypass principal scoping.
+impl openworker_service_core::Repository for App {
+    type Error = ApiError;
+    async fn read(
+        &self,
+        sid: String,
+        query: openworker_service_core::Read,
+    ) -> Result<Value, ApiError> {
+        use openworker_service_core::Read;
+        match query {
+            Read::Session => {
+                let mut snapshot = self.store.read_snapshot(&sid)?;
+                snapshot["service"] = self
+                    .store
+                    .service_session_identity(&sid)?
+                    .unwrap_or(Value::Null);
+                Ok(snapshot)
+            }
+            Read::Turn(sub) => Ok(self.store.service_run(&sid, &sub)?),
+            Read::Receipt(key) => Ok(json!(self.store.control_receipt(&sid, &key)?)),
+        }
+    }
 }

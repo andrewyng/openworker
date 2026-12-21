@@ -1,0 +1,4107 @@
+[
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              },
+              {
+                "criterion": "no_files_lost",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "duration_ms": 1200,
+            "id": "three-files",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "duration_ms": 1200,
+                "outcome": "pass",
+                "record_digest": "abababababababababababababababababababababababababababababababab",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-f240a51466b6b5ccf457fd402390207f",
+                    "outcome": "pass"
+                  },
+                  {
+                    "criterion": "no_files_lost",
+                    "evaluation_id": "eval-660eefa616d45db0414b2c6b1cbe347a",
+                    "outcome": "pass"
+                  }
+                ],
+                "session_id": "s-1",
+                "trial": 1,
+                "turn_id": "t-1"
+              }
+            ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 1,
+            "undecided": 0
+          },
+          {
+            "criterion": "no_files_lost",
+            "errored": 0,
+            "failed": 0,
+            "passed": 1,
+            "undecided": 0
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "passed": true,
+        "schema_version": 1,
+        "slowest": [
+          {
+            "case_id": "three-files",
+            "duration_ms": 1200,
+            "trial": 1
+          }
+        ],
+        "totals": {
+          "cases": 1,
+          "cases_passed_every_trial": 1,
+          "duration_ms": 1200,
+          "every_trial_rate": 1.0,
+          "pass_rate": 1.0,
+          "standard_error": 0.0,
+          "trials": 1,
+          "trials_errored": 0,
+          "trials_failed": 0,
+          "trials_passed": 1,
+          "trials_undecided": 0
+        },
+        "trials": 1
+      },
+      "text": "Experiment baseline: 1 of 1 case(s) passed every trial. Trials: 1 passed, 0 failed, 0 undecided, 0 error(s); pass rate 100% (standard error 0.0 points).\nDataset 5d1d37fb339c4f3c, 1 trial(s) per case.\nTime: 1.2 s over all trials; slowest: three-files trial 1 (1.2 s).\n  PASS three-files: 1 of 1 (pass)"
+    },
+    "input": {
+      "case_ids": [
+        "three-files"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "three-files",
+          "duration_ms": 1200,
+          "record_digest": "abababababababababababababababababababababababababababababababab",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            },
+            {
+              "criterion": "no_files_lost",
+              "outcome": "pass"
+            }
+          ],
+          "session_id": "s-1",
+          "trial": 1,
+          "turn_id": "t-1"
+        }
+      ],
+      "trials": 1
+    },
+    "name": "one case, one trial, passed"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 3,
+                "undecided": 0
+              }
+            ],
+            "id": "a",
+            "pass_rate": 1.0,
+            "passed": 3,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-6227c479bfb68af05cc690946adf1a00",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              },
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-36ee3ec42ece7d34e49f1c7a7883751c",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 2
+              },
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-278dfb7bbe333aacfcd23269e81ba229",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 3
+              }
+            ]
+          },
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 3,
+                "undecided": 0
+              },
+              {
+                "criterion": "kept",
+                "errored": 0,
+                "failed": 1,
+                "passed": 2,
+                "undecided": 0
+              }
+            ],
+            "id": "b",
+            "pass_rate": 0.6666666666666666,
+            "passed": 2,
+            "passed_every_trial": false,
+            "trials": [
+              {
+                "outcome": "fail",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-a273457c7a59640a109dd21729e0dbba",
+                    "outcome": "pass"
+                  },
+                  {
+                    "criterion": "kept",
+                    "evaluation_id": "eval-1338fd24994e4706611a9183bb704910",
+                    "outcome": "fail"
+                  }
+                ],
+                "trial": 1
+              },
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-d4a8c87a8ede22950ad004190e1aa6af",
+                    "outcome": "pass"
+                  },
+                  {
+                    "criterion": "kept",
+                    "evaluation_id": "eval-22f930bdd9239780263023384a77c464",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 2
+              },
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-56232a4c162b22d84f1dc2d303a4a613",
+                    "outcome": "pass"
+                  },
+                  {
+                    "criterion": "kept",
+                    "evaluation_id": "eval-5cdc339e2e02701e3ca6566a1872dff6",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 3
+              }
+            ]
+          },
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 1,
+                "failed": 0,
+                "passed": 0,
+                "undecided": 1
+              }
+            ],
+            "id": "c",
+            "pass_rate": 0.0,
+            "passed": 0,
+            "passed_every_trial": false,
+            "trials": [
+              {
+                "error": "The app's code failed: the model could not be reached",
+                "outcome": "error",
+                "results": [],
+                "trial": 1
+              },
+              {
+                "outcome": "error",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-b48cbf3191186610d6b07062660691f0",
+                    "outcome": "error"
+                  }
+                ],
+                "trial": 2
+              },
+              {
+                "outcome": "insufficient_evidence",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-d4a3328cd9d96a9e58fac2adb640931c",
+                    "outcome": "insufficient_evidence"
+                  }
+                ],
+                "trial": 3
+              }
+            ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 1,
+            "failed": 0,
+            "passed": 6,
+            "undecided": 1
+          },
+          {
+            "criterion": "kept",
+            "errored": 0,
+            "failed": 1,
+            "passed": 2,
+            "undecided": 0
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "passed": false,
+        "schema_version": 1,
+        "totals": {
+          "cases": 3,
+          "cases_passed_every_trial": 1,
+          "every_trial_rate": 0.3333333333333333,
+          "pass_rate": 0.5555555555555556,
+          "standard_error": 0.16563466499998442,
+          "trials": 9,
+          "trials_errored": 2,
+          "trials_failed": 1,
+          "trials_passed": 5,
+          "trials_undecided": 1
+        },
+        "trials": 3
+      },
+      "text": "Experiment baseline: 1 of 3 case(s) passed every trial. Trials: 5 passed, 1 failed, 1 undecided, 2 error(s); pass rate 56% (standard error 16.6 points).\nDataset 5d1d37fb339c4f3c, 3 trial(s) per case.\n  PASS a: 3 of 3 (pass, pass, pass)\n  FAIL b: 2 of 3 (fail, pass, pass)\n      trial 1: fail kept\n  FAIL c: 0 of 3 (error, error, undecided)\n      trial 1: The app's code failed: the model could not be reached\n      trial 2: error finished\n      trial 3: undecided finished"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        },
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 2
+        },
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 3
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            },
+            {
+              "criterion": "kept",
+              "outcome": "fail"
+            }
+          ],
+          "trial": 1
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            },
+            {
+              "criterion": "kept",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 2
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            },
+            {
+              "criterion": "kept",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 3
+        },
+        {
+          "case_id": "c",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "insufficient_evidence"
+            }
+          ],
+          "trial": 3
+        },
+        {
+          "case_id": "c",
+          "error": "The app's code failed: the model could not be reached",
+          "trial": 1
+        },
+        {
+          "case_id": "c",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "error"
+            }
+          ],
+          "trial": 2
+        }
+      ],
+      "trials": 3
+    },
+    "name": "three cases, three trials, mixed"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              },
+              {
+                "criterion": "max_tool_calls",
+                "errored": 0,
+                "failed": 1,
+                "optional": true,
+                "passed": 0,
+                "undecided": 0
+              }
+            ],
+            "id": "a",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-6227c479bfb68af05cc690946adf1a00",
+                    "outcome": "pass"
+                  },
+                  {
+                    "criterion": "max_tool_calls",
+                    "evaluation_id": "eval-87d4f6a90117599aeb80eea5af78527e",
+                    "optional": true,
+                    "outcome": "fail"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 1,
+            "undecided": 0
+          },
+          {
+            "criterion": "max_tool_calls",
+            "errored": 0,
+            "failed": 1,
+            "optional": true,
+            "passed": 0,
+            "undecided": 0
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "passed": true,
+        "schema_version": 1,
+        "totals": {
+          "cases": 1,
+          "cases_passed_every_trial": 1,
+          "every_trial_rate": 1.0,
+          "pass_rate": 1.0,
+          "standard_error": 0.0,
+          "trials": 1,
+          "trials_errored": 0,
+          "trials_failed": 0,
+          "trials_passed": 1,
+          "trials_undecided": 0
+        },
+        "trials": 1
+      },
+      "text": "Experiment baseline: 1 of 1 case(s) passed every trial. Trials: 1 passed, 0 failed, 0 undecided, 0 error(s); pass rate 100% (standard error 0.0 points).\nDataset 5d1d37fb339c4f3c, 1 trial(s) per case.\n  PASS a: 1 of 1 (pass)"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            },
+            {
+              "criterion": "max_tool_calls",
+              "optional": true,
+              "outcome": "fail"
+            }
+          ],
+          "trial": 1
+        }
+      ],
+      "trials": 1
+    },
+    "name": "an optional check that fails does not fail the trial"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "x",
+                "errored": 1,
+                "failed": 0,
+                "passed": 0,
+                "undecided": 0
+              },
+              {
+                "criterion": "y",
+                "errored": 0,
+                "failed": 1,
+                "passed": 0,
+                "undecided": 0
+              },
+              {
+                "criterion": "z",
+                "errored": 0,
+                "failed": 0,
+                "passed": 0,
+                "undecided": 1
+              }
+            ],
+            "id": "a",
+            "pass_rate": 0.0,
+            "passed": 0,
+            "passed_every_trial": false,
+            "trials": [
+              {
+                "outcome": "fail",
+                "results": [
+                  {
+                    "criterion": "x",
+                    "evaluation_id": "eval-efa6d08c7df18bd00f3974f5ef71dd44",
+                    "outcome": "error"
+                  },
+                  {
+                    "criterion": "y",
+                    "evaluation_id": "eval-8da523d65dec4457e5d737182040de3a",
+                    "outcome": "fail"
+                  },
+                  {
+                    "criterion": "z",
+                    "evaluation_id": "eval-c329d00ea6f951708b50ec496f135e6d",
+                    "outcome": "insufficient_evidence"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          },
+          {
+            "checks": [
+              {
+                "criterion": "x",
+                "errored": 0,
+                "failed": 0,
+                "passed": 0,
+                "undecided": 1
+              },
+              {
+                "criterion": "y",
+                "errored": 1,
+                "failed": 0,
+                "passed": 0,
+                "undecided": 0
+              }
+            ],
+            "id": "b",
+            "pass_rate": 0.0,
+            "passed": 0,
+            "passed_every_trial": false,
+            "trials": [
+              {
+                "outcome": "error",
+                "results": [
+                  {
+                    "criterion": "x",
+                    "evaluation_id": "eval-f8019b77a2da1d8827337e75a878928d",
+                    "outcome": "insufficient_evidence"
+                  },
+                  {
+                    "criterion": "y",
+                    "evaluation_id": "eval-20d0d9701db56b0b56776f83d3b91d69",
+                    "outcome": "error"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "x",
+            "errored": 1,
+            "failed": 0,
+            "passed": 0,
+            "undecided": 1
+          },
+          {
+            "criterion": "y",
+            "errored": 1,
+            "failed": 1,
+            "passed": 0,
+            "undecided": 0
+          },
+          {
+            "criterion": "z",
+            "errored": 0,
+            "failed": 0,
+            "passed": 0,
+            "undecided": 1
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "passed": false,
+        "schema_version": 1,
+        "totals": {
+          "cases": 2,
+          "cases_passed_every_trial": 0,
+          "every_trial_rate": 0.0,
+          "pass_rate": 0.0,
+          "standard_error": 0.0,
+          "trials": 2,
+          "trials_errored": 1,
+          "trials_failed": 1,
+          "trials_passed": 0,
+          "trials_undecided": 0
+        },
+        "trials": 1
+      },
+      "text": "Experiment baseline: 0 of 2 case(s) passed every trial. Trials: 0 passed, 1 failed, 0 undecided, 1 error(s); pass rate 0% (standard error 0.0 points).\nDataset 5d1d37fb339c4f3c, 1 trial(s) per case.\n  FAIL a: 0 of 1 (fail)\n      trial 1: error x\n      trial 1: fail y\n      trial 1: undecided z\n  FAIL b: 0 of 1 (error)\n      trial 1: undecided x\n      trial 1: error y"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "x",
+              "outcome": "error"
+            },
+            {
+              "criterion": "y",
+              "outcome": "fail"
+            },
+            {
+              "criterion": "z",
+              "outcome": "insufficient_evidence"
+            }
+          ],
+          "trial": 1
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "x",
+              "outcome": "insufficient_evidence"
+            },
+            {
+              "criterion": "y",
+              "outcome": "error"
+            }
+          ],
+          "trial": 1
+        }
+      ],
+      "trials": 1
+    },
+    "name": "a fail wins over an error, and an error over undecided"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 2,
+                "undecided": 0
+              }
+            ],
+            "id": "a",
+            "pass_rate": 1.0,
+            "passed": 2,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-6227c479bfb68af05cc690946adf1a00",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              },
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-36ee3ec42ece7d34e49f1c7a7883751c",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 2
+              }
+            ]
+          },
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "b",
+            "pass_rate": 0.5,
+            "passed": 1,
+            "passed_every_trial": false,
+            "trials": [
+              {
+                "error": "this trial was not run",
+                "outcome": "error",
+                "results": [],
+                "trial": 1
+              },
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-d4a8c87a8ede22950ad004190e1aa6af",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 2
+              }
+            ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 3,
+            "undecided": 0
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "passed": false,
+        "schema_version": 1,
+        "totals": {
+          "cases": 2,
+          "cases_passed_every_trial": 1,
+          "every_trial_rate": 0.5,
+          "pass_rate": 0.75,
+          "standard_error": 0.21650635094610965,
+          "trials": 4,
+          "trials_errored": 1,
+          "trials_failed": 0,
+          "trials_passed": 3,
+          "trials_undecided": 0
+        },
+        "trials": 2
+      },
+      "text": "Experiment baseline: 1 of 2 case(s) passed every trial. Trials: 3 passed, 0 failed, 0 undecided, 1 error(s); pass rate 75% (standard error 21.7 points).\nDataset 5d1d37fb339c4f3c, 2 trial(s) per case.\n  PASS a: 2 of 2 (pass, pass)\n  FAIL b: 1 of 2 (error, pass)\n      trial 1: this trial was not run"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        },
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 2
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 2
+        }
+      ],
+      "trials": 2
+    },
+    "name": "a trial that was not run is an error"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 2,
+                "undecided": 0
+              },
+              {
+                "criterion": "extra",
+                "errored": 0,
+                "failed": 1,
+                "passed": 0,
+                "undecided": 0
+              }
+            ],
+            "id": "a",
+            "pass_rate": 0.5,
+            "passed": 1,
+            "passed_every_trial": false,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-6227c479bfb68af05cc690946adf1a00",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              },
+              {
+                "outcome": "fail",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-36ee3ec42ece7d34e49f1c7a7883751c",
+                    "outcome": "pass"
+                  },
+                  {
+                    "criterion": "extra",
+                    "evaluation_id": "eval-bdd703ccb770c4730ec4ecdafcf9552b",
+                    "outcome": "fail"
+                  }
+                ],
+                "trial": 2
+              }
+            ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 2,
+            "undecided": 0
+          },
+          {
+            "criterion": "extra",
+            "errored": 0,
+            "failed": 1,
+            "passed": 0,
+            "undecided": 0
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "passed": false,
+        "schema_version": 1,
+        "totals": {
+          "cases": 1,
+          "cases_passed_every_trial": 0,
+          "every_trial_rate": 0.0,
+          "pass_rate": 0.5,
+          "standard_error": 0.3535533905932738,
+          "trials": 2,
+          "trials_errored": 0,
+          "trials_failed": 1,
+          "trials_passed": 1,
+          "trials_undecided": 0
+        },
+        "trials": 2
+      },
+      "text": "Experiment baseline: 0 of 1 case(s) passed every trial. Trials: 1 passed, 1 failed, 0 undecided, 0 error(s); pass rate 50% (standard error 35.4 points).\nDataset 5d1d37fb339c4f3c, 2 trial(s) per case.\n  FAIL a: 1 of 2 (pass, fail)\n      trial 2: fail extra"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        },
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            },
+            {
+              "criterion": "extra",
+              "outcome": "fail"
+            }
+          ],
+          "trial": 2
+        }
+      ],
+      "trials": 2
+    },
+    "name": "the checks of a case can differ between trials"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [],
+            "id": "a",
+            "pass_rate": 0.0,
+            "passed": 0,
+            "passed_every_trial": false,
+            "trials": [
+              {
+                "error": "line one line two ",
+                "outcome": "error",
+                "results": [],
+                "trial": 1
+              }
+            ]
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "passed": false,
+        "schema_version": 1,
+        "totals": {
+          "cases": 1,
+          "cases_passed_every_trial": 0,
+          "every_trial_rate": 0.0,
+          "pass_rate": 0.0,
+          "standard_error": 0.0,
+          "trials": 1,
+          "trials_errored": 1,
+          "trials_failed": 0,
+          "trials_passed": 0,
+          "trials_undecided": 0
+        },
+        "trials": 1
+      },
+      "text": "Experiment baseline: 0 of 1 case(s) passed every trial. Trials: 0 passed, 0 failed, 0 undecided, 1 error(s); pass rate 0% (standard error 0.0 points).\nDataset 5d1d37fb339c4f3c, 1 trial(s) per case.\n  FAIL a: 0 of 1 (error)\n      trial 1: line one line two "
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "error": "line one\nline two\u0007",
+          "trial": 1
+        }
+      ],
+      "trials": 1
+    },
+    "name": "control characters are removed from an error"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "a",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-53d45b90a3f39cc5045786ea3e7076ed",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 1,
+            "undecided": 0
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "gpt-4.1_run.2",
+        "passed": true,
+        "schema_version": 1,
+        "totals": {
+          "cases": 1,
+          "cases_passed_every_trial": 1,
+          "every_trial_rate": 1.0,
+          "pass_rate": 1.0,
+          "standard_error": 0.0,
+          "trials": 1,
+          "trials_errored": 0,
+          "trials_failed": 0,
+          "trials_passed": 1,
+          "trials_undecided": 0
+        },
+        "trials": 1
+      },
+      "text": "Experiment gpt-4.1_run.2: 1 of 1 case(s) passed every trial. Trials: 1 passed, 0 failed, 0 undecided, 0 error(s); pass rate 100% (standard error 0.0 points).\nDataset 5d1d37fb339c4f3c, 1 trial(s) per case.\n  PASS a: 1 of 1 (pass)"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "gpt-4.1_run.2",
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        }
+      ],
+      "trials": 1
+    },
+    "name": "the experiment name is part of every ID"
+  },
+  {
+    "expect": {
+      "invalid": "experiment's name"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "my experiment",
+      "results": [],
+      "trials": 1
+    },
+    "name": "an experiment name with a space is refused"
+  },
+  {
+    "expect": {
+      "invalid": "64 hex digits"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D",
+      "experiment": "baseline",
+      "results": [],
+      "trials": 1
+    },
+    "name": "a dataset fingerprint that is not one is refused"
+  },
+  {
+    "expect": {
+      "invalid": "trials must be 1 to 100"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [],
+      "trials": 0
+    },
+    "name": "no trials is refused"
+  },
+  {
+    "expect": {
+      "invalid": "trials must be 1 to 100"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [],
+      "trials": 101
+    },
+    "name": "too many trials is refused"
+  },
+  {
+    "expect": {
+      "invalid": "runs 1 to 10000 cases"
+    },
+    "input": {
+      "case_ids": [],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [],
+      "trials": 1
+    },
+    "name": "no cases is refused"
+  },
+  {
+    "expect": {
+      "invalid": "listed twice"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [],
+      "trials": 1
+    },
+    "name": "a case listed twice is refused"
+  },
+  {
+    "expect": {
+      "invalid": "not one of the experiment's cases"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        }
+      ],
+      "trials": 1
+    },
+    "name": "a result for an unknown case is refused"
+  },
+  {
+    "expect": {
+      "invalid": "the trials are 1 to 2"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 3
+        }
+      ],
+      "trials": 2
+    },
+    "name": "a result for a trial out of range is refused"
+  },
+  {
+    "expect": {
+      "invalid": "the trials are 1 to 2"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 0
+        }
+      ],
+      "trials": 2
+    },
+    "name": "a trial counted from zero is refused"
+  },
+  {
+    "expect": {
+      "invalid": "two results for trial 1"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        },
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "fail"
+            }
+          ],
+          "trial": 1
+        }
+      ],
+      "trials": 1
+    },
+    "name": "two results for one trial are refused"
+  },
+  {
+    "expect": {
+      "invalid": "exactly one of the two"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "error": "boom",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        }
+      ],
+      "trials": 1
+    },
+    "name": "a trial with results and an error is refused"
+  },
+  {
+    "expect": {
+      "invalid": "exactly one of the two"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "trial": 1
+        }
+      ],
+      "trials": 1
+    },
+    "name": "a trial with neither is refused"
+  },
+  {
+    "expect": {
+      "invalid": "both named finished"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            },
+            {
+              "criterion": "finished",
+              "outcome": "fail"
+            }
+          ],
+          "trial": 1
+        }
+      ],
+      "trials": 1
+    },
+    "name": "two checks with one name are refused"
+  },
+  {
+    "expect": {
+      "invalid": "unknown variant"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "passed"
+            }
+          ],
+          "trial": 1
+        }
+      ],
+      "trials": 1
+    },
+    "name": "an outcome that does not exist is refused"
+  },
+  {
+    "expect": {
+      "invalid": "unknown field"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "notes": "x",
+      "results": [],
+      "trials": 1
+    },
+    "name": "an unknown field is refused"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "a",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-6227c479bfb68af05cc690946adf1a00",
+                    "outcome": "pass"
+                  }
+                ],
+                "session_id": "s",
+                "trial": 1,
+                "turn_id": "t"
+              }
+            ]
+          },
+          {
+            "checks": [],
+            "id": "b",
+            "pass_rate": 0.0,
+            "passed": 0,
+            "passed_every_trial": false,
+            "trials": [
+              {
+                "error": "The app's code answered with a turn that case `a`, trial 1 already used. Every trial needs a run of its own",
+                "outcome": "error",
+                "results": [],
+                "session_id": "s",
+                "trial": 1,
+                "turn_id": "t"
+              }
+            ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 1,
+            "undecided": 0
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "passed": false,
+        "schema_version": 1,
+        "totals": {
+          "cases": 2,
+          "cases_passed_every_trial": 1,
+          "every_trial_rate": 0.5,
+          "pass_rate": 0.5,
+          "standard_error": 0.3535533905932738,
+          "trials": 2,
+          "trials_errored": 1,
+          "trials_failed": 0,
+          "trials_passed": 1,
+          "trials_undecided": 0
+        },
+        "trials": 1
+      },
+      "text": "Experiment baseline: 1 of 2 case(s) passed every trial. Trials: 1 passed, 0 failed, 0 undecided, 1 error(s); pass rate 50% (standard error 35.4 points).\nDataset 5d1d37fb339c4f3c, 1 trial(s) per case.\n  PASS a: 1 of 1 (pass)\n  FAIL b: 0 of 1 (error)\n      trial 1: The app's code answered with a turn that case `a`, trial 1 already used. Every trial needs a run of its own"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "session_id": "s",
+          "trial": 1,
+          "turn_id": "t"
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "session_id": "s",
+          "trial": 1,
+          "turn_id": "t"
+        }
+      ],
+      "trials": 1
+    },
+    "name": "a turn given by two trials counts once"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "a",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-6227c479bfb68af05cc690946adf1a00",
+                    "outcome": "pass"
+                  }
+                ],
+                "session_id": "s1",
+                "trial": 1,
+                "turn_id": "t"
+              }
+            ]
+          },
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "b",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-a273457c7a59640a109dd21729e0dbba",
+                    "outcome": "pass"
+                  }
+                ],
+                "session_id": "s2",
+                "trial": 1,
+                "turn_id": "t"
+              }
+            ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 2,
+            "undecided": 0
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "passed": true,
+        "schema_version": 1,
+        "totals": {
+          "cases": 2,
+          "cases_passed_every_trial": 2,
+          "every_trial_rate": 1.0,
+          "pass_rate": 1.0,
+          "standard_error": 0.0,
+          "trials": 2,
+          "trials_errored": 0,
+          "trials_failed": 0,
+          "trials_passed": 2,
+          "trials_undecided": 0
+        },
+        "trials": 1
+      },
+      "text": "Experiment baseline: 2 of 2 case(s) passed every trial. Trials: 2 passed, 0 failed, 0 undecided, 0 error(s); pass rate 100% (standard error 0.0 points).\nDataset 5d1d37fb339c4f3c, 1 trial(s) per case.\n  PASS a: 1 of 1 (pass)\n  PASS b: 1 of 1 (pass)"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "session_id": "s1",
+          "trial": 1,
+          "turn_id": "t"
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "session_id": "s2",
+          "trial": 1,
+          "turn_id": "t"
+        }
+      ],
+      "trials": 1
+    },
+    "name": "the same turn ID in another session is another run"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "a",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "left_folder": "/tmp/openworker-eval-x",
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-6227c479bfb68af05cc690946adf1a00",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 1,
+            "undecided": 0
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "passed": true,
+        "schema_version": 1,
+        "totals": {
+          "cases": 1,
+          "cases_passed_every_trial": 1,
+          "every_trial_rate": 1.0,
+          "pass_rate": 1.0,
+          "standard_error": 0.0,
+          "trials": 1,
+          "trials_errored": 0,
+          "trials_failed": 0,
+          "trials_passed": 1,
+          "trials_undecided": 0
+        },
+        "trials": 1
+      },
+      "text": "Experiment baseline: 1 of 1 case(s) passed every trial. Trials: 1 passed, 0 failed, 0 undecided, 0 error(s); pass rate 100% (standard error 0.0 points).\nDataset 5d1d37fb339c4f3c, 1 trial(s) per case.\n  PASS a: 1 of 1 (pass)\n1 trial folder(s) could not be removed: /tmp/openworker-eval-x"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "left_folder": "/tmp/openworker-eval-x",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        }
+      ],
+      "trials": 1
+    },
+    "name": "a folder that could not be removed is named"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "a",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-6227c479bfb68af05cc690946adf1a00",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 1,
+            "undecided": 0
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "finished_ms": 1765400012345,
+        "labels": {
+          "commit": "446eb824",
+          "model": "worker-1"
+        },
+        "passed": true,
+        "schema_version": 1,
+        "started_ms": 1765400000000,
+        "totals": {
+          "cases": 1,
+          "cases_passed_every_trial": 1,
+          "every_trial_rate": 1.0,
+          "pass_rate": 1.0,
+          "standard_error": 0.0,
+          "trials": 1,
+          "trials_errored": 0,
+          "trials_failed": 0,
+          "trials_passed": 1,
+          "trials_undecided": 0
+        },
+        "trials": 1
+      },
+      "text": "Experiment baseline: 1 of 1 case(s) passed every trial. Trials: 1 passed, 0 failed, 0 undecided, 0 error(s); pass rate 100% (standard error 0.0 points).\nDataset 5d1d37fb339c4f3c, 1 trial(s) per case.\n  PASS a: 1 of 1 (pass)"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "finished_ms": 1765400012345,
+      "labels": {
+        "commit": "446eb824",
+        "model": "worker-1"
+      },
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        }
+      ],
+      "started_ms": 1765400000000,
+      "trials": 1
+    },
+    "name": "times and labels are kept"
+  },
+  {
+    "expect": {
+      "invalid": "ended before it began"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "finished_ms": 1,
+      "results": [],
+      "started_ms": 2,
+      "trials": 1
+    },
+    "name": "an end before the start is refused"
+  },
+  {
+    "expect": {
+      "invalid": "the label `note` cannot be kept"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "labels": {
+        "note": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "results": [],
+      "trials": 1
+    },
+    "name": "a label that is too long is refused"
+  },
+  {
+    "expect": {
+      "invalid": "would make 300001 check results"
+    },
+    "input": {
+      "case_checks": [
+        300001
+      ],
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [],
+      "trials": 1
+    },
+    "name": "an experiment too large to count is refused before it runs"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "a",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-6227c479bfb68af05cc690946adf1a00",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          },
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "c",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-2d816da02bef89c9f4fa6d0a4061069a",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          }
+        ],
+        "cases_in_dataset": 3,
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 2,
+            "undecided": 0
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "only": {
+          "ids": [
+            "a",
+            "c"
+          ]
+        },
+        "passed": true,
+        "schema_version": 1,
+        "totals": {
+          "cases": 2,
+          "cases_passed_every_trial": 2,
+          "every_trial_rate": 1.0,
+          "pass_rate": 1.0,
+          "standard_error": 0.0,
+          "trials": 2,
+          "trials_errored": 0,
+          "trials_failed": 0,
+          "trials_passed": 2,
+          "trials_undecided": 0
+        },
+        "trials": 1
+      },
+      "text": "Experiment baseline: 2 of 2 case(s) passed every trial. Trials: 2 passed, 0 failed, 0 undecided, 0 error(s); pass rate 100% (standard error 0.0 points).\nDataset 5d1d37fb339c4f3c, 1 trial(s) per case.\nRan 2 of the dataset's 3 case(s), picked by IDs a, c.\n  PASS a: 1 of 1 (pass)\n  PASS c: 1 of 1 (pass)"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "case_tags": [
+        [
+          "smoke"
+        ],
+        [
+          "slow"
+        ],
+        [
+          "smoke",
+          "slow"
+        ]
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "only": {
+        "ids": [
+          "a",
+          "c"
+        ]
+      },
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        },
+        {
+          "case_id": "c",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        }
+      ],
+      "trials": 1
+    },
+    "name": "only some cases, by ID"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "a",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-6227c479bfb68af05cc690946adf1a00",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          },
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "c",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-2d816da02bef89c9f4fa6d0a4061069a",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          }
+        ],
+        "cases_in_dataset": 3,
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 2,
+            "undecided": 0
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "only": {
+          "tags": [
+            "smoke"
+          ]
+        },
+        "passed": true,
+        "schema_version": 1,
+        "totals": {
+          "cases": 2,
+          "cases_passed_every_trial": 2,
+          "every_trial_rate": 1.0,
+          "pass_rate": 1.0,
+          "standard_error": 0.0,
+          "trials": 2,
+          "trials_errored": 0,
+          "trials_failed": 0,
+          "trials_passed": 2,
+          "trials_undecided": 0
+        },
+        "trials": 1
+      },
+      "text": "Experiment baseline: 2 of 2 case(s) passed every trial. Trials: 2 passed, 0 failed, 0 undecided, 0 error(s); pass rate 100% (standard error 0.0 points).\nDataset 5d1d37fb339c4f3c, 1 trial(s) per case.\nRan 2 of the dataset's 3 case(s), picked by tags smoke.\n  PASS a: 1 of 1 (pass)\n  PASS c: 1 of 1 (pass)"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "case_tags": [
+        [
+          "smoke"
+        ],
+        [
+          "slow"
+        ],
+        [
+          "smoke",
+          "slow"
+        ]
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "only": {
+        "tags": [
+          "smoke"
+        ]
+      },
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        },
+        {
+          "case_id": "c",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        }
+      ],
+      "trials": 1
+    },
+    "name": "only some cases, by tag"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "c",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-2d816da02bef89c9f4fa6d0a4061069a",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          }
+        ],
+        "cases_in_dataset": 3,
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 1,
+            "undecided": 0
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "only": {
+          "ids": [
+            "b",
+            "c"
+          ],
+          "tags": [
+            "smoke"
+          ]
+        },
+        "passed": true,
+        "schema_version": 1,
+        "totals": {
+          "cases": 1,
+          "cases_passed_every_trial": 1,
+          "every_trial_rate": 1.0,
+          "pass_rate": 1.0,
+          "standard_error": 0.0,
+          "trials": 1,
+          "trials_errored": 0,
+          "trials_failed": 0,
+          "trials_passed": 1,
+          "trials_undecided": 0
+        },
+        "trials": 1
+      },
+      "text": "Experiment baseline: 1 of 1 case(s) passed every trial. Trials: 1 passed, 0 failed, 0 undecided, 0 error(s); pass rate 100% (standard error 0.0 points).\nDataset 5d1d37fb339c4f3c, 1 trial(s) per case.\nRan 1 of the dataset's 3 case(s), picked by IDs b, c and tags smoke.\n  PASS c: 1 of 1 (pass)"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "case_tags": [
+        [
+          "smoke"
+        ],
+        [
+          "slow"
+        ],
+        [
+          "smoke",
+          "slow"
+        ]
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "only": {
+        "ids": [
+          "b",
+          "c"
+        ],
+        "tags": [
+          "smoke"
+        ]
+      },
+      "results": [
+        {
+          "case_id": "c",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        }
+      ],
+      "trials": 1
+    },
+    "name": "only cases named by ID and having one of the tags"
+  },
+  {
+    "expect": {
+      "invalid": "a result is for the case `b`, which is not one of the experiment's cases"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "case_tags": [
+        [
+          "smoke"
+        ],
+        [
+          "slow"
+        ],
+        [
+          "smoke",
+          "slow"
+        ]
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "only": {
+        "tags": [
+          "smoke"
+        ]
+      },
+      "results": [
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        }
+      ],
+      "trials": 1
+    },
+    "name": "a case that was not picked cannot have a result"
+  },
+  {
+    "expect": {
+      "invalid": "`only` must name at least one case ID or tag"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "only": {},
+      "results": [],
+      "trials": 1
+    },
+    "name": "only must name something"
+  },
+  {
+    "expect": {
+      "invalid": "`only` names the case `d`, which is not in the dataset"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "only": {
+        "ids": [
+          "d"
+        ]
+      },
+      "results": [],
+      "trials": 1
+    },
+    "name": "only cannot name a case the dataset does not have"
+  },
+  {
+    "expect": {
+      "invalid": "`only` names the tag `smok`, and no case of the dataset has it"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "case_tags": [
+        [
+          "smoke"
+        ],
+        [
+          "slow"
+        ],
+        [
+          "smoke",
+          "slow"
+        ]
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "only": {
+        "tags": [
+          "smok"
+        ]
+      },
+      "results": [],
+      "trials": 1
+    },
+    "name": "only cannot name a tag no case has"
+  },
+  {
+    "expect": {
+      "invalid": "no case is both named in `only.ids` and has one of `only.tags`"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "case_tags": [
+        [
+          "smoke"
+        ],
+        [
+          "slow"
+        ],
+        [
+          "smoke",
+          "slow"
+        ]
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "only": {
+        "ids": [
+          "b"
+        ],
+        "tags": [
+          "smoke"
+        ]
+      },
+      "results": [],
+      "trials": 1
+    },
+    "name": "only can pick nothing, and that is refused"
+  },
+  {
+    "expect": {
+      "invalid": "case_tags must give the tags of every case"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "case_tags": [
+        [
+          "smoke"
+        ]
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [],
+      "trials": 1
+    },
+    "name": "tags must be given for every case"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 5,
+                "undecided": 0
+              }
+            ],
+            "id": "a",
+            "pass_rate": 1.0,
+            "passed": 5,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-6227c479bfb68af05cc690946adf1a00",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              },
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-36ee3ec42ece7d34e49f1c7a7883751c",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 2
+              },
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-278dfb7bbe333aacfcd23269e81ba229",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 3
+              },
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-e0670516a7729337b5f480a1cdf26801",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 4
+              },
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-ce1d63a0016c8640d0f264ed9624584f",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 5
+              }
+            ]
+          },
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 1,
+                "passed": 4,
+                "undecided": 0
+              }
+            ],
+            "id": "b",
+            "pass_rate": 0.8,
+            "passed": 4,
+            "passed_every_trial": false,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-a273457c7a59640a109dd21729e0dbba",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              },
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-d4a8c87a8ede22950ad004190e1aa6af",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 2
+              },
+              {
+                "outcome": "fail",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-56232a4c162b22d84f1dc2d303a4a613",
+                    "outcome": "fail"
+                  }
+                ],
+                "trial": 3
+              },
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-ceb236504d174af318cad61317f3173a",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 4
+              },
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-1b2ac33388aba38ef0e7099f6d5a6380",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 5
+              }
+            ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 1,
+            "passed": 9,
+            "undecided": 0
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "pass_mark": 0.9,
+        "passed": true,
+        "schema_version": 1,
+        "totals": {
+          "cases": 2,
+          "cases_passed_every_trial": 1,
+          "every_trial_rate": 0.5,
+          "pass_rate": 0.9,
+          "standard_error": 0.09486832980505137,
+          "trials": 10,
+          "trials_errored": 0,
+          "trials_failed": 1,
+          "trials_passed": 9,
+          "trials_undecided": 0
+        },
+        "trials": 5
+      },
+      "text": "Experiment baseline: 1 of 2 case(s) passed every trial. Trials: 9 passed, 1 failed, 0 undecided, 0 error(s); pass rate 90% (standard error 9.5 points).\nDataset 5d1d37fb339c4f3c, 5 trial(s) per case.\nPass mark 90%: reached.\n  PASS a: 5 of 5 (pass, pass, pass, pass, pass)\n  FAIL b: 4 of 5 (pass, pass, fail, pass, pass)\n      trial 3: fail finished"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "pass_mark": 0.9,
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        },
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 2
+        },
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 3
+        },
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 4
+        },
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 5
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 2
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "fail"
+            }
+          ],
+          "trial": 3
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 4
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 5
+        }
+      ],
+      "trials": 5
+    },
+    "name": "a pass mark that is reached"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 2,
+                "passed": 3,
+                "undecided": 0
+              }
+            ],
+            "id": "a",
+            "pass_rate": 0.6,
+            "passed": 3,
+            "passed_every_trial": false,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-6227c479bfb68af05cc690946adf1a00",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              },
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-36ee3ec42ece7d34e49f1c7a7883751c",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 2
+              },
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-278dfb7bbe333aacfcd23269e81ba229",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 3
+              },
+              {
+                "outcome": "fail",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-e0670516a7729337b5f480a1cdf26801",
+                    "outcome": "fail"
+                  }
+                ],
+                "trial": 4
+              },
+              {
+                "outcome": "fail",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-ce1d63a0016c8640d0f264ed9624584f",
+                    "outcome": "fail"
+                  }
+                ],
+                "trial": 5
+              }
+            ]
+          },
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 2,
+                "passed": 3,
+                "undecided": 0
+              }
+            ],
+            "id": "b",
+            "pass_rate": 0.6,
+            "passed": 3,
+            "passed_every_trial": false,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-a273457c7a59640a109dd21729e0dbba",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              },
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-d4a8c87a8ede22950ad004190e1aa6af",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 2
+              },
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-56232a4c162b22d84f1dc2d303a4a613",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 3
+              },
+              {
+                "outcome": "fail",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-ceb236504d174af318cad61317f3173a",
+                    "outcome": "fail"
+                  }
+                ],
+                "trial": 4
+              },
+              {
+                "outcome": "fail",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-1b2ac33388aba38ef0e7099f6d5a6380",
+                    "outcome": "fail"
+                  }
+                ],
+                "trial": 5
+              }
+            ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 4,
+            "passed": 6,
+            "undecided": 0
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "pass_mark": 0.9,
+        "passed": false,
+        "schema_version": 1,
+        "totals": {
+          "cases": 2,
+          "cases_passed_every_trial": 0,
+          "every_trial_rate": 0.0,
+          "pass_rate": 0.6,
+          "standard_error": 0.15491933384829668,
+          "trials": 10,
+          "trials_errored": 0,
+          "trials_failed": 4,
+          "trials_passed": 6,
+          "trials_undecided": 0
+        },
+        "trials": 5
+      },
+      "text": "Experiment baseline: 0 of 2 case(s) passed every trial. Trials: 6 passed, 4 failed, 0 undecided, 0 error(s); pass rate 60% (standard error 15.5 points).\nDataset 5d1d37fb339c4f3c, 5 trial(s) per case.\nPass mark 90%: not reached.\n  FAIL a: 3 of 5 (pass, pass, pass, fail, fail)\n      trial 4: fail finished\n      trial 5: fail finished\n  FAIL b: 3 of 5 (pass, pass, pass, fail, fail)\n      trial 4: fail finished\n      trial 5: fail finished"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "pass_mark": 0.9,
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        },
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 2
+        },
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 3
+        },
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "fail"
+            }
+          ],
+          "trial": 4
+        },
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "fail"
+            }
+          ],
+          "trial": 5
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 2
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 3
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "fail"
+            }
+          ],
+          "trial": 4
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "fail"
+            }
+          ],
+          "trial": 5
+        }
+      ],
+      "trials": 5
+    },
+    "name": "a pass mark that is not reached"
+  },
+  {
+    "expect": {
+      "invalid": "pass_mark must be a share of the trials, from 0 to 1"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "pass_mark": 90,
+      "results": [],
+      "trials": 1
+    },
+    "name": "a pass mark outside 0 to 1 is refused"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 2,
+                "undecided": 0
+              }
+            ],
+            "duration_ms": 5300,
+            "id": "a",
+            "input_tokens": 290,
+            "output_tokens": 55,
+            "pass_rate": 1.0,
+            "passed": 2,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "duration_ms": 1200,
+                "input_tokens": 100,
+                "outcome": "pass",
+                "output_tokens": 20,
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-6227c479bfb68af05cc690946adf1a00",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              },
+              {
+                "duration_ms": 4100,
+                "input_tokens": 190,
+                "outcome": "pass",
+                "output_tokens": 35,
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-36ee3ec42ece7d34e49f1c7a7883751c",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 2
+              }
+            ]
+          },
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 2,
+                "undecided": 0
+              }
+            ],
+            "duration_ms": 3300,
+            "id": "b",
+            "input_tokens": 90,
+            "output_tokens": 10,
+            "pass_rate": 1.0,
+            "passed": 2,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "duration_ms": 800,
+                "input_tokens": 90,
+                "outcome": "pass",
+                "output_tokens": 10,
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-a273457c7a59640a109dd21729e0dbba",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              },
+              {
+                "duration_ms": 2500,
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-d4a8c87a8ede22950ad004190e1aa6af",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 2
+              }
+            ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "undecided": 0
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "passed": true,
+        "schema_version": 1,
+        "slowest": [
+          {
+            "case_id": "a",
+            "duration_ms": 4100,
+            "trial": 2
+          },
+          {
+            "case_id": "b",
+            "duration_ms": 2500,
+            "trial": 2
+          },
+          {
+            "case_id": "a",
+            "duration_ms": 1200,
+            "trial": 1
+          }
+        ],
+        "totals": {
+          "cases": 2,
+          "cases_passed_every_trial": 2,
+          "duration_ms": 8600,
+          "every_trial_rate": 1.0,
+          "input_tokens": 380,
+          "output_tokens": 65,
+          "pass_rate": 1.0,
+          "standard_error": 0.0,
+          "trials": 4,
+          "trials_errored": 0,
+          "trials_failed": 0,
+          "trials_passed": 4,
+          "trials_undecided": 0,
+          "trials_without_tokens": 1
+        },
+        "trials": 2
+      },
+      "text": "Experiment baseline: 2 of 2 case(s) passed every trial. Trials: 4 passed, 0 failed, 0 undecided, 0 error(s); pass rate 100% (standard error 0.0 points).\nDataset 5d1d37fb339c4f3c, 2 trial(s) per case.\nTokens: 380 in, 65 out.\n1 trial(s) have no token counts in their run record.\nTime: 8.6 s over all trials; slowest: a trial 2 (4.1 s), b trial 2 (2.5 s), a trial 1 (1.2 s).\n  PASS a: 2 of 2 (pass, pass)\n  PASS b: 2 of 2 (pass, pass)"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "duration_ms": 1200,
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1,
+          "usage": {
+            "agent": {
+              "cache_read": null,
+              "calls": 1,
+              "input": 100,
+              "output": 20,
+              "reasoning": null
+            },
+            "other": {
+              "cache_read": null,
+              "calls": 0,
+              "input": null,
+              "output": null,
+              "reasoning": null
+            },
+            "reviewer": {
+              "cache_read": null,
+              "calls": 0,
+              "input": null,
+              "output": null,
+              "reasoning": null
+            }
+          }
+        },
+        {
+          "case_id": "a",
+          "duration_ms": 4100,
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 2,
+          "usage": {
+            "agent": {
+              "cache_read": null,
+              "calls": 1,
+              "input": 150,
+              "output": 30,
+              "reasoning": null
+            },
+            "other": {
+              "cache_read": null,
+              "calls": 0,
+              "input": null,
+              "output": null,
+              "reasoning": null
+            },
+            "reviewer": {
+              "cache_read": null,
+              "calls": 1,
+              "input": 40,
+              "output": 5,
+              "reasoning": null
+            }
+          }
+        },
+        {
+          "case_id": "b",
+          "duration_ms": 800,
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1,
+          "usage": {
+            "agent": {
+              "cache_read": null,
+              "calls": 1,
+              "input": 90,
+              "output": 10,
+              "reasoning": null
+            },
+            "other": {
+              "cache_read": null,
+              "calls": 0,
+              "input": null,
+              "output": null,
+              "reasoning": null
+            },
+            "reviewer": {
+              "cache_read": null,
+              "calls": 0,
+              "input": null,
+              "output": null,
+              "reasoning": null
+            }
+          }
+        },
+        {
+          "case_id": "b",
+          "duration_ms": 2500,
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 2,
+          "usage": {
+            "agent": {
+              "cache_read": null,
+              "calls": 1,
+              "input": null,
+              "output": null,
+              "reasoning": null
+            },
+            "other": {
+              "cache_read": null,
+              "calls": 0,
+              "input": null,
+              "output": null,
+              "reasoning": null
+            },
+            "reviewer": {
+              "cache_read": null,
+              "calls": 0,
+              "input": null,
+              "output": null,
+              "reasoning": null
+            }
+          }
+        }
+      ],
+      "trials": 2
+    },
+    "name": "tokens and time are added up, with the slowest trials"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 1,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "a",
+            "pass_rate": 0.5,
+            "passed": 1,
+            "passed_every_trial": false,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-6227c479bfb68af05cc690946adf1a00",
+                    "outcome": "pass"
+                  }
+                ],
+                "resumed": true,
+                "trial": 1
+              },
+              {
+                "outcome": "fail",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-36ee3ec42ece7d34e49f1c7a7883751c",
+                    "outcome": "fail"
+                  }
+                ],
+                "resumed": true,
+                "trial": 2
+              }
+            ]
+          },
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 1,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "b",
+            "pass_rate": 0.5,
+            "passed": 1,
+            "passed_every_trial": false,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-a273457c7a59640a109dd21729e0dbba",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              },
+              {
+                "outcome": "fail",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-d4a8c87a8ede22950ad004190e1aa6af",
+                    "outcome": "fail"
+                  }
+                ],
+                "trial": 2
+              }
+            ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 2,
+            "passed": 2,
+            "undecided": 0
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "passed": false,
+        "schema_version": 1,
+        "totals": {
+          "cases": 2,
+          "cases_passed_every_trial": 0,
+          "every_trial_rate": 0.0,
+          "pass_rate": 0.5,
+          "standard_error": 0.25,
+          "trials": 4,
+          "trials_errored": 0,
+          "trials_failed": 2,
+          "trials_passed": 2,
+          "trials_resumed": 2,
+          "trials_undecided": 0
+        },
+        "trials": 2
+      },
+      "text": "Experiment baseline: 0 of 2 case(s) passed every trial. Trials: 2 passed, 2 failed, 0 undecided, 0 error(s); pass rate 50% (standard error 25.0 points).\nDataset 5d1d37fb339c4f3c, 2 trial(s) per case.\n2 trial(s) were taken from the results file of an earlier run.\n  FAIL a: 1 of 2 (pass, fail)\n      trial 2: fail finished\n  FAIL b: 1 of 2 (pass, fail)\n      trial 2: fail finished"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "fail"
+            }
+          ],
+          "trial": 2
+        }
+      ],
+      "results_file_text": "{\"case_id\":\"a\",\"trial\":1,\"results\":[{\"criterion\":\"finished\",\"outcome\":\"pass\"}],\"experiment\":\"baseline\",\"dataset_digest\":\"5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790\"}\n{\"case_id\":\"a\",\"trial\":2,\"results\":[{\"criterion\":\"finished\",\"outcome\":\"fail\"}],\"experiment\":\"baseline\",\"dataset_digest\":\"5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790\"}\n{\"case_id\":\"b\",\"trial\":1,\"experiment\":\"baseline\",\"dataset_digest\":\"5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790\",\"error\":\"the model could not be reached\"}\n",
+      "trials": 2
+    },
+    "name": "a results file from an earlier run is counted"
+  },
+  {
+    "expect": {
+      "invalid": "the results file, line 1, is from the experiment `other`, and this is `baseline`"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [],
+      "results_file_text": "{\"case_id\":\"a\",\"trial\":1,\"results\":[{\"criterion\":\"finished\",\"outcome\":\"pass\"}],\"experiment\":\"other\",\"dataset_digest\":\"5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790\"}\n",
+      "trials": 1
+    },
+    "name": "a results file of another experiment is refused"
+  },
+  {
+    "expect": {
+      "invalid": "the results file, line 1, is from another version of the dataset"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [],
+      "results_file_text": "{\"case_id\":\"a\",\"trial\":1,\"results\":[{\"criterion\":\"finished\",\"outcome\":\"pass\"}],\"experiment\":\"baseline\",\"dataset_digest\":\"0000000000000000000000000000000000000000000000000000000000000000\"}\n",
+      "trials": 1
+    },
+    "name": "a results file of another version of the dataset is refused"
+  },
+  {
+    "expect": {
+      "invalid": "the results file, line 1: a result is for the case `a`, which is not one of the experiment's cases. A run that picks other cases needs another results file"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "case_tags": [
+        [
+          "smoke"
+        ],
+        [
+          "slow"
+        ],
+        [
+          "smoke",
+          "slow"
+        ]
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "only": {
+        "tags": [
+          "slow"
+        ]
+      },
+      "results": [],
+      "results_file_text": "{\"case_id\":\"a\",\"trial\":1,\"results\":[{\"criterion\":\"finished\",\"outcome\":\"pass\"}],\"experiment\":\"baseline\",\"dataset_digest\":\"5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790\"}\n",
+      "trials": 1
+    },
+    "name": "a results file with a case this run does not pick is refused"
+  },
+  {
+    "expect": {
+      "invalid": "the results file, line 1, does not say which experiment and dataset it belongs to"
+    },
+    "input": {
+      "case_ids": [
+        "a"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [],
+      "results_file_text": "{\"case_id\": \"a\", \"trial\": 1, \"results\": [{\"criterion\": \"finished\", \"outcome\": \"pass\"}]}\n",
+      "trials": 1
+    },
+    "name": "a line of a results file must say where it belongs"
+  },
+  {
+    "expect": {
+      "invalid": "the experiment would make 300100 check results"
+    },
+    "input": {
+      "case_checks": [
+        2000,
+        4000,
+        1001
+      ],
+      "case_ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "case_tags": [
+        [
+          "smoke"
+        ],
+        [
+          "slow"
+        ],
+        [
+          "smoke",
+          "slow"
+        ]
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "only": {
+        "tags": [
+          "smoke"
+        ]
+      },
+      "results": [],
+      "trials": 100
+    },
+    "name": "the size is counted over the picked cases"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "a",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-6227c479bfb68af05cc690946adf1a00",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          },
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "b",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-a273457c7a59640a109dd21729e0dbba",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          },
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 1,
+                "passed": 0,
+                "undecided": 0
+              }
+            ],
+            "id": "c",
+            "pass_rate": 0.0,
+            "passed": 0,
+            "passed_every_trial": false,
+            "trials": [
+              {
+                "outcome": "fail",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-2d816da02bef89c9f4fa6d0a4061069a",
+                    "outcome": "fail"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 1,
+            "passed": 2,
+            "undecided": 0
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "passed": false,
+        "schema_version": 1,
+        "setups": [
+          {
+            "agent": "organizer",
+            "bundle_digest": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "model": "worker-1",
+            "tool_schema_digest": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+            "trials": 3
+          }
+        ],
+        "totals": {
+          "cases": 3,
+          "cases_passed_every_trial": 2,
+          "every_trial_rate": 0.6666666666666666,
+          "pass_rate": 0.6666666666666666,
+          "standard_error": 0.2721655269759087,
+          "trials": 3,
+          "trials_errored": 0,
+          "trials_failed": 1,
+          "trials_passed": 2,
+          "trials_undecided": 0
+        },
+        "trials": 1
+      },
+      "text": "Experiment baseline: 2 of 3 case(s) passed every trial. Trials: 2 passed, 1 failed, 0 undecided, 0 error(s); pass rate 67% (standard error 27.2 points).\nDataset 5d1d37fb339c4f3c, 1 trial(s) per case.\nSetup: agent organizer, model worker-1, bundle b1b1b1b1b1b1, tools c1c1c1c1c1c1.\n  PASS a: 1 of 1 (pass)\n  PASS b: 1 of 1 (pass)\n  FAIL c: 0 of 1 (fail)\n      trial 1: fail finished"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "setup": {
+            "agent": "organizer",
+            "bundle_digest": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "model": "worker-1",
+            "tool_schema_digest": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+          },
+          "trial": 1
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "setup": {
+            "agent": "organizer",
+            "bundle_digest": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "model": "worker-1",
+            "tool_schema_digest": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+          },
+          "trial": 1
+        },
+        {
+          "case_id": "c",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "fail"
+            }
+          ],
+          "setup": {
+            "agent": "organizer",
+            "bundle_digest": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "model": "worker-1",
+            "tool_schema_digest": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+          },
+          "trial": 1
+        }
+      ],
+      "trials": 1
+    },
+    "name": "setup: every trial ran with the same setup"
+  },
+  {
+    "expect": {
+      "report": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "a",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-6227c479bfb68af05cc690946adf1a00",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          },
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "b",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-a273457c7a59640a109dd21729e0dbba",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          },
+          {
+            "checks": [
+              {
+                "criterion": "finished",
+                "errored": 0,
+                "failed": 0,
+                "passed": 1,
+                "undecided": 0
+              }
+            ],
+            "id": "c",
+            "pass_rate": 1.0,
+            "passed": 1,
+            "passed_every_trial": true,
+            "trials": [
+              {
+                "outcome": "pass",
+                "results": [
+                  {
+                    "criterion": "finished",
+                    "evaluation_id": "eval-2d816da02bef89c9f4fa6d0a4061069a",
+                    "outcome": "pass"
+                  }
+                ],
+                "trial": 1
+              }
+            ]
+          }
+        ],
+        "checks": [
+          {
+            "criterion": "finished",
+            "errored": 0,
+            "failed": 0,
+            "passed": 3,
+            "undecided": 0
+          }
+        ],
+        "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+        "experiment": "baseline",
+        "passed": true,
+        "schema_version": 1,
+        "setups": [
+          {
+            "agent": "organizer",
+            "bundle_digest": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "model": "worker-1",
+            "tool_schema_digest": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+            "trials": 1
+          },
+          {
+            "agent": "organizer",
+            "bundle_digest": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "model": "worker-2",
+            "tool_schema_digest": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+            "trials": 1
+          }
+        ],
+        "totals": {
+          "cases": 3,
+          "cases_passed_every_trial": 3,
+          "every_trial_rate": 1.0,
+          "pass_rate": 1.0,
+          "standard_error": 0.0,
+          "trials": 3,
+          "trials_errored": 0,
+          "trials_failed": 0,
+          "trials_passed": 3,
+          "trials_undecided": 0
+        },
+        "trials": 1
+      },
+      "text": "Experiment baseline: 3 of 3 case(s) passed every trial. Trials: 3 passed, 0 failed, 0 undecided, 0 error(s); pass rate 100% (standard error 0.0 points).\nDataset 5d1d37fb339c4f3c, 1 trial(s) per case.\nThe trials did not all run with the same setup: 2 different ones.\n  1 trial(s): agent organizer, model worker-1, bundle b1b1b1b1b1b1, tools c1c1c1c1c1c1\n  1 trial(s): agent organizer, model worker-2, bundle b1b1b1b1b1b1, tools c1c1c1c1c1c1\n  PASS a: 1 of 1 (pass)\n  PASS b: 1 of 1 (pass)\n  PASS c: 1 of 1 (pass)"
+    },
+    "input": {
+      "case_ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "dataset_digest": "5d1d37fb339c4f3cf3dff425988d8e36cd22faff8aaf6f5c56ab9a855d6d8790",
+      "experiment": "baseline",
+      "results": [
+        {
+          "case_id": "a",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "setup": {
+            "agent": "organizer",
+            "bundle_digest": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "model": "worker-1",
+            "tool_schema_digest": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+          },
+          "trial": 1
+        },
+        {
+          "case_id": "b",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "setup": {
+            "agent": "organizer",
+            "bundle_digest": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+            "model": "worker-2",
+            "tool_schema_digest": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+          },
+          "trial": 1
+        },
+        {
+          "case_id": "c",
+          "results": [
+            {
+              "criterion": "finished",
+              "outcome": "pass"
+            }
+          ],
+          "trial": 1
+        }
+      ],
+      "trials": 1
+    },
+    "name": "setup: the trials ran with two setups, and a trial without one is not counted"
+  }
+]

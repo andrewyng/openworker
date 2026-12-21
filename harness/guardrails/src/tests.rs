@@ -428,3 +428,49 @@ async fn callback_block_feedback_cannot_echo_matched_content_or_reason_code() {
         .unwrap()
         .contains("SECRET_SENTINEL"));
 }
+
+#[tokio::test]
+async fn only_enforcing_after_tool_can_report_positive_withholding_and_later_checks_still_run() {
+    let partial = Decision::AllowWithBlockedItems { blocked_items: 2 };
+    assert_eq!(
+        serde_json::to_value(&partial).unwrap(),
+        json!({"action":"allowWithBlockedItems","blockedItems":2})
+    );
+    let r = registered(move |_| Ok(partial.clone()));
+    let mut c = Config {
+        hooks: vec![Hook::new("partial", HookPhase::AfterTool, handler_ref())],
+        ..Default::default()
+    };
+    async fn check(c: &Config, r: &Registry, phase: Phase) -> Evaluation {
+        apply(
+            c,
+            r,
+            None,
+            context("summary", phase),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+    }
+    let result = check(&c, &r, Phase::ToolResult).await;
+    assert_eq!(result.text, "summary");
+    assert!(result.block.is_none() && !result.unavailable);
+    assert!(result.findings[0].reports_blocked_items());
+    assert_eq!(result.findings[0].match_count, 2);
+    let zero = registered(|_| Ok(Decision::AllowWithBlockedItems { blocked_items: 0 }));
+    assert!(check(&c, &zero, Phase::ToolResult).await.unavailable);
+    c.hooks[0].when = HookPhase::BeforeTool;
+    assert!(check(&c, &r, Phase::ToolCall).await.unavailable);
+    c.hooks[0].when = HookPhase::AfterTool;
+    let id = HandlerRef {
+        name: "second".into(),
+        version: "1".into(),
+    };
+    r.register(
+        id.clone(),
+        handler(|_, _| async { Ok(Decision::block("STOP")) }),
+    )
+    .unwrap();
+    c.hooks.push(Hook::new("second", HookPhase::AfterTool, id));
+    assert!(check(&c, &r, Phase::ToolResult).await.block.is_some());
+}

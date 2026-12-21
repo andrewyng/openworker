@@ -4,6 +4,11 @@ use std::path::PathBuf;
 
 #[derive(Default, Clone, Serialize)]
 pub struct SessionOptions {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::conversation::Options::is_empty"
+    )]
+    pub(crate) data_options: crate::conversation::Options,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     integrations: crate::integrations::Preferences,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -26,6 +31,29 @@ pub struct SessionOptions {
     auto_skip_questions: Option<bool>,
 }
 impl SessionOptions {
+    pub fn conversation_sinks(mut self, sinks: Vec<crate::ConversationSinkConfig>) -> Self {
+        self.data_options.conversation_sinks = Some(sinks);
+        self
+    }
+    /// Enable automatic recall from the built-in memory bank.
+    pub fn builtin_auto_recall(mut self, auto_recall: crate::AutoRecall) -> Self {
+        self.data_options.memory = Some(crate::conversation::Choice::Builtin { auto_recall });
+        self
+    }
+    pub fn memory_provider(mut self, provider: crate::MemoryConfig) -> Self {
+        self.data_options.memory = Some(crate::conversation::Choice::Provider(provider));
+        self
+    }
+
+    pub fn memory(mut self, enabled: bool) -> Self {
+        self.data_options.memory = Some(crate::conversation::Choice::Enabled(enabled));
+        self
+    }
+    pub fn memory_scope(mut self, scope: impl Into<String>) -> Self {
+        self.data_options.memory_scope = Some(scope.into());
+        self
+    }
+
     pub fn integration(
         mut self,
         id: impl Into<String>,
@@ -78,6 +106,11 @@ impl SessionOptions {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DesktopOptions {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::conversation::Options::is_empty"
+    )]
+    pub data_options: crate::conversation::Options,
     pub integrations: crate::integrations::Settings,
     pub integration_policies: crate::integrations::Policies,
     #[serde(skip)]
@@ -103,6 +136,7 @@ fn is_true(value: &bool) -> bool {
 impl Default for DesktopOptions {
     fn default() -> Self {
         Self {
+            data_options: Default::default(),
             integrations: Default::default(),
             integration_policies: Default::default(),
             integration_registry: Default::default(),
@@ -192,4 +226,7 @@ pub struct TurnOptions {
     pub auto_approver_context: Option<String>,
     pub compaction: Option<crate::CompactionOptions>,
     pub output: Option<crate::OutputOptions>,
+    /// Labels this turn carries, over the session's and the agent's. Names must be declared
+    /// on the agent.
+    pub labels: Option<std::collections::BTreeMap<String, String>>,
 }

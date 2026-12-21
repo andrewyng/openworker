@@ -271,7 +271,7 @@ async fn ready(Extension(app): Extension<App>) -> Result<Json<Value>, ApiError> 
         json!({"status":"ready","recovery_read_only":app.recovery_read_only,"telemetry_enabled":app.runtime.telemetry.enabled(),"telemetry":app.runtime.telemetry.snapshot(),"recording":app.config.recording_stats.as_ref().map(|s|s.snapshot())}),
     ))
 }
-pub(crate) struct ApiError(pub(crate) anyhow::Error);
+pub struct ApiError(pub(crate) anyhow::Error);
 impl From<anyhow::Error> for ApiError {
     fn from(e: anyhow::Error) -> Self {
         Self(e)
@@ -419,7 +419,9 @@ async fn create(
     Extension(app): Extension<App>,
     Json(body): Json<Create>,
 ) -> Result<Response, ApiError> {
-    if body.parameters.get("workspace_id").is_some() {
+    if body.parameters.get("workspace_id").is_some()
+        || body.parameters.get("data_options").is_some()
+    {
         // Workspace grants and attachment lifecycle are handled by v1 admission.
         return Err(ApiError(SubmissionError::InvalidRequest.into()));
     }

@@ -55,14 +55,24 @@ pub const MODEL_REQUEST_ID: &str = "openworker.request.id";
 pub const MODEL_ROUTE_LOCUS: &str = "openworker.route.locus";
 pub const RESPONSE_MODEL: &str = "gen_ai.response.model";
 pub const TOOL_NAME: &str = "gen_ai.tool.name";
+pub const MEMORY_PROVIDER: &str = "openworker.memory.provider";
 pub const SANDBOX_PROVIDER: &str = "openworker.sandbox.provider";
 pub const SANDBOX_ENFORCEMENT: &str = "openworker.sandbox.enforcement";
+pub const GUARDRAILS: &str = "observe.guardrails";
 pub const POLICY_DIGEST: &str = "openworker.policy.digest";
 pub const PROMPT: &str = "gen_ai.prompt";
 pub const COMPLETION: &str = "gen_ai.completion";
 pub const TOOL_ARGUMENTS: &str = "gen_ai.tool.call.arguments";
 pub const TOOL_RESULT: &str = "gen_ai.tool.call.result";
 pub const ERROR_TYPE: &str = "error.type";
+pub const SAFETY_BLOCKED_ITEMS: &str = "openworker.safety.blocked_items";
+pub const MEMORY_RECALL_COUNT: &str = "openworker.memory.recall.count";
+pub const MEMORY_RECALL_STATUS: &str = "openworker.memory.recall.status";
+pub const APPROVAL_ORIGIN: &str = "openworker.approval.origin";
+pub const APPROVAL_VERDICT: &str = "openworker.approval.verdict";
+pub const APPROVAL_INTERACTION_ID: &str = "openworker.approval.interaction_id";
+pub const TOOL_CALL_ID: &str = "gen_ai.tool.call.id";
+pub const SERVICE_METHOD: &str = "openworker.service.method";
 pub static FIELDS: &[Field] = &[
     Field {
         key: SERVICE_NAME,
@@ -257,6 +267,12 @@ pub static FIELDS: &[Field] = &[
         metric_dimension: false,
     },
     Field {
+        key: MEMORY_PROVIDER,
+        kind: Kind::String,
+        capture: CaptureClass::Metadata,
+        metric_dimension: false,
+    },
+    Field {
         key: SANDBOX_PROVIDER,
         kind: Kind::String,
         capture: CaptureClass::Metadata,
@@ -266,6 +282,12 @@ pub static FIELDS: &[Field] = &[
         key: SANDBOX_ENFORCEMENT,
         kind: Kind::String,
         capture: CaptureClass::Metadata,
+        metric_dimension: false,
+    },
+    Field {
+        key: GUARDRAILS,
+        kind: Kind::String,
+        capture: CaptureClass::Typed,
         metric_dimension: false,
     },
     Field {
@@ -302,6 +324,54 @@ pub static FIELDS: &[Field] = &[
         key: ERROR_TYPE,
         kind: Kind::String,
         capture: CaptureClass::Typed,
+        metric_dimension: false,
+    },
+    Field {
+        key: SAFETY_BLOCKED_ITEMS,
+        kind: Kind::Int,
+        capture: CaptureClass::Typed,
+        metric_dimension: false,
+    },
+    Field {
+        key: MEMORY_RECALL_COUNT,
+        kind: Kind::Int,
+        capture: CaptureClass::Typed,
+        metric_dimension: false,
+    },
+    Field {
+        key: MEMORY_RECALL_STATUS,
+        kind: Kind::String,
+        capture: CaptureClass::Typed,
+        metric_dimension: false,
+    },
+    Field {
+        key: APPROVAL_ORIGIN,
+        kind: Kind::String,
+        capture: CaptureClass::Typed,
+        metric_dimension: false,
+    },
+    Field {
+        key: APPROVAL_VERDICT,
+        kind: Kind::String,
+        capture: CaptureClass::Typed,
+        metric_dimension: false,
+    },
+    Field {
+        key: APPROVAL_INTERACTION_ID,
+        kind: Kind::String,
+        capture: CaptureClass::Metadata,
+        metric_dimension: false,
+    },
+    Field {
+        key: TOOL_CALL_ID,
+        kind: Kind::String,
+        capture: CaptureClass::Metadata,
+        metric_dimension: false,
+    },
+    Field {
+        key: SERVICE_METHOD,
+        kind: Kind::String,
+        capture: CaptureClass::Metadata,
         metric_dimension: false,
     },
 ];

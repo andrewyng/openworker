@@ -19,6 +19,7 @@ pub mod guardrail_query;
 mod ingress;
 mod input_attachments;
 mod input_safety;
+pub mod managed_agents;
 pub mod model_registry;
 mod observers;
 mod operations;
@@ -545,6 +546,92 @@ fn sanitize(e: anyhow::Error) -> anyhow::Error {
 }
 
 impl StateStore for PostgresStore {
+    fn claim_conversation(
+        &mut self,
+        now: i64,
+    ) -> Result<Option<openworker_runtime::conversation::Job>> {
+        use openworker_runtime::conversation::*;
+        anyhow::ensure!(self.auth.is_none(), auth::Error::Forbidden);
+        self.call(move |db| {
+            let mut tx = db.client.transaction()?;
+            let Some(row) = tx.query_opt(&format!("{READY} FOR UPDATE SKIP LOCKED"), &[&now])?
+            else {
+                return Ok(None);
+            };
+            let sid: String = row.get(0);
+            let dest: String = row.get(1);
+            let seq: i64 = row.get(2);
+            let Ok(reference) = serde_json::from_str::<Reference>(row.get(3)) else {
+                tx.execute(GAP, &[&sid, &dest, &seq])?;
+                tx.commit()?;
+                return Ok(None);
+            };
+            let mut session: openworker_runtime::store::Session = serde_json::from_value(
+                tx.query_one("SELECT data FROM sessions WHERE id=$1", &[&sid])?
+                    .get(0),
+            )?;
+            session.history = tx
+                .query(
+                    HISTORY,
+                    &[&sid, &(reference.first as i64), &(reference.end as i64)],
+                )?
+                .iter()
+                .map(|r| r.get(0))
+                .collect();
+            let Ok(mut job) = reference.job(&session, seq, row.get(4)) else {
+                tx.execute(GAP, &[&sid, &dest, &seq])?;
+                tx.commit()?;
+                return Ok(None);
+            };
+            job.principal = tx
+                .query_opt(
+                    "SELECT principal FROM api_session_owners WHERE session_id=$1",
+                    &[&sid],
+                )?
+                .map(|row| row.get(0));
+            job.batch.app_id = job
+                .principal
+                .as_ref()
+                .map(|id| openworker_runtime::bundle::digest(id.as_bytes()));
+            tx.execute(CLAIM, &[&sid, &dest, &seq, &(now + 30000), &job.lease])?;
+            tx.commit()?;
+            Ok(Some(job))
+        })
+    }
+    fn settle_conversation(
+        &mut self,
+        r: openworker_runtime::conversation::Settlement,
+    ) -> Result<()> {
+        use openworker_runtime::conversation::*;
+        anyhow::ensure!(self.auth.is_none(), auth::Error::Forbidden);
+        self.call(move |db| {
+            let mut tx = db.client.transaction()?;
+            if tx.execute(
+                SETTLE,
+                &[&r.sid, &r.dest, &r.seq, &r.state, &r.due, &r.lease],
+            )? == 1
+                && r.state == "sent"
+            {
+                tx.execute(PRUNE, &[&r.sid, &r.dest, &r.seq])?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+    fn conversation_health(&self, sid: &str) -> Result<Value> {
+        anyhow::ensure!(self.auth.is_none(), auth::Error::Forbidden);
+        let sid = sid.to_owned();
+        self.call(move |db| {
+            let mut counts = serde_json::json!({"pending":0,"blocked":0,"sent":0});
+            for row in db
+                .client
+                .query(openworker_runtime::conversation::HEALTH, &[&sid])?
+            {
+                counts[row.get::<_, String>(0)] = Value::from(row.get::<_, i64>(1));
+            }
+            Ok(counts)
+        })
+    }
     fn session_app(&self, sid: &str) -> Result<Option<String>> {
         anyhow::ensure!(self.auth.is_none(), auth::Error::Forbidden);
         let sid = sid.to_owned();
@@ -695,6 +782,17 @@ impl StateStore for PostgresStore {
     fn team_call(&mut self, sid: &str, tid: &str, call: &Value, args: &Value) -> Result<Event> {
         let (sid, tid, call, args) = (sid.to_owned(), tid.to_owned(), call.clone(), args.clone());
         self.call(move |db| db.team_call(&sid, &tid, call, args))
+    }
+    fn supports_memory_management(&self) -> bool {
+        true
+    }
+    fn manage_memory(
+        &mut self,
+        sid: &str,
+        command: openworker_runtime::assistant_tools::MemoryCommand,
+    ) -> Result<openworker_runtime::assistant_tools::MemoryBank> {
+        let sid = sid.to_owned();
+        self.call(move |db| db.manage_memory(&sid, command))
     }
     fn assistant_call(
         &mut self,

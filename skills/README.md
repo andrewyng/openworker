@@ -240,3 +240,22 @@ and real Anthropic recall of earlier conversation content. This qualifies the
 single-service recipe; it does not establish multi-replica or zero-downtime behavior.
 
 When upgrading from the earlier `openworker-apps` skill, review and remove that old skill from the same installation scope after installing the new name. Replacement applies only to `openworker-harness-builder`; the old-named skill is left untouched.
+
+
+## OpenWorker Observe skill (local preview)
+
+Use [openworker-observe](openworker-observe/SKILL.md) for evidence collection through an existing app and recorded evaluations. It is independent of the builder installer and does not install the SDK. To try it in a project, copy the entire `openworker-observe` folder into the project's `.agents/skills/` folder, preserving any existing local edits. Use a matching source build with `quality help`. See the [quality contract](openworker-observe/references/quality.md). This skill has not been published to npm.
+
+### Focused Observe skills
+
+Copy the desired directories intact into your agent's skills folder. These source previews work independently of the builder installer.
+
+| Skill | Use it to |
+| --- | --- |
+| [Setup](openworker-observe-setup/SKILL.md) | Connect plain Python, LangChain or the OpenAI Agents SDK and verify the first trace. |
+| [Evals](openworker-observe-evals/SKILL.md) | Prepare scripted cases and criteria, grade recordings and write an online policy. |
+| [Compare](openworker-observe-compare/SKILL.md) | Collect matched inputs, check coverage and compare up to eight variations. |
+| [Report](openworker-observe-report/SKILL.md) | Write an ordered YAML definition, save a frozen revision and export it offline. |
+| [Investigate](openworker-observe-investigate/SKILL.md) | Follow a failure to the exact check, session and tool evidence. |
+
+The [Python guide](../harness/observe-python/README.md) describes the producer environment and opt-in capture.

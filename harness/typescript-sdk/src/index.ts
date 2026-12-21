@@ -1,21 +1,34 @@
+import { approvalDecisionOf } from "./approval-decision.js";
 import { validateIntegrationOptions } from "./integration-options.js";
 import {Attachment,attachmentArgument,stageInput,userInput,type UserInput} from "./attachments.js";
 export { Attachment } from "./attachments.js";
 export type { UserInput, InputContent, AttachmentSource } from "./attachments.js";
 import { Observability } from "./observability.js";
+import { Evals } from "./easy-evals.js";
+export { Evals, type Scored, type SnapshotOptions } from "./easy-evals.js";
+import { LiveChecks, type EvalRule } from "./evaluate.js";
+export * from "./evaluate.js";
+import { SessionMemory } from "./memory.js";
+export * from "./memory.js";
 export * from "./observability.js";
+export * from "./run-record.js";
+export * from "./scorers.js";
+export * from "./dataset.js";
+export * from "./evals.js";
 import { normalizeSafety, type SafetyOptions, type SafetyHandler, type SafetyContext, type SafetyDecision } from "./safety.js";
 export * from "./safety.js";
 import { Service, type ServiceOptions } from "./service.js";
 export * from "./service.js";
+export * from "./variations.js";
 export * from "./coding.js";
 export * from "./attempt-output.js";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, parse, toNamespacedPath } from "node:path";
 import { Transport } from "./transport.js";
-import { agentWire, validateCompactionTokenCount } from "./config.js";
+import { agentWire, dataOptions, validateCompactionTokenCount } from "./config.js";
 import {sandboxWire} from "./team-placement.js";
 import {
+  ToolFailure,
   ToolImageResult,
   checkMemberErrors,
   record,
@@ -47,6 +60,8 @@ import {
   type TeamBoard,
   type ConnectionState,
   type AgentDefinition,
+  type ReviewContextProvider,
+  type ReviewRequest,
   type SessionOptions,
   type SessionApprovalMode,
   type CompactionReport,
@@ -62,21 +77,6 @@ function aborted(signal?: AbortSignal): void {
       "Stopped waiting; agent execution was not cancelled",
     );
 }
-function approvalDecisionOf(value: unknown): import("./types.js").ApprovalDecision | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const v = record(value);
-  if (!["interaction_id", "call_id", "tool"].every(k => typeof v[k] === "string") ||
-      !["reviewer", "human", "app_policy", "session_grant", "subagent_creation_grant", "workspace_read_grant", "workspace_write_grant", "hard_policy", "bypass"].includes(String(v.origin)) ||
-      !["allow", "deny", "unsure"].includes(String(v.verdict))) return undefined;
-  const reason = typeof v.reason === "string" && [...v.reason].length <= 512 ? v.reason : undefined;
-  return {
-    interactionId: String(v.interaction_id), callId: String(v.call_id), tool: String(v.tool),
-    origin: v.origin as import("./types.js").ApprovalDecision["origin"],
-    verdict: v.verdict as import("./types.js").ApprovalDecision["verdict"],
-    ...(reason !== undefined ? {reason} : {}),
-  };
-}
-
 function resultOf(value: unknown): RunResult {
   const v = record(value);
   if (
@@ -96,6 +96,7 @@ function resultOf(value: unknown): RunResult {
     limitReached: (v.limit_reached ?? undefined) as RunResult["limitReached"],
     interruptions: v.interruptions.map(interruptionOf),
     submissionId: v.submission_id as string | null,
+    turnId: typeof v.turn_id === "string" ? v.turn_id : null,
     failure: typeof v.failure === "string" ? v.failure : undefined,
     providerError: providerDiagnostic(v.provider_error),
     cursor: Number(v.cursor),
@@ -127,10 +128,32 @@ function interruptionOf(value: unknown): Interruption {
 /** Node.js host owner. Agent logic, storage and permission enforcement remain in Rust. */
 export class Harness {
   get observability(): Observability { return new Observability((method,args)=>this.request(method,args as Json)); }
+  /**
+   * Where to start testing an agent: send a message and score it, score a turn that ran, read a
+   * dataset, run it, benchmark setups, compare reports, and score turns as they end.
+   */
+  get evals(): Evals { return new Evals(this.observability,(agent,rules)=>this.evaluate(agent,rules)); }
+  private readonly live = new LiveChecks((method,args)=>this.request(method,args as Json),(key,wire,method)=>this.transport.rememberSafetyRegistration(key,wire,method));
+  /**
+   * Checks on every future turn of `agent`, written once. When a turn of the agent ends
+   * (completed, failed or cancelled), the engine scores it in the background with each rule
+   * that covers it: ready-made checks and judges in the engine, `scorers.custom` code here.
+   * It never slows or changes the turn.
+   *
+   * Turns of `runEvals` trials and of sub-agents are not scored: the runner scores its own,
+   * and a sub-agent's run is part of its parent's turn. What each rule did is counted in
+   * `observability.health()` under `evals`.
+   *
+   * The rules replace the agent's earlier rules; `[]` stops them. Throws `InvalidInput` for
+   * a rule that cannot work: a file check, `save` without evaluation storage, a judge
+   * without a model or without message text to read.
+   */
+  async evaluate(agent:string,rules:EvalRule[]):Promise<void> { await this.agentHandles.get(agent)?.ready(); await this.live.register(agent,rules); }
   static connect(options: ServiceOptions): Promise<Service> {
     return Service.connect(options);
   }
   private readonly callbackOwner = randomUUID();
+  private readonly reviewProviders = new Map<string,ReviewContextProvider>();
   private readonly callbacks = new Map<string, ApplicationTool>();
   private readonly callbackRuns = new Map<string, AbortController>();
   private readonly providerAuth = new Map<string, ProviderAuth>();
@@ -140,6 +163,11 @@ export class Harness {
     public readonly agents: readonly string[],
   ) {
     transport.onApplicationEvent((event) => {
+      if(event.kind==="evals_turn"&&event.owner==="evals"){void this.live.turn(event).catch(()=>{});return;}
+      if(event.kind==="review_context" || event.kind==="review_cancel"){
+        void this.reviewEvent(event).catch(()=>{});
+        return;
+      }
       if(event.kind==="safety_call"||event.kind==="safety_cancel"){void this.safetyEvent(event).catch(()=>{});return;}
       if (
         event.kind === "provider_auth" ||
@@ -192,6 +220,39 @@ export class Harness {
     } catch {
       if(!controller.signal.aborted)await this.transport.callbackMessage("safety/result",{owner:this.callbackOwner,invocation_id:id,error:true}).catch(()=>{});
     } finally {clearTimeout(timer);controller.signal.removeEventListener("abort",onAbort);this.callbackRuns.delete(id);}
+  }
+  /** @internal Register a callback on the control lane, outside model history. */
+  async bindReviewContext(sessionId:string,provider:ReviewContextProvider):Promise<void>{
+    if(this.capabilities.review_context_provider!==true)
+      throw new HarnessError("Setup","Update the runtime to use a review context provider");
+    if(typeof provider!=="function") throw new HarnessError("InvalidInput","Expected a review context provider");
+    const params={session_id:sessionId,owner:this.callbackOwner};
+    await this.request("session/review-context",params);
+    this.transport.rememberSafetyRegistration("review/"+sessionId,params,"session/review-context");
+    this.reviewProviders.set(sessionId,provider);
+  }
+  private async reviewEvent(event:Record<string,unknown>){
+    if(event.owner!==this.callbackOwner || typeof event.invocation_id!=="string")return;
+    const id=event.invocation_id;
+    if(event.kind==="review_cancel"){this.callbackRuns.get(id)?.abort();return;}
+    if(this.callbackRuns.has(id) || this.callbackRuns.size>=64)return;
+    const controller=new AbortController();
+    this.callbackRuns.set(id,controller);
+    const {signal}=controller;
+    const token={owner:this.callbackOwner,invocation_id:id};
+    const timer=setTimeout(()=>controller.abort(),5000);
+    try {
+      const request=record(event.request);
+      const handler=this.reviewProviders.get(String(request.sessionId));
+      if(!handler)throw Error("Missing provider");
+      const cancelled=new Promise<never>((_,reject)=>signal.addEventListener("abort",()=>reject(Error("Cancelled")),{once:true}));
+      const entries=await Promise.race([handler({...request,signal} as unknown as ReviewRequest),cancelled]);
+      if(!Array.isArray(entries)||entries.length>32||Buffer.byteLength(JSON.stringify(entries))>24000)
+        throw Error("Invalid evidence");
+      if(!signal.aborted)await this.transport.callbackMessage("review/context/result",{...token,entries});
+    } catch {
+      if(!signal.aborted)await this.transport.callbackMessage("review/context/result",{...token,error:true});
+    } finally {clearTimeout(timer);this.callbackRuns.delete(id);}
   }
   async registerTools(registration: ApplicationTools): Promise<void> {
     if (this.capabilities.application_callbacks !== true)
@@ -318,13 +379,17 @@ export class Harness {
               }
             : {}),
         });
-    } catch {
+    } catch (error) {
       if (!controller.signal.aborted)
         await this.transport
           .callbackMessage("application/result", {
             owner: this.callbackOwner,
             invocation_id: id,
-            error: { code: "application_error" },
+            // Only a failure the tool declared carries its message to the engine.
+            error:
+              error instanceof ToolFailure
+                ? { kind: "failed", message: String(error.message).slice(0, 4000) }
+                : { code: "application_error" },
           })
           .catch(() => {});
     } finally {
@@ -547,7 +612,17 @@ export class Harness {
   /** Creates a reusable handle. Await ready() or newSession() to confirm registration. */
   createAgent(definition: AgentDefinition): AgentHandle {
     validateIntegrationOptions(definition.integrations);
-    return new AgentHandle(this, structuredClone(definition));
+    if ((typeof definition.memory === "object" || definition.conversationSinks !== undefined) && this.capabilities.memory_providers !== true)
+      throw new HarnessError("Setup", "Update the host to configure memory providers and conversation sinks");
+    const {reviewContextProvider,...rest}=definition;
+    const handle = new AgentHandle(this, structuredClone(rest), reviewContextProvider);
+    this.agentHandles.set(definition.name, handle);
+    return handle;
+  }
+  private readonly agentHandles = new Map<string, AgentHandle>();
+  /** @internal Kept for a managed engine's restart. */
+  rememberRegistration(key: string, wire: unknown, method: string): void {
+    this.transport.rememberSafetyRegistration(key, wire, method);
   }
   async listAgents(): Promise<string[]> {
     const result = record(await this.request("agent/list", {}));
@@ -597,6 +672,8 @@ export class Harness {
     return team;
   }
   async session(agent: string, options: SessionOptions = {}): Promise<Session> {
+    if (dataOptions(options) && this.capabilities.memory_providers !== true)
+      throw new HarnessError("Setup", "Update the host to configure memory providers and conversation sinks");
     if (options.contextLimits && !this.capabilities.session_context_limits)
       throw new HarnessError("InvalidInput", "Update the runtime to set per-session context limits");
     validateIntegrationOptions(options.integrations);
@@ -630,6 +707,7 @@ export class Harness {
         context_limits: options.contextLimits && {context_window: options.contextLimits.contextWindow, threshold_pct: options.contextLimits.compactAtPercent / 100},
         auto_approver_context: options.autoApproverContext,
         compaction: options.compaction === undefined ? undefined : { additional_instructions: options.compaction.additionalInstructions },
+        data_options: dataOptions(options),
         integrations: options.integrations,
         initial_history: options.initialHistory,
         name: options.name,
@@ -644,7 +722,13 @@ export class Harness {
           : {}),
       }),
     );
-    return this.resume(v.session as SessionRef);
+    const session = await this.resume(v.session as SessionRef);
+    if (options.labels !== undefined) {
+      // A session whose labels are refused is closed, so no turn runs without them.
+      try { await session.setLabels(options.labels); }
+      catch (e) { await this.request("agent/close", { session_id: session.id }).catch(() => {}); throw e; }
+    }
+    return session;
   }
   async resume(reference: SessionRef): Promise<Session> {
     const session = new Session(this, structuredClone(reference));
@@ -699,6 +783,7 @@ export class AgentHandle {
   constructor(
     private readonly harness: Harness,
     definition: AgentDefinition,
+    private readonly reviewContextProvider?: ReviewContextProvider,
   ) {
     this.name = definition.name;
     this.registration = this.register(definition);
@@ -715,7 +800,7 @@ export class AgentHandle {
       throw new HarnessError("Setup", "Update the host to configure per-call output limits");
     if (this.harness.capabilities.dynamic_agents !== true)
       throw new HarnessError("Setup", "Host does not support dynamic agents");
-    const { name, defaultModel, ...rest } = definition;
+    const { name, defaultModel, labelKeys, labels, ...rest } = definition;
     await this.harness.request("agent/register", {
       agent: agentWire({
         ...rest,
@@ -732,13 +817,22 @@ export class AgentHandle {
           : {}),
       }),
     });
+    if (labelKeys !== undefined || labels !== undefined) {
+      const wire = { agent: name, keys: labelKeys ?? [], labels: labels ?? {} };
+      const answer = await this.harness.request("observability/labels-agent", wire) as { invalid?: unknown } | null;
+      if (typeof answer?.invalid === "string") throw new HarnessError("InvalidInput", answer.invalid);
+      // Sent again when a managed engine is restarted.
+      this.harness.rememberRegistration(`labels:${name}`, wire, "observability/labels-agent");
+    }
   }
   ready(): Promise<void> {
     return this.registration;
   }
   async newSession(options: SessionOptions = {}): Promise<Session> {
     await this.ready();
-    return this.harness.session(this.name, options);
+    const session=await this.harness.session(this.name, options);
+    if(this.reviewContextProvider)await session.setReviewContextProvider(this.reviewContextProvider);
+    return session;
   }
   async resumeSession(reference: SessionRef): Promise<Session> {
     await this.ready();
@@ -757,11 +851,41 @@ export class AgentHandle {
         "InvalidInput",
         "Session identity does not match this agent",
       );
-    return this.harness.resume(reference);
+    const session=await this.harness.resume(reference);
+    if(this.reviewContextProvider)await session.setReviewContextProvider(this.reviewContextProvider);
+    return session;
   }
 }
 
 export class Session {
+  /** Outbox state for the current session. Sent counts acknowledged destinations. */
+  async conversationHealth(): Promise<{ pending: number; blocked: number; sent: number; gap?: number }> {
+    return this.harness.request("session/conversation-health", {session_id:this.id}) as Promise<{ pending: number; blocked: number; sent: number; gap?: number }>;
+  }
+  /** Rebind after a raw resume. A missing required callback falls back to manual approval. */
+  async setReviewContextProvider(provider:ReviewContextProvider):Promise<void>{
+    await this.harness.bindReviewContext(this.id,provider);
+  }
+  /** Session-specific local application callbacks and cleanup of processes launched in this host. */
+  async setLocalToolPolicy(callbacks: string[], ownProcesses = false): Promise<void> {
+    if (this.harness.capabilities.local_tool_policy !== true)
+      throw new HarnessError("Setup", "Update the host to set a local tool policy");
+    await this.harness.request("session/local-tool-policy", { session_id: this.id, callbacks, own_processes: ownProcesses });
+  }
+  /** One-time upgrade for idle local sessions created without persistent memory. */
+  async enableLocalMemory(scope: string): Promise<void> {
+    if (this.harness.capabilities.memory_management !== true)
+      throw new HarnessError("Setup", "Update the harness host to manage session memory");
+    await this.harness.request("session/enable-local-memory", { session_id: this.id, scope });
+  }
+  /** Application access to the memory scope selected by the agent definition. */
+  get memory(): SessionMemory {
+    return new SessionMemory(async command => {
+      if (this.harness.capabilities.memory_management !== true)
+        throw new HarnessError("Setup", "Update the harness host to manage session memory");
+      return this.harness.request("session/memory", { session_id: this.id, command });
+    });
+  }
   constructor(
     private readonly harness: Harness,
     private readonly ref: SessionRef,
@@ -796,6 +920,20 @@ export class Session {
   }
   snapshot(): Promise<unknown> {
     return this.harness.read("session/attach", { session_id: this.id });
+  }
+  /** Replaces the labels every later turn of this session carries. Names must be declared on the agent (`labelKeys`). */
+  async setLabels(labels: Record<string, string>): Promise<void> {
+    const answer = await this.harness.request("observability/labels-session", { session_id: this.id, labels }) as { invalid?: unknown } | null;
+    if (typeof answer?.invalid === "string") throw new HarnessError("InvalidInput", answer.invalid);
+  }
+  /**
+   * Ends the session's conversation after its latest turn, for `evaluate`'s conversation checks: the next
+   * turn starts a new one. Call it where the app knows a conversation is over, such as when a ticket is resolved.
+   * A turn still running ends the conversation when it ends.
+   */
+  async endConversation(): Promise<void> {
+    const answer = await this.harness.request("observability/conversation-end", { session_id: this.id }) as { invalid?: unknown } | null;
+    if (typeof answer?.invalid === "string") throw new HarnessError("InvalidInput", answer.invalid);
   }
   /** Change a session’s approval policy between turns, or opt in to subsequent calls on a running local worker. */
   async setLocalApprovalMode(mode: "ask" | "auto-approve" | "bypass", futureCalls = false): Promise<void> {
@@ -936,6 +1074,7 @@ export class Session {
         compaction: options.compaction === undefined ? undefined : { additional_instructions: options.compaction.additionalInstructions },
         output: options.output,
         safety: control?undefined:await this.harness.safetyOptions(options),
+        labels: options.labels,
       }),
     );
     if (control)
@@ -1063,6 +1202,7 @@ export class Session {
           compaction: options.compaction === undefined ? undefined : { additional_instructions: options.compaction.additionalInstructions },
           output:options.output,
           safety:await this.harness.safetyOptions(options),
+          labels:options.labels,
         }),
       );
     } catch (e) {
@@ -1101,11 +1241,17 @@ export class Session {
       },
     });
   }
-  async cancel(options: { endTeam?: boolean } = {}): Promise<void> {
+  /**
+   * Cancels every active turn in this session and its workers. `by` says who stopped the reply (`"user"`, `"timeout"`):
+   * the journal keeps it with each turn stopped, and the `finished` check's reason names it. Up to 100 characters, with
+   * no personal data (refused if it looks like an email address or a secret).
+   */
+  async cancel(options: { endTeam?: boolean; by?: string } = {}): Promise<void> {
     checkMemberErrors(
       await this.harness.request("run/cancel", {
         session_id: this.id,
         team: options.endTeam ?? false,
+        ...(options.by !== undefined ? { by: options.by } : {}),
       }),
     );
   }
@@ -1521,3 +1667,5 @@ export type {
   MailroomTraceEvent, MailroomWorker, MailroomWorkerControl,
 } from "./mailroom.js";
 export { SDK_VERSION } from "./version.js";
+export * from "./observe.js";
+export { loadProject, type ProjectBindings, type LoadedProject } from "./project.js";

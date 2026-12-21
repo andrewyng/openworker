@@ -29,9 +29,16 @@ if (process.argv.includes("--list")) {
   };
   process.env.OW_OBSERVABILITY_TEST_URL = process.env.OW_PG_TEST_URL;
   const features = shard === "core" ? "test-support,recording-postgres,evaluation-export" : shard === "teams" ? "test-support,recording" : "test-support";
-  run(["test", "--locked", "-p", "openworker-sdk", "--features", features,
+  const cargoTest = ["test", "--locked", "-p", "openworker-sdk", "--features", features];
+  // Storage targets opt into ignored PostgreSQL fixtures. The ignored routing
+  // tests instead require a live model and a disposable combined-preview server.
+  const routing = "variation_routing";
+  run([...cargoTest,
     ...(shard === "core" ? ["--lib", "--bins"] : []),
-    ...groups[shard].flatMap((name) => ["--test", name]),
+    ...groups[shard].filter((name) => name !== routing).flatMap((name) => ["--test", name]),
     "--", "--include-ignored", "--test-threads=1"]);
+  if (groups[shard].includes(routing)) {
+    run([...cargoTest, "--test", routing, "--", "--test-threads=1"]);
+  }
   if (shard === "core") run(["test", "--locked", "-p", "openworker-sdk", "--doc"]);
 }

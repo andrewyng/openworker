@@ -53,6 +53,23 @@ export type GitTeamRef = { base: string; scope: string; initialMode?:number; def
 export type CodeSubmission = { id: string; base: string; commit: string; checksum?: string };
 export type GitAssignment = { path: string; base: string; reviewedParent?:string; target?: OpenShellSandboxRef };
 
+/** Snapshot tracked names only. A path-specific commit can include unstaged edits. */
+export async function commitReviewPaths(directory:string,signal:AbortSignal) {
+  const {stdout}=await execFile("git",[...gitConfig,"--no-optional-locks","-c","core.fsmonitor=false",
+    "-C",directory,"status","--porcelain=v1","--no-renames","--untracked-files=no","-z"],
+    {...safeGitEnv(signal),timeout:2000,maxBuffer:8000,encoding:"buffer"});
+  const records=new TextDecoder("utf-8",{fatal:true}).decode(stdout).split("\0");
+  if(records.pop()!=="")throw new UsageError("Incomplete Git status snapshot.");
+  const stagedPathsBeforeCommand:string[]=[], unstagedTrackedPathsBeforeCommand:string[]=[];
+  for (const record of records) {
+    if (record.length<4 || record[2]!==" " || record.slice(0,2).includes("U") || ["AA","DD"].includes(record.slice(0,2)))
+      throw new UsageError("Ambiguous Git status snapshot.");
+    if (record[0]!==" ") stagedPathsBeforeCommand.push(record.slice(3));
+    if (record[1]!==" ") unstagedTrackedPathsBeforeCommand.push(record.slice(3));
+  }
+  return {stagedPathsBeforeCommand,unstagedTrackedPathsBeforeCommand};
+}
+
 export async function gitRepository(directory: string, initialize = false, allowUnborn = false): Promise<{ root: string; head: string } | undefined> {
   let root: string;
   try {
@@ -259,6 +276,12 @@ export class GitTeam {
   }
 
   private basePath(ref:GitTeamRef) { return join(this.directory, "workspace-base-"+ref.scope+".json"); }
+  // A Lead created before Git keeps its original shell root even after preparation.
+  async prepareLocalLead(ref: GitTeamRef) {
+    const path = await this.prepareProject(ref);
+    return { path, shellCwd: ref.deferred ? this.coordinator(ref) : path };
+  }
+
   private preparing = new Map<string,Promise<string>>();
 
   prepareProject(ref:GitTeamRef):Promise<string> {
@@ -388,6 +411,17 @@ export class GitTeam {
     } finally {
       await this.gateway!.workspaceExec(target, ["rm", "-f", "--", remote]);
     }
+  }
+
+  async resumeAssignment(ref:GitTeamRef, original:string, base:string, target?:OpenShellSandboxRef) {
+    if (!objectId.test(base)) throw new UsageError("Invalid checkpoint base.");
+    const workspace = await this.prepare(ref,original,target,undefined,true);
+    const run = (args:string[]) => target ? this.remoteGit(target,workspace.path,args) : git(workspace.path,args);
+    await run(["merge-base","--is-ancestor",base,"HEAD"]).catch(()=>{
+      throw new UsageError("The saved checkout has diverged from the assignment base. Check the original worktree.");
+    });
+    if (await run(["ls-files","--unmerged"])) throw new UsageError("Resolve outstanding Git conflicts before resuming.");
+    return {...workspace,base};
   }
 
   async submit(ref: GitTeamRef, workspace: GitAssignment, id: string): Promise<CodeSubmission> {
@@ -597,6 +631,13 @@ export class GitTeam {
     const { target, path } = workspace;
     const run = (args: string[]) => target ? this.remoteGit(target, path, args) : git(path, args);
     return { head: await run(["rev-parse", "HEAD"]), dirty: hasUncommittedChanges(await run(statusArgs)) };
+  }
+
+  async submissionPatch(submission: CodeSubmission): Promise<string> {
+    if (!objectId.test(submission.base) || !objectId.test(submission.commit)) return "";
+    // The submission was exported into the repository, including for a sandbox assignment.
+    return git(this.repository.root, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", submission.base, submission.commit, "--"],
+      AbortSignal.timeout(4000));
   }
 
   async checkVerification(workspace: GitAssignment, commit: string): Promise<void> {

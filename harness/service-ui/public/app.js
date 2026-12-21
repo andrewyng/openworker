@@ -6,7 +6,10 @@ import { captureEvalCase, mountEvals } from "./evals.js";
 import { editEvalTags, evalOutcome, evalSelectionLink, evalTagPath } from "./eval-selection.js";
 import { jobHref } from "./eval-lists.js";
 import { guardrailPath, guardrailRows, mountGuardrailCatalog } from "./guardrail-view.js";
+import { resetStudio } from "./agent-studio.js";
+import { createManagedAgent, managedDirectory, managedPage } from "./managed-agents.js";
 let disposeObservability = null;
+let managedAgentAction = null;
 let safetyActivity = null;
 const paths = {
   overview: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
@@ -120,9 +123,11 @@ function stop() {
   clearTimeout(refreshTimer);
 }
 function loggedOut(message = "") {
+  resetStudio();
   clearTimeout(expiryTimer);
   version++;
   stop();
+  managedAgentAction = null;
   auth = null;
   settingsTab = "Defaults";
   sessionTab = "Trace";
@@ -396,6 +401,13 @@ function overview() {
     }</section></div><div class="section-heading"><h2>Recent sessions</h2><a class="text-link" href="#sessions">All sessions ${icon("arrow")}</a></div>${rows(sessions.slice(0, 10))}`
   );
 }
+function managedAgentUi() {
+  return {
+    api, drawer, field, select, icon, mutate, render, profiles, toast,
+    canEdit: can.publish(), canActivate: can.activate(), canRun: can.run(),
+    principal: auth.identity.principal, runAgent: agent=>newSession(agent, true),
+  };
+}
 function agentsPage() {
   return (
     head(
@@ -581,8 +593,9 @@ async function render() {
   if (!auth) return;
   const v = ++version;
   stop();
+  managedAgentAction = null;
   const fragment = location.hash.slice(1);
-  const [routePath, search] = /^(evals|compliance)(?:[/?]|$)/.test(fragment) ? fragment.split("?", 2) : [fragment];
+  const [routePath, search] = /^(agents|evals|compliance)(?:[/?]|$)/.test(fragment) ? fragment.split("?", 2) : [fragment];
   const [route = "overview", id, detailId] = routePath.split("/");
   const page = route || "overview";
   if (auditOnly() && canReadCompliance() && page !== "compliance") {
@@ -635,13 +648,17 @@ async function render() {
           renderGuardrails: guardrailRows,
           renderEvalTags: value => (value?.tags || []).map(({ tag }) =>
             `<a class="tr-eval-tag" href="${evalSelectionLink(tag)}">${esc(tag)}</a>`).join(""),
-          renderEvalResults: value => (value?.evaluations || []).map(({ job_id, result }) => {
-            const [kind, label] = evalOutcome(result);
-            return `<a href="${jobHref(null, job_id)}">${esc(result.evaluator.name)} · v${esc(result.evaluator.version)} <span class="ev-pill ev-${kind}"><i></i>${esc(label)}</span></a>`;
+          renderEvalResults: value => (value?.evaluations || []).map(({ job_id, dataset_id, needs_evidence, result }) => {
+            const [kind, label] = needs_evidence && result.status !== "error" ? ["needs-evidence", "Needs evidence"] : evalOutcome(result);
+            return `<a href="${jobHref(dataset_id, job_id)}">${esc(result.evaluator.name)} · v${esc(result.evaluator.version)} <span class="ev-pill ev-${kind}"><i></i>${esc(label)}</span></a>`;
           }).join(""),
           evalSelectionLink,
           onOverview: overview,
           initialRun: id ? { session_id: id, turn_id: detailId } : null,
+          onNavigate: (sessionId, turnId) => {
+            const hash = "#" + ["observability", sessionId, turnId].filter(Boolean).map(encodeURIComponent).join("/");
+            if (location.hash !== hash) window.history.pushState(null, "", hash);
+          },
           onCapture: can.run() ? (turn, signal) => captureEvalCase(main, api, turn, signal) : undefined,
           onTags: can.run() ? (target, signal, onChange) => editEvalTags(main, { api, target, signal, onChange }) : undefined,
         });
@@ -663,7 +680,7 @@ async function render() {
       tracing();
       return;
     }
-    let html;
+    let html, mountStudio;
     if (
       page === "overview" ||
       (page === "sessions" && !id) ||
@@ -679,8 +696,30 @@ async function render() {
             : sessionList();
     } else if (page === "agents") {
       await loadCatalog();
-      appAgents = auth.capabilities.features?.appAgents ? (await api("/v1/app-agents")).agents : [];
-      html = agentsPage();
+      if (v !== version) return;
+      const hasManagedAgents = auth.capabilities.features?.managedAgents &&
+        (can.publish() || can.activate() || can.admin());
+      if (hasManagedAgents && id) {
+        const detail = await managedPage(decodeURIComponent(id), detailId, new URLSearchParams(search), managedAgentUi());
+        if (v !== version) return;
+        html = detail.html;
+        mountStudio=detail.mount;disposeObservability=detail.dispose;
+        managedAgentAction = detail.handle;
+        if (detail.waiting) refreshTimer = setTimeout(()=>{ if (!panel.open) render(); },1800);
+      } else {
+        appAgents = auth.capabilities.features?.appAgents ? (await api("/v1/app-agents")).agents : [];
+        if (v !== version) return;
+        html = agentsPage();
+        if (hasManagedAgents) {
+          const {agents} = await api("/v1/managed-agents");
+          if (v !== version) return;
+          html = managedDirectory(agents, can.publish(), icon) +
+            `<details class="ma-legacy"><summary>Catalog releases</summary>${html}</details>`;
+          managedAgentAction = action => {
+            if (action === "create") return createManagedAgent(managedAgentUi());
+          };
+        }
+      }
     } else if (page === "infrastructure") {
       await loadCatalog();
       pools = (await api("/v1/worker-pools")).pools;
@@ -721,6 +760,7 @@ async function render() {
     } else html = empty("Page not found");
     if (v !== version) return;
     main.innerHTML = html;
+    mountStudio?.();
     $("#connection-label").textContent = "Connected";
     if (page === "sessions" && id) {connectStream(id, v);if(sessionTab==="Safety")await loadSafety();}
   } catch (e) {
@@ -733,9 +773,9 @@ async function render() {
 function details(title, data) {
   drawer(title, `<pre>${esc(pretty(data))}</pre>`);
 }
-async function newSession(agent) {
+async function newSession(agent, channel = false) {
   await loadCatalog();
-  const choices = releases.filter((r) => r.activated);
+  const choices = channel ? [{id:agent}] : releases.filter((r) => r.activated);
   if (!choices.length) {
     toast("No active releases available.");
     return;
@@ -785,6 +825,7 @@ async function controls(action, { sid, runId }) {
   );
 }
 async function act(action) {
+  if (action.startsWith("managed-")) return managedAgentAction?.(action.slice(8));
   if(action==="resume-safety")return controls({kind:"resume_safety"},{sid:snapshot.session.id,runId:snapshot.turn.id});
   if(action==="more-safety")return loadSafety(true);
   const [kind, ...rest] = action.split(":"),

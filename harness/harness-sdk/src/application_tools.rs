@@ -54,6 +54,29 @@ impl Tool {
         self
     }
 }
+/// Return this from a tool handler when the tool ran and could not do what was asked, and
+/// the model should be told why: `return Err(ToolFailure::new("Folder not found").into())`.
+///
+/// The model receives the message as the error result of the call and the run goes on. The
+/// engine cuts the message to 500 characters and masks common credential shapes. Any other
+/// error from a handler, a panic and a timeout stay hidden from the model and end the run,
+/// because nobody can say whether the action happened.
+#[derive(Clone, Debug)]
+pub struct ToolFailure(String);
+impl ToolFailure {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
+impl std::fmt::Display for ToolFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for ToolFailure {}
 #[derive(Clone)]
 pub struct ToolContext {
     pub session_id: String,
@@ -257,18 +280,24 @@ impl ApplicationTools {
                     })
                     .catch_unwind()
                     .await
-                    .ok()
-                    .and_then(|r| r.ok()),
+                    .ok(),
                     None => None,
                 }
             };
             let result = tokio::select! {_=cancel.cancelled()=>None,result=tokio::time::timeout(std::time::Duration::from_secs(70),work)=>result.ok().flatten()};
             if !cancel.is_cancelled() {
                 let mut response = json!({"owner":state.owner,"invocation_id":id});
-                if let Some(output) = result {
-                    response["output"] = output;
-                } else {
-                    response["error"] = json!({"code":"application_error"});
+                // Only a failure the handler declared carries its message to the engine.
+                let declared = match &result {
+                    Some(Err(error)) => error.downcast_ref::<ToolFailure>().cloned(),
+                    _ => None,
+                };
+                match (result, declared) {
+                    (Some(Ok(output)), _) => response["output"] = output,
+                    (_, Some(failure)) => {
+                        response["error"] = json!({"kind":"failed","message":failure.message()})
+                    }
+                    _ => response["error"] = json!({"code":"application_error"}),
                 }
                 let _ = client
                     .callback_message("application/result", response)

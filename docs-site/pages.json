@@ -40,6 +40,10 @@
     "slug": "observability"
   },
   {
+    "source": "docs/harness/guides/evals.md",
+    "slug": "evals"
+  },
+  {
     "source": "docs/harness/guides/releases.md",
     "slug": "releases"
   },

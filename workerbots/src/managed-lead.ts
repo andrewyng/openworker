@@ -15,8 +15,9 @@ import { boardToolNames, workTools, type WorkBoard } from "./work-board.js";
 // These operations have no human decision in the local managed Lead's ask policy.
 // Newly added capabilities take the approval path until deliberately classified.
 const routine = new Set([
+  "work.request_input", "work.set_completion", "work.plan_milestones", "work.update_milestone", "work.complete_milestone", "work.revise_milestones",
   "work.read_attachment","workspace.read_file","workspace.git_diff","work.list", "work.get", "work.create", "work.assign", "work.verify", "work.review", "work.close_attempt",
-  "work.choose_procedure", "work.comment", "work.report", "work.list_conversations", "work.open_conversation", "work.read_channel",
+  "work.choose_procedure", "work.comment", "work.report", "work.recover_submission", "work.list_conversations", "work.open_conversation", "work.read_channel",
   "work.post_channel", "work.react", "work.snooze_updates", "work.resume_updates", "team.personas",
 ]);
 
@@ -100,7 +101,8 @@ export async function runManagedLead(input: LeadTurn, text: string, guide: strin
     const ownerOperation=qualified==="workspace.integrate" || qualified==="workspace.finish_merge";
     const autoAllowed=vendorPolicy && !ownerOperation && (mode==="bypass-approvals" || (match>=0 && mode==="auto-approve"));
     if (match>=0) permits!.splice(match,1);
-    if (!durableMerge && !autoAllowed && (codexWrite || !routine.has(qualified)) && (ownerOperation || !input.granted.has(qualified))) {
+    const localSetup = !input.target && ["team.spawn", "workspace.prepare", "workspace.checkout"].includes(qualified);
+    if (!durableMerge && !autoAllowed && (codexWrite || !(routine.has(qualified) || localSetup)) && (ownerOperation || !input.granted.has(qualified))) {
       if (decisionPending) return { error: "Another decision is pending. Wait for it before requesting another action." };
       decisionPending = true;
       const id = randomUUID();

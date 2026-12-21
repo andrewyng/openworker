@@ -156,6 +156,14 @@ pub(crate) fn payload(e: &Evaluation, explanation: bool) -> Result<Value> {
         .context("Invalid score time")?
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let mut body = json!({"id":id,"name":e.result.name,"traceId":trace,"dataType":kind,"value":value,"timestamp":timestamp,"metadata":{"openworker.evaluation.id":e.result.id,"evaluator":e.result.evaluator.name,"evaluatorVersion":e.result.evaluator.version,"evaluatorSource":e.result.evaluator.source,"evaluatorModel":e.result.evaluator.model,"evaluatorUsage":e.result.evaluator.usage,"supersedes":e.result.supersedes}});
+    // A score the eval runner saved says which experiment and case it came from, so
+    // two experiments' scores on Langfuse can be told apart. Each trial is its own trace.
+    if let Some(experiment) = &e.result.experiment {
+        body["metadata"]["experiment"] = json!(experiment);
+    }
+    if let Some(case) = &e.result.dataset_case {
+        body["metadata"]["datasetCase"] = json!(case);
+    }
     if let Some(span) = &e.target.span_id {
         body["observationId"] = json!(span);
     }
@@ -194,4 +202,56 @@ fn send(client: &reqwest::blocking::Client, sink: &EvaluationSink, e: &Evaluatio
         "Evaluation acknowledgement identity mismatch"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::payload;
+    use openworker_observability::evaluations::{
+        Evaluation, Evaluator, Input, Score, Source, Status, Target,
+    };
+
+    fn score(experiment: Option<&str>, case: Option<&str>) -> Evaluation {
+        Evaluation {
+            version: 1,
+            deployment: "sdk".into(),
+            target: Target {
+                session_hash: format!("{:064x}", 1),
+                turn_hash: format!("{:064x}", 2),
+                trace_id: Some(format!("{:032x}", 3)),
+                span_id: None,
+            },
+            result: Input {
+                id: "e1".into(),
+                name: "finished".into(),
+                evaluator: Evaluator {
+                    kind: Some("finished".into()),
+                    name: "finished".into(),
+                    version: "1".into(),
+                    source: Source::Code,
+                    model: None,
+                    usage: None,
+                },
+                status: Status::Completed,
+                score: Some(Score::Boolean(true)),
+                created_ms: 1_000,
+                explanation: None,
+                dataset_case: case.map(Into::into),
+                experiment: experiment.map(Into::into),
+                supersedes: None,
+            },
+        }
+    }
+
+    #[test]
+    fn a_score_from_an_experiment_names_the_experiment_and_case() {
+        let body = payload(&score(Some("prompt-v3"), Some("refund-late")), false).unwrap();
+        assert_eq!(body["metadata"]["experiment"], "prompt-v3");
+        assert_eq!(body["metadata"]["datasetCase"], "refund-late");
+        // A live score has neither, and its body is as before.
+        let live = payload(&score(None, None), false).unwrap();
+        assert!(live["metadata"].get("experiment").is_none());
+        assert!(live["metadata"].get("datasetCase").is_none());
+        assert_eq!(live["metadata"]["evaluator"], "finished");
+    }
 }

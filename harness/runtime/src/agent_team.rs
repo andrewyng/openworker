@@ -1461,14 +1461,16 @@ pub fn finish(s: &mut Session, tid: &str, call: &Value, result: &Value) -> Resul
             || call["name"] == crate::team_type_catalog::TOOL,
         "Not a coordination tool"
     );
-    if crate::safety::hold_internal_result(s, call) {
-        return Ok(());
-    }
-    let t = s.turn.as_mut().context("Missing turn")?;
+    // A synchronous child has no result yet. Keep its call queued until
+    // resume, when the actual result must go through normal inspection.
     if call["name"] == crate::subagents::CREATE && result["parked"] == true {
         t.status = "waiting_agents".into();
         return Ok(());
     }
+    if crate::safety::hold_internal_result(s, call) {
+        return Ok(());
+    }
+    let t = s.turn.as_mut().context("Missing turn")?;
     s.history.push(json!({"type":"function_call_output","call_id":call["call_id"],"output":result.to_string()}));
     t.queue.remove(0);
     if call["name"] == "team_wait_agent" || call["name"] == "wait_agent" {

@@ -33,6 +33,7 @@ openworker-observability = { path = "../observability", version = "=0.1.0-beta.7
 openworker-security-adapters = { version = "=0.1.0-beta.7", path = "../security-adapters", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 anyhow = "1"
+sha2 = "0.10"
 base64 = "0.22"
 fs2 = "0.4"
 rusqlite = { version = "0.32", features = ["bundled"] }

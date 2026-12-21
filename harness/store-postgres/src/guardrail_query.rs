@@ -94,6 +94,10 @@ pub struct Finding {
     pub session_name: String,
     pub occurred_ms: i64,
     pub rule: String,
+    pub rule_action: Option<String>,
+    pub replacement: Option<String>,
+    pub call_id: Option<String>,
+    pub tool: Option<String>,
     pub version: String,
     pub phase: String,
     pub outcome: String,
@@ -158,12 +162,16 @@ impl PostgresStore {
                     (extract(epoch FROM a.created)*1000000)::bigint AS time_us,
                     a.cursor, left(e.data->>'check',128), left(e.data->>'version',40),
                     left(e.data->>'phase',48), f.outcome,
-                    e.data->'matchCount', e.data->'durationMs'
+                    e.data->'matchCount', e.data->'durationMs', left(e.data->>'callId',128),left(e.data->>'tool',128),
+                    matched.rule->'action'->>'type',matched.rule->'action'->>'replacement'
                  FROM audit a JOIN events e USING(session_id,cursor)
                  CROSS JOIN LATERAL (
                     SELECT {NORMALIZED_OUTCOME} AS outcome
                  ) f
                  JOIN sessions s ON s.id=a.session_id
+                 LEFT JOIN LATERAL (SELECT rule FROM jsonb_array_elements(s.data->'safety'->'guardrails'->'userInput') rule
+                    WHERE e.data->>'phase'='userInput' AND rule->>'name'=e.data->>'check' AND rule->>'version'=e.data->>'version'
+                    AND rule->'detector'->>'type'='secrets' AND rule->'action'->>'type'='redact' LIMIT 1) matched ON true
                  LEFT JOIN submissions q ON e.turn_id IS NULL
                     AND q.session_id=a.session_id AND q.id=e.data->>'submission_id'
                  WHERE a.kind='safety_evaluation'
@@ -204,6 +212,7 @@ impl PostgresStore {
                     occurred_ms: row.get::<_, i64>(3) / 1000,
                     tag: hit.then(|| format!("guardrail:{rule}")),
                     rule,
+                    call_id:row.get(11),tool:row.get(12),rule_action:row.get(13),replacement:row.get(14),
                     version: row.get::<_, Option<String>>(6).unwrap_or_default(),
                     phase: row.get::<_, Option<String>>(7).unwrap_or_default(),
                     outcome,

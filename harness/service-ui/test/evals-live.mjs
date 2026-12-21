@@ -38,7 +38,8 @@ try {
   await page.goto(`${app.url}/#observability/${session_id}/${turn_id}`);
   await page.locator("#token").fill(process.env.OW_EVALS_TOKEN);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.getByRole("button", { name: "Add to dataset", exact: true }).click();
+  await page.getByLabel("Turn actions").click();
+  await page.getByRole("button", { name: "Save turn as test case", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Add to dataset" });
   const datasetField = dialog.getByLabel("Dataset", { exact: true });
   try {

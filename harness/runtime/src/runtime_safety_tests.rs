@@ -538,6 +538,8 @@ async fn transactional_memory_result_is_held_until_inspection_and_recovery_never
     bank.entries.insert(
         "m1".into(),
         crate::assistant_tools::Memory {
+            key: None,
+            always_include: false,
             id: "m1".into(),
             revision: 1,
             summary: "test".into(),
@@ -949,6 +951,125 @@ async fn explicit_harness_default_and_live_policy_survive_a_runtime_restart() {
     // Lifting a forced override restores each session’s original off choice.
     assert!(rt.check_user_input(&fresh, "seven").await.is_ok());
     assert!(rt.check_user_input(&sid, "eight").await.is_ok());
+}
+
+#[tokio::test]
+async fn held_coordination_results_preserve_park_and_resume() {
+    for name in ["create_sub_agent", "team_wait_agent", "wait_agent"] {
+        let (_tmp, rt, sid) = fixture(Config::default(), Model::new("test".into(), true)).await;
+        rt.store
+            .lock()
+            .unwrap()
+            .accept(&sid, "parent", "delegate")
+            .unwrap();
+        let call =
+            json!({"type":"function_call","call_id":"child-call","name":name,"arguments":"{}"});
+        let sync = name == "create_sub_agent";
+        let result = if sync {
+            json!({"status":"completed"})
+        } else {
+            json!({"parked":true})
+        };
+        rt.update(&sid, "fixture", json!({}), |s| {
+            s.integrations.may_check_results = true;
+            s.history.push(call.clone());
+            let t = s.turn.as_mut().unwrap();
+            t.status = "running".into();
+            t.queue = vec![call.clone()];
+            let tid = t.id.clone();
+            if sync {
+                crate::agent_team::finish(s, &tid, &call, &json!({"parked":true}))?;
+                let t = s.turn.as_mut().unwrap();
+                assert_eq!(t.status, "waiting_agents");
+                assert_eq!(t.queue.first(), Some(&call));
+                assert!(t.pending_safety_result.is_none());
+                t.status = "running".into();
+            }
+            crate::agent_team::finish(s, &tid, &call, &result)?;
+            let t = s.turn.as_ref().unwrap();
+            assert!(t.queue.is_empty());
+            assert_eq!(t.status, "checking_result");
+            assert!(t.pending_safety_result.is_some());
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            rt.release_internal_result(&sid, &call, result)
+                .await
+                .unwrap()
+                .0
+        );
+        let s = rt.store.lock().unwrap().get(&sid).unwrap();
+        let t = s.turn.unwrap();
+        assert_eq!(t.status, if sync { "running" } else { "waiting_agents" });
+        assert!(t.pending_safety_result.is_none());
+        assert_eq!(
+            s.history
+                .iter()
+                .filter(|row| row["type"] == "function_call_output")
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn partial_withholding_releases_summary_and_records_denied_check() {
+    use crate::{
+        safety::{self, HandlerRef, Hook, HookPhase},
+        telemetry::{Record, Sink, Snapshot},
+    };
+    struct Report(std::sync::mpsc::Sender<Record>);
+    impl Sink for Report {
+        fn export(&mut self, records: &[Record], _: Snapshot) -> bool {
+            for r in records.iter().filter(|r| r.operation == Op::SafetyCheck) {
+                self.0.send(r.clone()).unwrap();
+            }
+            true
+        }
+    }
+    let id = HandlerRef {
+        name: "scan".into(),
+        version: "1".into(),
+    };
+    let config = Config {
+        hooks: vec![Hook::new("scan", HookPhase::AfterTool, id.clone())],
+        ..Default::default()
+    };
+    let (_tmp, mut rt, sid) = fixture(config, Model::new("test".into(), true)).await;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (telemetry, controller) = Telemetry::start(Report(tx), 32).unwrap();
+    Arc::get_mut(&mut rt).unwrap().telemetry = telemetry;
+    rt.safety_handlers
+        .register(
+            id,
+            safety::handler(|_, _| async {
+                Ok(safety::Decision::AllowWithBlockedItems { blocked_items: 2 })
+            }),
+        )
+        .unwrap();
+    let summary = json!({"total":125});
+    assert_eq!(
+        rt.check_tool_result(&sid, "read_file", summary.clone())
+            .await
+            .unwrap(),
+        summary
+    );
+    let events = rt.store.lock().unwrap().events(&sid, 0).unwrap();
+    let row = &events
+        .iter()
+        .find(|e| e.kind == "safety_evaluation")
+        .unwrap()
+        .data;
+    assert_eq!(row["outcome"], "allow");
+    assert_eq!(row["code"], "CONTENT_WITHHELD");
+    assert_eq!(row["matchCount"], 2);
+    controller.shutdown(std::time::Duration::from_secs(3));
+    let record = rx.try_recv().unwrap();
+    assert_eq!(record.outcome, Outcome::Denied);
+    assert!(record
+        .attributes
+        .contains(&("openworker.safety.blocked_items", "2".to_owned())));
 }
 
 /// Records observer passes, full metadata scans and per-session lookups.

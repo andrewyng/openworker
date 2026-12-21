@@ -7,6 +7,7 @@ export interface SessionEntry {
   id: string;
   selectedSkills?: string[];
   retainedWorkerSkills?: boolean;
+  leadMemoryScope?: string;
   agent: string;
   title: string;
   model: string;

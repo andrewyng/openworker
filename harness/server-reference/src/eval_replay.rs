@@ -62,6 +62,9 @@ async fn launch(app: &App, task: &Task) -> Result<String> {
         format!("replay-{}-{}", task.replay, task.ordinal).parse()?,
     );
     let admission = Admission {
+        memory: None,
+        memory_scope: None,
+        conversation_sinks: Some(vec![]),
         agent: task.release.clone(),
         runtime_profile: task.profile.clone(),
         initial_message: Some(task.input.clone()),

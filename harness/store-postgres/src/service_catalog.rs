@@ -103,6 +103,8 @@ impl Profile {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Release {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redact_known_secrets: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub integrations: openworker_runtime::integrations::Preferences,
     pub id: String,
@@ -128,8 +130,24 @@ pub struct Release {
     pub subagents: Option<openworker_runtime::subagents::Config>,
 }
 impl Release {
+    pub fn known_secret_rule() -> openworker_runtime::safety::Rule {
+        openworker_runtime::safety::Rule::secrets(openworker_runtime::safety::Action::Redact {
+            replacement: "[SECRET REDACTED]".into(),
+            keep_last: 0,
+        })
+    }
+    pub fn input_guardrails(&self) -> openworker_runtime::safety::Config {
+        use openworker_runtime::safety::Config;
+        let mut checks = Config::default();
+        if self.redact_known_secrets {
+            checks.guardrails.user_input.push(Self::known_secret_rule());
+        }
+        checks
+    }
+
     pub fn validate(&self) -> Result<()> {
         revision(&self.id)?;
+        self.input_guardrails().validate()?;
         if let Some(name_id) = &self.model_profile {
             name(name_id)?;
             ensure!(
@@ -211,10 +229,57 @@ pub struct Entry {
     pub definition: Value,
     pub installation: String,
     pub activated: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<crate::managed_agents::Asset>,
 }
+
+pub(crate) fn catalog_entry(
+    kind: &str,
+    id: &str,
+    definition: Value,
+    installation: &str,
+    assets: Vec<crate::managed_agents::Asset>,
+    activated: bool,
+) -> Result<Entry> {
+    let mut identity = vec![definition.clone(), json!(installation)];
+    if !assets.is_empty() {
+        identity.push(json!(&assets));
+    }
+    Ok(Entry {
+        id: id.into(),
+        kind: kind.into(),
+        digest: openworker_runtime::bundle::digest(&serde_json::to_vec(&identity)?),
+        definition,
+        installation: installation.into(),
+        activated,
+        assets,
+    })
+}
+
+pub(crate) fn validate_release_profiles(
+    tx: &mut Transaction<'_>,
+    release: &Release,
+    installation: &str,
+) -> Result<()> {
+    for id in &release.runtime_profiles {
+        let profile = entry(tx, "profile", id)?;
+        ensure!(
+            profile.activated && profile.installation == installation,
+            SubmissionError::InvalidRequest
+        );
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Admission {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<openworker_runtime::conversation::Choice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_sinks: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -418,6 +483,21 @@ impl PostgresStore {
         let (request, kind, id) = (request.to_owned(), kind.to_owned(), id.to_owned());
         self.call(move |db| db.catalog_activate(request, kind, id, alias))
     }
+    /// On an HTTP retry, use the immutable release already chosen for this receipt.
+    pub fn admission_release(&self, key: &str, agent: &str) -> Result<Entry> {
+        let key = key.to_owned();
+        let receipt = self.call(move |db| {
+            let mut tx = db.client.transaction()?;
+            let who = auth::guard(&mut tx, db.auth.as_ref(), Action::Submit, None, None)?
+                .ok_or(auth::Error::Unauthorized)?;
+            Ok(tx.query_opt(
+                "SELECT release_id FROM service_operations WHERE request_key=$1 AND principal=$2",
+                &[&key, &who.principal],
+            )?.map(|row| row.get::<_,String>(0)))
+        })?;
+        self.catalog_get("release", receipt.as_deref().unwrap_or(agent))
+    }
+
     pub fn catalog_get(&self, kind: &str, id: &str) -> Result<Entry> {
         let (kind, id) = (kind.to_owned(), id.to_owned());
         self.call(move |db| {
@@ -434,6 +514,9 @@ impl PostgresStore {
                     || p.role.permits(Action::Activate)
                     || p.role.permits(Action::Configure)
                     || p.role.permits(Action::Admin);
+                if e.id.starts_with("studio-trial-") {
+                    ensure!(principals.contains(&p.principal), auth::Error::Forbidden);
+                }
                 if !manages {
                     if kind == "release" {
                         crate::app_agents::allow_release(
@@ -469,9 +552,13 @@ impl PostgresStore {
             let mut tx = db.client.transaction()?;
             let p = auth::guard(&mut tx, db.auth.as_ref(), Action::Read, None, None)?;
             let mut out = vec![];
-            // Catalog insertion already enforces a 64-entry bound per kind.
+            // Historical managed versions have their own index and direct lookup by release ID.
             for row in tx.query(
-                "SELECT data,activated FROM service_catalog WHERE kind=$1 ORDER BY id LIMIT 64",
+                "SELECT data,activated,EXISTS(SELECT 1 FROM managed_agent_versions v WHERE v.release=c.id AND c.kind='release')
+                 FROM service_catalog c WHERE kind=$1 AND NOT (kind='release' AND id LIKE 'studio-trial-%') AND (
+                    NOT EXISTS(SELECT 1 FROM managed_agent_versions v WHERE v.release=c.id AND c.kind='release')
+                    OR EXISTS(SELECT 1 FROM service_aliases a WHERE a.kind=c.kind AND a.target=c.id))
+                 ORDER BY id",
                 &[&kind],
             )? {
                 let mut e: Entry = serde_json::from_value(row.get(0))?;
@@ -511,6 +598,14 @@ impl PostgresStore {
                         || p.role.permits(Action::Admin))
                     {
                         continue;
+                    }
+                }
+                // Definitions and pinned file contents remain available by exact ID.
+                // The current-channel directory carries a short preview per managed release.
+                if row.get::<_, bool>(2) {
+                    e.assets.clear();
+                    if let Some(instructions) = e.definition["instructions"].as_str() {
+                        e.definition["instructions"] = json!(instructions.chars().take(160).collect::<String>());
                     }
                 }
                 out.push(e);
@@ -829,18 +924,10 @@ impl crate::db::Database {
             "SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('service-catalog'))",
             &[],
         )?;
-        let digest = openworker_runtime::bundle::digest(&serde_json::to_vec(&json!([
-            &definition,
-            &installation
-        ]))?);
-        let e = Entry {
-            id: id.clone(),
-            kind: kind.clone(),
-            digest,
-            definition,
-            installation,
-            activated: false,
-        };
+        if kind == "release" {
+            crate::managed_agents::reserve_check(&mut tx, &id)?;
+        }
+        let e = catalog_entry(&kind, &id, definition, &installation, vec![], false)?;
         let payload = json!({
             "put":e}
         );
@@ -859,7 +946,7 @@ impl crate::db::Database {
             ensure!(old.digest == e.digest, SubmissionError::Conflict);
         }
         let count: i64 = tx
-            .query_one("SELECT count(*) FROM service_catalog", &[])?
+            .query_one("SELECT count(*) FROM service_catalog c WHERE NOT (kind='release' AND id LIKE 'studio-trial-%') AND NOT EXISTS(SELECT 1 FROM managed_agent_versions v WHERE c.kind='release' AND v.release=c.id)", &[])?
             .get(0);
         ensure!(count < 64, SubmissionError::QueueFull);
         tx.execute(
@@ -902,16 +989,17 @@ impl crate::db::Database {
             ensure!(r.get::<_, Value>(0) == payload, SubmissionError::Conflict);
             return Ok(serde_json::from_value(r.get(1))?);
         }
+        ensure!(
+            kind != "release" || !id.starts_with("studio-trial-"),
+            SubmissionError::Conflict
+        );
         let mut e = entry(&mut tx, &kind, &id)?;
         e.activated = true;
         if kind == "release" {
             let r: Release = serde_json::from_value(e.definition.clone())?;
-            for profile in r.runtime_profiles {
-                let profile = entry(&mut tx, "profile", &profile)?;
-                ensure!(
-                    profile.activated && profile.installation == e.installation,
-                    SubmissionError::InvalidRequest
-                );
+            validate_release_profiles(&mut tx, &r, &e.installation)?;
+            if let Some(alias) = &alias {
+                crate::managed_agents::reserve_check(&mut tx, alias)?;
             }
         }
         tx.execute(

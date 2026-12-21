@@ -3,6 +3,17 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::{collections::HashSet, sync::Arc};
 
+/// A request the app wrote wrongly, refused in words written by the engine (never quoting
+/// untrusted content beyond the app's own short names). The SDKs show the words.
+#[derive(Debug)]
+pub struct Refused(pub String);
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Refused {}
+
 pub trait Endpoint: Send + Sync {
     /// Explicitly allowlisted structured diagnostics; never arbitrary error context.
     fn request_error(&self, _error: &anyhow::Error) -> Value {
@@ -73,6 +84,7 @@ pub async fn serve_endpoint(rt: impl Endpoint + 'static) -> Result<()> {
                                 method @ ("application/result"
                                 | "application/progress"
                                 | "provider/auth/result"
+                                | "review/context/result"
                                 | "safety/result"),
                             ) = v["method"].as_str()
                             {
@@ -134,7 +146,7 @@ pub async fn serve_endpoint(rt: impl Endpoint + 'static) -> Result<()> {
                             if method=="session/attach"{subscribed.insert(p["session_id"].as_str().unwrap().to_owned());}
                             Ok::<_,anyhow::Error>(result)
                         }.await;
-                        match result{Ok(result)=>json!({"jsonrpc":"2.0","id":id,"result":result}),Err(e)=>json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":e.to_string(),"agent_definition_conflict":rt.request_error(&e),"attachment_inspection_unsupported":e.is::<crate::attachments::InspectionUnsupported>(),"session_execution_mismatch":e.is::<crate::runtime::SessionExecutionMismatch>(),"provider_error":e.downcast_ref::<crate::provider::Error>().map(|e|e.diagnostic())}})}
+                        match result{Ok(result)=>json!({"jsonrpc":"2.0","id":id,"result":result}),Err(e)=>json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":e.to_string(),"agent_definition_conflict":rt.request_error(&e),"attachment_inspection_unsupported":e.is::<crate::attachments::InspectionUnsupported>(),"session_execution_mismatch":e.is::<crate::runtime::SessionExecutionMismatch>(),"refused":e.downcast_ref::<Refused>().map(|r|r.0.clone()),"state_in_use":e.downcast_ref::<crate::store::StateInUse>().map(|s|json!({"message":s.to_string(),"dir":s.dir,"pid":s.pid})),"provider_error":e.downcast_ref::<crate::provider::Error>().map(|e|e.diagnostic())}})}
                     }
                 }
             },

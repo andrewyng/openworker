@@ -140,6 +140,11 @@ impl Approvals {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Agent {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::conversation::Options::is_empty"
+    )]
+    pub(crate) data_options: crate::conversation::Options,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) integrations: crate::integrations::Preferences,
     pub(crate) id: String,
@@ -194,6 +199,22 @@ fn default_fallback_model() -> String {
 }
 
 impl Agent {
+    pub fn conversation_sinks(mut self, sinks: Vec<crate::ConversationSinkConfig>) -> Self {
+        self.data_options.conversation_sinks = Some(sinks);
+        self
+    }
+    /// Enable automatic recall from the built-in memory bank.
+    pub fn builtin_auto_recall(mut self, auto_recall: crate::AutoRecall) -> Self {
+        self.memory = true;
+        self.data_options.memory = Some(crate::conversation::Choice::Builtin { auto_recall });
+        self
+    }
+    pub fn memory_provider(mut self, provider: crate::MemoryConfig) -> Self {
+        self.memory = true;
+        self.data_options.memory = Some(crate::conversation::Choice::Provider(provider));
+        self
+    }
+
     pub fn integration(
         mut self,
         id: impl Into<String>,
@@ -206,6 +227,7 @@ impl Agent {
     /// digits, `-` or `_`, at most 64 characters.
     pub fn new(id: impl Into<String>) -> Self {
         Self {
+            data_options: Default::default(),
             integrations: Default::default(),
             id: id.into(),
             name: None,
@@ -241,6 +263,13 @@ impl Agent {
     pub fn builtin_tools(mut self, tools: openworker_runtime::package::BuiltinTools) -> Self {
         self.builtin_tools = Some(tools);
         self
+    }
+    /// Copy this configuration under a fresh, immutable agent identity.
+    pub fn variation(&self, id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            ..self.clone()
+        }
     }
     pub fn id(&self) -> &str {
         &self.id
@@ -326,11 +355,27 @@ impl Agent {
     /// Enable durable memory tools; shared scope IDs are assigned by the app.
     pub fn memory(mut self, enabled: bool) -> Self {
         self.memory = enabled;
+        self.data_options.memory = if enabled {
+            self.memory_scope
+                .as_ref()
+                .map(|_| crate::conversation::Choice::Enabled(true))
+        } else {
+            self.memory_scope = None;
+            Some(crate::conversation::Choice::Enabled(false))
+        };
         self
     }
     pub fn memory_scope(mut self, scope: impl Into<String>) -> Self {
-        self.memory = true;
-        self.memory_scope = Some(scope.into());
+        if self.memory && self.memory_scope.is_none() && self.data_options.memory.is_none() {
+            self.data_options.memory = Some(crate::conversation::Choice::Enabled(true));
+        }
+        if !matches!(
+            self.data_options.memory,
+            Some(crate::conversation::Choice::Enabled(false))
+        ) {
+            self.memory = true;
+            self.memory_scope = Some(scope.into());
+        }
         self
     }
     /// Enable bounded schedules driven by the SDK host while it runs.
@@ -388,6 +433,9 @@ impl Agent {
     }
 
     pub(crate) fn validate(&self, nested: bool) -> Result<()> {
+        self.data_options
+            .validate()
+            .map_err(|e| Error::InvalidInput(e.to_string()))?;
         let bad = |m: String| Err(Error::InvalidInput(m));
         if !openworker_runtime::bundle::safe_name(&self.id) || self.id.len() > 64 {
             return bad(format!(

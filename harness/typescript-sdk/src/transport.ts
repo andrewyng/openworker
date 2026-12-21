@@ -11,11 +11,29 @@ import {
   ResolvedHarnessOptions,
   record,
   providerDiagnostic,
+  stateInUse,
   agentDefinitionConflict,
   type ConnectionState,
 } from "./types.js";
 
 const MAX_FRAME = 1024 * 1024;
+/**
+ * A value as JSON text that the host can read.
+ *
+ * JavaScript text can hold half of a character pair: a text cut in the middle of an emoji,
+ * or a file name on Windows that is not valid Unicode. `JSON.stringify` writes such a half
+ * as an escape (`\ud83d`) that the host cannot read, and the host would drop the whole
+ * connection. So it is sent as U+FFFD, the replacement character, which is what the host's
+ * own text handling does with it. A pair that is whole is never written as an escape, so
+ * every such escape here is a half.
+ */
+const HALF_PAIR = /(?<!\\)((?:\\\\)*)\\ud[89a-f][0-9a-f]{2}/g;
+export function hostJson(value: unknown): string {
+  const text = JSON.stringify(value);
+  return text.includes("\\ud") ? text.replace(HALF_PAIR, "$1\\ufffd") : text;
+}
+/** One message for the host: one line of JSON. */
+const frame = (message: unknown): string => hostJson(message) + "\n";
 type Pending = {
   id: number;
   resolve: (v: unknown) => void;
@@ -69,6 +87,7 @@ export class Transport {
         "application/result",
         "application/progress",
         "provider/auth/result",
+        "review/context/result",
         "safety/result",
       ].includes(method)
     )
@@ -81,7 +100,7 @@ export class Transport {
       child.signalCode !== null
     )
       throw new HarnessError("Unavailable", "Callback connection closed");
-    const line = JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n";
+    const line = frame({ jsonrpc: "2.0", method, params });
     if (
       Buffer.byteLength(line) > MAX_FRAME ||
       child.stdin.writableLength > 2 * MAX_FRAME
@@ -342,6 +361,18 @@ export class Transport {
               p.reject(new HarnessError("SessionExecutionMismatch", "Saved session execution identity differs from this runtime or agent configuration; reopen it with its original setup"));
               continue;
             }
+            if (typeof frame.error === "object" && "refused" in frame.error && typeof frame.error.refused === "string") {
+              // The engine's own words for a request written wrongly.
+              p.reject(new HarnessError("InvalidInput", frame.error.refused));
+              continue;
+            }
+            const inUse = stateInUse(
+              typeof frame.error === "object" && "state_in_use" in frame.error ? frame.error.state_in_use : undefined,
+            );
+            if (inUse) {
+              p.reject(inUse);
+              continue;
+            }
             const diagnostic = providerDiagnostic(
               typeof frame.error === "object" && "provider_error" in frame.error
                 ? frame.error.provider_error
@@ -446,7 +477,7 @@ export class Transport {
     const id = ++this.sequence;
     let line: string;
     try {
-      line = JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
+      line = frame({ jsonrpc: "2.0", id, method, params });
     } catch {
       return Promise.reject(
         new HarnessError("InvalidInput", "Request is not JSON serializable"),

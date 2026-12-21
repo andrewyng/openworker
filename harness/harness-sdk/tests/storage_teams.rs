@@ -107,6 +107,8 @@ async fn exercise(postgres: bool, process: bool) {
         scripted: true,
         telemetry: None,
         recording: None,
+        evals: None,
+        session_retention_days: None,
         agents: vec![],
     };
     let c = client(&config, process).await;

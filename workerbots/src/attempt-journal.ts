@@ -34,6 +34,8 @@ export interface Attempt extends TokenCounts {
 export interface ContextObservation {
   agent: string;
   session: string;
+  tools?: string[];
+  compactions?: number;
   skills?: {name: string; description?: string; source?: string}[];
   capacity: number | null;
   used: number | null;
@@ -95,6 +97,9 @@ export class AttemptJournal {
       CREATE TABLE IF NOT EXISTS context_state (
         board TEXT, agent TEXT, session TEXT, capacity INTEGER, used INTEGER, cursor INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(board,agent)
+      );
+      CREATE TABLE IF NOT EXISTS session_inspection (
+        board TEXT, session TEXT, tools TEXT, compactions INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(board,session)
       );
       CREATE TABLE IF NOT EXISTS session_skills (board TEXT, session TEXT, catalogue TEXT NOT NULL, PRIMARY KEY(board,session));
       CREATE TABLE IF NOT EXISTS counter_samples (
@@ -222,8 +227,15 @@ export class AttemptJournal {
       .prepare("SELECT session FROM context_state WHERE board=? AND agent=?")
       .get(this.board, agent) as { session: string } | undefined;
     const state = (await session.snapshot().catch(() => null)) as {
-      session?: { skills?: unknown; retained_keys?: unknown; compaction_config?: { context_window?: number } };
+      session?: { tool_policy?: { tools?: unknown }; skills?: unknown; retained_keys?: unknown; compaction_config?: { context_window?: number } };
     } | null;
+    // Keep only registered names. Never copy payloads, tool policies or credentials.
+    const tools = state?.session?.tool_policy?.tools;
+    if (tools && typeof tools === "object" && !Array.isArray(tools)) {
+      this.db.prepare(`INSERT INTO session_inspection(board,session,tools) VALUES(?,?,?)
+        ON CONFLICT(board,session) DO UPDATE SET tools=excluded.tools`)
+        .run(this.board,session.id,JSON.stringify(Object.keys(tools).sort()));
+    }
     const names = state?.session?.skills;
     if (Array.isArray(names) && names.every((name): name is string => typeof name === "string")) {
       const catalogue = names.length && harness ? await harness.request<{skills?: {name:string; description?:string; source?:string}[]}>(
@@ -245,13 +257,15 @@ export class AttemptJournal {
         typeof size === "number" && Number.isSafeInteger(size) && size > 0 ? size : null,
       );
   }
-  clearContext(session: string) {
-    this.db.prepare("UPDATE context_state SET used=NULL WHERE board=? AND session=?").run(this.board, session);
-  }
-  invalidateContext(session: string, cursor: number) {
-    this.db
-      .prepare("UPDATE context_state SET used=NULL,cursor=max(cursor,?) WHERE board=? AND session=? AND cursor<=?")
-      .run(cursor, this.board, session, cursor);
+  recordCompaction(session:string, estimate:unknown, cursor?:number) {
+    const used=typeof estimate==="number" && Number.isSafeInteger(estimate) && estimate>=0 ? estimate : null;
+    this.db.transaction(()=>{
+      const result=this.db.prepare(`UPDATE context_state SET used=?,cursor=coalesce(?,cursor)
+        WHERE board=? AND session=? AND (? IS NULL OR cursor<?)`)
+        .run(used,cursor??null,this.board,session,cursor??null,cursor??null);
+      if(result.changes)this.db.prepare(`INSERT INTO session_inspection(board,session,compactions) VALUES(?,?,1)
+        ON CONFLICT(board,session) DO UPDATE SET compactions=compactions+1`).run(this.board,session);
+    })();
   }
   native(ref: string | null, item: RunEvent) {
     const data = item.event.data;
@@ -262,7 +276,9 @@ export class AttemptJournal {
       return;
     }
     if (item.event.type === "compacted") {
-      this.invalidateContext(item.sessionId, item.event.event_id);
+      // Manual compaction runs outside a turn. Its caller records the successful reply.
+      const report=data && typeof data==="object" && !Array.isArray(data) ? data : undefined;
+      if (report?.manual!==true) this.recordCompaction(item.sessionId,report?.estimatedTokensAfter,item.event.event_id);
       return;
     }
     if (item.event.type !== "model_usage" || !data || typeof data !== "object" || Array.isArray(data)) return;
@@ -318,10 +334,16 @@ export class AttemptJournal {
       }
     }
     const contextRows = this.db
-      .prepare("SELECT c.agent,c.session,c.capacity,c.used,s.catalogue FROM context_state c LEFT JOIN session_skills s USING(board,session) WHERE c.board=?")
-      .all(this.board) as (ContextObservation & {catalogue:string|null})[];
-    const contexts = contextRows.map(({catalogue,...row}):ContextObservation =>
-      catalogue === null ? row : {...row, skills:JSON.parse(catalogue)});
+      .prepare(`SELECT c.agent,c.session,c.capacity,c.used,s.catalogue,i.tools,i.compactions
+        FROM context_state c LEFT JOIN session_skills s USING(board,session)
+        LEFT JOIN session_inspection i USING(board,session) WHERE c.board=?`)
+      .all(this.board) as (Omit<ContextObservation,"tools"|"compactions"> & {
+        catalogue:string|null; tools:string|null; compactions:number|null;
+      })[];
+    const contexts = contextRows.map(({catalogue,tools,compactions,...row}):ContextObservation => ({
+      ...row, ...(catalogue===null ? {} : {skills:JSON.parse(catalogue)}),
+      ...(tools===null ? {} : {tools:JSON.parse(tools)}), ...(compactions===null ? {} : {compactions}),
+    }));
     return { attempts: rows, totals, byCard, contexts, leadUsage: this.leadUsage() };
   }
   saveVideo(clip:{body:Buffer;poster:Buffer;seconds:number},card:string,caption:string,agent:string,revision:string){
@@ -456,6 +478,11 @@ export class AttemptJournal {
       for (const post of posts) mark.run(this.board,reader,post.id);
       return posts;
     })();
+  }
+  postQuestion(sender:string,channel:string,text:string,operation:string){
+    if(this.db.prepare("SELECT 1 FROM posts WHERE board=? AND operation=?").get(this.board,operation))return false;
+    this.post(sender,channel,text,operation);
+    return true;
   }
   post(sender: string, channel: string, text: string, operation: string) {
     return this.db.transaction(() => {

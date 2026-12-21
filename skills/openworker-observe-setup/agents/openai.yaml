@@ -1,0 +1,4 @@
+interface:
+  display_name: "Observe · Setup"
+  short_description: "Connect an app and verify a recorded trace"
+  default_prompt: "Use $openworker-observe-setup to instrument this application and verify a two-turn session."

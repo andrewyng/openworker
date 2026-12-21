@@ -59,6 +59,35 @@ The scoped package is `@openworkerai/agent-teams-cli`. It installs `owteams-cli`
 and `owteams`. Both start the project team by default and accept `solo` for a
 single-agent session.
 
+### CLI-only release against a published SDK
+
+Set the two exact versions in `workerbots/packaging/cli-release.json`. Leave the
+shared manifest and source package versions unchanged. Build in a temporary
+directory so the local SDK link resolves to the published SDK, including the
+copy bundled into the native ACP adapter. Run from a clean repository root
+after committing the pins.
+
+```sh
+set -eu
+stage=$(mktemp -d)
+git archive HEAD workerbots harness/release LICENSE | tar -x -C "$stage"
+cd "$stage"
+sdk=$(node -p 'require("./workerbots/packaging/cli-release.json").sdkVersion')
+archive=$(npm pack --silent --ignore-scripts "@openworkerai/harness-sdk@$sdk")
+mkdir -p harness/typescript-sdk
+tar -xzf "$archive" --strip-components=1 -C harness/typescript-sdk
+npm --prefix workerbots ci
+npm --prefix workerbots run build
+node harness/release/prepare-agent-teams.mjs "$stage/candidate" --standalone
+node harness/release/smoke-bots.mjs "$stage"/candidate/*.tgz
+npm publish --dry-run --access public --tag beta "$stage"/candidate/*.tgz
+```
+
+Only the CLI is packed. The SDK and both Linux OpenShell companions stay
+pinned to `sdkVersion`. The smoke test installs the platform runtime from npm.
+
+### Coordinated release with the SDK
+
 After building `workerbots`, prepare and test the CLI tarball on its own:
 
 ```sh
