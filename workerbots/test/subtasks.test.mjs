@@ -515,3 +515,33 @@ test("Lead proposal choices survive restart and permit revision or a direct buil
   await f.finish(id);
   await f.finish(f.create({title:"Fix typo"}));
 });
+
+test("attached plans survive restart and only the selected revision reaches the assignment",async t=>{
+  const f=await fixture(t);
+  const id=f.create({title:"Scheduler",strategy:"single"});
+  const plan=(id,result)=>({id,status:"completed",result});
+  const original=plan("draft","# Old draft");
+  const revised=plan("revised","# Revised journey");
+  assert.throws(()=>f.board.attachPlan(id,1,{...original,status:"running"}));
+  f.board.attachPlan(id,1,original);
+  assert.equal(f.board.attachPlan(id,1,original).version,1);
+  assert.throws(()=>f.board.attachPlan(id,1,revised),/current backlog/);
+  f.board.attachPlan(id,2,revised);
+  assert.equal(f.board.pendingNotices().length,0);
+  f.restart();
+  assert.equal(f.board.snapshot().items[0].plans.length,2);
+  assert.equal(f.get(id).plans,undefined);
+  assert.equal(f.get(id).attachedPlan.version,2);
+  await f.finish(id);
+  const text=f.room.snapshot().tasks[0].text;
+  assert.equal(text.split("# Revised journey").length,2);
+  assert.doesNotMatch(text,/Old draft/);
+  const parent=f.create({title:"Parent"});
+  f.board.attachPlan(parent,1,original);
+  const child=f.create({parentId:parent});
+  await f.finish(child);
+  assert.match(f.room.snapshot().tasks.at(-1).text,/Attached plan .* v1/);
+  f.board.attachPlan(parent,f.get(parent).revision,revised);
+  assert.equal(f.get(child).attachedPlan.markdown,original.result);
+  assert.equal(f.get(parent).attachedPlan.markdown,revised.result);
+});

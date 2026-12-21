@@ -156,6 +156,7 @@ These commands belong in the interactive prompt. Availability depends on the ses
 | --- | --- |
 | `/status`, `/usage` | Show session details or tokens used in this window. |
 | `/activity`, `Ctrl+O` | Inspect the last turn’s tool calls and decisions in a rich terminal. |
+| `/attach-plan CARD` | Attach the latest completed Lead reply as a Markdown plan to a backlog ticket or open parent. |
 | `/answer CARD TEXT`, `/chat TEXT` | Answer a ticket question or message the Lead separately. With one displayed question, type the answer directly. |
 | `/board`, `/ui` | Open the operator Board or team workspace. |
 | `/board view-only` | Open in View mode and print the viewer link. |
@@ -312,6 +313,8 @@ Use **Team → Add agent** to add a managed worker or invite another client. Cus
 In **New task**, choose **You** to take a task yourself. No worker starts. Open **For you** on the Work board and mark it done when you finish, or return it to Backlog. A dependent ticket waits for completion.
 
 When an agent asks a question on a ticket, answer in chat, the terminal, the ticket or **For you**. In chat, check the reply target above the composer. Select **Separate message** to keep the question open. Answering clears it across views and resumes work. Review sign-offs and tool approvals still require their own decisions.
+
+To save a proposal, hover over a completed Lead reply or focus its **Attach as plan** action. Preview the Markdown and choose a ticket. **Resources → Plans** keeps each version available to read or download. The latest version goes to future assignments, including subtasks without their own plan. Existing assignments keep the version they started with. Attaching a plan does not answer a question, approve a review or dispatch work.
 
 For design sign-off, tell the Lead “Have the designer attach the mock to the ticket and ask me to review it before implementation.” The builder keeps the ticket. **Status** shows the workflow stage, **Assignee** shows who owns the work, and **Needs input** identifies who should respond. A Lead question during triage can leave the assignee unassigned. In **For you**, open the ticket, inspect the mock, and choose **Approve** or **Request changes**. For a question, choose **Send answer**. A waiting local worker continues in its session. A response to the Lead sends a Board update. Tool approvals stay separate.
 

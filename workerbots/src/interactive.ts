@@ -29,6 +29,7 @@ const COMMANDS: [string, string][] = [
   ["/status", "Show session, model and approval mode"],
   ["/usage", "Show tokens used in this session window"],
   ["/board [view-only | CARD | usage [CARD] | channel NAME | mcp | invite NAME | revoke NAME]", "Open the operator Board, or use /board view-only"],
+  ["/attach-plan CARD", "Attach the latest completed Lead reply to a backlog ticket"],
   ["/answer CARD TEXT", "Answer a pending ticket question"],
   ["/chat TEXT", "Message the Lead without answering a ticket question"],
   ["/board-links", "Print both Board links without opening the browser"],
@@ -94,7 +95,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
   const rich = io.isTTY && process.env.TERM !== "dumb";
   const dock = rich ? new TerminalDock(io.output as NodeJS.WriteStream,style) : undefined;
   const screen = new Screen(dock ?? io.output, { style, spinner: rich, reasoning: options.reasoning, conversation: rich });
-  const teamOnly = ["/answer","/chat","/settings","/board","/board-links", "/pairing", "/invite-token", "/team-operating-model"];
+  const teamOnly = ["/attach-plan","/answer","/chat","/settings","/board","/board-links", "/pairing", "/invite-token", "/team-operating-model"];
   const commands = COMMANDS.filter(([signature]) => {
     const name = signature.split(" ")[0]!;
     if (name === "/skill") return !!engine.options.boardRoles && !engine.options.leadRuntime && !engine.options.harnessProtocol;
@@ -561,6 +562,14 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     const name = line.trim().split(/\s+/, 1)[0];
     const arg = line.trim().slice(name?.length ?? 0).trim();
     switch (name) {
+      case "/attach-plan": {
+        const board=conversation.workBoard;
+        const card=board?.snapshot().items.find(item=>item.id===arg);
+        if(!board || !card)throw new UsageError("Use /attach-plan CARD with an existing ticket.");
+        const saved=board.attachPlan(arg,card.revision,conversation.trace.snapshot().turns.at(-1));
+        say("Attached plan v"+saved.version+" to "+saved.id+".");
+        break;
+      }
       case "/answer": {
         const [id,...words]=arg.split(/\s+/);
         const ticket=questions.find(q=>q.id===id);

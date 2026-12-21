@@ -409,6 +409,13 @@ export const page = `<!doctype html>
 
       </div>
     </main>
+    <dialog id="plan-dialog" aria-labelledby="plan-title">
+      <h2 id="plan-title">Attach plan to ticket</h2>
+      <label>Ticket <select id="plan-ticket"></select></label>
+      <div id="plan-preview"></div>
+      <p id="plan-result" role="status"></p>
+      <footer><button id="plan-cancel" type="button">Cancel</button><button id="plan-save" type="button" class="work-primary primary">Attach plan</button></footer>
+    </dialog>
     <dialog id="ticket-gallery" aria-labelledby="ticket-gallery-title">
       <header class="ticket-gallery-toolbar">
         <h2 id="ticket-gallery-title">Ticket images</h2>
@@ -1163,6 +1170,14 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
 .memory-row input:checked { background:var(--accent) }
 .memory-row input:checked::before { transform:translateX(14px) }
 .memory-row input:disabled { opacity:.45; cursor:default }
+#plan-dialog {width:min(600px,92vw); background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:14px; padding:22px}
+#plan-dialog::backdrop {background:#15151555}
+#plan-dialog select {width:100%;padding:8px;font:inherit}
+#plan-preview {margin:16px 0;max-height:42vh;overflow:auto}
+#plan-dialog footer {display:flex;justify-content:flex-end;gap:10px}
+.chat-plan {background:transparent; color:var(--muted); font:inherit;font-size:12px;padding:4px 0; border:0;cursor:pointer}
+@media (hover:hover) { .chat-body:not(:hover):not(:focus-within) button.chat-plan { opacity:0 } }
+.chat-plan:hover {color:var(--ink);text-decoration:underline}
 #memory-dialog { box-sizing:border-box; width:min(490px,94vw); padding:22px; border:1px solid var(--line); border-radius:14px; background:var(--surface); color:var(--ink) }
 #memory-dialog::backdrop { background:#17132066 }
 #memory-dialog h2 { font-size:19px; margin-bottom:18px }

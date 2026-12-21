@@ -108,6 +108,7 @@ export function checkpoint(item: WorkItem) {
   const last = steps.filter(step=>step.completedAt).at(-1);
   return [
     "Continue the same assignment "+item.id+" in this checkout. Read work.get for current requirements, messages and evidence.",
+    item.planRef && "Recover the attached plan "+item.planRef.ticket+" v"+item.planRef.version+" from work.get on this assignment.",
     "Goal: "+item.title, "Acceptance: "+item.criteria,
     last && "Last completed: "+last.id+" "+last.title+" — "+last.evidence,
     last?.progress && "Decisions and progress: "+last.progress,

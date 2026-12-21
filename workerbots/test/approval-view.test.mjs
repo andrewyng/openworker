@@ -1446,3 +1446,35 @@ test("scheduler regression: one answer in Lead chat unblocks planning without st
   await page.locator("#ticket-reply").getByText(/draft is saved/).waitFor();
   assert.equal(await page.locator("#agent-text").inputValue(),"draft");
 });
+
+test("operator previews a Lead reply and explicitly attaches Markdown to the chosen backlog ticket",async t=>{
+  const {home}=await sandbox(t);
+  const room=new Mailroom();
+  const board=new WorkBoard(join(home,"board.json"),room,{},()=>false,()=>{});
+  for(const title of ["Calendar","Booking"])board.execute({role:"lead"},"create",{title,criteria:"Weekly view"},
+    {sessionId:"s",turnId:"t",callId:crypto.randomUUID()});
+  const trace=new SessionTrace();
+  trace.startManaged("proposal","Lead","Discuss the journey");
+  trace.settle("proposal",{status:"completed",interruptions:[],finalOutput:"## Calendar journey\n\nCreate an event, then reload."});
+  const view=await openMailroomView(room,trace,()=>board,undefined,()=>"s");
+  t.after(async()=>{await view.close();board.close();await room.close();});
+  const browser=await chromium.launch({channel:"chrome"});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  page.setDefaultTimeout(5500);
+  await page.goto(view.url+"#write="+view.writeKey+"&view=lead");
+  const attach=page.getByRole("button",{name:"Attach as plan"});
+  await attach.click();
+  await page.locator("#plan-preview").getByText(/Create an event/).waitFor();
+  assert.ok(await page.locator("#plan-save").isDisabled());
+  await page.locator("#plan-cancel").click();
+  assert.equal(board.snapshot().items[0].plans,undefined);
+  await attach.click();
+  await page.locator("#plan-ticket").selectOption("work-1");
+  await page.locator("#plan-save").click();
+  await page.getByText("Plan on work-1").click();
+  await page.getByRole("tab",{name:"Resources"}).click();
+  assert.equal(await page.getByText("Download Markdown").getAttribute("download"),"work-1-plan-v1.md");
+  assert.equal(board.snapshot().items[1].plans,undefined);
+  assert.equal(room.snapshot().tasks.length,0);
+});

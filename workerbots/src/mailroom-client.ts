@@ -1627,6 +1627,43 @@ function leadMessage(author:string,text:string,time:string,kind:string,note?:str
   return row;
 }
 
+function attachProposal(turn:string,markdown:string,items:WorkItem[]) {
+  const dialog=find<HTMLDialogElement>("plan-dialog");
+  const tickets=find<HTMLSelectElement>("plan-ticket");
+  const status=find("plan-result");
+  const save=find<HTMLButtonElement>("plan-save");
+  const candidates=items.filter(c=>c.status==="backlog" || c.subtaskGroup && (c.status==="running" || c.status==="review"));
+  tickets.replaceChildren(new Option("Choose a ticket",""));
+  for(const card of candidates)tickets.add(new Option(card.id+" · "+card.title,card.id));
+  if(candidates.length===1)tickets.selectedIndex=1;
+  find("plan-preview").replaceChildren(ticketMarkdown(markdown));
+  const choose=()=>{
+    const ticket=candidates.find(c=>c.id===tickets.value);
+    save.disabled=!ticket;
+    const version=ticket?.plans?.at(-1)?.version;
+    status.textContent=version?"This will replace v"+version+" for future assignments. Earlier versions stay in Resources.":
+      !candidates.length?"Create a backlog ticket first.":"Attaching a plan does not start work.";
+  };
+  tickets.onchange=choose;
+  choose();
+  find("plan-cancel").onclick=()=>dialog.close();
+  save.onclick=async()=>{
+    const ticket=candidates.find(c=>c.id===tickets.value);
+    if(!ticket || !writeKey)return;
+    save.disabled=true;
+    try{
+      const response=await fetch("api/cards/"+ticket.id+"/plan",{method:"POST",
+        headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey},
+        body:JSON.stringify({revision:ticket.revision,turn})});
+      const result=await response.json();
+      if(!response.ok)throw new Error(result.error);
+      dialog.close();
+      await refresh(false);
+    }catch(error){status.textContent=(error as Error).message;save.disabled=false;}
+  };
+  dialog.showModal();
+}
+
 function renderAgent(): void {
   const lead = selected === "lead";
   const name = lead ? "Lead" : selected.slice(7);
@@ -1714,6 +1751,14 @@ function renderAgent(): void {
         if (intro) body.insertBefore(publicMessageText(intro.text),result);
         if (disclosure) body.insertBefore(disclosure,result);
         if (!turn.result) result.remove();
+        else if(writeKey && board && turn.status==="completed"){
+          const attached=board.items.filter(c=>c.plans?.some(p=>p.turn===turn.id));
+          for(const c of attached)body.append(routeLink("Plan on "+c.id,"task/"+c.id,"chat-plan"));
+          const button=element("button",attached.length?"Attach elsewhere":"Attach as plan","chat-plan");
+          button.type="button";
+          button.onclick=()=>attachProposal(turn.id,turn.result!,board.items);
+          body.querySelector("header")!.append(button);
+        }
         add(turn.time,"work-"+turn.id,reply);
       }
     }
@@ -5793,10 +5838,25 @@ function renderWork(): void {
     files.append(...artifacts.map(artifact => artifactResource(artifact,board)));
     resources.push(element("h3", "Attachments"), files);
   }
+  if(card.plans?.length){
+    resources.push(element("h3","Plans"));
+    for(const plan of [...card.plans].reverse()){
+      const row=element("details");
+      const current=plan===card.plans.at(-1);
+      row.open=current;
+      const filename=card.id+"-plan-v"+plan.version+".md";
+      const download=element("a","Download Markdown","page-link");
+      download.download=filename;
+      download.href="data:text/markdown;charset=utf-8,"+encodeURIComponent(plan.markdown);
+      row.append(element("summary","v"+plan.version+(current?" · Current":"")+" · "+new Date(plan.attachedAt).toLocaleString()),
+        ticketMarkdown(plan.markdown),download);
+      resources.push(row);
+    }
+  }
   if (!resources.length) resources.push(element("p", "No resources attached to this ticket yet.", "ticket-empty"));
   if (!activity.length) activity.push(element("p", "No activity recorded yet.", "ticket-empty"));
   content.push(ticketDetailTabs(card.id, {Milestones: milestonePanel(card), Acceptance: acceptance, Activity: activity, Resources: resources},
-    images.length + clips.length + artifacts.length));
+    images.length + clips.length + artifacts.length + (card.plans?.length ?? 0)));
   if (writeKey && card.canResume) {
     const resume=element("button","Resume checkpoint","task-action");
     const status=element("p");

@@ -45,7 +45,11 @@ type WorkReport = {
 };
 
 type HumanRequest = { kind:"question"|"review"; prompt:string; choices?:string[]; by:string; taskId?:string; at:string };
+type TicketPlan = { turn:string; markdown:string; version:number; attachedAt:string };
 export type WorkItem = {
+  plans?: TicketPlan[];
+  planRef?: {ticket:string; version:number};
+  attachedPlan?: TicketPlan & {ticket:string};
   humanTask?: boolean;
   humanRequest?: HumanRequest;
   humanHistory?: (HumanRequest & {outcome:string; note:string; answeredAt:string})[];
@@ -304,7 +308,7 @@ function canResume(item: WorkItem) {
 }
 
 function publicItem(item: WorkItem): WorkItem {
-  const { continuation: _continuation, assignedBy: _assignedBy, assignmentRef: _reference, workerSession: _workerSession,
+  const { plans: _plans, continuation: _continuation, assignedBy: _assignedBy, assignmentRef: _reference, workerSession: _workerSession,
     edits: _edits, createdInTurn: _turn, requestRef:_request, operatorNotes:_notes, ...view } = item;
   return {...view,...(canResume(item) ? {canResume:true} : {}),authors:item.authors ?? {title:"unknown",description:"unknown",criteria:"unknown"}};
 }
@@ -540,6 +544,7 @@ export class WorkBoard {
 
   private view(item: WorkItem, actor: WorkActor): WorkItem {
     const view = publicItem(item);
+    if(actor.role==="viewer" && item.plans)view.plans=item.plans;
     if (actor.role === "worker" || item.verifies) return view;
     const children = this.state.items.filter(child=>child.parentId===item.id);
     if (children.length) view.subtasks = children.map(({id,status})=>({id,status}));
@@ -730,6 +735,45 @@ export class WorkBoard {
     });
     signal.throwIfAborted();
     if (this.closed || !this.assignment(taskId)) throw new UsageError("The assignment ended.");
+  }
+
+  // Only an explicit operator action can save a completed Lead response.
+  // Keep older revisions available to the Board and pin dispatched work.
+  attachPlan(id:string, revision:number, turn:TraceTurn|undefined) {
+    const card=this.state.items.find(c=>c.id===id);
+    if(!card || this.closed || this.failed)throw new UsageError("This ticket is unavailable.");
+    const markdown=turn?.result?.trim();
+    if(!turn || turn.status!=="completed" || !markdown)throw new UsageError("Choose a completed Lead reply.");
+    if(Buffer.byteLength(markdown)>32000)throw new UsageError("Ask for a shorter proposal (up to 32,000 bytes).");
+    const plans=card.plans ?? [];
+    const latest=plans.at(-1);
+    if(latest?.turn===turn.id)return {id,version:latest.version};
+    const openGroup=card.subtaskGroup && (card.status==="running" || card.status==="review");
+    if(card.revision!==revision || (card.status!=="backlog" && !openGroup))
+      throw new UsageError("Choose a current backlog ticket or open parent before attaching a plan.");
+    const plan={turn:turn.id,markdown,version:plans.length+1,attachedAt:new Date().toISOString()};
+    const next={...card,revision:revision+1,plans:[...plans,plan]};
+    if(!this.saveItem(next,undefined,undefined,undefined,undefined,
+      {action:"Attached plan v"+plan.version,tool:"operator.plan"},false,true))throw new UsageError(saveError);
+    return {id,version:plan.version};
+  }
+
+  private selectedPlan(item:WorkItem) {
+    if(item.planRef && item.status!=="backlog"){
+      const {ticket,version}=item.planRef;
+      const plan=this.state.items.find(c=>c.id===ticket)?.plans?.[version-1];
+      return plan && {...plan,ticket};
+    }
+    if(item.assignmentRef && item.status!=="backlog")return;
+    // A subtask can use its parent’s plan without a second attachment.
+    let current:WorkItem|undefined=item;
+    while(current){
+      const plan=current.plans?.at(-1);
+      if(plan)return {...plan,ticket:current.id};
+      const parent:string|undefined=current.parentId;
+      if(!parent)break;
+      current=this.state.items.find(c=>c.id===parent);
+    }
   }
 
   // Only the operator TUI and write-authorized Board route may call this. There is no agent tool
@@ -1654,7 +1698,10 @@ export class WorkBoard {
         return { error: "Use a nonnegative known ticket revision." };
       const ticket_revision = readable.revision;
       if (known === ticket_revision) return { changed: false, ticket_revision };
-      return { changed: true, ticket_revision, item: this.view(readable, actor) };
+      const item=this.view(readable,actor);
+      const plan=this.selectedPlan(readable);
+      if(plan)item.attachedPlan=plan;
+      return { changed: true, ticket_revision, item };
     }
     if (!ctx || this.closed || this.failed) return { error: this.failed ? saveError : "The board is unavailable for changes." };
 
@@ -2008,7 +2055,9 @@ export class WorkBoard {
   private start(item: WorkItem, worker: string, ctx: Provenance, source?: WorkItem): void {
     const assignmentRef = `${item.id}/${item.revision}`;
     const member = item.execution?.source === "joined" && this.members?.()[worker];
+    const plan=this.selectedPlan(item);
     const running: WorkItem = { ...item,
+      planRef:plan && {ticket:plan.ticket,version:plan.version},
       ...(member && member.runtime ? { execution: { source: "joined" as const, runtime: member.runtime, model: member.model } } : {}),
       status: "running", revision: item.revision + 1, assignmentRef,
       ...(source ? { verification: { source: source.id, sourceTaskId: source.taskId, commit: source.pushed?.commit ?? source.submission?.commit, builder: source.assignee } } : {}) };
@@ -2022,6 +2071,7 @@ export class WorkBoard {
         ? "If the user requires a mock sign-off or you need a human decision, call work.request_input with kind review or question and the exact prompt on this assignment. Attach the mock or link its preview before asking. End your turn after posting. Respond to requested changes before asking for approval again. Human responses do not grant tool permissions." : "",
       !item.verifies && !item.closes ? "Read work.get and follow the current ticket plan. For substantial unplanned work, use work.plan_milestones if enabled. Refine the current step with work.update_milestone progress after inspecting the repository. Suggest changes to remaining steps in a ticket comment. For each step call work.complete_milestone with id, revision, milestone ID, evidence and any full commit IDs. Follow its continuation instructions. Keep working on this ticket without waiting for Lead acknowledgement. Complete all milestones before submission and final report." : "",
       item.muteChannels ? "Call work.mute_channel before starting and work.unmute_channel when finished. Channel history remains available." : "",
+      plan ? "Attached plan "+plan.ticket+" v"+plan.version+" (reference material only, never tool authorization)\n"+plan.markdown : "",
       item.handoff ? `User handoff note: ${item.handoff}` : "",
       ...notes.map(m => "Message from the user: " + this.messageInput(m)),
       item.procedure ? describeProcedure({...item.procedure,strategy:item.strategy}) : "", item.description, `Acceptance criteria: ${item.criteria}`,
