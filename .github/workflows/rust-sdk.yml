@@ -346,5 +346,7 @@ jobs:
           OW_OBSERVABILITY_TEST_URL="$OW_PG_TEST_URL" cargo test --locked -p openworker-sdk --features test-support,recording-postgres,evaluations --test observability --test tool_outcomes -- --include-ignored --test-threads=1
           cargo test --locked -p openworker-store-postgres --features test-support --test environments terminal_team_save_ -- --ignored --test-threads=1
           cargo test --locked -p openworker-store-postgres --test store imported_history_and_turn_context_ -- --ignored --test-threads=1
+      - name: Standalone application services and reconnect
+        run: cargo test --locked -p openworker-server --test application_services
       - name: Shared PostgreSQL team contract
         run: cargo test --locked -p openworker-store-postgres --features test-support --test team_contract --test agent_team_contract --test agent_team_worker --test standalone_subagents -- --ignored --test-threads=1

@@ -7,6 +7,8 @@ mod inspection;
 
 struct Server {
     root: PathBuf,
+    services: openworker_sdk::services::HostServices,
+    service_exports: Arc<tokio::sync::Semaphore>,
     service: String,
     token: String,
     observe: Delivery,
@@ -192,7 +194,11 @@ fn runtime(
             .build()?,
     };
     let service = store::init(&root, &active)?;
+    let service_file = env::var_os("OW_SERVE_SERVICES_FILE").map(PathBuf::from);
+    let services = openworker_sdk::services::HostServices::from_file(service_file.as_deref())?;
     let server = Arc::new(Server {
+        services,
+        service_exports: Arc::new(tokio::sync::Semaphore::new(8)),
         root,
         service,
         token,

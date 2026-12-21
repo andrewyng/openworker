@@ -23,6 +23,7 @@ fn attr(items: &[KeyValue], capture: bool) -> Value {
                     | "gen_ai.turn.id"
                     | "openworker.tool.qualified_name"
                     | "openworker.operation"
+                    | "openworker.service.method"
                     | "openworker.revision"
                     | "openworker.variation"
                     | "openworker.routing.origin"

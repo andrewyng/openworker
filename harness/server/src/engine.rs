@@ -379,7 +379,7 @@ async fn infer(
     Ok((reply, usage))
 }
 
-fn attr(k: &str, v: &str) -> Value {
+pub(super) fn attr(k: &str, v: &str) -> Value {
     json!({"key":k,"value":{"stringValue":v}})
 }
 fn next_batch(

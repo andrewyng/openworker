@@ -354,6 +354,13 @@
       "type": "string",
       "capture": "metadata",
       "metric_dimension": false
+    },
+    {
+      "constant": "SERVICE_METHOD",
+      "key": "openworker.service.method",
+      "type": "string",
+      "capture": "metadata",
+      "metric_dimension": false
     }
   ]
 }

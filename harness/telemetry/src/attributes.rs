@@ -72,6 +72,7 @@ pub const APPROVAL_ORIGIN: &str = "openworker.approval.origin";
 pub const APPROVAL_VERDICT: &str = "openworker.approval.verdict";
 pub const APPROVAL_INTERACTION_ID: &str = "openworker.approval.interaction_id";
 pub const TOOL_CALL_ID: &str = "gen_ai.tool.call.id";
+pub const SERVICE_METHOD: &str = "openworker.service.method";
 pub static FIELDS: &[Field] = &[
     Field {
         key: SERVICE_NAME,
@@ -363,6 +364,12 @@ pub static FIELDS: &[Field] = &[
     },
     Field {
         key: TOOL_CALL_ID,
+        kind: Kind::String,
+        capture: CaptureClass::Metadata,
+        metric_dimension: false,
+    },
+    Field {
+        key: SERVICE_METHOD,
         kind: Kind::String,
         capture: CaptureClass::Metadata,
         metric_dimension: false,

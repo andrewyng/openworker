@@ -118,6 +118,12 @@ Generate full API documentation from the checkout with
 See [versions](../../docs/harness/guides/releases.md) and
 [troubleshooting](../../docs/harness/guides/troubleshooting.md) before upgrading an app.
 
+## Application services
+
+[Configure a PII or web search service](../../docs/harness/guides/application-services.md)
+on an owned harness and use the same typed clients from a connected application.
+See the [runnable example](examples/application_services.rs) for a synthetic check.
+
 ## Memory providers and conversation sinks
 
 Use `.memory(true)` for the built-in store. A trusted runtime can register a
