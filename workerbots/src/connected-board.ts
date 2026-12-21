@@ -17,6 +17,7 @@ import type { SessionTrace } from './trace.js';
 
 type Turn = {
   session: string;
+  member: string;
   turn: string;
   model: string;
   submission?: string;
@@ -30,6 +31,19 @@ type Turn = {
   ready(): void;
 };
 const digest = (s: string) => createHash('sha256').update(s).digest('hex');
+// A registration is pinned to the original descriptor for its whole session.
+// Preserve pre-label registrations when reopening their saved service references.
+export function boardIdentity(key: string, member: string, previous?: string) {
+  const suffix = key.slice(0, 32);
+  const legacy = 'board-' + suffix;
+  if (previous === legacy || previous?.startsWith(legacy + '@')) {
+    return { name: legacy, title: legacy };
+  }
+  // Serve family IDs are limited to 56 bytes. The title retains the full name.
+  const name = member.toLowerCase().slice(0, 23) + '-' + suffix;
+  return { name, title: member };
+}
+
 export class ConnectedBoard {
   registrations: ApplicationTools[] = [];
   constructor(
@@ -166,8 +180,11 @@ export class ConnectedBoard {
     const file = join(this.dir, 'serve-' + key + '.json');
     let binding: Awaited<ReturnType<typeof service.registerAgent>> | undefined;
     try {
+      const saved = readJson<ServiceSessionRef | null>(file, null);
+      const identity = boardIdentity(key, input.member, saved?.agent);
       binding = await service.registerAgent({
-        name: 'board-' + key.slice(0, 32),
+        name: identity.name,
+        title: identity.title,
         model,
         instructions,
         tools,
@@ -175,7 +192,6 @@ export class ConnectedBoard {
         workflow: true,
         askUser: true,
       });
-      const saved = readJson<ServiceSessionRef | null>(file, null);
       const remote = saved
         ? await binding.agent.resumeSession(saved)
         : await binding.agent.newSession({ idempotencyKey: 'board-' + key });

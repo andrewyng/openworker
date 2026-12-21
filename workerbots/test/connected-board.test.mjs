@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { CLI } from './helpers.mjs';
-import { ConnectedBoard } from '../dist/connected-board.js';
+import { boardIdentity, ConnectedBoard } from '../dist/connected-board.js';
 test('connected Boards require explicit headless mode, provider and bearer', () => {
   for (const args of [
     ['run', '--connect', 'http://127.0.0.1:8090'],
@@ -65,4 +65,19 @@ test('connected checkout restricts a change to one clean tracked file at the rev
   assert.equal((await verify.read.execute({ file }, ctx)).changedFiles, file);
   assert.equal(git('diff', '--name-only', head, 'HEAD'), file);
   assert.equal(git('rev-list', '--count', 'HEAD'), '2');
+});
+
+test('connected Board roles stay identifiable across runs and legacy registrations keep their pin', () => {
+  const key = 'a'.repeat(64);
+  const lead = boardIdentity(key, 'Lead');
+  const worker = boardIdentity(key, 'implementer-2');
+  assert.match(lead.name, /^lead-[a-f0-9]{32}$/);
+  assert.equal(worker.title, 'implementer-2');
+  assert.deepEqual(boardIdentity(key, worker.title, worker.name + '@1'), worker);
+  assert.notEqual(boardIdentity('b'.repeat(64), 'Lead').name, lead.name);
+  const long = boardIdentity(key, 'w'.repeat(40));
+  assert.equal(long.name.length, 56);
+  assert.equal(long.title.length, 40);
+  const legacy = 'board-' + key.slice(0, 32);
+  assert.deepEqual(boardIdentity(key, 'Lead', legacy + '@1'), { name: legacy, title: legacy });
 });

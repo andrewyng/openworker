@@ -105,6 +105,7 @@ export interface EngineOptions {
   provisionWorker?: (name: string, ref: GitTeamRef, saved?: OpenShellSandboxRef, persona?: WorkerPersona) => Promise<{ openshell: OpenShellSession; paths: ProjectPaths }>;
   localWorkerPaths?: (name: string, ref: GitTeamRef) => ProjectPaths;
   workerRole?: boolean;
+  boardWorkerName?: string;
   invitedWorkerEvidence?: boolean;
   subagents?: boolean;
   env: NodeJS.ProcessEnv;
@@ -240,13 +241,13 @@ export class Engine {
     this.outputLimits = options.outputLimits ?? new ModelOutputLimits(options.paths.dir);
     this.index = new SessionIndex(options.paths.indexFile);
     if (options.boardRoles && !options.leadRuntime && !options.harnessProtocol) discoverSkills(options.paths.workspace);
-    const openWorker = async (paths: ProjectPaths, openshell?: OpenShellSession, persona?: WorkerPersona) => {
+    const openWorker = async (name: string, paths: ProjectPaths, openshell?: OpenShellSession, persona?: WorkerPersona) => {
       const workerOptions: EngineOptions = {
         ...options, paths, openshell, outputLimits: this.outputLimits, skillProject: options.paths.workspace,
         workers: undefined, openshellSettings: undefined, boardRoles: undefined, git: undefined,
         provisionWorker: undefined, localWorkerPaths: undefined,
         localPreview: !openshell && !!options.localWorkerPaths && !!options.git,
-        boardWorkerRole: persona?.role, workerPersona: persona, workerRole: true, harnessProtocol: undefined, leadRuntime: undefined, teamProtocol: undefined,
+        boardWorkerName: name, boardWorkerRole: persona?.role, workerPersona: persona, workerRole: true, harnessProtocol: undefined, leadRuntime: undefined, teamProtocol: undefined,
         gitWorker: !!options.git, worktreeProject: openshell ? undefined : options.worktreeProject ?? (options.git?.repository.head ? await options.git.localMetadataProject() : undefined),
         mcp: undefined, roleConnectorTools: !openshell && !!this.team?.connectors,
         specs: (openshell && persona?.model && options.sandboxProviderSpecs
@@ -263,12 +264,12 @@ export class Engine {
         persona.model=options.workerRoles?.[persona.role]?.model;
       }
       return { name, persona, mxcTarget:worker.openshell.transport==="mxc" ? worker.openshell : undefined, appServerTarget:worker.openshell.appServerUrl ? worker.openshell : undefined,
-        open: () => openWorker(worker.paths, worker.openshell, persona) };
+        open: () => openWorker(name, worker.paths, worker.openshell, persona) };
     }), options.paths.dir, options.boardRoles, options.git,
     options.provisionWorker ? async (name, persona, ref, target) => {
       const worker = await options.provisionWorker!(name, ref, target, persona);
-      return openWorker(worker.paths, worker.openshell, persona);
-    } : options.localWorkerPaths ? (name, persona, ref) => openWorker(options.localWorkerPaths!(name, ref), undefined, persona) : undefined,
+      return openWorker(name, worker.paths, worker.openshell, persona);
+    } : options.localWorkerPaths ? (name, persona, ref) => openWorker(name, options.localWorkerPaths!(name, ref), undefined, persona) : undefined,
     !!options.localWorkerPaths, options.workerConcurrency, options.workerRuntimes, options.externalWorkerEnv, options.workerRoles, options.defaultWorkerModel,
     options.provisionWorker && (async (name, ref, saved, persona) => (await options.provisionWorker!(name, ref, saved, persona)).openshell), options.managedRoles, options.openshell,true, options.procedureDirectory, options.teamProtocol, ownedHarness?.capabilities.future_call_approval_mode===true, options.paths.workspace,options.specs,
     options.boardRoles && options.git && options.localWorkerPaths && !options.openshell ? new TeamConnectors(cliHome(options.env)) : undefined, this.outputLimits);
@@ -881,6 +882,7 @@ export class Conversation {
           await this.bindBoardPolicy(this.session!,handlers);
           const definition=cliAgentDefinition(this.engine,this.choice,!!this.engine.options.git,this.verifies);
           finalOutput=await connected.run({session:this.id!,turn,model:this.choice.model.name,
+            member:this.engine.options.boardWorkerName ?? "Lead",
             text:[addendum,text].filter(Boolean).join("\n\n"),workspace:this.folder,definition,
             checkout:this.engine.options.gitWorker && this.workspace ? (this.verifies?"read":"edit"):undefined,
             submission:options.submissionId,signal:controller.signal,trace:this.trace,handlers,ready:()=>options.onStarted?.()});
