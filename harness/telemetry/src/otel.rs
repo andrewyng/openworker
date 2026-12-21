@@ -114,6 +114,7 @@ impl Sink for OtelSink {
                 crate::Operation::ApprovalRequested
                     | crate::Operation::ModelStarted
                     | crate::Operation::ApprovalResolved
+                    | crate::Operation::ApprovalDecision
                     | crate::Operation::Cancellation
                     | crate::Operation::UnknownOutcome
                     | crate::Operation::BudgetExceeded

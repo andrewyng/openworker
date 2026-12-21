@@ -77,6 +77,8 @@ const kind = (s) =>
       ? "tool"
       : "agent";
 const name = (s) =>
+  (s.operation === "approval.decision" &&
+    ["Approval", s.approval_origin?.replaceAll("_", " "), s.tool].filter(Boolean).join(" · ")) ||
   (s.tool && s.tool.replaceAll("__", " · ").replaceAll("_", " ")) ||
   (s.model && s.operation === "model.attempt" && `Model · ${s.model}`) ||
   {

@@ -75,6 +75,32 @@ impl GuardrailEvidence {
     }
 }
 
+/// Fixed classifications and counters which remain safe with content capture off.
+/// Other typed fields (for example request IDs) do not belong in this list.
+pub fn content_free_attribute(key: &str, value: &str) -> bool {
+    match key {
+        attributes::APPROVAL_ORIGIN => matches!(
+            value,
+            "reviewer"
+                | "human"
+                | "app_policy"
+                | "session_grant"
+                | "workspace_read_grant"
+                | "workspace_write_grant"
+                | "subagent_creation_grant"
+                | "hard_policy"
+                | "bypass"
+        ),
+        attributes::APPROVAL_VERDICT => matches!(value, "allow" | "deny" | "unsure"),
+        attributes::MEMORY_RECALL_COUNT => value.parse::<u8>().is_ok_and(|n| n <= 20),
+        attributes::MEMORY_RECALL_STATUS => {
+            matches!(value, "ok" | "unavailable" | "timeout" | "error")
+        }
+        attributes::SAFETY_BLOCKED_ITEMS => value.parse::<i64>().is_ok_and(|n| n > 0),
+        _ => false,
+    }
+}
+
 pub fn export_attribute(key: &str, value: &str) -> bool {
     #[cfg(feature = "otlp")]
     if key == attributes::GUARDRAILS {
@@ -82,10 +108,7 @@ pub fn export_attribute(key: &str, value: &str) -> bool {
             && serde_json::from_str::<GuardrailEvidence>(value).is_ok_and(|e| e.valid());
     }
     metadata_attribute(key, value)
-        || (key == attributes::MEMORY_RECALL_COUNT && value.parse::<u8>().is_ok_and(|n| n <= 20))
-        || (key == attributes::MEMORY_RECALL_STATUS
-            && matches!(value, "ok" | "unavailable" | "timeout" | "error"))
-        || (key == attributes::SAFETY_BLOCKED_ITEMS && value.parse::<i64>().is_ok_and(|n| n > 0))
+        || content_free_attribute(key, value)
         || (key == attributes::MODEL_REQUEST_ID && bounded_identifier(value))
         || attributes::field(key)
             .is_some_and(|f| f.capture == attributes::CaptureClass::Full && value.len() <= 65539)
@@ -267,6 +290,7 @@ pub enum Operation {
     RecoveryScan,
     ApprovalRequested,
     ApprovalResolved,
+    ApprovalDecision,
     QuestionRequested,
     QuestionResolved,
     Cancellation,
@@ -296,6 +320,7 @@ impl Operation {
             Self::ModelStarted
             | Self::ApprovalRequested
             | Self::ApprovalResolved
+            | Self::ApprovalDecision
             | Self::QuestionRequested
             | Self::QuestionResolved
             | Self::Cancellation
@@ -330,6 +355,7 @@ impl Operation {
             Self::RecoveryScan => "session.recovery_scan",
             Self::ApprovalRequested => "approval.requested",
             Self::ApprovalResolved => "approval.resolved",
+            Self::ApprovalDecision => "approval.decision",
             Self::QuestionRequested => "question.requested",
             Self::QuestionResolved => "question.resolved",
             Self::Cancellation => "turn.cancellation",
@@ -798,6 +824,18 @@ impl Span {
                 attributes::SAFETY_BLOCKED_ITEMS,
                 count.min(i64::MAX as usize).to_string(),
             );
+        }
+    }
+    pub fn approval_decision(&mut self, origin: &str, verdict: &str) {
+        if self
+            .record
+            .as_ref()
+            .is_some_and(|r| r.operation == Operation::ApprovalDecision)
+            && content_free_attribute(attributes::APPROVAL_ORIGIN, origin)
+            && content_free_attribute(attributes::APPROVAL_VERDICT, verdict)
+        {
+            self.push_attribute(attributes::APPROVAL_ORIGIN, origin.to_owned());
+            self.push_attribute(attributes::APPROVAL_VERDICT, verdict.to_owned());
         }
     }
     pub fn memory_recall(&mut self, status: &str, count: usize) {

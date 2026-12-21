@@ -89,6 +89,8 @@ pub struct Step {
     pub enforcement: Option<String>,
     #[serde(default)]
     pub policy_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_origin: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -181,6 +183,7 @@ impl Step {
             output_bytes: r.output_bytes,
             sandbox: attribute("openworker.sandbox.provider"),
             enforcement: attribute("openworker.sandbox.enforcement"),
+            approval_origin: attribute(openworker_telemetry::attributes::APPROVAL_ORIGIN),
             policy_digest: attribute("openworker.policy.digest").filter(|s| hex_id(s, 64)),
         };
         s.validate()?;
@@ -242,6 +245,7 @@ impl Step {
                     | "session.recovery_scan"
                     | "approval.requested"
                     | "approval.resolved"
+                    | "approval.decision"
                     | "question.requested"
                     | "question.resolved"
                     | "turn.cancellation"
@@ -294,6 +298,16 @@ impl Step {
                     | "guardrail"
             )),
             "Invalid model purpose"
+        );
+        ensure!(
+            self.approval_origin.as_ref().is_none_or(|origin| {
+                self.operation == "approval.decision"
+                    && openworker_telemetry::content_free_attribute(
+                        openworker_telemetry::attributes::APPROVAL_ORIGIN,
+                        origin,
+                    )
+            }),
+            "Invalid approval origin"
         );
         ensure!(
             self.operation == "model.attempt"

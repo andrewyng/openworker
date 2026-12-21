@@ -549,6 +549,29 @@ impl Runtime {
     fn publish(&self, event: Event) {
         // Newly committed transitions only. Never serialize event.data, which
         // can contain prompts, credentials, arguments or tool results.
+        if self.telemetry.enabled() {
+            if let Some(decision) = permissions::approval_decision(&event) {
+                use crate::telemetry::attributes as a;
+                let (verdict, outcome) = match decision.verdict {
+                    VerdictKind::Allow => ("allow", Outcome::Ok),
+                    VerdictKind::Deny => ("deny", Outcome::Denied),
+                    VerdictKind::Unsure => ("unsure", Outcome::Waiting),
+                };
+                let mut span = self.telemetry.span(
+                    Op::ApprovalDecision,
+                    Some(&event.session_id),
+                    Some(&decision.interaction_id),
+                );
+                if let Some(turn) = &event.turn_id {
+                    span.turn(turn);
+                }
+                span.approval_decision(&decision.origin, verdict);
+                span.metadata(a::TOOL_NAME, &decision.tool);
+                span.metadata(a::TOOL_CALL_ID, &decision.call_id);
+                span.metadata(a::APPROVAL_INTERACTION_ID, &decision.interaction_id);
+                span.finish(outcome);
+            }
+        }
         let signal = match event.kind.as_str() {
             "interaction_required" if event.data["kind"] != "approval" => {
                 Some((Op::QuestionRequested, Outcome::Waiting))

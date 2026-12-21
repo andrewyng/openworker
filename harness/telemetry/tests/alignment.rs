@@ -160,6 +160,16 @@ async fn content_off_generations_have_usage_identity_and_links_without_names_or_
             span.first_output();
             span.finish(outcome);
         }
+        let mut decision = t.span(
+            Operation::ApprovalDecision,
+            Some("PRIVATE_SESSION"),
+            Some("PRIVATE_ID"),
+        );
+        decision.approval_decision("reviewer", "unsure");
+        decision.metadata(a::TOOL_NAME, "PRIVATE_TOOL");
+        decision.metadata(a::TOOL_CALL_ID, "PRIVATE_CALL");
+        decision.metadata(a::APPROVAL_INTERACTION_ID, "PRIVATE_INTERACTION");
+        decision.finish(Outcome::Waiting);
         let mut recall = t.span(Operation::MemoryRecall, Some("PRIVATE_SESSION"), None);
         recall.memory_recall("ok", 3);
         recall.finish(Outcome::Ok);
@@ -230,7 +240,16 @@ async fn content_off_generations_have_usage_identity_and_links_without_names_or_
             _ => panic!(),
         }
     }
-    assert_eq!(spans.len(), 11);
+    assert_eq!(spans.len(), 12);
+    let decision = spans
+        .iter()
+        .find(|s| s.name == "approval.decision")
+        .unwrap();
+    assert_eq!(string(&decision.attributes, a::APPROVAL_ORIGIN), "reviewer");
+    assert_eq!(string(&decision.attributes, a::APPROVAL_VERDICT), "unsure");
+    assert!(!export_attribute(a::APPROVAL_ORIGIN, "root"));
+    assert!(!export_attribute(a::APPROVAL_VERDICT, "arbitrary"));
+    assert!(!metadata_attribute(a::APPROVAL_ORIGIN, "reviewer"));
     let recall = spans.iter().find(|s| s.name == "memory.recall").unwrap();
     assert_eq!(
         attr(&recall.attributes, a::MEMORY_RECALL_COUNT),

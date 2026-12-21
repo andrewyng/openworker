@@ -22,6 +22,7 @@ export interface TraceStep {
   output_bytes:number|null; usage:{input:number|null;output:number|null;cache_read:number|null;cache_write:number|null;reasoning:number|null}|null;
   links?:{trace_id:string;span_id:string}[];
   sandbox?:string|null;enforcement?:string|null;policy_digest?:string|null;
+  approval_origin?: import("./types.js").ApprovalDecision["origin"];
 }
 export interface Timeline {
   run:{session_id:string;turn_id:string};

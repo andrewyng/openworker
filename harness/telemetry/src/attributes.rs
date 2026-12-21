@@ -68,6 +68,10 @@ pub const ERROR_TYPE: &str = "error.type";
 pub const SAFETY_BLOCKED_ITEMS: &str = "openworker.safety.blocked_items";
 pub const MEMORY_RECALL_COUNT: &str = "openworker.memory.recall.count";
 pub const MEMORY_RECALL_STATUS: &str = "openworker.memory.recall.status";
+pub const APPROVAL_ORIGIN: &str = "openworker.approval.origin";
+pub const APPROVAL_VERDICT: &str = "openworker.approval.verdict";
+pub const APPROVAL_INTERACTION_ID: &str = "openworker.approval.interaction_id";
+pub const TOOL_CALL_ID: &str = "gen_ai.tool.call.id";
 pub static FIELDS: &[Field] = &[
     Field {
         key: SERVICE_NAME,
@@ -337,6 +341,30 @@ pub static FIELDS: &[Field] = &[
         key: MEMORY_RECALL_STATUS,
         kind: Kind::String,
         capture: CaptureClass::Typed,
+        metric_dimension: false,
+    },
+    Field {
+        key: APPROVAL_ORIGIN,
+        kind: Kind::String,
+        capture: CaptureClass::Typed,
+        metric_dimension: false,
+    },
+    Field {
+        key: APPROVAL_VERDICT,
+        kind: Kind::String,
+        capture: CaptureClass::Typed,
+        metric_dimension: false,
+    },
+    Field {
+        key: APPROVAL_INTERACTION_ID,
+        kind: Kind::String,
+        capture: CaptureClass::Metadata,
+        metric_dimension: false,
+    },
+    Field {
+        key: TOOL_CALL_ID,
+        kind: Kind::String,
+        capture: CaptureClass::Metadata,
         metric_dimension: false,
     },
 ];

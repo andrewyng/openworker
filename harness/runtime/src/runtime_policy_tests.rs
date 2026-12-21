@@ -1213,3 +1213,141 @@ async fn external_file_access_uses_exact_review_and_the_workspace_only_flag_wins
         .is_ok());
     }
 }
+
+#[tokio::test]
+async fn approval_traces_follow_commits_and_separate_escalation_from_grants() {
+    use crate::telemetry::{attributes as a, Capture, ContentPolicy, Record, Sink, Snapshot};
+    use std::time::Duration;
+    struct Report(std::sync::mpsc::Sender<Record>);
+    impl Sink for Report {
+        fn export(&mut self, records: &[Record], _: Snapshot) -> bool {
+            for r in records {
+                self.0.send(r.clone()).unwrap();
+            }
+            true
+        }
+    }
+    for scenario in [
+        "reviewer",
+        "human",
+        "session_grant",
+        "bypass",
+        "question",
+        "app_policy",
+    ] {
+        let mode = if scenario == "bypass" {
+            Mode::Bypass
+        } else {
+            Mode::AutoApprove
+        };
+        let model = reviewed(
+            if scenario == "reviewer" {
+                r#"{"verdict":"allow","reason":"PRIVATE_REVIEW"}"#
+            } else {
+                r#"{"verdict":"unsure","reason":"PRIVATE_REVIEW"}"#
+            },
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let (tool, args) = if scenario == "question" {
+            (
+                "ask_user",
+                json!({"question":"PRIVATE_QUESTION","options":["a","b"]}),
+            )
+        } else {
+            (
+                "write_file",
+                json!({"path":"proof.txt","content":"PRIVATE_CONTENT"}),
+            )
+        };
+        let (_tmp, mut rt, sid, call) = fixture(mode, false, model, tool, args).await;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (telemetry, controller) = Telemetry::start_with_content(
+            Report(tx),
+            64,
+            ContentPolicy {
+                capture: Capture::Metadata,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        Arc::get_mut(&mut rt).unwrap().telemetry = telemetry;
+        if scenario == "session_grant" {
+            seed_grant(&rt, &sid, tool);
+        }
+        let interaction = rt.authorize_call(&sid, &call).await.unwrap();
+        let escalated = matches!(scenario, "human" | "app_policy");
+        if escalated {
+            let response = if scenario == "human" {
+                json!({"interaction_id":interaction.id,"decision":"deny","reason":"PRIVATE_REASON"})
+            } else {
+                json!({"interaction_id":interaction.id,"decision":"once"})
+            };
+            for duplicate in [false, true] {
+                let result = rt
+                    .respond_with_origin(&sid, &response, None, scenario)
+                    .await
+                    .unwrap();
+                assert_eq!(result["duplicate"], duplicate);
+            }
+        }
+        for _ in 0..2 {
+            let events = rt.store.lock().unwrap().events(&sid, 0).unwrap();
+            let _ = events
+                .iter()
+                .filter_map(permissions::approval_decision)
+                .count();
+        }
+        assert!(controller.shutdown(Duration::from_secs(3)));
+        let records: Vec<_> = rx.try_iter().collect();
+        let decisions: Vec<_> = records
+            .iter()
+            .filter(|r| r.operation == Op::ApprovalDecision)
+            .collect();
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| r.operation == Op::ApprovalWait)
+                .count(),
+            usize::from(escalated)
+        );
+        if scenario == "question" {
+            assert!(decisions.is_empty());
+            continue;
+        }
+        assert_eq!(decisions.len(), if escalated { 2 } else { 1 }, "{scenario}");
+        for r in &decisions {
+            assert!(r.turn_hash.is_some());
+            assert_eq!(r.identity.action, decisions[0].identity.action);
+            assert!(r.attributes.contains(&(a::TOOL_NAME, tool.into())));
+            assert!(r
+                .attributes
+                .contains(&(a::TOOL_CALL_ID, "call_policy".into())));
+            assert!(r
+                .attributes
+                .contains(&(a::APPROVAL_INTERACTION_ID, interaction.id.clone())));
+            assert!(!format!("{:?}", r.attributes).contains("PRIVATE"));
+        }
+        if escalated {
+            assert_eq!(decisions[0].outcome, Outcome::Waiting);
+            assert!(decisions[0]
+                .attributes
+                .contains(&(a::APPROVAL_VERDICT, "unsure".into())));
+            assert!(decisions[0]
+                .attributes
+                .contains(&(a::APPROVAL_ORIGIN, "reviewer".into())));
+        }
+        let last = decisions.last().unwrap();
+        assert!(last
+            .attributes
+            .contains(&(a::APPROVAL_ORIGIN, scenario.into())));
+        let (verdict, outcome) = if scenario == "human" {
+            ("deny", Outcome::Denied)
+        } else {
+            ("allow", Outcome::Ok)
+        };
+        assert_eq!(last.outcome, outcome);
+        assert!(last
+            .attributes
+            .contains(&(a::APPROVAL_VERDICT, verdict.into())));
+    }
+}
