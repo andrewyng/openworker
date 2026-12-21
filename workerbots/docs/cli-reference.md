@@ -178,6 +178,8 @@ These commands belong in the interactive prompt. Availability depends on the ses
 | `/pairing`, `/invite-token`, `/board invite`, `/board revoke` | [Pair, invite or revoke a worker](#join-an-existing-team). |
 | `/help`, `/exit` | List commands or leave the session. |
 
+Press **F2** to open the Board without losing your draft. **Esc** dismisses a menu first, then stops the foreground turn. Ctrl+C still works. During a turn, use `/status`, `/usage`, `/activity`, `/help` and `/board` immediately. Commands that change sessions need an idle prompt.
+
 End a line with a backslash for multiline input. Pasted blocks are sent together. Enter during a native Board Lead turn sends guidance when steering is available. Other transports may queue the next message. Type `@` and part of a ticket ID, then use arrows and Tab or Enter to insert a reference. Ctrl+C stops a turn. Press it twice at an empty prompt to exit.
 
 ## Providers and models

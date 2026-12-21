@@ -41,7 +41,7 @@ const COMMANDS: [string, string][] = [
   ["/sessions", "List this project's sessions. `/sessions 2` switches to one"],
   ["/output-limit", "Show or set output tokens per call · [provider/model] [tokens|default]"],
   ["/model", "Show the model. `/model provider/name` continues in a copy with that model"],
-  ["/approvals", "Show or change approval mode. Change the Board Lead’s mode between turns."],
+  ["/approvals", "Show or change approval mode. Switch a supported Lead during a turn."],
   ["/providers", "Set up a model provider and its credentials"],
   ["/compact [guidance]", "Summarize earlier conversation history"],
   ["/ui", "Open the team workspace in your browser"],
@@ -147,6 +147,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     if(questions.length===1) return "Answer "+questions[0]!.id+" · /chat for a separate message";
     if(questions.length>1) return "/answer CARD TEXT · /chat TEXT";
     const parts=[modeStatus()];
+    if(engine.options.boardRoles) parts.push("F2 Board");
     parts.push(conversation.workBoard?"Lead":"OpenWorker",conversation.statusModel.replace(/ \(.*?\)$/,""));
     if(engine.team){
       const tasks=conversation.mailroom.snapshot().tasks;
@@ -433,6 +434,20 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     say();
   };
 
+  let stopping=false;
+  let opening: Promise<unknown> | undefined;
+  function liveCommand(text:string) {
+    const isBoard=/^\/(?:ui|board(?:-links)?)(?:\s|$)/.test(text);
+    if (isBoard && opening) return;
+    if (isBoard && turnHint && !conversation.id) {
+      say(style.dim("Board is starting. Try again when the Lead is ready."));
+      return;
+    }
+    const done=command(text).catch(error=>say(style.red((error as Error).message)));
+    if (isBoard) opening=done.finally(()=>{opening=undefined;});
+  }
+  if(engine.options.boardRoles)prompter.onBoard=()=>liveCommand("/board");
+
   const turn = async (run: () => Promise<TurnResult>, firstMessage?:string): Promise<void> => {
     say();
     const steering=engine.options.boardRoles && !engine.options.leadRuntime && !engine.options.harnessProtocol && engine.harness.capabilities.session_steering===true;
@@ -450,7 +465,13 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         else say(style.dim("During a turn, use /approvals ask or /approvals auto-approve."));
         return;
       }
-      if(!board || text.startsWith("/")){
+      if(text.startsWith("/")){
+        if(/^\/(?:status|help|usage|activity|ui|board-links|board(?:\s+(?:view-only|links|usage(?:\s+work-\d+)?|work-\d+))?)$/.test(text)){
+          liveCommand(text);
+        } else say(style.dim("Use "+text.split(/\s/)[0]+" after this turn. It was not queued."));
+        return;
+      }
+      if(!board){
         nextInputs.push(text);
         say(style.dim("Queued for after this turn."));return;
       }
@@ -462,7 +483,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       }
       say(style.dim(steering?"Guidance saved for the Lead.":"Queued for the Lead’s next turn."));
     };
-    turnHint=" · "+(steering?"Enter to steer Lead":"Enter to queue a message")+" · Ctrl-C to stop";
+    turnHint=" · "+(steering?"Enter to steer Lead":"Enter to queue a message")+(engine.options.boardRoles?" · F2 Board":"")+" · Esc to stop";
     prompter.startBusy(modeStatus()+turnHint,submit);
     screen.startWork();
     try {
@@ -480,13 +501,15 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     }finally{
       nextInputs.push(...early);
       turnHint=undefined;
+      stopping=false;
       prompter.endBusy();
       await modeSwitch?.done;
     }
   };
 
   prompter.onInterrupt = () => {
-    if (!conversation.busy) return;
+    if (!conversation.busy || stopping) return;
+    stopping=true;
     screen.line(style.dim("Stopping…"));
     void conversation.cancel();
   };
@@ -551,7 +574,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       case "/help":
         for (const [n, d] of commands) say(`  ${n.padEnd(11)} ${style.dim(d)}`);
         if (engine.options.boardRoles) say(style.dim("  Type @ in a message to find a Board ticket by ID or title."));
-        say(style.dim("  End a line with \\ to keep typing on the next line. Ctrl-C stops a running turn."));
+        say(style.dim("  End a line with \\ to keep typing on the next line. Esc or Ctrl-C stops a running turn."));
         break;
       case "/exit":
       case "/quit":
@@ -1015,6 +1038,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       attemptedNotices.clear();
       await turn(() => conversation.runTurn(text, handlers, { reasoning: options.reasoning }),text);
     }
+    await opening;
     if (conversation.id) {
       const resume = `owteams-cli -s ${shortId(conversation.id)}`;
       say(style.dim(engine.options.openshell

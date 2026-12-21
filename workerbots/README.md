@@ -35,7 +35,7 @@ Want to keep the team working when you close your laptop? Run [`owteams serve` o
 
 ## Try Orbit Arcade
 
-Paste this into the Lead chat. To start from the browser instead, type `/board`, select **New task**, enter the request and choose **Let Lead assign**.
+Paste this into the Lead chat. To start from the browser instead, press **F2** or type `/board`, select **New task**, enter the request and choose **Let Lead assign**.
 
 > Build Orbit Arcade, a browser arcade with a neon lobby and three games. In Meteor Drift, dodge asteroids and collect fuel. In Signal Match, flip cards to pair constellations. In Gravity Run, slingshot a ship around planets.
 >
@@ -81,7 +81,8 @@ In the browser, **Settings → Approvals** lets you set the default for new work
 
 | Command | What it does |
 | --- | --- |
-| `/board` | Opens the operator Board. Keep this link private. |
+| **Esc** | Dismiss an open menu or stop the running turn. Ctrl+C still works. |
+| **F2** or `/board` | Opens the operator Board. Keep this link private. |
 | `/board view-only` | Opens View mode and prints the local viewer link. |
 | `/worker` | Shows assignments, status and approvals. Press **Enter** for activity. |
 | `/providers` | Connects another provider or model server. |

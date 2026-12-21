@@ -118,7 +118,7 @@ export class Screen {
       // Drawn directly so the line-start tracking is not disturbed.
       const width = (this.out as NodeJS.WriteStream).columns || 80;
       const label = this.activity?.running || "Working";
-      const message = label + " · " + duration(seconds * 1000) + " · Ctrl-C to stop";
+      const message = label + " · " + duration(seconds * 1000) + " · Esc to stop";
       this.raw(`\r\x1b[2K${this.style.cyan(FRAMES[this.frame]!)} ${this.style.dim(message.slice(0, Math.max(1, width - 4)))}`);
     };
     draw();
