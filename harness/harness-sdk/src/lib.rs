@@ -10,6 +10,7 @@ mod instrumentation;
 #[cfg(windows)]
 mod mxc_git;
 pub mod recording;
+pub mod services;
 pub use recording::{
     EvalsConfig, EvidencePolicy, JudgeConfig, JudgeModel, RecordingConfig, RecordingDatabase,
     RunFilter, TraceQuery,
@@ -430,6 +431,14 @@ impl HarnessClient {
     /// Escape hatch for evolving protocol methods. Secrets must use payloads,
     /// never executable arguments; do not log requests. initialize is SDK-owned.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value> {
+        if method == "service/configure" {
+            return Err(Error::InvalidInput(
+                "Configure services through the owned harness".into(),
+            ));
+        }
+        self.owner_request(method, params).await
+    }
+    async fn owner_request(&self, method: &str, params: Value) -> Result<Value> {
         self.ready()?;
         if matches!(method, "initialize" | "session/attach")
             || method.is_empty()

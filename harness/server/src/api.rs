@@ -77,7 +77,7 @@ async fn auth(State(s): State<Shared>, req: Request<Body>, next: Next) -> Respon
 }
 async fn capabilities_v1(State(s): State<Shared>) -> Reply {
     #[cfg(not(feature = "combined-preview"))]
-    let profile = json!({"features":{"standalone":true,"agentVariations":true,"sessionTags":true,"applicationCallbacks":true,"toolApprovals":true,"questions":true,"workflow":true}});
+    let profile = json!({"features":{"standalone":true,"agentVariations":true,"sessionTags":true,"applicationCallbacks":true,"toolApprovals":true,"questions":true,"workflow":true,"applicationServices":true}});
     #[cfg(feature = "combined-preview")]
     let profile = {
         let agent = s
@@ -111,7 +111,10 @@ pub fn routes(s: Shared) -> Router {
     #[cfg(feature = "combined-preview")]
     let router = router.route("/v1/catalog", post(save_configuration));
     #[cfg(not(feature = "combined-preview"))]
-    let router = router.merge(callbacks::routes());
+    let router = router
+        .route("/v1/services/:name", get(service_info))
+        .route("/v1/services/:name/call", post(service_call))
+        .merge(callbacks::routes());
     router
         .layer(DefaultBodyLimit::max(160000))
         .route_layer(middleware::from_fn_with_state(s.clone(), auth))
@@ -127,6 +130,47 @@ async fn agent(State(s): State<Shared>, Path(name): Path<String>) -> Reply {
     .await
     .map(Json)
     .map_err(status)
+}
+
+#[cfg(not(feature = "combined-preview"))]
+async fn service_info(State(s): State<Shared>, Path(name): Path<String>) -> Reply {
+    s.services
+        .info(&name)
+        .map(Json)
+        .map_err(|_| StatusCode::NOT_FOUND)
+}
+#[cfg(not(feature = "combined-preview"))]
+async fn service_call(
+    State(s): State<Shared>,
+    Path(name): Path<String>,
+    Json(body): Json<Value>,
+) -> Reply {
+    let method = body["method"].as_str().ok_or(StatusCode::BAD_REQUEST)?;
+    let input = body.get("input").ok_or(StatusCode::BAD_REQUEST)?;
+    let start = now();
+    let result = s.services.call(&name, method, input).await;
+    if s.observe.destination.is_some() {
+        if let Ok(permit) = s.service_exports.clone().try_acquire_owned() {
+            let method = openworker_sdk::services::HostServices::operation(method);
+            let success = result.is_ok();
+            let end = now().max(start);
+            let project = s.observe.project.as_deref().unwrap_or("openworker-serve");
+            let batch = json!({"resourceSpans":[{"resource":{"attributes":[engine::attr("service.name",project)]},
+            "scopeSpans":[{"scope":{"name":"openworker.sdk"},"spans":[{
+                "traceId":id(),"spanId":&id()[..16],"name":"application.service",
+                "attributes":[engine::attr("openworker.project.id",project),
+                              engine::attr("openworker.service.method",method),
+                              engine::attr("openworker.outcome",if success {"ok"}else{"error"})],
+                "startTimeUnixNano":format!("{start}000000"),"endTimeUnixNano":format!("{end}000000"),
+                "status":{"code":if success {1}else{2}}
+            }]}]}]});
+            tokio::spawn(async move {
+                let _permit = permit;
+                let _ = s.observe.record(batch).await;
+            });
+        }
+    }
+    result.map(Json).map_err(|_| StatusCode::BAD_GATEWAY)
 }
 
 // Commit the response and the mutation together, even if the caller disconnects.

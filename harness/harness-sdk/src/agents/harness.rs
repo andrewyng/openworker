@@ -27,6 +27,20 @@ pub struct HarnessBuilder {
 }
 
 impl HarnessBuilder {
+    /// Start an owned embedded harness with service configuration rights.
+    pub async fn create(self) -> Result<crate::services::OwnedHarness> {
+        Ok(crate::services::OwnedHarness::new(self.embedded().await?))
+    }
+    /// Start an owned managed host with service configuration rights.
+    pub async fn create_managed(
+        self,
+        program: PathBuf,
+        restart: RestartPolicy,
+    ) -> Result<crate::services::OwnedHarness> {
+        Ok(crate::services::OwnedHarness::new(
+            self.managed(program, restart).await?,
+        ))
+    }
     pub fn conversation_sinks(mut self, sinks: Vec<crate::ConversationSinkConfig>) -> Self {
         self.desktop.data_options.conversation_sinks = Some(sinks);
         self
@@ -339,6 +353,15 @@ pub struct Harness {
 }
 
 impl Harness {
+    /// Create an embedded host with the ability to configure named services.
+    pub async fn create(options: HarnessBuilder) -> Result<crate::services::OwnedHarness> {
+        options.create().await
+    }
+
+    /// Application services installed in this host.
+    pub fn services(&self) -> crate::services::Services {
+        crate::services::Services::new(self.client.clone())
+    }
     pub async fn connect<T: crate::service::ConnectTarget>(
         target: T,
     ) -> std::result::Result<T::Connected, T::Error> {

@@ -7,6 +7,13 @@ creation with `memory: { autoRecall: {} }`. Standalone Serve persists that
 choice on reconnect. See the [memory guide](../harness-sdk/README.md#memory-providers-and-conversation-sinks)
 for limits and retention behavior.
 
+## Application services
+
+Set `OW_SERVE_SERVICES_FILE` to the path of a JSON file before starting Serve.
+Every application connected to this host can invoke all configured methods,
+including PII unmask. See the [configuration example](../../docs/harness/guides/application-services.md#standalone-serve).
+Restart Serve to apply changes. Removing a definition removes it on restart.
+
 ## Start Serve
 
 Build from the repository's `harness` directory. Use the optimized build for interactive testing.

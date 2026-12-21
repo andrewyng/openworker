@@ -208,6 +208,7 @@ pub(crate) struct Host {
     pub provider_callbacks: Arc<crate::provider_callbacks::Bridge>,
     pub review_callbacks: Arc<crate::review_callbacks::Bridge>,
     pub safety_callbacks: Arc<crate::safety_callbacks::Bridge>,
+    services: crate::services::HostServices,
     catalog: catalog::Catalog,
     integrations: Arc<crate::integrations::Configured>,
     connections: Arc<openworker_runtime::connections::Manager>,
@@ -669,6 +670,7 @@ impl Host {
             provider_callbacks,
             review_callbacks,
             safety_callbacks,
+            services: crate::services::HostServices::open(&config.state_dir)?,
             catalog,
             integrations,
             connections,
@@ -1202,6 +1204,46 @@ impl Host {
         Ok(())
     }
     pub async fn dispatch(&self, method: &str, p: Value) -> Result<Value> {
+        if method.starts_with("service/") {
+            ensure!(
+                !self.stop.is_cancelled() && !self.failed.is_cancelled(),
+                "Host unavailable"
+            );
+            let name = p["name"].as_str().context("Missing service name")?;
+            match method {
+                "service/configure" => {
+                    let config: crate::services::Config =
+                        serde_json::from_value(p["config"].clone())
+                            .map_err(|_| anyhow::anyhow!("Invalid service configuration"))?;
+                    self.services.configure(name, config)?;
+                    return Ok(json!({"configured":true}));
+                }
+                "service/info" => return self.services.info(name),
+                "service/call" => {
+                    use openworker_telemetry::{Operation, Outcome};
+                    let method = p["method"].as_str().context("Missing service method")?;
+                    let mut span =
+                        self.instrumentation
+                            .span(Operation::ApplicationService, None, None);
+                    span.metadata(
+                        openworker_telemetry::attributes::SERVICE_METHOD,
+                        crate::services::HostServices::operation(method),
+                    );
+                    let result = tokio::select! {
+                        _=self.stop.cancelled()=>Err(anyhow::anyhow!("Host unavailable")),
+                        _=self.failed.cancelled()=>Err(anyhow::anyhow!("Host unavailable")),
+                        result=self.services.call(name,method,&p["input"])=>result,
+                    };
+                    span.finish(if result.is_ok() {
+                        Outcome::Ok
+                    } else {
+                        Outcome::Error
+                    });
+                    return result;
+                }
+                _ => bail!("Invalid service request"),
+            }
+        }
         if method == "provider/test" {
             ensure!(
                 !self.stop.is_cancelled() && !self.failed.is_cancelled(),
@@ -1306,6 +1348,7 @@ impl Host {
                     "security_adapters".into(),
                     json!(cfg!(feature = "security-adapters")),
                 );
+                c.insert("application_services".into(), json!(true));
                 c.insert("compliance".into(), json!(cfg!(feature = "compliance")));
                 c.insert("run_record".into(), json!(cfg!(feature = "evaluations")));
                 c.insert("scorers".into(), json!(cfg!(feature = "evaluations")));

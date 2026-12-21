@@ -199,6 +199,10 @@ pub fn endpoint(raw: &str) -> Result<String> {
     Ok(u.to_string().trim_end_matches('/').into())
 }
 impl Service {
+    /// Application services configured on the connected Serve host.
+    pub fn services(&self) -> crate::services::Services {
+        crate::services::Services::remote(self.clone())
+    }
     pub async fn connect(options: ConnectOptions) -> Result<Self> {
         id(&options.namespace)?;
         let urls = std::iter::once(&options.url)
