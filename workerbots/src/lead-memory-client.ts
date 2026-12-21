@@ -48,6 +48,7 @@ export function leadMemoryPanel(operatorKey: () => string | null) {
       const text = document.createElement("div");
       const label = document.createElement("strong");
       label.textContent = entry.summary;
+      if(entry.key==="verification" && entry.content===verificationChoices[0])label.append(" · Default");
       const body = document.createElement("p");
       body.textContent = entry.content || "No preference set";
       text.append(label, body);
@@ -78,7 +79,29 @@ export function leadMemoryPanel(operatorKey: () => string | null) {
     const order = new Map<string, number>(leadPreferenceFields.map(({ key }, index) => [key, index]));
     const preferences = next.entries.filter(m => m.key).sort((a,b) => (order.get(a.key!) ?? 99) - (order.get(b.key!) ?? 99));
     const ordinary = next.entries.filter(m => !m.key).reverse();
-    list.replaceChildren(renderGroup("Working preferences", preferences), renderGroup("Other memories", ordinary));
+    const delivery = new Set(["testing","verification","review"]);
+    const technical = ordinary.filter(m=>m.summary.toLowerCase()==="technical preferences");
+    const project = renderGroup("Technical preferences",technical);
+    if(!technical.length){
+      project.querySelector("p")!.textContent="Set your preferred stack, conventions or project constraints.";
+      const addStack=document.createElement("button");
+      addStack.type="button";
+      addStack.className="settings-button";
+      addStack.textContent="Add technical preferences";
+      addStack.onclick=()=>{
+        openEditor();
+        summary.value="Technical preferences";
+        include.checked=true;
+        content.placeholder="Use TypeScript and the project’s existing component library.";
+        content.focus();
+      };
+      project.append(addStack);
+    }
+    list.replaceChildren(
+      renderGroup("Requirements and design",preferences.filter(m=>!delivery.has(m.key!))),
+      project,
+      renderGroup("Testing and delivery",preferences.filter(m=>delivery.has(m.key!))),
+      renderGroup("Project memories",ordinary.filter(m=>!technical.includes(m))));
     snapshot = next;
   }
 
@@ -150,7 +173,7 @@ export function leadMemoryPanel(operatorKey: () => string | null) {
         else if (dialog.open && editing && next.entries.find(m => m.id === editing!.id)?.revision !== editing.revision)
           showConflict();
       }
-      status.textContent = change ? "Saved for the Lead’s next turn." : "";
+      if(change)status.textContent = "Saved for the Lead’s next turn.";
       return true;
     } catch {
       if (!controller.signal.aborted) (inEditor ? feedback : status).textContent = "Could not reach the Board. Check the connection.";

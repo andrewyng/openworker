@@ -414,7 +414,11 @@ Use `work.list_conversations` to discover channels. `work.open_conversation` tak
 | One task | Include the exception in the request, such as “Skip the mock for this task.” Ask the Lead to remember a preference if it should persist. |
 | Assigned role | Set the role’s instructions, installed skills and connector grants. Use a separate role if only some workers should have a tool. |
 
+In **Team**, select the Lead and open **Lead memory**. Review requirements, technical preferences, testing and delivery, or other project memories. **Always include** supplies the preference on each turn. The Lead can search other memories as needed. A request for this task alone does not change your saved defaults.
+
 ### Skills
+
+Select a managed native agent under **Team → Role skills**. Check the source and select skills for everyone with that role. Remove missing entries by unchecking them. Changes apply on the next turn and grant no tool permissions.
 
 Use `/skill` to browse, load or unload a skill for the conversation, or assign it to a role. `/skill load personal:release-review` loads the personal copy by name. The prefix identifies the source.
 

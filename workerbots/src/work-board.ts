@@ -431,10 +431,19 @@ export class WorkBoard {
     await initializeLeadMemory(memory, this.leadPreferencesPath);
     this.memory = memory;
     await this.refreshVerification();
+    // Expose the editable default even before the first coding assignment.
+    if(this.usesStarterReview && this.verification===undefined){
+      try {
+        await memory.create({key:"verification",summary:"Verification strategy",content:verificationChoices[0],alwaysInclude:true});
+      } catch(error) {
+        await this.refreshVerification();
+        if(this.verification===undefined)throw error;
+      }
+      await this.refreshVerification();
+    }
   }
 
   private verification?: string;
-  private asking?: Promise<void>;
   provisionVerifier?: () => void;
 
   private get usesStarterReview() {
@@ -450,23 +459,9 @@ export class WorkBoard {
   }
 
   async beforeCoding(signal: AbortSignal): Promise<void> {
-    if (!this.memory || !this.usesStarterReview) return;
-    if (this.asking) return this.asking;
-    const memory = this.memory;
-    this.asking = (async () => {
-      await this.refreshVerification();
-      signal.throwIfAborted();
-      if (this.verification !== undefined) return;
-      const answer = verificationChoices[0];
-      try {
-        await memory.create({ key:"verification", summary:"Verification strategy", content:answer, alwaysInclude:true });
-      } catch (error) {
-        await this.refreshVerification();
-        if (this.verification === undefined) throw error;
-      }
-      await this.refreshVerification();
-    })();
-    try { await this.asking; } finally { this.asking = undefined; }
+    signal.throwIfAborted();
+    await this.refreshVerification();
+    signal.throwIfAborted();
   }
 
   get verificationStrategy() { return this.usesStarterReview ? this.verification : undefined; }

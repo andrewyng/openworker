@@ -299,6 +299,11 @@ test("Lead memory syncs with the native agent, protects unsaved drafts and block
   await panel.getByText("Requirements gathering").waitFor();
   assert.equal(await panel.getByRole("switch").count(), 6);
   assert.equal(await panel.getByRole("switch", { checked: true }).count(), 4);
+  await edit("Add technical preferences");
+  await panel.locator("#memory-content").fill("Prefer TypeScript in this project.");
+  await edit("Save memory");
+  await panel.getByText("Prefer TypeScript in this project.").waitFor();
+  assert.equal((await session.memory.list()).entries.find(m=>m.summary==="Technical preferences").alwaysInclude,true);
   await edit("Edit Planning");
   const input = panel.getByRole("textbox", { name: "What should the Lead remember?" });
   await input.fill("Keep this draft.");
@@ -620,6 +625,9 @@ test("Add agent detects local runtimes without flags and refreshes the setup row
 }, async t => {
   const fixture = await sandbox(t);
   const bin = join(fixture.root, "bin");
+  const skill=join(fixture.work,".agents","skills","calendar");
+  await mkdir(skill,{recursive:true});
+  await writeFile(join(skill,"SKILL.md"),"Check calendar layouts.");
   await mkdir(bin);
   for (const name of ["claude", "codex", "opencode"]) {
     await writeFile(join(bin, name), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
@@ -642,6 +650,15 @@ test("Add agent detects local runtimes without flags and refreshes the setup row
   assert.deepEqual(await page.locator(".team-modes button").allTextContents(),["Tiles","List","Canvas"]);
   await page.locator(".team-card").filter({hasText:"implementer-1"}).click();
   await page.locator(".team-facts").getByText("Awaiting first run").waitFor();
+  await page.locator("#team-role-skills").click();
+  const calendar=page.locator('.role-skill-option[title="project:calendar"]');
+  await calendar.getByRole("checkbox").check();
+  await page.getByRole("button",{name:"Save role skills"}).click();
+  await page.locator("#provider-dialog").waitFor({state:"hidden"});
+  await page.locator("#team-role-skills").click();
+  await calendar.waitFor();
+  assert.ok(await calendar.getByRole("checkbox").isChecked());
+  await page.keyboard.press("Escape");
   await page.getByRole("link",{name:"Close agent details"}).click();
   assert.equal(await page.locator(".nav-group h2").getByText("Workspace").count(),0);
   assert.equal(await page.locator("#work-link svg").count(),1);

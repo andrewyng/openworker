@@ -188,7 +188,7 @@ export const page = `<!doctype html>
               <header><h2 id="memory-title">Lead memory</h2>
                 <button type="button" id="memory-add" class="settings-button primary">＋ Add memory</button>
               </header>
-              <p>These memories belong to this workspace. The Lead uses included memories on every turn and can search the others when needed.</p>
+              <p>Only in this workspace. The Lead uses included memories every turn and can search the rest. To save a preference from chat, say “Remember this for future tasks.”</p>
               <div id="memory-list"></div>
               <p role="status" id="memory-status"></p>
               <dialog id="memory-dialog" aria-labelledby="memory-editor-title">
@@ -1156,6 +1156,9 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
 #lead-memory header,#memory-form footer { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap }
 #lead-memory h2 { font-size:22px; margin:0; letter-spacing:-.025em }
 #lead-memory p { margin:8px 0; color:var(--muted); line-height:1.55; overflow-wrap:anywhere }
+.role-skill-option {display:grid;grid-template-columns:auto 1fr;align-items:center;gap:4px 10px;padding:10px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.role-skill-option small {grid-column:2;color:var(--muted)}
+.agent-configuration {display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:10px 0}
 #memory-list section { margin-top:25px }
 #memory-list h3 { margin:0; font-size:15px }
 #memory-list header { padding-bottom:9px; border-bottom:1px solid var(--line) }

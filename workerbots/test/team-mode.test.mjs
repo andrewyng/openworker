@@ -379,7 +379,7 @@ test("verification choice is shared, staffs a persistent Verifier and affects pr
   const gate = execute("create",{title:"Gate",criteria:"Ready"}).item;
   const create = () => execute("create",{title:"Feature",role:"implementer",criteria:"Tests",dependencies:[gate.id]}).item;
   const first = create();
-  assert.equal(entries.length,0);
+  assert.equal(entries[0].content,verificationChoices[0]);
   const signal = new AbortController().signal;
   await Promise.all([board.beforeCoding(signal), board.beforeCoding(signal)]);
   assert.equal(entries.length,1);
@@ -414,13 +414,13 @@ test("verification choice is shared, staffs a persistent Verifier and affects pr
 
 test("custom verification instructions, capacity and published procedures are respected", async t => {
   const {team,board,execute}=await fixture(t,false,true,{verifier:1});
-  const entries=[];
+  const entries=[{key:"verification",content:"Independently verify database changes.",alwaysInclude:true}];
   await board.bindLeadMemory({
     list:async()=>({initialized:true,entries}),
     create:async entry=>{entries.push(entry);},
   });
   const signal=new AbortController().signal;
-  entries.push({key:"verification",content:"Independently verify database changes.",alwaysInclude:true});
+
   await board.beforeCoding(signal);
   assert.equal(board.verificationStrategy,"Independently verify database changes.");
   assert.equal(board.snapshot().roles["verifier-1"],undefined);

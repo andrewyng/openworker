@@ -2616,6 +2616,19 @@ function renderTeamInspector() {
     for(const item of items)queue.append(routeLink(item.id+" · "+item.title,"task/"+item.id,"assignment-link"));
   }
   panel.replaceChildren(header,identity,facts,...(info.lead?[]:[workerSettings(info)]),queue,tabs,content);
+  if(writeKey){
+    const settings=element("div",undefined,"agent-configuration");
+    if(info.lead && data.leadMemoryAvailable)settings.append(routeLink("Lead memory","settings/memory","settings-button"));
+    const native=info.lead ? data.modelSettings?.lead.runtime==="openworker" : info.managed?.runtime==="openworker";
+    if(native){
+      const skills=element("button","Role skills","settings-button");
+      skills.type="button";skills.id="team-role-skills";
+      skills.onclick=()=>void editRoleSkills(info.lead?"lead":info.role,true)
+        .catch(e=>settings.append(element("small",e.message)));
+      settings.append(skills);
+    }
+    if(settings.childElementCount)facts.after(settings);
+  }
   if (writeKey && info.membership === "Joined" && info.status !== "Revoked") {
     const revoke=element("button","Revoke access","toggle");
     revoke.type="button";
@@ -4067,24 +4080,34 @@ function defaultPicker(role:string,runtime:string,previous:string,workerRevision
   }
   pickProvider();
 }
-async function editRoleSkills(role: string) {
+async function editRoleSkills(role: string, fromTeam=false) {
   const { skills, assigned } = await accessRequest("role-skills", { role }) as {
     skills: { id: string; available: boolean; description: string }[]; assigned: string[];
   };
-  dialogStep("Skills for " + fieldLabel(role), "Agent defaults");
+  dialogStep("Skills for " + fieldLabel(role), fromTeam?"Team":"Agent defaults");
+  providerBody.append(element("p","Applies to every native agent in this role on its next turn. Tool permissions stay unchanged."));
+  if(!skills.length)providerBody.append(element("p","No skills found. Add a SKILL.md under .agents/skills in the project."));
   const selected = new Set(assigned);
   for (const skill of skills) {
     const row = element("label"), check = element("input");
     check.type = "checkbox";
+    row.className="role-skill-option";
     check.checked = selected.has(skill.id);
+    check.disabled=!skill.available && !check.checked;
     check.onchange = () => { if (check.checked) selected.add(skill.id); else selected.delete(skill.id); };
-    row.append(check, element("span", skill.id), element("small", skill.available ? skill.description : "Missing"));
+    const [scope,name]=skill.id.split(":",2);
+    const origin=scope==="project"?"Project":scope==="personal"?"Personal":scope==="bundled"?"Bundled":"Role";
+    row.append(check,element("span",name || skill.id),
+      element("small",[origin,skill.available?skill.description:"Missing · uncheck to remove"].filter(Boolean).join(" · ")));
+    row.title=skill.id;
     providerBody.append(row);
   }
   commitButton("Save role skills", async () => {
     await accessRequest("set-role-skills", { role, previous: assigned, skills: [...selected] });
     providerDialog.close();
-    find("default-feedback").textContent = "Skills saved for the role’s next turn.";
+    const message="Skills saved for the role’s next turn.";
+    if(fromTeam)find("team-inspector").querySelector(".agent-configuration")?.append(element("small",message));
+    else find("default-feedback").textContent=message;
   });
 }
 async function editRoleTools(role: string) {
