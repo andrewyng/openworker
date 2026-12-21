@@ -9,6 +9,7 @@ pub fn init(tx: &Transaction, _: &Definition) -> Result<()> {
       CREATE TABLE IF NOT EXISTS effects(seq INTEGER PRIMARY KEY,run TEXT NOT NULL,body TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS run_effects ON effects(run,seq);
       CREATE TABLE IF NOT EXISTS timelines(run TEXT PRIMARY KEY,steps TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS session_recall(sid TEXT PRIMARY KEY REFERENCES sessions(sid),config TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS session_tags(sid TEXT PRIMARY KEY REFERENCES sessions(sid),tag TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS origins(sid TEXT PRIMARY KEY REFERENCES sessions(sid),source TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS session_runs ON runs(sid,started);

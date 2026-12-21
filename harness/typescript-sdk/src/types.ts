@@ -176,18 +176,27 @@ export interface ApplicationGuidance {
   autoApproverContext?: string;
   compaction?: CompactionOptions;
 }
+export interface AutoRecall {
+  /** Up to 20 matches. Default 5. */
+  limit?: number;
+  /** Default 1500 ms. */
+  timeoutMs?: number;
+  /** Cumulative estimated token budget. Default 2000. */
+  maxTokens?: number;
+}
 export interface MemoryConfig {
+  autoRecall?: AutoRecall;
   provider: string;
   /** Nonsecret, adapter-validated settings. Use references for credentials. */
   providerOptions?: Record<string, unknown>;
 }
-export interface ConversationSinkConfig extends MemoryConfig {
+export interface ConversationSinkConfig extends Omit<MemoryConfig, "autoRecall"> {
   id?: string;
   include?: ("userText" | "assistantText" | "toolNames" | "approvalDecisions")[];
   samplingRate?: number;
 }
 export interface MemoryAndCaptureOptions {
-  memory?: boolean | MemoryConfig;
+  memory?: boolean | MemoryConfig | {autoRecall: AutoRecall; provider?: never};
   memoryScope?: string;
   /** Replaces the inherited list. An empty list disables optional sinks. */
   conversationSinks?: ConversationSinkConfig[];

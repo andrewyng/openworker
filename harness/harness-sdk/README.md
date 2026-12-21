@@ -153,7 +153,22 @@ application operations on the same scope. Enforce atomic revisions and isolate
 reads and writes by the opaque scope provided with each call. Retain assigned
 record IDs, deduplicate by operation ID and reconcile ambiguous writes before
 retrying. External providers must protect application-managed keys and labels.
-Automatic inclusion is currently limited to built-in memory.
+Pinned memories (`alwaysInclude`) require built-in memory.
+
+Automatic recall is a separate opt-in. Use `.builtin_auto_recall(AutoRecall::default())`
+on an agent or session, or pass `MemoryConfig::new("project-notes").auto_recall(AutoRecall::default())`
+to `.memory_provider(...)`. Before the first model request of a new user turn the
+runtime searches the authorized scope with up to 2,000 bytes of user text.
+This sends the query to the selected provider. No tool approval is requested
+for this automatic read. Explicit tools keep their ordinary approval rules.
+
+Defaults are five hits, a 1,500 ms search deadline and a cumulative budget of
+2,000 estimated tokens. New revisions supersede older ones. The oldest retained
+matches are evicted first. A search miss or timeout keeps existing context.
+Same-session edits and deletes invalidate the retained copy. An external change
+in another session needs a provider update to become visible. Historical records
+are preserved. The `memory_recall` event reports status, new match count and
+elapsed time without the query or results.
 
 `configure_capture` returns an `Arc<dyn conversation::ConversationSink>`.
 Return `Delivery::Ack(batch.delivery_id)` after durable acceptance. Repeated

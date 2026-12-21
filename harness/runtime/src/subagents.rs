@@ -540,13 +540,13 @@ pub fn execute(
             Ok(output)
         }
         "wait_agent" => crate::agent_team::apply(tx, s, "team_wait_agent", args, now),
-        "close_agent" => crate::agent_team::apply(
-            tx,
-            s,
-            "team_manage",
-            &json!({"action":"retire","agent_id":args["agent_id"],"mode":"cancel"}),
-            now,
-        ),
+        "close_agent" => {
+            let request = json!({"action":"retire","agent_id":args["agent_id"],"mode":"cancel"});
+            let result =
+                crate::team_lifecycle::apply(tx, &mut doc, &member.agent_id, &request, now)?;
+            tx.write(&doc, false)?;
+            Ok(result)
+        }
         "cancel_agent" => {
             let id = args["agent_id"].as_str().context("Missing child ID")?;
             let instance = doc.roster.instance(id).context("Unknown child")?;

@@ -50,7 +50,7 @@ impl Runtime {
             ensure!(t.id==tid&&t.status=="checking_result"&&t.pending_safety_result.as_ref().is_some_and(|v|v["call_id"]==call["call_id"]),"Internal result became stale or cancelled");
             s.history.push(json!({"type":"function_call_output","call_id":call["call_id"],"output":result.to_string()}));
             t.pending_safety_result=None;
-            t.status=if name=="team_wait_agent" {"waiting_agents"}else{"running"}.into();Ok(())
+            t.status=if matches!(name, "team_wait_agent" | "wait_agent") {"waiting_agents"}else{"running"}.into();Ok(())
         })?;
         if result["safetyUnavailable"] == true {
             return Err(Unavailable.into());
@@ -467,9 +467,18 @@ impl Runtime {
                 });
             }
         }
+        let withheld = result.as_ref().map_or(0, |r| {
+            r.findings
+                .iter()
+                .filter(|f| f.reports_blocked_items())
+                .fold(0usize, |n, f| n.saturating_add(f.match_count))
+        });
+        if withheld > 0 {
+            observation.blocked_items(withheld);
+        }
         observation.finish(match &result {
             Ok(r) if r.unavailable => Outcome::Error,
-            Ok(r) if r.block.is_some() => Outcome::Denied,
+            Ok(r) if r.block.is_some() || withheld > 0 => Outcome::Denied,
             Ok(_) => Outcome::Ok,
             Err(_) => Outcome::Error,
         });

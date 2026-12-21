@@ -209,7 +209,23 @@ async fn infer(
         .context("Missing session list")?
         .as_slice()
     {
-        [] => agent.new_session().await?,
+        [] => {
+            #[cfg(not(feature="combined-preview"))]
+            let options = {
+                let sid=work.sid.clone();
+                let config: Option<String> = s.db(move |c| {
+                    Ok(c.query_row("SELECT config FROM session_recall WHERE sid=?", [sid], |r| r.get(0)).optional()?)
+                }).await?;
+                let options=openworker_sdk::SessionOptions::default();
+                match config {
+                    Some(raw)=>options.builtin_auto_recall(serde_json::from_str(&raw)?),
+                    None=>options,
+                }
+            };
+            #[cfg(feature="combined-preview")]
+            let options=openworker_sdk::SessionOptions::default();
+            agent.new_session_with(options).await?
+        },
         [row] => {
             agent
                 .resume_session(SessionRef {

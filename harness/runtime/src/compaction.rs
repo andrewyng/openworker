@@ -353,7 +353,22 @@ pub fn outbound(raw: &[Value], state: Option<&State>) -> Vec<Value> {
             latest.insert(key, i);
         }
     }
+    // Recall is journalled after admission. Project the retained matches
+    // immediately before their input, without changing raw history indices.
+    let mut before_input = None;
     for (i, row) in raw.iter().enumerate() {
+        if let Some(key) = row["_context_key"]
+            .as_str()
+            .filter(|k| k.starts_with("recall/"))
+        {
+            if latest[key] == i && row["_context_hash"].is_string() {
+                let at = before_input.get_or_insert(result.len());
+                result.insert(*at, row.clone());
+                *at += 1;
+            }
+            continue;
+        }
+        before_input = None;
         let keep = match row["_context_key"].as_str() {
             Some(key) if key.starts_with(crate::turn_options::MEMORY_PREFIX) => {
                 latest[key] == i && row["_context_hash"].is_string()
@@ -364,6 +379,9 @@ pub fn outbound(raw: &[Value], state: Option<&State>) -> Vec<Value> {
             _ => i >= boundary,
         };
         if keep {
+            if row["role"] == "user" && row["_runtime_notice"].is_null() {
+                before_input = Some(result.len());
+            }
             result.push(row.clone());
         }
     }

@@ -36,6 +36,8 @@ mod planning_tests;
 #[cfg(test)]
 #[path = "runtime_policy_tests.rs"]
 mod policy_tests;
+#[path = "runtime_recall.rs"]
+pub(crate) mod recall;
 #[path = "runtime_safety.rs"]
 mod safety;
 #[cfg(all(test, feature = "guardrails"))]
@@ -547,6 +549,29 @@ impl Runtime {
     fn publish(&self, event: Event) {
         // Newly committed transitions only. Never serialize event.data, which
         // can contain prompts, credentials, arguments or tool results.
+        if self.telemetry.enabled() {
+            if let Some(decision) = permissions::approval_decision(&event) {
+                use crate::telemetry::attributes as a;
+                let (verdict, outcome) = match decision.verdict {
+                    VerdictKind::Allow => ("allow", Outcome::Ok),
+                    VerdictKind::Deny => ("deny", Outcome::Denied),
+                    VerdictKind::Unsure => ("unsure", Outcome::Waiting),
+                };
+                let mut span = self.telemetry.span(
+                    Op::ApprovalDecision,
+                    Some(&event.session_id),
+                    Some(&decision.interaction_id),
+                );
+                if let Some(turn) = &event.turn_id {
+                    span.turn(turn);
+                }
+                span.approval_decision(&decision.origin, verdict);
+                span.metadata(a::TOOL_NAME, &decision.tool);
+                span.metadata(a::TOOL_CALL_ID, &decision.call_id);
+                span.metadata(a::APPROVAL_INTERACTION_ID, &decision.interaction_id);
+                span.finish(outcome);
+            }
+        }
         let signal = match event.kind.as_str() {
             "interaction_required" if event.data["kind"] != "approval" => {
                 Some((Op::QuestionRequested, Outcome::Waiting))
@@ -2032,6 +2057,19 @@ impl Runtime {
             model_selection.as_ref(),
         )?;
         integrations.conversation_sinks = destinations;
+        integrations.auto_recall = data
+            .memory
+            .as_ref()
+            .and_then(crate::conversation::Choice::auto_recall);
+        if matches!(
+            data.memory,
+            Some(crate::conversation::Choice::Builtin { .. })
+        ) {
+            ensure!(
+                integrations.memory_provider.is_none(),
+                "Built-in memory unavailable"
+            );
+        }
         if let Some(crate::conversation::Choice::Provider(requested)) = &data.memory {
             ensure!(
                 integrations.memory_provider.as_ref() == Some(&requested.provider),
@@ -2891,33 +2929,50 @@ impl Runtime {
             session.package.memory,
             "Memory is disabled for this session"
         );
-        if let Some((_, backend)) = self.integrations.memory_provider(&session.integrations)? {
-            ensure!(
-                !command.requests_inclusion(),
-                "External memory providers do not support automatic inclusion"
-            );
-            let app = self.store.lock().unwrap().session_app(sid)?;
-            let scope = crate::memory::scope(&backend.namespace, app.as_deref(), &session)?;
-            let bank = tokio::time::timeout(
-                std::time::Duration::from_secs(30),
-                backend.provider.manage(scope, command),
-            )
-            .await
-            .context("Memory management timed out; check current state before retrying")?
-            .map_err(|err| anyhow::anyhow!("Memory provider management failed: {err:?}"))?;
-            ensure!(
-                bank.entries.len() <= 128
-                    && serde_json::to_vec(&bank)?.len() <= 400000
-                    && bank
-                        .entries
-                        .iter()
-                        .all(|(id, m)| id == &m.id && !m.always_include),
-                "Invalid memory provider snapshot"
-            );
-            Ok(bank)
-        } else {
-            self.store.lock().unwrap().manage_memory(sid, command)
+        use crate::memory::MemoryCommand;
+        let changed = match &command {
+            MemoryCommand::Update { id, .. } | MemoryCommand::Delete { id, .. }
+                if session.integrations.auto_recall.is_some() =>
+            {
+                Some(id.clone())
+            }
+            _ => None,
+        };
+        let bank =
+            if let Some((_, backend)) = self.integrations.memory_provider(&session.integrations)? {
+                ensure!(
+                    !command.requests_inclusion(),
+                    "External memory providers do not support automatic inclusion"
+                );
+                let app = self.store.lock().unwrap().session_app(sid)?;
+                let scope = crate::memory::scope(&backend.namespace, app.as_deref(), &session)?;
+                let bank = tokio::time::timeout(
+                    std::time::Duration::from_secs(30),
+                    backend.provider.manage(scope, command),
+                )
+                .await
+                .context("Memory management timed out; check current state before retrying")?
+                .map_err(|err| anyhow::anyhow!("Memory provider management failed: {err:?}"))?;
+                ensure!(
+                    bank.entries.len() <= 128
+                        && serde_json::to_vec(&bank)?.len() <= 400000
+                        && bank
+                            .entries
+                            .iter()
+                            .all(|(id, m)| id == &m.id && !m.always_include),
+                    "Invalid memory provider snapshot"
+                );
+                bank
+            } else {
+                self.store.lock().unwrap().manage_memory(sid, command)?
+            };
+        if let Some(id) = changed {
+            self.update(sid, "memory_recall_invalidated", json!({}), |s| {
+                recall::invalidate(&mut s.history, &id);
+                Ok(())
+            })?;
         }
+        Ok(bank)
     }
     pub fn enable_local_memory(&self, sid: &str, scope: &str) -> Result<()> {
         ensure!(
@@ -4964,7 +5019,22 @@ impl Runtime {
                 if let Some(state) = crate::environment_client::lost_outcome(&output) {
                     finished["outcome"] = json!(state);
                 }
-                self.update(sid,"tool_finished",finished,|s|{if alias=="load_skill"&&output.get("skill_digest").is_some(){s.loaded_skills.insert(args["name"].as_str().context("Missing skill name")?.into());}s.history.push(json!({"type":"function_call_output","call_id":call["call_id"],"output":output.to_string()}));let t=s.turn.as_mut().unwrap();t.queue.remove(0);t.status="running".into();Ok(())})?;
+                self.update(sid, "tool_finished", finished, |s| {
+                    if s.integrations.auto_recall.is_some()
+                        && matches!(alias, "memory_forget" | "memory_update") && response != "deny" {
+                        if let Some(id) = args["id"].as_str() {
+                            recall::invalidate(&mut s.history, id);
+                        }
+                    }
+                    if alias == "load_skill" && output.get("skill_digest").is_some() {
+                        s.loaded_skills.insert(args["name"].as_str().context("Missing skill name")?.into());
+                    }
+                    s.history.push(json!({"type":"function_call_output","call_id":call["call_id"],"output":output.to_string()}));
+                    let t = s.turn.as_mut().unwrap();
+                    t.queue.remove(0);
+                    t.status = "running".into();
+                    Ok(())
+                })?;
                 if memory_outcome_unknown {
                     self.update(
                         sid,
@@ -4995,6 +5065,34 @@ impl Runtime {
     #[cfg(test)]
     async fn drive(&self, sid: &str, clients: Clients, tools: Vec<Value>) -> Result<()> {
         self.drive_segment(sid, clients, tools, None).await
+    }
+
+    async fn start_with_recall(&self, sid: &str, event_data: Value) -> Result<()> {
+        let mut recall = None;
+        let started = self.update(sid, "turn_started", event_data, |s| {
+            let t = s.turn.as_mut().context("No turn")?;
+            if t.status == "cancelling" {
+                bail!("Turn cancelling");
+            }
+            t.status = "running".into();
+            if let Some(config) = s.integrations.auto_recall {
+                // Claim once with the durable start, before any external I/O.
+                if s.integrations.recall_turn.as_ref() != Some(&t.id)
+                    && t.iterations == 0
+                    && s.history
+                        .last()
+                        .is_some_and(|v| v["role"] == "user" && v["_runtime_notice"].is_null())
+                {
+                    s.integrations.recall_turn = Some(t.id.clone());
+                    recall = Some(config);
+                }
+            }
+            Ok(())
+        })?;
+        if let Some(config) = recall {
+            Box::pin(self.recall_memories(&started, config)).await?;
+        }
+        Ok(())
     }
 
     async fn drive_segment(
@@ -5035,14 +5133,9 @@ impl Runtime {
                 decisions: vec![],
             });
         }
-        self.update(sid, "turn_started", json!({"guardrails":rules}), |s| {
-            let t = s.turn.as_mut().context("No turn")?;
-            if t.status == "cancelling" {
-                bail!("Turn cancelling");
-            }
-            t.status = "running".into();
-            Ok(())
-        })?;
+        // Keep the session snapshot used by recall out of the turn loop's
+        // future. Nested child cleanup needs that stack space even with recall off.
+        Box::pin(self.start_with_recall(sid, json!({"guardrails":rules}))).await?;
         loop {
             match Box::pin(self.drain_tool_queue(sid, &clients, &tools)).await? {
                 AfterTools::Wait => return Ok(()),

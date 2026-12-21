@@ -45,7 +45,15 @@ await fixture(
           'Next step: use the memory search tool to look up the preference, then report the result.',
         ].join('\n'),
       };
-    if (last.role === 'user') return tool('memory_search', { query: 'Preferred color' });
+    if (last.role === 'user') {
+      if (phase === 'second') {
+        const recalled = messages.filter(m => JSON.stringify(m).includes('Saved memory · relevant context'));
+        assert.equal(recalled.length, 1);
+        assert.match(JSON.stringify(recalled[0]), /ocean-blue-47/);
+        assert.match(JSON.stringify(last), /Preferred color/);
+      }
+      return tool('memory_search', { query: 'Preferred color' });
+    }
     const found = JSON.stringify(last).includes('ocean-blue-47');
     if (phase === 'second') remembered = found;
     if (phase === 'isolated') isolated = !found;
@@ -65,7 +73,8 @@ await fixture(
       },
     });
     try {
-      const session = await lead.agent.newSession();
+      await assert.rejects(lead.agent.newSession({ memory: { autoRecall: {limit:0} } }));
+      const session = await lead.agent.newSession({ memory: { autoRecall: {} } });
       allowed = session.id;
       const ref = session.reference();
       let client = await connect();
@@ -112,7 +121,7 @@ await fixture(
       await attached.control(pendingWake.id, { kind: 'cancel' });
       assert.equal((await pendingWake.result()).status, 'cancelled');
       const runAt = Date.now() + 1200;
-      const scheduled = await attached.send('Find my preference.', { runAt, compactBefore: true });
+      const scheduled = await attached.send('Preferred color?', { runAt, compactBefore: true });
       client.disconnect();
       client = await connect();
       attached = await client.resume(ref);

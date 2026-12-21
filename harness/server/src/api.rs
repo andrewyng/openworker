@@ -173,7 +173,10 @@ fn fields(body: &Value, allowed: &[&str]) -> Result<()> {
 }
 async fn create(State(s): State<Shared>, h: HeaderMap, Json(body): Json<Value>) -> Reply {
     mutate(s, h, "create".into(), body, |tx, s, b, _| {
+        #[cfg(feature = "combined-preview")]
         fields(&b, &["agent", "environmentId", "origin", "tag"])?;
+        #[cfg(not(feature = "combined-preview"))]
+        fields(&b, &["agent", "environmentId", "origin", "tag","memory"])?;
         let origin = b["origin"].as_str().unwrap_or("application");
         valid(matches!(origin, "sdk" | "application" | "playground"))?;
         valid(b["environmentId"].is_null() || b["environmentId"] == "local")?;
@@ -188,6 +191,15 @@ async fn create(State(s): State<Shared>, h: HeaderMap, Json(body): Json<Value>) 
             "INSERT INTO sessions(sid,agent) VALUES(?,?)",
             params![sid, agent],
         )?;
+        #[cfg(not(feature = "combined-preview"))]
+        if let Some(value) = b.get("memory") {
+            valid(spec.registration.workflow)?;
+            let Ok(openworker_sdk::conversation::Choice::Builtin { auto_recall }) = serde_json::from_value(value.clone()) else {
+                bail!(Reject(StatusCode::BAD_REQUEST));
+            };
+            valid(auto_recall.validate().is_ok())?;
+            tx.execute("INSERT INTO session_recall VALUES(?,?)",params![sid,serde_json::to_string(&auto_recall)?])?;
+        }
         if let Some(value) = b.get("tag") {
             let tag = value.as_str().unwrap_or_default();
             valid(

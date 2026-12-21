@@ -110,7 +110,7 @@ export interface ServiceOperation {
 }
 export interface ServiceSessionOptions {
   /** Service sessions can only select operator-installed providers and sink IDs. */
-  memory?: boolean | {provider:string};
+  memory?: boolean | {provider:string; autoRecall?:import("./types.js").AutoRecall} | {autoRecall:import("./types.js").AutoRecall};
   memoryScope?: string;
   conversationSinks?: string[];
   workspaceId?: string;

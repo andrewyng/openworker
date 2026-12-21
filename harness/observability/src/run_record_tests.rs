@@ -61,6 +61,7 @@ fn span(call: &str, tool: &str, outcome: &str, started_ms: u64) -> Step {
         sandbox: None,
         enforcement: None,
         policy_digest: None,
+        approval_origin: None,
     }
 }
 fn usage(input: u64, output: u64) -> GroupUsage {

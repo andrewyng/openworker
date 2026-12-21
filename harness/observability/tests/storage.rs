@@ -28,6 +28,7 @@ fn sample(n: u64) -> Step {
         sandbox: None,
         enforcement: None,
         policy_digest: None,
+        approval_origin: None,
         usage: Some(Usage {
             input: Some(100),
             output: Some(20),

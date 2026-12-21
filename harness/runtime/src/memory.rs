@@ -166,15 +166,6 @@ pub(crate) async fn execute(
         Err(Error::Unavailable) => return Ok(tool_error("Memory provider unavailable")),
         Err(Error::OutcomeUnknown) => return Ok(unknown_outcome()),
     };
-    let valid_record = |memory: &Memory| {
-        !memory.id.trim().is_empty()
-            && memory.id.len() <= 80
-            && memory.revision > 0
-            && !memory.summary.trim().is_empty()
-            && memory.summary.len() <= 240
-            && (!memory.content.trim().is_empty() || memory.key.is_some())
-            && memory.content.len() <= if memory.key.is_some() { 6000 } else { 2000 }
-    };
     let value = match response {
         Response::Entry(memory)
             if !forgetting
@@ -216,4 +207,14 @@ pub(crate) fn validate_namespace(namespace: &str) -> Result<()> {
         "Memory provider needs a stable storage namespace (1 to 128 bytes)"
     );
     Ok(())
+}
+
+pub(crate) fn valid_record(memory: &Memory) -> bool {
+    !memory.id.trim().is_empty()
+        && memory.id.len() <= 80
+        && memory.revision > 0
+        && !memory.summary.trim().is_empty()
+        && memory.summary.len() <= 240
+        && (!memory.content.trim().is_empty() || memory.key.is_some())
+        && memory.content.len() <= if memory.key.is_some() { 6000 } else { 2000 }
 }

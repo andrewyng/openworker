@@ -8,6 +8,8 @@ use std::{collections::BTreeSet, sync::Arc};
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MemoryConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_recall: Option<AutoRecall>,
     pub provider: String,
     #[serde(default = "empty")]
     pub provider_options: Value,
@@ -18,15 +20,23 @@ fn empty() -> Value {
 impl MemoryConfig {
     pub fn new(provider: impl Into<String>) -> Self {
         Self {
+            auto_recall: None,
             provider: provider.into(),
             provider_options: empty(),
         }
+    }
+    pub fn auto_recall(mut self, config: AutoRecall) -> Self {
+        self.auto_recall = Some(config);
+        self
     }
     pub fn provider_options(mut self, options: Value) -> Self {
         self.provider_options = options;
         self
     }
     pub fn validate(&self) -> Result<()> {
+        if let Some(config) = self.auto_recall {
+            config.validate()?;
+        }
         validate_id(&self.provider)?;
         validate_options(&self.provider_options)
     }
@@ -84,10 +94,52 @@ pub fn validate_options(value: &Value) -> Result<()> {
     Ok(())
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum Choice {
+    Builtin {
+        #[serde(rename = "autoRecall")]
+        auto_recall: AutoRecall,
+    },
     Enabled(bool),
     Provider(MemoryConfig),
+}
+
+/// Optional pre-turn retrieval. The budget applies to all retained recall entries.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutoRecall {
+    pub limit: usize,
+    pub timeout_ms: u64,
+    pub max_tokens: usize,
+}
+impl Default for AutoRecall {
+    fn default() -> Self {
+        Self {
+            limit: 5,
+            timeout_ms: 1500,
+            max_tokens: 2000,
+        }
+    }
+}
+impl AutoRecall {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=20).contains(&self.limit)
+                && (1..=30000).contains(&self.timeout_ms)
+                && (1..=32000).contains(&self.max_tokens),
+            "Invalid automatic memory recall limits"
+        );
+        Ok(())
+    }
+}
+impl Choice {
+    pub fn auto_recall(&self) -> Option<AutoRecall> {
+        match self {
+            Self::Builtin { auto_recall } => Some(*auto_recall),
+            Self::Provider(p) => p.auto_recall,
+            Self::Enabled(_) => None,
+        }
+    }
 }
 
 #[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -117,6 +169,9 @@ impl Options {
         }
     }
     pub fn validate(&self) -> Result<()> {
+        if let Some(Choice::Builtin { auto_recall }) = &self.memory {
+            auto_recall.validate()?;
+        }
         if let Some(Choice::Provider(p)) = &self.memory {
             p.validate()?
         }

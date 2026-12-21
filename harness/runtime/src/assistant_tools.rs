@@ -364,6 +364,17 @@ pub fn finish(
         }
         Err(e) => json!({"isError":true,"message":e.to_string()}),
     };
+    if s.integrations.auto_recall.is_some()
+        && matches!(
+            call["name"].as_str(),
+            Some("memory_update" | "memory_forget")
+        )
+        && output["isError"] != true
+    {
+        if let Some(id) = args["id"].as_str() {
+            crate::runtime::recall::invalidate(&mut s.history, id);
+        }
+    }
     if crate::safety::hold_internal_result(s, call) {
         return Ok(
             json!({"name":call["name"],"call_id":call["call_id"],"result":output,"execution_kind":"internal","enforcement":"application-scoped-durable-state"}),

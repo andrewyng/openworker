@@ -145,6 +145,13 @@ Use references to credentials. Settings are persisted. A provider must
 support application management to use `session.memory`. External providers
 currently reject `alwaysInclude: true` and never read the built-in bank.
 
+Opt in to [automatic recall](../harness-sdk/README.md#memory-providers-and-conversation-sinks)
+with `memory: { autoRecall: {} }` for built-in memory or add
+`autoRecall: { limit: 5, timeoutMs: 1500, maxTokens: 2000 }` to a provider
+configuration. Each new user turn sends a text query to the selected memory
+backend before inference. Matches persist across turns and compaction within
+the estimated token budget. Search failures leave explicit memory tools available.
+
 A session setting overrides its agent default, then its harness default.
 Use `agent.newSession({ conversationSinks: [] })` to disable optional capture.
 The list replaces inherited destinations. Without an explicit field selection
