@@ -30,23 +30,17 @@ function terminal(s, steps, args = ["solo"]) {
 const PROMPT = "› $";
 const CTRL_C = "\u0003";
 
-test("a local Lead asks about verification once and restores its Verifier after restart", opts, async t => {
+test("a local Lead prepares the workspace without interrupting for verification", opts, async t => {
   const s = await sandbox(t);
-  const prepare = plan([call("workspace__prepare", {})]) + "\r";
-  const screen = await terminal(s, [
-    {expect:PROMPT,send:plan([call("work__list",{})])+"\r"},
-    {expect:"Worked for .*› $",send:prepare},
-    {expect:"How should we verify implementation work.*Always use an independent Verifier",send:"2\r",timeout:30},
-    {expect:"Answered .*Worked for .*› $",send:"/exit\r"},
+  const run=()=>terminal(s, [
+    {expect:PROMPT,send:plan([call("workspace__prepare", {})])+"\r"},
+    {expect:"Worked for .*› $",send:"/exit\r",timeout:30},
   ], []);
-  assert.match(screen,/\[pty\] ok, exit status 0/);
-  assert.equal((screen.match(/Answered · How should we verify/g) ?? []).length,1);
-  const second = await terminal(s, [
-    {expect:PROMPT,send:prepare},
-    {expect:"Worked for .*› $",send:"/worker\r"},
-    {expect:"verifier-1",send:"\x1b"},
-    {expect:PROMPT,send:"/exit\r"},
-  ], []);
+  const first=await run();
+  assert.match(first.slice(-500),/\[pty\] ok/);
+  assert.doesNotMatch(first,/How should we verify implementation work/);
+  const second=await run();
+  assert.match(second.slice(-500),/\[pty\] ok/);
   assert.doesNotMatch(second,/How should we verify implementation work/);
 });
 
@@ -443,4 +437,21 @@ test("worker roster adds and duplicates with the reviewer default and keeps sele
   ],["team"]);
   assert.match(output,/\[pty\] ok, exit status 0/);
   assert.deepEqual(readdirSync(s.work),[]);
+});
+
+test("scheduler: a terminal reply resolves the displayed ticket question and wakes the Lead",opts,async t=>{
+  const s=await sandbox(t);
+  execFileSync("git",["init","-q",s.work]);
+  execFileSync("git",["-C",s.work,"-c","user.name=Fixture","-c","user.email=test@localhost","commit","--allow-empty","-qm","Base"]);
+  const prompt=plan([call("work__create",{title:"Build me a scheduler app",criteria:"Weekly view"}),
+    call("work__request_input",{id:"work-1",revision:1,kind:"question",prompt:"What kind of scheduler?"})]);
+  const screen=await terminal(s,[
+    {expect:PROMPT,send:prompt+"\r"},
+    {expect:"Answer work-1",send:"Personal calendar with editable events and browser storage\r",timeout:30},
+    // The scripted provider asks its standard example question on every
+    // non-scripted turn. Reaching it proves the Board woke the Lead.
+    {expect:"Answered .*work-1.*You answered the question.*Hello ExampleApp",send:"\x1b",timeout:30},
+    {expect:PROMPT,send:"/exit\r",timeout:30},
+  ],["--board","--approval-mode","bypass-approvals"]);
+  assert.match(screen.slice(-1600),/\[pty\] ok/);
 });

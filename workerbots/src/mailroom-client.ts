@@ -1686,6 +1686,12 @@ function renderAgent(): void {
   }
   const rows: {time:string; key:string; node:HTMLElement}[] = [];
   function add(time:string, key:string, node:HTMLElement) { rows.push({time,key,node}); }
+  for(const card of board?.items ?? []) {
+    for (const answer of card.humanHistory ?? []) {
+      if(answer.kind!=="question" || (!lead && answer.by!==name) || (chatTaskId && answer.taskId!==chatTaskId))continue;
+      add(answer.answeredAt,"answer-"+card.id+"-"+answer.at,leadMessage("You",answer.note,answer.answeredAt,"user","Answered "+card.id));
+    }
+  }
   if (lead) {
     const activeTurnId = data.sessionTrace.turns.at(-1)?.id;
     const turns = new Set(data.sessionTrace.turns.map(turn => turn.id));
@@ -1845,6 +1851,7 @@ function renderAgent(): void {
   }
   if (!picker.disabled && model) picker.textContent+=" ⌄";
   input.dataset.task=active?.taskId ?? "";
+  renderTicketReply(name,board?.items ?? []);
   resizeComposer();
   if (!historyMode) {
     layoutMessages(feed);
@@ -1938,6 +1945,65 @@ find<HTMLFormElement>("board-question").onsubmit=async event=>{
     if(!response.ok)throw Error();await refresh(false);
   }catch{form.querySelector("small")!.textContent="Check the current question and try again.";}
 };
+// Keep the target pinned to the displayed revision while the user types.
+// An answer from a second tab must not turn this draft into a regular message.
+const replyTargets = new Map<string,string>();
+function renderTicketReply(name:string, items:WorkItem[]) {
+  const panel=find("ticket-reply");
+  panel.hidden=true;
+  if(chatInput.disabled) return;
+  const questions=items.filter(c=>c.humanRequest?.kind==="question" &&
+    (selected==="lead" || c.humanRequest.by===name && (!chatTaskId || c.taskId===chatTaskId)));
+  const key=(c:WorkItem)=>c.id+"/"+c.revision;
+  const draft=chatInput.value || composeFiles.has(selected);
+  const previous=replyTargets.get(selected);
+  if(!questions.length && !(draft && previous)) {
+    replyTargets.delete(selected);
+    return;
+  }
+  const target=previous!==undefined && (draft || questions.some(c=>key(c)===previous) || !previous)
+    ? previous : !draft && questions.length===1 ? key(questions[0]!) : "";
+  const ticket=questions.find(c=>key(c)===target);
+  replyTargets.set(selected,target);
+  panel.hidden=false;
+  const header=element("header");
+  const select=element("select");
+  select.setAttribute("aria-label","Reply target");
+  select.add(new Option("Separate message",""));
+  for(const c of questions)select.add(new Option("Answer "+c.id+" · "+c.humanRequest!.by,key(c)));
+  if(target && !ticket)select.add(new Option("Question changed · choose again",target));
+  select.value=target;
+  select.onchange=()=>{
+    replyTargets.set(selected,select.value);
+    agentRevision="";renderAgent();chatInput.focus();
+  };
+  header.append(select);
+  panel.replaceChildren(header);
+  if(!ticket){
+    panel.append(element("span",target?"This question changed. Your draft is saved.":questions.length===1
+      ? questions[0]!.humanRequest!.prompt : "Choose a ticket above to answer a question."));
+    return;
+  }
+  const decide=element("button","You decide","task-action");
+  decide.type="button";
+  decide.onclick=()=>{
+    if(chatInput.value.trim() || composeFiles.has(selected))return chatInput.focus();
+    chatInput.value="You decide";chatInput.dispatchEvent(new Event("input"));compose.requestSubmit();
+  };
+  header.append(decide);
+  panel.append(element("div",ticket.humanRequest!.prompt));
+  chatInput.placeholder="Answer "+ticket.id+"…";
+  find("agent-send").setAttribute("aria-label","Send answer");
+}
+
+async function postTicketAnswer(target:string,text:string){
+  const [id,revision]=target.split("/");
+  const response=await fetch("api/cards/"+id+"/respond",{method:"POST",
+    headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},
+    body:JSON.stringify({revision:Number(revision),action:"answer",note:text})});
+  if(!response.ok)throw new Error((await response.json()).error);
+}
+
 const compose=find<HTMLFormElement>("agent-compose");
 const chatInput=find<HTMLTextAreaElement>("agent-text");
 // Inspect and the sidebar can resize the chat without resizing the window.
@@ -1961,10 +2027,16 @@ compose.onsubmit=async e=>{
   }
   chatPosting=true;updateSend();renderComposeFile();
   try {
-    await messagePost(agent,retry.id,task,text,file);
+    const target=replyTargets.get(agent);
+    if(target){
+      if(file)throw new Error("Send files as a separate message.");
+      await postTicketAnswer(target,text);
+      replyTargets.delete(agent);
+    }else await messagePost(agent,retry.id,task,text,file);
     if(readDraft(agent).trim()===text){saveDraft(agent,"");if(selected===agent){chatInput.value="";resizeComposer();}}
     if(composeFiles.get(agent)?.file===file)clearComposeFile(agent);
     retries.delete(agent);
+    if(target)await refresh(false);
     if(selected===agent)find("agent-send-status").textContent= "";
   } catch(error){if(selected===agent)find("agent-send-status").textContent=error instanceof Error?error.message:"Delivery unconfirmed. Retry to recover the receipt.";}
   finally {chatPosting=false;agentRevision="";if(selected==="lead" || selected.startsWith("worker:"))renderAgent();}

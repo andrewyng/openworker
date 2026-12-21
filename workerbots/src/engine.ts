@@ -50,7 +50,6 @@ export type Question = Extract<Interruption, { kind: "question" }>;
 /** How a turn asks the person. "cancel" stops the turn. "defer" leaves it waiting for a later answer. */
 export interface TurnHandlers {
   reviewContextProvider?: ReviewContextProvider;
-  chooseVerification?: (signal: AbortSignal) => Promise<string | undefined>;
   onEvent(event: UiEvent): void;
   onJournal?(event: RunEvent): void | Promise<void>;
   onApproval(approval: Approval, worker?: string, room?: Mailroom, options?: {signal?: AbortSignal; onceOnly?: boolean; localWorkspace?: string}): Promise<"once" | "session" | "deny" | "cancel" | { deny: string }>;
@@ -809,7 +808,6 @@ export class Conversation {
   private async bindBoardPolicy(session: Session, handlers: TurnHandlers) {
     const board = this.workBoard;
     if (board?.leadMemory) {
-      board.askVerification = handlers.chooseVerification;
       await board.refreshVerification();
     }
     const { boardRoles, boardWorkerRole, openshell, git, gitWorker } = this.engine.options;

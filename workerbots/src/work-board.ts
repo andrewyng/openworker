@@ -430,7 +430,6 @@ export class WorkBoard {
 
   private verification?: string;
   private asking?: Promise<void>;
-  askVerification?: (signal: AbortSignal) => Promise<string | undefined>;
   provisionVerifier?: () => void;
 
   private get usesStarterReview() {
@@ -449,13 +448,11 @@ export class WorkBoard {
     if (!this.memory || !this.usesStarterReview) return;
     if (this.asking) return this.asking;
     const memory = this.memory;
-    const ask = this.askVerification;
     this.asking = (async () => {
       await this.refreshVerification();
-      if (!ask || this.verification !== undefined || signal.aborted) return;
-      const answer = await ask(signal);
-      if (!answer || signal.aborted) throw new UsageError("Verification choice cancelled. Wait for the user before assigning work.");
-      if (Buffer.byteLength(answer)>6000) throw new UsageError("Use a shorter verification instruction.");
+      signal.throwIfAborted();
+      if (this.verification !== undefined) return;
+      const answer = verificationChoices[0];
       try {
         await memory.create({ key:"verification", summary:"Verification strategy", content:answer, alwaysInclude:true });
       } catch (error) {
@@ -734,7 +731,7 @@ export class WorkBoard {
     if (this.closed || !this.assignment(taskId)) throw new UsageError("The assignment ended.");
   }
 
-  // Called only by the write-authorized Board route. There is no agent tool
+  // Only the operator TUI and write-authorized Board route may call this. There is no agent tool
   // for supplying a response or completing the operator’s work.
   respondAsOperator(id:string,args:Record<string,Json>) {
     const card=this.state.items.find(c=>c.id===id);

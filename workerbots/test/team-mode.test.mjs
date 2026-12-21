@@ -375,15 +375,17 @@ test("verification choice is shared, staffs a persistent Verifier and affects pr
     create: async entry => { entries.push(entry); },
   };
   await board.bindLeadMemory(memory);
-  let questions = 0;
-  board.askVerification = async () => { questions++; return verificationChoices[1]; };
+
   const gate = execute("create",{title:"Gate",criteria:"Ready"}).item;
   const create = () => execute("create",{title:"Feature",role:"implementer",criteria:"Tests",dependencies:[gate.id]}).item;
   const first = create();
-  assert.equal(questions,0);
+  assert.equal(entries.length,0);
   const signal = new AbortController().signal;
   await Promise.all([board.beforeCoding(signal), board.beforeCoding(signal)]);
-  assert.equal(questions,1);
+  assert.equal(entries.length,1);
+  assert.equal(board.verificationStrategy,verificationChoices[0]);
+  entries[0].content=verificationChoices[1];
+  await board.refreshVerification();
   assert.equal(entries[0].alwaysInclude,true);
   const assigned = execute("assign",{id:first.id,revision:1}).item;
   assert.equal(assigned.owners.reviewer,"verifier-1");
@@ -404,7 +406,7 @@ test("verification choice is shared, staffs a persistent Verifier and affects pr
   resumed.bindLead("s_test",room,ref);
   const restored = resumed.board(room);
   await restored.bindLeadMemory(memory);
-  restored.askVerification = async () => { throw Error("duplicate question"); };
+
   await restored.beforeCoding(signal);
   assert.equal(restored.snapshot().roles["verifier-1"],"verifier");
   assert.equal(restored.snapshot().roles["verifier-2"],"verifier");
@@ -418,7 +420,7 @@ test("custom verification instructions, capacity and published procedures are re
     create:async entry=>{entries.push(entry);},
   });
   const signal=new AbortController().signal;
-  board.askVerification=async()=>"Independently verify database changes.";
+  entries.push({key:"verification",content:"Independently verify database changes.",alwaysInclude:true});
   await board.beforeCoding(signal);
   assert.equal(board.verificationStrategy,"Independently verify database changes.");
   assert.equal(board.snapshot().roles["verifier-1"],undefined);

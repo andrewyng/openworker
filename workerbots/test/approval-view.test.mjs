@@ -1404,3 +1404,43 @@ test("Inspect shows per-agent usage, milestones, tools, MCP access and scoped ap
   await panel.waitFor({state:"hidden"});
   assert.deepEqual(errors,[]);
 });
+
+test("scheduler regression: one answer in Lead chat unblocks planning without steering",async t=>{
+  const {home}=await sandbox(t);
+  const room=new Mailroom();
+  const board=new WorkBoard(join(home,"board.json"),room,{},()=>false,()=>{});
+  const view=await openMailroomView(room,new SessionTrace(),()=>board,undefined,()=>"s");
+  t.after(async()=>{await view.close();board.close();await room.close();});
+  const browser=await chromium.launch({channel:"chrome"});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  page.setDefaultTimeout(7000);
+  const lead=(name,args)=>board.execute({role:"lead"},name,args,{sessionId:"s",turnId:"t",callId:crypto.randomUUID()});
+  const task=lead("create",{title:"Build me a scheduler app",criteria:"Build me a scheduler app"}).item;
+  const ask=(card)=>lead("request_input",{id:card.id,revision:card.revision,kind:"question",
+    prompt:"What kind of scheduler should I build: a personal calendar, an appointment booking app, or a staff shift planner?"}).item;
+  const pending=ask(task);
+  const plan=revision=>lead("plan_milestones",{id:task.id,revision,milestones:[
+    {title:"Build the personal weekly calendar",criteria:"Edit events"},{title:"Verify and submit",criteria:"Events survive reload"}]});
+  assert.match(plan(pending.revision).error,/operator/);
+  await page.goto(view.url+"#write="+view.writeKey+"&view=lead");
+  await page.locator("#ticket-reply").getByText(/personal calendar/).waitFor();
+  const answer="start with a personal calendar with a weekly view, editable events, and storage in your browser.";
+  await page.locator("#agent-text").fill(answer);
+  await page.locator("#agent-text").press("Enter");
+  await page.locator("#ticket-reply").waitFor({state:"hidden"});
+  const updated=board.snapshot().items[0];
+  assert.equal(updated.humanRequest,undefined);
+  assert.deepEqual(updated.humanHistory.map(r=>r.note),[answer]);
+  assert.equal(board.pendingNotices().filter(n=>n.text.includes("answered")).length,1);
+  assert.throws(()=>board.respondAsOperator(task.id,{action:"answer",revision:pending.revision,note:answer}));
+  assert.equal(plan(updated.revision).item.milestones.length,2);
+  await page.reload();
+  await page.locator("#agent-feed").getByText(answer).waitFor();
+  const other=ask(lead("create",{title:"Second",criteria:"Check"}).item);
+  await page.locator("#ticket-reply").waitFor();
+  await page.locator("#agent-text").fill("draft");
+  board.respondAsOperator(other.id,{revision:other.revision,action:"answer",note:"Elsewhere"});
+  await page.locator("#ticket-reply").getByText(/draft is saved/).waitFor();
+  assert.equal(await page.locator("#agent-text").inputValue(),"draft");
+});

@@ -10,7 +10,6 @@ import { join, sep } from "node:path";
 import type { HistoryItem, Interruption } from "@openworkerai/harness-sdk";
 import { APPROVAL_MODES, approvalHelp, approvalLabels, UsageError, type ApprovalMode, type CliConfig } from "./config.js";
 import type { Approval, Conversation, Engine, Question, SessionChoice, TurnHandlers, TurnResult } from "./engine.js";
-import { verificationChoices } from "./lead-preferences.js";
 import { shortTool } from "./events.js";
 import { INTERRUPTED, Prompter, type Io } from "./prompter.js";
 import { formatModel, resolveModel, type ProviderSpec } from "./providers.js";
@@ -30,6 +29,8 @@ const COMMANDS: [string, string][] = [
   ["/status", "Show session, model and approval mode"],
   ["/usage", "Show tokens used in this session window"],
   ["/board [view-only | CARD | usage [CARD] | channel NAME | mcp | invite NAME | revoke NAME]", "Open the operator Board, or use /board view-only"],
+  ["/answer CARD TEXT", "Answer a pending ticket question"],
+  ["/chat TEXT", "Message the Lead without answering a ticket question"],
   ["/board-links", "Print both Board links without opening the browser"],
   ["/worker [NAME]", "View activity, change worker approvals, add or duplicate a teammate"],
   ["/activity", "Inspect the last turn’s tools and decisions"],
@@ -93,7 +94,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
   const rich = io.isTTY && process.env.TERM !== "dumb";
   const dock = rich ? new TerminalDock(io.output as NodeJS.WriteStream,style) : undefined;
   const screen = new Screen(dock ?? io.output, { style, spinner: rich, reasoning: options.reasoning, conversation: rich });
-  const teamOnly = ["/settings","/board","/board-links", "/pairing", "/invite-token", "/team-operating-model"];
+  const teamOnly = ["/answer","/chat","/settings","/board","/board-links", "/pairing", "/invite-token", "/team-operating-model"];
   const commands = COMMANDS.filter(([signature]) => {
     const name = signature.split(" ")[0]!;
     if (name === "/skill") return !!engine.options.boardRoles && !engine.options.leadRuntime && !engine.options.harnessProtocol;
@@ -133,7 +134,18 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     if(turnHint)prompter.updateStatus(modeStatus()+turnHint,approvalStatus());
     else if(readingMessage)prompter.updateStatus(idleStatus());
   }
+  // Bind replies to the revision displayed at the prompt. A later Board update
+  // must never reinterpret a draft as an answer to a different question.
+  let questions: {id:string;revision:number}[] = [];
+  const answerTicket = (ticket:typeof questions[number], note:string) => {
+    const board=conversation.workBoard;
+    if (!board) throw new UsageError("No active Board.");
+    board.respondAsOperator(ticket.id,{revision:ticket.revision,action:"answer",note});
+    say(style.dim("Answered · "+ticket.id));
+  };
   function idleStatus(){
+    if(questions.length===1) return "Answer "+questions[0]!.id+" · /chat for a separate message";
+    if(questions.length>1) return "/answer CARD TEXT · /chat TEXT";
     const parts=[modeStatus()];
     parts.push(conversation.workBoard?"Lead":"OpenWorker",conversation.statusModel.replace(/ \(.*?\)$/,""));
     if(engine.team){
@@ -267,21 +279,6 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
 
   }
   const handlers: TurnHandlers = {
-    chooseVerification: io.isTTY ? async signal => {
-      const withdraw = () => prompter.withdrawApproval();
-      signal.addEventListener("abort", withdraw, { once:true });
-      try {
-        const choice = await handlers.onQuestion({
-          id:"verification-strategy", session_id:conversation.id!, agent:"lead", kind:"question",
-          question:"How should we verify implementation work in this workspace? I’ll remember your choice.",
-          options:[...verificationChoices],
-        });
-        if (typeof choice === "string") return choice;
-        if ("customAnswer" in choice) return choice.customAnswer;
-        await conversation.cancel();
-        return undefined;
-      } finally { signal.removeEventListener("abort", withdraw); }
-    } : undefined,
     onEvent: (event) => screen.event(event),
     onApproval: async (approval: Approval, worker, room, options) => {
       if (options?.signal?.aborted) return "cancel";
@@ -368,31 +365,30 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     onQuestion: async (question: Question, worker) => {
       screen.pauseWork();
       screen.settle();
-      const verification = question.id === "verification-strategy";
-      const custom = verification || !question.options.length || engine.harness.capabilities.custom_question_answers === true;
+      const custom = !question.options.length || engine.harness.capabilities.custom_question_answers === true;
       if (!rich) {
         say();
         if (worker) say(style.dim(`Worker · ${worker}`));
         say(`${style.yellow("The agent asks:")} ${question.question}`);
       }
-      activeQuestion={id:randomUUID(),agent:worker?"worker:"+worker:"lead",text:question.question,options:question.options,custom:verification};
+      activeQuestion={id:randomUUID(),agent:worker?"worker:"+worker:"lead",text:question.question,options:question.options,custom};
       try {
       if(!rich){
         question.options.forEach((o, i) => say(`  ${i + 1}. ${o}`));
-        if (question.options.length) say(style.dim(verification ? "  Choose a number or type custom instructions." : "  Type the number of your choice."));
+        if (question.options.length) say(style.dim("  Type the number of your choice."));
       }
       for (;;) {
         const reply = await prompter.ask("  Answer: ",rich ? {
           status:"↑↓ navigate · Enter to answer · Esc to cancel",
-          choices:[...question.options, ...(custom ? [verification ? "Custom instructions" : question.options.length ? "Type something else" : "Type your answer"] : [])],
+          choices:[...question.options, ...(custom ? [question.options.length ? "Type something else" : "Type your answer"] : [])],
           approval:{
-            title:verification ? "Lead · Verification" : worker ?? (engine.options.boardRoles ? "Lead" : "Agent"),
+            title:worker ?? (engine.options.boardRoles ? "Lead" : "Agent"),
             path:"",details:question.question.split("\n"),
-            question:{custom, recommended:verification ? 0 : undefined},
+            question:{custom},
           },
         } : {});
         if (reply === null || reply === INTERRUPTED) return { cancel: true };
-        const answer = rich ? reply.trim() || undefined : pickAnswer(question.options, reply) ?? (verification ? reply.trim() || undefined : undefined);
+        const answer = rich ? reply.trim() || undefined : pickAnswer(question.options, reply);
         if (answer === undefined) {
           if (reply.trim()) say(style.dim(`  Type a number from 1 to ${question.options.length}.`));
           continue;
@@ -541,6 +537,17 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     const name = line.trim().split(/\s+/, 1)[0];
     const arg = line.trim().slice(name?.length ?? 0).trim();
     switch (name) {
+      case "/answer": {
+        const [id,...words]=arg.split(/\s+/);
+        const ticket=questions.find(q=>q.id===id);
+        if(!ticket || !words.length) throw new UsageError("Use /answer CARD TEXT for a displayed ticket question.");
+        answerTicket(ticket,arg.slice(id!.length).trim());
+        break;
+      }
+      case "/chat":
+        if(!arg)throw new UsageError("Use /chat TEXT.");
+        await turn(()=>conversation.runTurn(arg,handlers,{reasoning:options.reasoning}),arg);
+        break;
       case "/help":
         for (const [n, d] of commands) say(`  ${n.padEnd(11)} ${style.dim(d)}`);
         if (engine.options.boardRoles) say(style.dim("  Type @ in a message to find a Board ticket by ID or title."));
@@ -904,6 +911,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     const attemptedNotices = new Set<string>();
     for (;;) {
       let line: string;
+      questions=[];
       if (pendingPrompt===undefined && nextInputs.length)pendingPrompt=nextInputs.shift();
       if (pendingPrompt !== undefined) {
         line = pendingPrompt;
@@ -955,6 +963,15 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
           continue;
         }
         screen.settle();
+        if (io.isTTY && board) {
+          for (const ticket of board.snapshot().items) {
+            const request=ticket.humanRequest;
+            if(request?.kind!=="question") continue;
+            questions.push({id:ticket.id,revision:ticket.revision});
+            say(style.cyan(ticket.id+" · "+request.by)+"  "+request.prompt);
+          }
+          if(questions.length>1) say(style.dim("Choose a ticket with /answer CARD TEXT, or use /chat TEXT."));
+        }
         readingMessage = true;
         let typed;
         let refresh: NodeJS.Timeout | undefined;
@@ -974,6 +991,12 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
           if (Date.now() - lastInterrupt < 2000) break;
           lastInterrupt = Date.now();
           say(style.dim("Press Ctrl-C again to exit."));
+          continue;
+        }
+        if(typed.trim() && !typed.trim().startsWith("/") && questions.length) {
+          if(questions.length>1) say(style.dim("Choose a ticket with /answer CARD TEXT or use /chat TEXT."));
+          else try { answerTicket(questions[0]!,typed.trim()); }
+          catch(error){ say(style.red((error as Error).message+" Your draft is in input history.")); }
           continue;
         }
         line = typed;

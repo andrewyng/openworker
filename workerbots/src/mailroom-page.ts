@@ -322,6 +322,7 @@ export const page = `<!doctype html>
             <section id="agent-approvals" aria-label="Pending decisions" hidden></section>
             <form id="board-question" class="approval-callout" hidden><label for="board-answer" id="board-question-label"></label>
               <div id="board-answer-options"></div><input id="board-answer" maxlength="4000"><button type="submit">Answer</button><small role="status"></small></form>
+            <section id="ticket-reply" aria-label="Ticket question" hidden></section>
             <form id="agent-compose" class="chat-compose">
               <textarea id="agent-text" rows="1" maxlength="4000" aria-label="Message to agent"></textarea>
               <div id="compose-attachment" hidden></div>
@@ -708,6 +709,10 @@ input, select, textarea { accent-color: var(--accent); }
 .chat-message summary,.event-log summary { cursor:pointer }
 .chat-note { display:block; margin:4px 0 }
 .event-log { margin:0 0 18px 41px; padding:10px 13px; border:1px solid var(--line); border-radius:7px; font-size:12px; color:var(--muted) }
+#ticket-reply { margin:8px clamp(12px,3vw,38px) 0; padding:12px 16px; border:1px solid var(--line); border-radius:12px; max-height:22vh; overflow:auto; font-size:14px; overflow-wrap:anywhere }
+#ticket-reply header { display:flex; align-items:center; flex-wrap:wrap; gap:10px; color:var(--muted); margin-bottom:6px }
+#ticket-reply select { font:inherit; max-width:100% }
+#ticket-reply button { margin-left:auto }
 .chat-compose { flex:none; margin:8px clamp(12px,3vw,38px) 18px; padding:10px 12px; background:var(--surface); border:1px solid var(--control-border); border-radius:12px; box-shadow:0 3px 12px var(--shadow) }
 .chat-compose:focus-within { border-color:var(--accent-edge) }
 .chat-compose textarea { box-sizing:border-box; width:100%; border:0; outline:0; resize:vertical; min-height:44px; max-height:20vh; font:inherit; font-size:14px; background:transparent; color:inherit }
