@@ -601,3 +601,40 @@ async def test_cancelled_completion_notification_preserves_success(
     assert updated is not None
     assert updated.run_count == 1
     assert updated.last_status == "ok"
+
+
+# -- a one-time task and "Run now" ------------------------------------------------
+def test_once_task_keeps_its_fire_time_after_an_earlier_manual_run():
+    now = datetime(2026, 6, 5, 12, 0, tzinfo=timezone.utc).timestamp()
+    t = _task(schedule=Schedule(kind="once", fire_at="2026-06-06T09:00:00+00:00"))
+    scheduled = compute_next_run(t, after=now)
+    assert scheduled is not None
+
+    t.run_count = 1  # "Run now", a day before the fire time
+    assert compute_next_run(t, after=now) == scheduled
+
+
+def test_once_task_is_used_up_after_its_fire_time():
+    now = datetime(2026, 6, 6, 9, 0, 30, tzinfo=timezone.utc).timestamp()
+    t = _task(schedule=Schedule(kind="once", fire_at="2026-06-06T09:00:00+00:00"))
+    t.run_count = 1  # the scheduled run
+    assert compute_next_run(t, after=now) is None
+
+
+async def test_run_now_does_not_cancel_a_pending_one_time_run(tmp_path):
+    store = TaskStore(tmp_path / "auto.db")
+    t = store.save(_task(schedule=Schedule(kind="once", fire_at="2999-01-01T09:00:00+00:00")))
+    scheduled = t.next_run
+    assert scheduled is not None
+
+    async def runner(task, trigger):
+        return TaskRun(task_id=task.id, status="ok", trigger=trigger)
+
+    sched = Scheduler(store, runner)
+    run = await sched.run_task(t, trigger="manual")
+
+    assert run is not None and run.status == "ok"
+    after = store.get(t.id)
+    assert after.run_count == 1
+    assert after.next_run == scheduled
+    assert store.due(now=scheduled + 1)[0].id == t.id  # still fires at its time
