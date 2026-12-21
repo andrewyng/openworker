@@ -977,6 +977,11 @@ impl Database {
             .as_ref()
             .map(|entries| openworker_runtime::turn_options::reconcile(&mut s, entries))
             .unwrap_or_default();
+        if s.package.memory {
+            let scope = openworker_runtime::assistant_tools::scope(&s);
+            let bank = crate::assistant::load_bank(&mut tx, &scope)?;
+            openworker_runtime::turn_options::reconcile_memory(&mut s, &bank);
+        }
         s.history.push(input);
         s.compaction_action = None;
         if let Some(member) = &mut s.agent_team {

@@ -538,6 +538,8 @@ async fn transactional_memory_result_is_held_until_inspection_and_recovery_never
     bank.entries.insert(
         "m1".into(),
         crate::assistant_tools::Memory {
+            key: None,
+            always_include: false,
             id: "m1".into(),
             revision: 1,
             summary: "test".into(),

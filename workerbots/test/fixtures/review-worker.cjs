@@ -40,6 +40,10 @@ async function run() {
     git("add", "game.txt");
     git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "Add game");
     await call("workspace_submit", {});
+    if (card.title === "Interrupted handoff") {
+      console.log(JSON.stringify({ type: "result", usage: { input_tokens: 10, output_tokens: 2 } }));
+      return;
+    }
     card = (await call("work_get", { id })).item;
   } else if (card.checkout !== "fresh") {
     git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "--allow-empty", "-qm", "Review experiment");

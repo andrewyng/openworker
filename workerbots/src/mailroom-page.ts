@@ -132,6 +132,7 @@ export const page = `<!doctype html>
                 <label>Agent name<input name="name" required pattern="[a-z]([a-z0-9]|-){0,39}" maxlength="40"></label>
                 <label>Runtime<select name="runtime"></select></label>
                 <label>Model<input name="model" placeholder="Use runtime default" maxlength="200"></label>
+                <fieldset id="agent-connector-tools" class="connector-tools" hidden disabled><legend>Tools</legend><div id="agent-connector-options"></div></fieldset>
                 <footer><button type="button" id="cancel-agent">Cancel</button><button type="submit" class="work-primary">Add agent</button></footer>
               </section>
               <p id="add-agent-error" role="alert"></p>
@@ -171,9 +172,59 @@ export const page = `<!doctype html>
           <div class="approvals-inner"><h2>Pending requests</h2><div id="approval-inbox"></div><section id="active-grants" hidden><h2>Active permissions</h2><div id="grant-list"></div></section></div>
         </section>
         <section id="settings-page" aria-label="Settings" hidden>
-          <section id="procedure-editor" aria-label="Operating procedures"></section>
+          <nav class="settings-nav" aria-label="Settings sections">
+            <a href="#settings/procedure" data-settings-link="procedure">Operating procedure</a>
+            <a href="#settings/lead" data-settings-link="lead">Lead preferences</a>
+            <a href="#settings/memory" data-settings-link="memory">Lead memory</a>
+            <a href="#settings/models" data-settings-link="models">Models &amp; keys</a>
+            <a href="#settings/connections" data-settings-link="connections">MCP connections</a>
+            <a href="#settings/approvals" data-settings-link="approvals">Approvals</a>
+            <a href="#settings/appearance" data-settings-link="appearance">Appearance</a>
+          </nav>
           <div class="settings-panel">
-            <section id="aesthetics" aria-labelledby="aesthetics-title"><h2 id="aesthetics-title">Aesthetics</h2>
+            <section id="procedure-editor" data-settings-pane="procedure" aria-label="Operating procedure" hidden></section>
+            <section data-settings-pane="memory" id="lead-memory" aria-labelledby="memory-title" hidden>
+              <header><h2 id="memory-title">Lead memory</h2>
+                <button type="button" id="memory-add" class="settings-button primary">＋ Add memory</button>
+              </header>
+              <p>These memories belong to this workspace. The Lead uses included memories on every turn and can search the others when needed.</p>
+              <div id="memory-list"></div>
+              <p role="status" id="memory-status"></p>
+              <dialog id="memory-dialog" aria-labelledby="memory-editor-title">
+                <form id="memory-form">
+                  <h2 id="memory-editor-title"></h2>
+                  <label id="memory-examples">Start from an example<select id="memory-example"></select></label>
+                  <label id="memory-label">Title<input id="memory-summary" maxlength="240" required></label>
+                  <label>What should the Lead remember?<textarea id="memory-content" rows="5" required></textarea></label>
+                  <label class="memory-include"><input type="checkbox" id="memory-include"> Always include in the Lead’s context</label>
+                  <p role="status" id="memory-feedback"></p>
+                  <footer>
+                    <button type="button" class="settings-button" id="memory-remove"></button>
+                    <button type="button" class="settings-button" id="memory-reload" hidden>Reload saved version</button>
+                    <button type="button" class="settings-button" id="memory-cancel">Cancel</button>
+                    <button type="submit" class="settings-button primary" id="memory-save">Save memory</button>
+                  </footer>
+                </form>
+              </dialog>
+            </section>
+            <section data-settings-pane="lead" aria-labelledby="lead-preferences-title" hidden>
+              <h2 id="lead-preferences-title">Lead preferences</h2>
+              <p class="lead-preferences-intro">Choose which preferences to include in the Lead’s workspace instructions.</p>
+              <form id="lead-preferences-form" hidden>
+                <fieldset id="lead-preferences-fields">
+                  <legend class="lead-preference-legend">Lead preferences</legend>
+                  <div id="lead-preference-options"></div>
+                </fieldset>
+                <section class="lead-preferences-preview" aria-labelledby="lead-preferences-preview-title">
+                  <h3 id="lead-preferences-preview-title">What the Lead sees</h3>
+                  <div id="lead-preferences-preview" aria-live="polite"></div>
+                </section>
+                <button class="settings-button primary" type="submit">Save preferences</button>
+              </form>
+              <p id="lead-preferences-status" role="status"></p>
+              <button id="lead-preferences-reload" class="settings-button" type="button" hidden>Reload saved preferences</button>
+            </section>
+            <section id="aesthetics" data-settings-pane="appearance" aria-labelledby="aesthetics-title" hidden><h2 id="aesthetics-title">Appearance</h2>
             <div class="setting-row">
               <label for="appearance">Theme</label>
               <select id="appearance">
@@ -194,20 +245,49 @@ export const page = `<!doctype html>
               </div>
             </div>
             <div id="avatar-roster"><h3>Roster preview</h3><p id="avatar-roster-note"></p><div id="avatar-roster-grid"></div><div id="avatar-variants" aria-label="Implementer background shades"></div></div></section>
-            <section id="provider-settings" hidden><h2>Models &amp; keys</h2>
+            <section id="provider-settings" data-settings-pane="models" hidden><h2>Models &amp; keys</h2>
               <nav class="model-tabs" aria-label="Model settings"><button id="connections-tab" aria-pressed="true">Connections</button><button id="defaults-tab" aria-pressed="false">Agent defaults</button></nav>
               <div id="connections-pane"><div class="provider-toolbar"><input type="search" id="provider-search" placeholder="Search providers…" aria-label="Search providers"><button id="provider-add">＋ Add provider</button></div><div id="provider-connections"></div></div>
               <div id="defaults-pane" hidden><h3>Model for new assignments</h3><div class="provider-toolbar"><label>Role <select id="default-role"></select></label><label>Runtime <select id="default-runtime"></select></label></div>
-              <div class="provider-toolbar"><strong id="role-model-current"></strong><button id="choose-role-model">Change model</button><button id="choose-role-skills">Manage skills</button></div><small id="default-feedback" role="status"></small></div>
+              <div class="provider-toolbar"><strong id="role-model-current"></strong><button id="choose-role-model">Change model</button><button id="choose-role-skills">Manage skills</button><button id="choose-role-tools" hidden>Manage tools</button></div><small id="default-feedback" role="status"></small></div>
               </section>
+            <section id="connector-settings" data-settings-pane="connections" hidden aria-labelledby="connector-settings-title">
+              <h2 id="connector-settings-title">MCP connections</h2>
+              <div class="provider-toolbar"><button id="add-connector" type="button">＋ Add connection</button><button id="refresh-connectors" type="button">Refresh</button></div>
+              <div id="connector-list"></div><small id="connector-settings-status" role="status"></small>
+            </section>
+            <section data-settings-pane="approvals" aria-labelledby="approval-settings-title" hidden>
+            <h2 id="approval-settings-title">Approvals</h2>
             <form id="lead-approval-settings" class="setting-row" hidden>
               <div><label for="lead-approval-mode">Lead approval mode</label><small id="lead-approval-help"></small></div>
               <div class="setting-control"><select id="lead-approval-mode">
-                <option value="ask">Ask me</option><option value="auto-approve">Auto-approve · LLM reviewer</option>
-                <option value="bypass-approvals">Bypass tool approvals</option>
+                <option value="ask">Manual</option><option value="auto-approve">LLM reviewer</option>
+                <option value="bypass-approvals">Bypass approvals</option>
               </select><button type="submit">Save</button></div>
               <p id="lead-approval-status" role="status" class="setting-status"></p>
             </form>
+            <section id="worker-approval-settings" aria-labelledby="worker-approval-title" hidden>
+              <form id="worker-default-form" class="setting-row">
+                <div><label for="worker-default-mode">Default worker approval mode</label>
+                  <small>Applies to new and duplicated native workers on this Board.</small></div>
+                <div class="setting-control">
+                  <select id="worker-default-mode"><option value="ask">Manual</option><option value="auto-approve">LLM reviewer</option></select>
+                  <button type="submit" class="settings-button">Save</button>
+                </div>
+              </form>
+              <div class="worker-approval-heading">
+                <h3 id="worker-approval-title">Worker approval modes</h3>
+                <button type="button" class="settings-button" id="apply-worker-default">Apply default to all</button>
+              </div>
+              <p class="worker-approval-note">The LLM reviewer asks you when unsure. Mode changes apply to future calls, even during a task. Pending requests still need a decision.</p>
+              <div id="confirm-worker-default" hidden>
+                <span></span>
+                <button type="button" class="settings-button" id="cancel-worker-default">Cancel</button>
+                <button type="button" class="settings-button primary" id="confirm-worker-apply">Apply</button>
+              </div>
+              <div id="worker-approval-list"></div>
+              <p id="worker-approval-status" class="setting-status" role="status"></p>
+            </section>
             <form id="board-update-settings" class="setting-row" hidden>
               <div>
                 <label for="board-update-window">Board update window</label>
@@ -219,6 +299,7 @@ export const page = `<!doctype html>
               </div>
               <p id="board-update-status" class="setting-status" role="status" hidden></p>
             </form>
+            </section>
           </div>
         </section>
         <section class="thread agent-overview" id="agent-view" aria-label="Agent overview" hidden>
@@ -238,7 +319,7 @@ export const page = `<!doctype html>
             <form id="agent-compose" class="chat-compose">
               <textarea id="agent-text" rows="1" maxlength="4000" aria-label="Message to agent"></textarea>
               <div id="compose-attachment" hidden></div>
-              <footer><input type="file" id="agent-file" hidden><button id="agent-attach" class="compose-add" type="button" aria-label="Attach a file or image"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg></button><span id="compose-auth" class="auth-wrap" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2 17 5v4c0 4-3 7-7 9-4-2-7-5-7-9V5z"/><path d="m7 9 2 2 4-4"/></svg><select id="compose-mode" aria-label="Lead approval mode in chat" aria-describedby="auth-tooltip"><option value="ask">Ask me</option><option value="auto-approve">LLM reviewer</option><option value="bypass-approvals">Bypass approvals</option><option disabled hidden value="runtime">Managed by runtime</option></select><span id="auth-tooltip" role="tooltip"></span></span><span class="compose-space"></span><button id="compose-model" type="button"></button><button id="agent-send" type="submit" aria-label="Send message"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 15V5m-5 5 5-5 5 5"/></svg></button></footer>
+              <footer><input type="file" id="agent-file" hidden><button id="agent-attach" class="compose-add" type="button" aria-label="Attach a file or image"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg></button><span id="compose-auth" class="auth-wrap" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2 17 5v4c0 4-3 7-7 9-4-2-7-5-7-9V5z"/><path d="m7 9 2 2 4-4"/></svg><select id="compose-mode" aria-label="Lead approval mode in chat" aria-describedby="auth-tooltip"><option value="ask">Manual</option><option value="auto-approve">LLM reviewer</option><option value="bypass-approvals">Bypass approvals</option><option disabled hidden value="runtime">Managed by runtime</option></select><span id="auth-tooltip" role="tooltip"></span></span><span class="compose-space"></span><button id="compose-model" type="button"></button><button id="agent-send" type="submit" aria-label="Send message"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 15V5m-5 5 5-5 5 5"/></svg></button></footer>
               <small id="agent-delivery"></small><small id="agent-send-status" role="status"></small>
             </form>
           </div>
@@ -287,6 +368,8 @@ export const page = `<!doctype html>
               <label>Title<input id="work-title" maxlength="200" required></label>
               <label>Description <small>optional</small><textarea id="work-description" rows="3"></textarea></label>
               <label>Acceptance criteria <small>defaults to the title</small><textarea id="work-criteria" rows="2"></textarea></label>
+              <label>Parent task <small>optional</small><select id="work-parent"></select></label>
+              <label><input type="checkbox" id="work-auto-complete"> Mark Done once all subtasks are Done</label>
             </div>
             <fieldset class="route-choices"><legend>Assign to</legend>
               <label><input type="radio" name="route" value="none" checked> Unassigned</label>
@@ -767,6 +850,18 @@ input, select, textarea { accent-color: var(--accent); }
 .work-detail { flex:1; min-width:0; min-height:0; overflow:hidden }
 .inspect-body { overflow:auto; height:100%; display:grid; grid-template-columns:minmax(0,720px) minmax(145px,220px); justify-content:start; align-content:start; align-items:start; gap:clamp(24px,5vw,90px); padding:var(--content-top) var(--content-gutter) 36px; scrollbar-gutter:stable; overflow-wrap:anywhere }
 .issue-content { min-width:0; }
+.subtasks { margin:20px 0; font-size:var(--section-size); }
+.subtasks header { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px }
+.subtasks header h3 { margin:0 }
+.subtasks header button { margin-left:auto }
+.subtask-progress { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap }
+.subtask-progress progress { accent-color:var(--accent); width:56px; height:6px }
+.subtask-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:baseline; gap:10px; border-top:1px solid var(--line); padding:10px 0; color:var(--ink); text-decoration:none; overflow-wrap:anywhere }
+.subtask-row:hover { color:var(--accent-ink); background:var(--surface-muted) }
+.subtask-row small,.subtasks small { color:var(--muted); font-size:var(--metadata-size) }
+.subtasks label { border-top:1px solid var(--line); display:block; padding:12px 0 4px }
+.subtasks input,#work-auto-complete { accent-color:var(--accent); vertical-align:middle; margin:0 5px 1px 0 }
+.subtasks label + small { display:block; margin-left:22px }
 .issue-content h2 { font-size:21px; font-weight:600; line-height:1.28; letter-spacing:-.02em; margin:0 0 22px; }
 .issue-content h3,.task-properties h3 { font-size:var(--section-size); line-height:var(--body-line); font-weight:600; margin:22px 0 6px; }
 .issue-content p,.issue-content li { font-size:var(--body-size); line-height:1.6; color:var(--text); }
@@ -904,26 +999,128 @@ details[open] > .ticket-disclosure::after { transform:rotate(45deg); }
 #worker-model-form input {display:block;width:100%;margin:6px 0;padding:8px;color:var(--ink);background:var(--surface-muted);border:1px solid var(--line);border-radius:6px}
 #room-navigation { margin-top:16px }
 #settings-link { margin-top:auto; text-decoration:none }
-#settings-page { overflow:auto; padding:var(--content-top) var(--content-gutter); background:var(--surface) }
-#procedure-editor {max-width:820px;margin:0 0 40px}
-#procedure-editor h2,#procedure-question h2 {font-size:20px;margin:0 0 14px}
-.procedure-modes,.procedure-owners,.procedure-actions {display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}
-.procedure-modes button {flex:1;min-width:125px;text-align:left;padding:10px 14px}
-.procedure-modes button[aria-pressed=true]{border-color:var(--accent);background:var(--surface-alt)}
-.procedure-modes small,.procedure-owners label,.procedure-note {display:block;color:var(--muted);font-size:13px}
-.procedure-owners select,.procedure-note textarea {display:block;margin-top:5px;width:100%}
-.procedure-note {margin:12px 0}.procedure-note textarea{padding:8px;min-height:52px}
-.procedure-diagram {margin:16px 0}.procedure-lane{padding:8px;margin:4px 0;display:flex;align-items:baseline;gap:16px;flex-wrap:wrap}
-.procedure-lane.shared{outline:1px dashed var(--line);outline-offset:-1px;border-radius:6px}
-.procedure-lane strong{min-width:100px;color:var(--accent)}.procedure-lane small{display:block;color:var(--muted)}
+#settings-page { display:grid; grid-template-columns:174px minmax(0,800px); align-items:start; gap:clamp(16px,3vw,44px); overflow:auto; padding:var(--content-top) var(--content-gutter); background:var(--surface) }
+.settings-nav { position:sticky; top:0; display:grid; gap:4px; padding-block:2px 8px }
+.settings-nav a { padding:8px 10px; border-radius:7px; color:var(--muted); font-size:13px; text-decoration:none; white-space:nowrap }
+.settings-nav a:hover { background:var(--surface-muted); color:var(--ink) }
+.settings-nav a[aria-current=page] { background:var(--accent-soft); color:var(--accent-ink); font-weight:650 }
+.settings-panel { min-width:0; padding-bottom:24px }
+.settings-panel>section>h2,#procedure-question h2 { font-size:22px; letter-spacing:-.025em; margin:0 0 12px }
+.procedure-intro,.procedure-actions p,.procedure-note small { color:var(--muted); font-size:13px; line-height:1.45 }
+.procedure-intro { margin:0 0 16px }
+.procedure-current { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 12px; border:1px solid var(--line); border-left:3px solid var(--accent-edge); background:var(--surface-subtle); border-radius:8px; padding:11px 13px; margin-bottom:16px }
+.procedure-current>small { color:var(--muted) }
+.procedure-current details { flex-basis:100%; font-size:13px; margin-top:2px }
+.procedure-current summary { width:fit-content; cursor:pointer; color:var(--accent-ink) }
+.procedure-current p { margin:8px 0; white-space:pre-wrap; overflow-wrap:anywhere }
+.procedure-templates-title { margin:0 0 8px; font-size:13px }
+.procedure-modes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin:0 0 18px }
+.procedure-modes button { display:flex; flex-direction:column; align-items:flex-start; gap:4px; text-align:left; min-width:0; padding:10px; color:var(--ink); background:var(--surface); border:1px solid var(--control-border); border-radius:8px; font:inherit; cursor:pointer }
+.procedure-modes button[aria-pressed=true] { border-color:var(--accent-edge); background:var(--accent-soft) }
+.procedure-modes strong,.procedure-step strong { font-size:13px }
+.procedure-modes small,.procedure-step small { color:var(--muted); font-size:12px; line-height:1.4 }
+.procedure-modes .procedure-default { margin-top:auto; color:var(--accent-ink); font-weight:620 }
+.procedure-form fieldset { margin:0; padding:0; border:0; min-inline-size:0 }
+.procedure-steps { list-style:none; padding:0; margin:0 0 14px; border:1px solid var(--line); border-radius:9px; overflow:hidden }
+.procedure-step { display:grid; grid-template-columns:auto minmax(0,1fr) minmax(118px,205px); align-items:center; gap:9px; padding:10px; background:var(--surface-subtle) }
+.procedure-step+.procedure-step { border-top:1px solid var(--line) }
+.procedure-step .step-label { display:grid; gap:2px }
+.procedure-step .step-number { display:grid; place-items:center; min-width:21px; min-height:21px; border-radius:50%; color:var(--muted); background:var(--surface-muted); font-size:11px; font-weight:600 }
+.procedure-step .step-owner { font-size:12px; font-weight:600; color:var(--text); padding-left:8px }
+.procedure-form :is(select,textarea),.settings-panel .provider-toolbar :is(input,select) { min-width:0; max-width:100%; color:var(--ink); background:var(--surface); border:1px solid var(--control-border); border-radius:6px; font:inherit; font-size:13px; padding:6px 8px }
+.procedure-form select,.procedure-form textarea { width:100%; box-sizing:border-box }
+.procedure-form textarea { min-height:66px; resize:vertical }
+.procedure-field { display:grid; align-items:center; grid-template-columns:minmax(0,1fr) minmax(118px,205px); gap:8px; margin:10px 0; font-size:13px; font-weight:550 }
+.procedure-note { display:grid; gap:5px; margin:10px 0; font-size:13px; font-weight:550 }
+.procedure-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding-top:12px; margin-top:16px; border-top:1px solid var(--line) }
+.procedure-actions p { flex-basis:100%; margin:2px 0 0 }
+.procedure-feedback { min-height:20px; margin:5px 0 0; color:var(--muted); font-size:12px }
+#settings-page .settings-button,#settings-page .provider-toolbar button,#procedure-question .settings-button { border:1px solid var(--control-border); border-radius:7px; background:var(--surface-subtle); color:var(--ink); padding:6px 10px; font:inherit; font-size:12px; font-weight:550; cursor:pointer }
+#settings-page .settings-button:hover,#settings-page .provider-toolbar button:hover,#procedure-question .settings-button:hover { background:var(--surface-hover) }
+#settings-page .settings-button.primary,#procedure-question .settings-button.primary { border-color:var(--accent-edge); background:var(--accent-soft); color:var(--accent-ink) }
+#settings-page button:disabled,#procedure-question button:disabled { opacity:.55; cursor:default }
+.lead-preferences-intro,#lead-preferences-status { color:var(--muted); font-size:13px; margin:0 0 12px }
+#lead-memory { font-size:13px }
+#lead-memory header,#memory-form footer { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap }
+#lead-memory h2 { font-size:22px; margin:0; letter-spacing:-.025em }
+#lead-memory p { margin:8px 0; color:var(--muted); line-height:1.55; overflow-wrap:anywhere }
+#memory-list section { margin-top:25px }
+#memory-list h3 { margin:0; font-size:15px }
+#memory-list header { padding-bottom:9px; border-bottom:1px solid var(--line) }
+#memory-list header span { color:var(--muted); font-size:12px; margin-right:45px }
+.memory-row { display:grid; grid-template-columns:minmax(0,1fr) 88px 45px; align-items:center; padding:13px 0; gap:6px; border-bottom:1px solid var(--line) }
+.memory-row strong { display:block; overflow-wrap:anywhere; font-weight:600 }
+#memory-list .memory-row p { margin:3px 0 0; white-space:pre-wrap }
+.memory-row button { justify-self:end; border:0; padding:5px; border-radius:5px; background:transparent; color:var(--accent-ink); cursor:pointer; font:inherit; font-weight:550 }
+.memory-row button:hover { background:var(--accent-soft) }
+.memory-row input { appearance:none; margin:0; justify-self:center; width:32px; height:18px; border-radius:12px; background:var(--control-border); cursor:pointer; padding:3px }
+.memory-row input::before { content:""; display:block; width:12px; height:12px; border-radius:50%; background:white }
+.memory-row input:checked { background:var(--accent) }
+.memory-row input:checked::before { transform:translateX(14px) }
+.memory-row input:disabled { opacity:.45; cursor:default }
+#memory-dialog { box-sizing:border-box; width:min(490px,94vw); padding:22px; border:1px solid var(--line); border-radius:14px; background:var(--surface); color:var(--ink) }
+#memory-dialog::backdrop { background:#17132066 }
+#memory-dialog h2 { font-size:19px; margin-bottom:18px }
+#memory-form label { display:grid; gap:6px; margin-bottom:15px; font-weight:550 }
+#memory-form .memory-include { display:flex; align-items:center; accent-color:var(--accent); font-weight:450 }
+#memory-form :is(input:not([type=checkbox]),textarea,select) { box-sizing:border-box; width:100%; min-width:0; font:inherit; font-weight:400; line-height:1.5; border:1px solid var(--control-border); border-radius:7px; color:var(--ink); background:var(--surface-subtle); padding:8px 10px }
+#memory-form textarea { resize:vertical }
+#memory-form footer { margin-top:18px; justify-content:flex-end }
+#settings-page #memory-remove { margin-right:auto; color:var(--danger,light-dark(#a23232,#ff9999)) }
+@media(max-width:600px) {
+  #memory-list header span { margin:0 }
+  .memory-row { grid-template-columns:minmax(0,1fr) 40px 40px }
+  #memory-list header { gap:4px }
+}
+#lead-preferences-status { margin:8px 0 }
+#lead-preferences-status:empty { display:none }
+#lead-preferences-fields,.lead-preference-row fieldset { border:0; padding:0; margin:0; min-inline-size:0 }
+.lead-preference-legend { position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+#lead-preference-options { border-top:1px solid var(--line) }
+.lead-preference-row { display:grid; grid-template-columns:minmax(130px,1fr) minmax(0,3fr); gap:6px 14px; padding:10px 0; border-bottom:1px solid var(--line) }
+.lead-preference-row fieldset { display:grid; gap:3px }
+.lead-preference-row fieldset:disabled { color:var(--muted) }
+.lead-preference-choice,.lead-preference-include { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:7px; padding:3px 5px; border-radius:5px; font-size:13px }
+.lead-preference-include { align-self:start; font-weight:650; padding-inline:0 }
+.lead-preference-choice:has(input:checked:enabled) { background:var(--accent-soft) }
+.lead-preference-row input { margin:3px 0 0; accent-color:var(--accent) }
+.lead-preference-custom { margin:4px 0 0 24px }
+.lead-preference-custom textarea { width:100%; min-height:64px; padding:7px 9px; resize:vertical; border:1px solid var(--control-border); border-radius:6px; background:var(--surface); color:var(--ink); font:inherit; font-size:13px }
+.lead-preferences-preview { margin:16px 0 12px; padding:12px 14px; border:1px solid var(--line); border-left:3px solid var(--accent-edge); border-radius:8px; background:var(--surface-subtle) }
+.lead-preferences-preview h3 { margin:0 0 8px; font-size:14px }
+#lead-preferences-preview { display:grid; gap:9px; font-size:13px; overflow-wrap:anywhere }
+#lead-preferences-preview h4 { margin:0 0 2px; font-size:12px }
+#lead-preferences-preview p { margin:0; white-space:pre-wrap }
+#lead-preferences-preview > p { color:var(--muted) }
 #procedure-question:not([hidden]) {margin:10px 20px;padding:12px;border:1px solid var(--line);overflow:auto;max-height:40vh}
-.settings-panel { max-width:540px; border-block-start:1px solid var(--line) }
+@media(max-width:950px) {
+ #settings-page { grid-template-columns:minmax(0,1fr); gap:14px }
+ .settings-nav { position:static; display:flex; flex-wrap:wrap; border-bottom:1px solid var(--line) }
+}
+@media(max-width:490px) {
+ .procedure-modes { grid-template-columns:minmax(0,1fr) }
+ .procedure-step { grid-template-columns:auto minmax(0,1fr) }
+ .procedure-step :is(select,.step-owner) { grid-column:2 }
+ .lead-preference-row { grid-template-columns:minmax(0,1fr) }
+ .lead-preference-row fieldset { margin-left:16px }
+}
 .setting-row { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; padding:14px 0; border-block-end:1px solid var(--line) }
 .setting-row label { font-size:13px; font-weight:550 }
 .setting-row small { display:block; color:var(--muted); font-size:12px; margin-top:3px }
 .setting-row select { min-width:108px; font:inherit; font-size:12px; color:var(--ink); background:var(--surface-subtle); border:1px solid var(--control-border); border-radius:6px; padding:5px 7px }
 .setting-control { display:flex; align-items:center; gap:8px }
-#lead-approval-settings>div:first-child {flex:1 1 235px}
+#lead-approval-settings>div:first-child,#worker-default-form>div:first-child {flex:1 1 235px}
+[data-settings-pane="approvals"] .setting-row select {min-width:145px;max-width:100%}
+.worker-approval-heading,#confirm-worker-default:not([hidden]) {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:24px}
+.worker-approval-heading h3 {margin:0 auto 0 0;font-size:15px}
+.worker-approval-note {margin:6px 0 8px;font-size:12px;color:var(--muted);line-height:1.5}
+#confirm-worker-default:not([hidden]) {margin:10px 0;padding:10px;border-radius:8px;background:var(--surface-subtle);font-size:13px}
+#confirm-worker-default span {margin-right:auto}
+#worker-approval-list .setting-row {padding:10px 0}
+#worker-approval-list label {display:flex;align-items:center;gap:10px;overflow-wrap:anywhere}
+#worker-approval-list .avatar {flex:none;width:28px;height:28px;border-radius:50%}
+#worker-approval-status:not(:empty) {margin:10px 0;color:var(--accent-ink)}
+#worker-approval-settings {margin-bottom:16px}
 #lead-approval-settings .setting-control button {border:1px solid var(--control-border);background:var(--surface-subtle);color:var(--ink);border-radius:7px;padding:5px 12px;font:inherit;font-size:12px;cursor:pointer}
 #lead-approval-settings .setting-control button:enabled {background:var(--accent);color:var(--surface)}
 #lead-approval-settings .setting-control button:disabled {opacity:.6;cursor:default}
@@ -1080,6 +1277,17 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 #add-agent-form label { display:grid; gap:5px; margin:12px 0; font-size:13px; }
 #add-agent-form input,#add-agent-form select,#add-agent-form textarea { width:100%; font:inherit; padding:8px; border-radius:6px; border:1px solid var(--control-border); color:var(--ink);background:var(--surface-muted);box-sizing:border-box }
 #add-agent-form fieldset { border:1px solid var(--line); border-radius:8px }
+.connector-tools details { margin:8px 0; padding:8px 10px; border:1px solid var(--line); border-radius:7px }
+.connector-tools summary { cursor:pointer; font-weight:550; overflow-wrap:anywhere }
+.connector-tools small { color:var(--muted); overflow-wrap:anywhere }
+.connector-tools details label,#add-agent-form .connector-tools details label { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:3px 8px; margin:9px 0; font-size:13px; overflow-wrap:anywhere }
+.connector-tools details label small { grid-column:2 }
+.connector-tools input[type=checkbox],#add-agent-form .connector-tools input[type=checkbox] { width:auto; margin:2px 0 0 }
+.connector-setup { margin:10px 0 }
+.connector-setup label { display:grid; gap:5px; margin:8px 0 }
+.connector-setup button + button { margin-left:8px }
+.connector-setup a { color:var(--accent-ink) }
+.connector-address { overflow-wrap:anywhere }
 #role-tags { display:flex; flex-wrap:wrap; gap:8px }
 #role-tags label { display:flex; align-items:center; margin:0 }
 #role-tags input { width:auto }

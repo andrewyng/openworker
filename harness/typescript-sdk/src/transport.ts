@@ -69,6 +69,7 @@ export class Transport {
         "application/result",
         "application/progress",
         "provider/auth/result",
+        "review/context/result",
         "safety/result",
       ].includes(method)
     )

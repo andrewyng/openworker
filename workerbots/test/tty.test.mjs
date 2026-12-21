@@ -29,6 +29,26 @@ function terminal(s, steps, args = ["solo"]) {
 const PROMPT = "› $";
 const CTRL_C = "\u0003";
 
+test("a local Lead asks about verification once and restores its Verifier after restart", opts, async t => {
+  const s = await sandbox(t);
+  const prepare = plan([call("workspace__prepare", {})]) + "\r";
+  const screen = await terminal(s, [
+    {expect:PROMPT,send:plan([call("work__list",{})])+"\r"},
+    {expect:"Worked for .*› $",send:prepare},
+    {expect:"How should we verify implementation work.*Always use an independent Verifier",send:"2\r",timeout:30},
+    {expect:"Answered .*Worked for .*› $",send:"/exit\r"},
+  ], []);
+  assert.match(screen,/\[pty\] ok, exit status 0/);
+  assert.equal((screen.match(/Answered · How should we verify/g) ?? []).length,1);
+  const second = await terminal(s, [
+    {expect:PROMPT,send:prepare},
+    {expect:"Worked for .*› $",send:"/worker\r"},
+    {expect:"verifier-1",send:"\x1b"},
+    {expect:PROMPT,send:"/exit\r"},
+  ], []);
+  assert.doesNotMatch(second,/How should we verify implementation work/);
+});
+
 test("a clean team profile shows the cloud and local choices and enters API key setup", opts, async t => {
   const s = await sandbox(t);
   delete s.env.ANTHROPIC_API_KEY;
@@ -305,7 +325,7 @@ test("a busy Board Lead accepts terminal steering and preserves a draft across a
     {expect:PROMPT,send:plan([shell("sleep 4")])+"\r"},
     {expect:"\\$ sleep 4.*Ctrl-C to stop",send:"Focus on the score display\r"},
     {expect:"Guidance saved.*Worked for.*› $",send:"\x1b[Z"},
-    {expect:"Manual approval · Shift\\+Tab to switch",send:plan([write("result.txt","new")])+"\r"},
+    {expect:"Manual · Shift\\+Tab to switch",send:plan([write("result.txt","new")])+"\r"},
     {expect:"Enter to steer Lead",send:"keep this draft",pause:0},
     {expect:"› 1. Allow once",send:"3\r"},
     {expect:"Worked for.*› keep this draft$",send:"\u0015/exit\r"},
@@ -328,7 +348,7 @@ test("worker roster cycles only the selected worker and Enter shows its activity
     {expect:"implementer-1.*Idle.*LLM reviewer.*Tab cycle approval",send:"\t"},
     {expect:"implementer-1 · Manual · Applies to future calls",send:"\r"},
     {expect:"Approvals changed to Manual.*› $",send:"/worker implementer-1 approvals auto\r"},
-    {expect:"implementer-1 · Auto.*› $",send:"/exit\r"},
+    {expect:"implementer-1 · LLM reviewer.*› $",send:"/exit\r"},
   ],["team"]);
   assert.match(output,/implementer-2 +— +Idle +LLM reviewer/);
   assert.deepEqual(readdirSync(s.work),[]);
