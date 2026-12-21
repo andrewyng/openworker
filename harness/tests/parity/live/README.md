@@ -37,3 +37,13 @@ four tests. The exit codes were 1 then 0. The test source remained
 unchanged, Git's whitespace check passed, and a separate loop checked
 39,409 price and coupon combinations. Denial produced no additional
 test invocation.
+
+### M8.3 · Session continuity
+
+Run `node tests/parity/live/continuity.mjs`. With Qwen on Spark the decision
+client reattached after 61 seconds to the identical pending memory call.
+After approval it scheduled a second turn, disconnected again and recovered
+that turn from its submission ID. The journal confirmed actual context
+compaction. Qwen made a memory search and returned the saved random marker
+and original $54.95 expected total. The registration host and server stayed
+online throughout. This tests forced compaction, not context exhaustion.
