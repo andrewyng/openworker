@@ -17,8 +17,8 @@
       calls sys.exit() at import if typer is absent, which aborts the freeze.
         py -m venv .venv ; .\.venv\Scripts\pip install -e ".[bedrock]" pyinstaller tzdata typer
 
-  The result is UNSIGNED — first launch shows a SmartScreen warning ("More info" -> "Run anyway").
-  Authenticode signing is a later step.
+  Builds are unsigned by default. Pass -ArtifactSigning with Microsoft SignTool and
+  Artifact Signing metadata configured to sign the app, sidecar and installers.
 
   Experimental (use-at-your-own-risk) connectors are EXCLUDED from this build by default —
   the spec strips coworker.connectors.experimental. Self-builders can opt in with:
@@ -27,7 +27,8 @@
 [CmdletBinding()]
 param(
     # Which installer bundles to produce. Both by default.
-    [string]$Bundles = "nsis,msi"
+    [string]$Bundles = "nsis,msi",
+    [switch]$ArtifactSigning
 )
 $ErrorActionPreference = "Stop"
 
@@ -45,6 +46,15 @@ function Require-Cmd($name) {
 
 Require-Cmd rustc
 Require-Cmd npm
+if ($ArtifactSigning) {
+    foreach ($name in "OPENWORKER_SIGNTOOL", "OPENWORKER_SIGNING_DLIB", "OPENWORKER_SIGNING_METADATA") {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if (!$value -or !(Test-Path -LiteralPath $value -PathType Leaf)) {
+            throw "$name must point to an existing file for Artifact Signing."
+        }
+    }
+    Require-Cmd pwsh
+}
 if (-not (Test-Path $PyInst)) {
     throw "PyInstaller not found at $PyInst. Create the venv and install deps (see header)."
 }
@@ -80,32 +90,60 @@ if (Test-Path $Dst) { Remove-Item -Recurse -Force $Dst }
 Remove-Item -Force (Join-Path $BinDir "openworker-server-$Triple.exe") -ErrorAction SilentlyContinue
 Copy-Item -Recurse -Force $Src $Dst
 Write-Host "    -> $Dst"
+if ($ArtifactSigning) {
+    & (Join-Path $Here "sign_windows.ps1") (Join-Path $Dst "openworker-server.exe")
+}
 
 Write-Host "==> [3/3] tauri build (--bundles $Bundles)" -ForegroundColor Cyan
 # Auto-update artifacts (NSIS setup .exe + minisign .sig): produced only when the updater
 # signing key env is present (CI secret TAURI_SIGNING_PRIVATE_KEY). Keyless builds skip
 # the overlay so dev builds keep working; keyless RELEASES strand installs without
 # auto-update.
-$UpdaterArgs = @()
+$BundleConfig = @{}
 if ($env:TAURI_SIGNING_PRIVATE_KEY) {
-    # Pass the overlay as a FILE: inline JSON loses its quotes through the
-    # PowerShell -> npm.cmd -> cmd hop ("key must be a string", v0.1.3 run).
-    $Overlay = Join-Path ([IO.Path]::GetTempPath()) "ocw-updater-overlay.json"
-    Set-Content -Path $Overlay -Value '{"bundle":{"createUpdaterArtifacts":true}}' -Encoding ascii
-    $UpdaterArgs = @("--config", $Overlay)
+    $BundleConfig.createUpdaterArtifacts = $true
 } else {
     Write-Host "    WARNING: no updater signing key - building WITHOUT auto-update artifacts (not releasable)." -ForegroundColor Yellow
 }
+if ($ArtifactSigning) {
+    $signScript = (Join-Path $Here "sign_windows.ps1").Replace('\', '/')
+    $BundleConfig.windows = @{
+        signCommand = @{
+            cmd = "pwsh"
+            args = @("-NoProfile", "-NonInteractive", "-File", $signScript, "%1")
+        }
+    }
+}
+$ConfigArgs = @()
+if ($BundleConfig.Count) {
+    # Pass a file because inline JSON loses its quotes through npm.cmd.
+    $Overlay = Join-Path ([IO.Path]::GetTempPath()) "ocw-windows-overlay-$PID.json"
+    $json = @{ bundle = $BundleConfig } | ConvertTo-Json -Depth 5
+    [IO.File]::WriteAllText($Overlay, $json)
+    $ConfigArgs = @("--config", $Overlay)
+}
 Push-Location $Gui
 try {
-    & npm run tauri build -- --bundles $Bundles @UpdaterArgs
+    & npm run tauri build -- --bundles $Bundles @ConfigArgs
     if ($LASTEXITCODE -ne 0) { throw "tauri build failed (exit $LASTEXITCODE)" }
 }
 finally {
     Pop-Location
+    if ($ConfigArgs.Count) { Remove-Item -LiteralPath $Overlay }
 }
 
 $BundleDir = Join-Path $Gui "src-tauri\target\release\bundle"
+if ($ArtifactSigning) {
+    foreach ($bundle in ($Bundles -split ',')) {
+        $filter = if ($bundle -eq "msi") { "*.msi" } else { "*.exe" }
+        $installers = @(Get-ChildItem (Join-Path $BundleDir $bundle) -Filter $filter -File)
+        if (!$installers.Count) { throw "No $bundle installer produced." }
+        foreach ($installer in $installers) {
+            & $env:OPENWORKER_SIGNTOOL verify /pa /tw $installer.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Verification failed for $($installer.Name)." }
+        }
+    }
+}
 Write-Host ""
 Write-Host "Done. Installers under: $BundleDir" -ForegroundColor Green
 Get-ChildItem -Path $BundleDir -Recurse -Include *.exe, *.msi -ErrorAction SilentlyContinue |
