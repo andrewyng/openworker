@@ -2205,7 +2205,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-artifacts"
-version = "0.1.0-beta.7"
+version = "0.1.0-beta.10"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -2230,7 +2230,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-compliance"
-version = "0.1.0-beta.7"
+version = "0.1.0-beta.10"
 dependencies = [
  "anyhow",
  "serde",
@@ -2256,7 +2256,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-guardrails"
-version = "0.1.0-beta.7"
+version = "0.1.0-beta.10"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -2269,7 +2269,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-observability"
-version = "0.1.0-beta.7"
+version = "0.1.0-beta.10"
 dependencies = [
  "anyhow",
  "native-tls",
@@ -2290,7 +2290,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-observe"
-version = "0.1.0-beta.7"
+version = "0.1.0-beta.10"
 dependencies = [
  "anyhow",
  "axum",
@@ -2312,7 +2312,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-runtime"
-version = "0.1.0-beta.7"
+version = "0.1.0-beta.10"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2348,7 +2348,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-sdk"
-version = "0.1.0-beta.7"
+version = "0.1.0-beta.10"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -2377,7 +2377,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-security-adapters"
-version = "0.1.0-beta.7"
+version = "0.1.0-beta.10"
 dependencies = [
  "anyhow",
  "openworker-guardrails",
@@ -2392,7 +2392,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-server"
-version = "0.1.0-beta.7"
+version = "0.1.0-beta.10"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -2470,7 +2470,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-service-core"
-version = "0.1.0-beta.7"
+version = "0.1.0-beta.10"
 dependencies = [
  "axum",
  "serde",
@@ -2479,7 +2479,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-store-postgres"
-version = "0.1.0-beta.7"
+version = "0.1.0-beta.10"
 dependencies = [
  "anyhow",
  "native-tls",
@@ -2501,7 +2501,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-telemetry"
-version = "0.1.0-beta.7"
+version = "0.1.0-beta.10"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2524,7 +2524,7 @@ dependencies = [
 
 [[package]]
 name = "openworker-tools"
-version = "0.1.0-beta.7"
+version = "0.1.0-beta.10"
 dependencies = [
  "anyhow",
  "serde",
