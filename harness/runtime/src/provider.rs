@@ -159,6 +159,22 @@ impl Error {
         self.code = Some(code);
         self
     }
+    /// Mark a bad-request rejection of a request that carried a tool image.
+    /// The usual cause is a model or endpoint without image input, but the
+    /// provider's own explanation is never read, so the code only states what
+    /// was sent. Quota, authentication and transient failures keep their code.
+    pub fn with_tool_image(mut self) -> Self {
+        if self.kind == Failure::Configuration
+            && matches!(self.http_status, Some(400 | 404 | 413 | 415 | 422))
+            && matches!(
+                self.code,
+                None | Some("invalid_request_error" | "INVALID_ARGUMENT")
+            )
+        {
+            self.code = Some(TOOL_IMAGE_REJECTED);
+        }
+        self
+    }
     pub fn retryable(&self) -> bool {
         matches!(
             self.kind,
@@ -167,6 +183,28 @@ impl Error {
                 | Failure::Transport
                 | Failure::IncompleteStream
         ) && self.retry_after.is_none_or(|s| s <= 30)
+    }
+}
+
+pub const TOOL_IMAGE_REJECTED: &str = "request_with_tool_image_rejected";
+
+/// True when the outbound history still carries pixels returned by a tool.
+pub fn carries_tool_image(history: &[Value]) -> bool {
+    history.iter().any(|item| {
+        item["type"] == "function_call_output"
+            && item["output"]
+                .as_array()
+                .is_some_and(|parts| parts.iter().any(|p| p["type"] == "input_image"))
+    })
+}
+
+pub(crate) fn tool_image_rejection(history: &[Value], error: anyhow::Error) -> anyhow::Error {
+    if !carries_tool_image(history) {
+        return error;
+    }
+    match error.downcast::<Error>() {
+        Ok(error) => error.with_tool_image().into(),
+        Err(error) => error,
     }
 }
 
@@ -232,6 +270,87 @@ mod diagnostics_tests {
         assert_eq!(
             Error::request_failed(refused).code,
             Some("connection_refused")
+        );
+    }
+
+    #[test]
+    fn tool_image_rejection_marks_only_bad_requests_that_carried_an_image() {
+        let with_image = [
+            json!({"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,YQ=="}]}),
+            json!({"type":"function_call_output","call_id":"c","output":[
+                {"type":"input_text","text":"shot"},
+                {"type":"input_image","image_url":"data:image/png;base64,YQ=="}
+            ]}),
+        ];
+        let without = [
+            with_image[0].clone(),
+            json!({"type":"function_call_output","call_id":"c","output":"shot"}),
+            json!({"type":"function_call_output","call_id":"d","output":[{"type":"input_text","text":"shot"}]}),
+        ];
+        assert!(carries_tool_image(&with_image));
+        assert!(!carries_tool_image(&without));
+        let rejected = |status: u16, code: &str| {
+            let mut e = Error::new(classify(status, code));
+            e.http_status = Some(status);
+            e.code = upstream_code(&json!({"code":code}));
+            e
+        };
+        let code = |history: &[Value], e: Error| {
+            let e = tool_image_rejection(history, e.into());
+            let e = e.downcast_ref::<Error>().unwrap();
+            (e.kind, e.code)
+        };
+        for (status, upstream) in [
+            (400, ""),
+            (400, "invalid_request_error"),
+            (400, "INVALID_ARGUMENT"),
+            (404, ""),
+            (415, ""),
+            (422, ""),
+        ] {
+            assert_eq!(
+                code(&with_image, rejected(status, upstream)),
+                (Failure::Configuration, Some(TOOL_IMAGE_REJECTED)),
+                "{status} {upstream}"
+            );
+        }
+        // The same rejection without a tool image is reported as before.
+        assert_eq!(
+            code(&without, rejected(400, "")),
+            (Failure::Configuration, None)
+        );
+        assert_eq!(
+            code(&without, rejected(400, "invalid_request_error")).1,
+            Some("invalid_request_error")
+        );
+        // Other causes keep their own classification and code.
+        assert_eq!(
+            code(&with_image, rejected(429, "insufficient_quota")),
+            (Failure::Configuration, Some("insufficient_quota"))
+        );
+        assert_eq!(
+            code(&with_image, rejected(401, "invalid_api_key")),
+            (Failure::Authentication, Some("invalid_api_key"))
+        );
+        assert_eq!(code(&with_image, rejected(429, "")).0, Failure::RateLimit);
+        assert_eq!(code(&with_image, rejected(503, "")).0, Failure::Transient);
+        assert_eq!(
+            code(&with_image, rejected(400, "context_length_exceeded")),
+            (Failure::ContextOverflow, Some("context_length_exceeded"))
+        );
+        // A failure inside a stream has no HTTP status and is left alone.
+        assert_eq!(
+            code(&with_image, Error::new(Failure::Configuration)),
+            (Failure::Configuration, None)
+        );
+        // Errors that are not provider errors pass through untouched.
+        let other = tool_image_rejection(&with_image, anyhow::anyhow!("local failure"));
+        assert_eq!(other.to_string(), "local failure");
+        let mut e = rejected(400, "").with_tool_image();
+        e.api = Some(crate::model_api::Api::ChatCompletions);
+        assert_eq!(
+            serde_json::to_value(e.diagnostic()).unwrap(),
+            json!({"category":"configuration","retryable":false,"http_status":400,"api":"chat-completions","code":"request_with_tool_image_rejected"})
         );
     }
 

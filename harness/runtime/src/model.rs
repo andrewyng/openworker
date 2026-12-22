@@ -197,6 +197,7 @@ impl Model {
         }
         self.request(instructions, history, tools, limit as usize, None, tx)
             .await
+            .map_err(|e| crate::provider::tool_image_rejection(history, e))
     }
     pub async fn next(
         &self,
@@ -220,6 +221,7 @@ impl Model {
         }
         self.request(instructions, history, tools, 8192, None, tx)
             .await
+            .map_err(|e| crate::provider::tool_image_rejection(history, e))
     }
     async fn request(
         &self,
@@ -650,7 +652,7 @@ impl Model {
                 &self.name,
                 self.connection.as_ref().map(|(_, s)| s.identity.as_str()),
             );
-            let history = crate::chat_completions::body_with_binding(
+            let history = crate::chat_completions::gemini_projection(
                 &self.name,
                 instructions,
                 history,
