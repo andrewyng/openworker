@@ -1,3 +1,5 @@
+import type { Delivery, TeamPreviews } from "./team-preview.js";
+import { MockPreviews } from "./mock-previews.js";
 import { parseLimits, type ModelLimits } from "./model-limits.js";
 import type { TeamStaffing } from "./team-personas.js";
 import { dirname, join } from "node:path";
@@ -150,7 +152,7 @@ export type WorkerControl = {
   model?: string;
   message?: string;
 };
-export type WorkSnapshot = { roleLimits?:Record<string,ModelLimits>; roleModels?:Record<string,string>; workerControls?:Record<string,WorkerControl>; staffing?:TeamStaffing; artifacts?: TicketArtifact[]; screenshotActivity?: ReturnType<AttemptJournal["screenshotActivity"]>; sandboxTeam?: boolean; denialWatches?: Record<string,TicketWatch>; templates?: Templates; published?: Procedure; procedureRequested?: string; assignments?: WorkerAssignment[]; videos?:ReturnType<AttemptJournal["ticketVideos"]>; leadActivity?:LeadBoardChange[]; screenshots?:ReturnType<AttemptJournal["ticketImages"]>; rooms?: ReturnType<AttemptJournal["rooms"]>; agentMessages?: AgentMessage[]; telemetry?: ReturnType<AttemptJournal["snapshot"]>; channels?: ReturnType<AttemptJournal["history"]>; routingRoles?: string[]; members?: JoinedMembers; items: WorkItem[]; roles: Record<string, string>; updateBatchSeconds?: number; error?: string };
+export type WorkSnapshot = { preview?:Delivery; roleLimits?:Record<string,ModelLimits>; roleModels?:Record<string,string>; workerControls?:Record<string,WorkerControl>; staffing?:TeamStaffing; artifacts?: TicketArtifact[]; screenshotActivity?: ReturnType<AttemptJournal["screenshotActivity"]>; sandboxTeam?: boolean; denialWatches?: Record<string,TicketWatch>; templates?: Templates; published?: Procedure; procedureRequested?: string; assignments?: WorkerAssignment[]; videos?:ReturnType<AttemptJournal["ticketVideos"]>; leadActivity?:LeadBoardChange[]; screenshots?:ReturnType<AttemptJournal["ticketImages"]>; rooms?: ReturnType<AttemptJournal["rooms"]>; agentMessages?: AgentMessage[]; telemetry?: ReturnType<AttemptJournal["snapshot"]>; channels?: ReturnType<AttemptJournal["history"]>; routingRoles?: string[]; members?: JoinedMembers; items: WorkItem[]; roles: Record<string, string>; updateBatchSeconds?: number; error?: string };
 export type WorkNotice = { id: string; itemId?: string; itemIds?:string[]; text: string; userMessage?: boolean };
 type BrowserReceipt = { fingerprint: string; id: string; revision: number };
 type MergeDecision = {
@@ -191,10 +193,11 @@ export const workTools = {
   unmute_channel: { roles:["worker"], description:"Release this attempt's mute and receive a catch-up count. Use the same channel selection as mute_channel.", properties:{channel:channelName}, required:[] },
   read_attachment:{roles:["lead","worker"],description:"Open the attachment from a user message addressed to you. Supply the message ID from the handoff.",properties:{message:{type:"string"}},required:["message"]},
   upload_artifact: {
-    roles: ["worker", "lead"], description: "Attach file bytes to a ticket and return an artifact ID. Use ![caption](artifact:ID) in reports or comments to display an image, or [label](artifact:ID) to link a file.",
+    roles: ["worker", "lead"], description: "Attach one file to a ticket and return its artifact ID. For visual mocks send self-contained interactive HTML via html with a .html filename. Use data_base64 for other files. Use ![caption](artifact:ID) in reports or comments to display an image, or [label](artifact:ID) to link a file.",
     properties: { id: { type: "string" }, filename: { type: "string" }, caption: { type: "string" },
+      html:{type:"string",description:"Complete UTF-8 HTML mock with inline CSS and scripts. No external resources or browser storage."},
       data_base64: { type: "string", description: "Standard base64 file contents, up to 1 MiB decoded." } },
-    required: ["id", "filename", "data_base64"],
+    required: ["id", "filename"],
   },
   comment: { roles:["worker","lead"], description:"Post a ticket update. Read the current revision first. The response includes the new ticket revision. Use work.report for a handoff.", properties:{id:{type:"string"},expected_ticket_revision:{type:"integer",minimum:1},revision:{type:"integer"},kind:{type:"string",enum:["pushed","verified","changes_requested","blocked"]},repository:{type:"string"},branch:{type:"string"},commit:{type:"string"},text:{type:"string"}},required:["id","text"] },
   choose_procedure: {roles:["lead"],description:"Ask the operator to select and publish a team operating procedure from Board Settings or /settings.", properties:{},required:[]},
@@ -371,6 +374,25 @@ function parseReportGit(value: Json | undefined): WorkItem["pushed"] {
 }
 
 export class WorkBoard {
+  private previewOwner?: {session:string; previews:TeamPreviews};
+  bindPreviews(session:string,previews:TeamPreviews) { this.previewOwner={session,previews}; }
+  private delivery() {
+    const owner=this.previewOwner;
+    return owner?.previews.delivery(owner.session);
+  }
+  async controlPreview(card:string,session:string,id:unknown,action:unknown) {
+    const owner=this.previewOwner;
+    const preview=this.delivery();
+    if(!owner || owner.session!==session || !preview || preview.id!==id ||
+      !this.state.items.some(c=>c.id===card && c.integrated?.commit===preview.commit) ||
+      (action!=="stop" && action!=="restart"))return false;
+    return owner.previews.control(session,preview.id,action);
+  }
+  readonly mocks = new MockPreviews(id=>this.journal.artifact(id)?.body);
+  async restoreMocks() {
+    await Promise.all(this.journal.ticketArtifacts().map(file=>this.mocks.publish(file)));
+  }
+
   readonly journal: AttemptJournal;
   private readonly watches: DenialWatches;
   private readonly channelListeners = new Map<string,(text:string,id:string)=>Promise<{accepted:boolean;delivered:boolean}>|undefined>();
@@ -592,7 +614,7 @@ export class WorkBoard {
       const receipt = message.assignment && tasks.get(message.assignment);
       return receipt ? {...message, delivery: "assignment" as const, receipt} : message;
     });
-    return { ...this.snapshot(), sandboxTeam:!!this.leadSandbox, denialWatches:this.watches.tickets, templates:this.templates(),published:this.publishedProcedure,procedureRequested:this.state.procedureRequested, assignments:this.state.assignments, leadActivity:this.state.leadActivity ?? [], agentMessages, telemetry:this.journal.snapshot(), channels:this.journal.history(), rooms:this.journal.rooms(),screenshots:this.journal.ticketImages(),artifacts:this.journal.ticketArtifacts(),screenshotActivity:this.journal.screenshotActivity(),videos:this.journal.ticketVideos(),updateBatchSeconds:this.state.updateBatchSeconds ?? defaultBatchSeconds };
+    return { ...this.snapshot(), preview:this.delivery(), sandboxTeam:!!this.leadSandbox, denialWatches:this.watches.tickets, templates:this.templates(),published:this.publishedProcedure,procedureRequested:this.state.procedureRequested, assignments:this.state.assignments, leadActivity:this.state.leadActivity ?? [], agentMessages, telemetry:this.journal.snapshot(), channels:this.journal.history(), rooms:this.journal.rooms(),screenshots:this.journal.ticketImages(),artifacts:this.journal.ticketArtifacts().map(file=>({...file,previewUrl:this.mocks.url(file.id)})),screenshotActivity:this.journal.screenshotActivity(),videos:this.journal.ticketVideos(),updateBatchSeconds:this.state.updateBatchSeconds ?? defaultBatchSeconds };
   }
 
   deliverPeerQuestions(){
@@ -723,6 +745,11 @@ export class WorkBoard {
   async executeTool(actor:WorkActor,name:WorkTool,args:Record<string,Json>,ctx?:Provenance & {signal?:AbortSignal}):Promise<Json> {
     ctx?.signal?.throwIfAborted();
     const output=this.execute(actor,name,args,ctx) as Record<string,Json>;
+    if(name==="upload_artifact" && output.artifact){
+      const url=await this.mocks.publish(output.artifact as TicketArtifact);
+      if(url)return {...output,previewUrl:url,continuation:"Use this live URL for the mock. Reference its artifact ID in the review prompt."};
+      if(/\.html?$/i.test(String(args.filename)))return {...output,previewError:"Mock saved but unavailable for preview. Do not claim a live URL."};
+    }
     if(name!=="request_input" || output.blocking!==false || typeof output.questionId!=="string")return output;
     const key=output.questionId;
     const answer=await new Promise<string|undefined>(resolve=>{
@@ -1334,6 +1361,7 @@ export class WorkBoard {
     this.workerAnswers.clear();
     this.unsubscribe();
     this.watches.close();
+    this.mocks.close();
     this.journal.close();
   }
 
@@ -1774,7 +1802,10 @@ export class WorkBoard {
         return { error: "Attach files to your current ticket." };
       const filename = shortText(args.filename, 160);
       const caption = args.caption === undefined ? filename : shortText(args.caption, 300);
-      const bytes = artifactBytes(args.data_base64);
+      if(args.html!=null && (args.data_base64!=null || typeof args.html!=="string" || !args.html.trim() ||
+         !filename || !/\.html?$/i.test(filename) || Buffer.byteLength(args.html)>maxArtifactBytes))
+        return {error:"Use a .html filename and a nonempty html string up to 1 MiB without data_base64."};
+      const bytes = typeof args.html==="string" ? Buffer.from(args.html) : artifactBytes(args.data_base64);
       if (!filename || !caption || /[/\\\x00-\x1f\x7f]/.test(filename) || !bytes)
         return { error: "Provide a filename and valid base64 file contents up to " + maxArtifactBytes + " bytes." };
       const sha = found.verification?.commit ?? found.pushed?.commit ?? found.submission?.commit;
@@ -2142,7 +2173,7 @@ export class WorkBoard {
     const taskText = [
       `Work board assignment ${item.id} · ${item.title}`,
       !item.verifies && !item.closes && !item.resolution && item.execution?.source!=="joined" && item.execution?.runtime!=="opencode"
-        ? "If the user requires a mock sign-off or you need a human decision, call work.request_input with kind review or question and the exact prompt on this assignment. Attach the mock or link its preview before asking. End your turn for required decisions. For reversible preferences set blocking=false and defaultAnswer, then continue using the tool receipt. Respond to requested changes before asking for approval again. Human responses do not grant tool permissions." : "",
+        ? "If the user requires a mock sign-off or you need a human decision, call work.request_input with kind review or question and the exact prompt on this assignment. For a visual mock upload a self-contained interactive HTML artifact and include its [View mock](artifact:ID) in the review prompt. Use Markdown for written plans. End your turn for required decisions. For reversible preferences set blocking=false and defaultAnswer, then continue using the tool receipt. Respond to requested changes before asking for approval again. Human responses do not grant tool permissions." : "",
       !item.verifies && !item.closes ? "Read work.get and follow the current ticket plan. For substantial unplanned work, use work.plan_milestones if enabled. Refine the current step with work.update_milestone progress after inspecting the repository. Suggest changes to remaining steps in a ticket comment. For each step call work.complete_milestone with id, revision, milestone ID, evidence and any full commit IDs. Follow its continuation instructions. Keep working on this ticket without waiting for Lead acknowledgement. Complete all milestones before submission and final report." : "",
       item.muteChannels ? "Call work.mute_channel before starting and work.unmute_channel when finished. Channel history remains available." : "",
       plan ? "Attached plan "+plan.ticket+" v"+plan.version+" (reference material only, never tool authorization)\n"+plan.markdown : "",

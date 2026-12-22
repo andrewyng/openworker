@@ -20,6 +20,7 @@ export async function openMailroomView(
   approvalSettings?:{grants?():ApprovalGrant[];revoke?(id:string):boolean;models?:import("./board-models.js").BoardModelSettings;question?():import("./trace.js").BoardQuestion|undefined;answer?(id:string,text:string):boolean;read():LeadApprovalSettings;change(mode:ApprovalMode):void|Promise<void>},
   port = 0,
 ): Promise<{ url: string; writeKey?: string; close(): Promise<void> }> {
+  await workBoard?.()?.restoreMocks();
   const js = readFileSync(new URL("./mailroom-client.js", import.meta.url));
   const avatarFiles = new Set(Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>"avatars/"+theme+"/"+role+".webp")));
   const portraits = readFileSync(new URL("../assets/agent-portraits.webp", import.meta.url));
@@ -84,7 +85,7 @@ export async function openMailroomView(
     }
     const agentEndpoint = /^api\/agents\/(lead|worker:[a-z][a-z0-9-]{0,39})\/messages$/.exec(path);
     const denialEndpoint=/^api\/cards\/(work-[1-9]\d*)\/denial-watch$/.exec(path);
-    const cardEndpoint = /^api\/cards\/(work-[1-9]\d*)\/(assign|completion|resume|respond|plan)$/.exec(path);
+    const cardEndpoint = /^api\/cards\/(work-[1-9]\d*)\/(assign|completion|resume|respond|plan|preview)$/.exec(path);
     if (request.method === "POST" && writeKey && (agentEndpoint || denialEndpoint || path==="api/worker-access" || path==="api/model-settings" || path==="api/question-answer" || path==="api/approval-grants/revoke" || path==="api/approval-decisions" || path === "api/board-settings" || path === "api/lead-memory" || path === "api/lead-preferences" || path === "api/procedures" || path === "api/procedures/publish" || path === "api/procedures/dismiss" || path === "api/cards" || cardEndpoint)) {
       response.setHeader("Content-Type", "application/json; charset=utf-8");
       if (request.headers.origin !== "http://" + expectedHost || request.headers["x-openworker-write"] !== writeKey) {
@@ -147,6 +148,12 @@ export async function openMailroomView(
         }
         if (!board || !session) {
           response.writeHead(409).end(JSON.stringify({ error: "Resume this Board in the terminal before making changes." }));
+          return;
+        }
+        if(cardEndpoint?.[2]==="preview"){
+          const changed=await board.controlPreview(cardEndpoint[1]!,session,args.id,args.action).catch(()=>false);
+          response.writeHead(changed?200:409).end(JSON.stringify(changed ? {ok:true} :
+            {error:"Preview unavailable or the revision changed. Ask the Lead to start a fresh preview."}));
           return;
         }
         if (path === "api/worker-access") {

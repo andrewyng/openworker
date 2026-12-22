@@ -226,6 +226,10 @@ export class CliTeam {
   }
 
   get count(): number { return this.workers.length; }
+  hasLeadTools(room:Mailroom){
+    return this.connectors?.hasActive(this.rosters.get(room)?.roleConnectors?.lead) ?? false;
+  }
+
   leadRoom(id: string): Mailroom | undefined { return this.leadRooms.get(id); }
   board(room: Mailroom): WorkBoard | undefined { return this.boards.get(room); }
 
@@ -265,6 +269,7 @@ export class CliTeam {
         () => Object.fromEntries([...(this.invitations.get(room) ?? [])].map(([name, {worker}]) =>
           [name, {online: worker.online, membership:worker.membership, ...worker.reported}])), ref && this.spawnWorker ? [...new Set([...Object.keys(this.workerRoles),...Object.keys(roleCatalog),...Object.keys(this.rosters.get(room)?.types ?? {})])] : [],this.initializeProcedure && !!ref, ref && canAssignOwners ? (item,named)=>this.allocateOwners(id,room,ref,item,named) : undefined, this.procedureDirectory, this.leadSandbox, () => this.staffing(room), !!this.rosters.get(room)?.seeded && !this.workerRoles.verifier);
       this.boards.set(room, board);
+      if(ref && this.sharedLocal)board.bindPreviews(id,this.previews);
       if (ref && this.sharedLocal && this.rosters.get(room)?.seeded) {
         board.provisionVerifier = () => {
           const roster = this.rosters.get(room)!;
@@ -1020,8 +1025,10 @@ export class CliTeam {
     const staffing: ApplicationTools = { namespace: "team", tools: {
       personas: {
         description: "List predefined personas, enabled worker runtimes, and whether this team can create custom workers.",
-        inputSchema: schema({}),
-        execute: action((_board, room) => ({
+        inputSchema: schema({connectorOffset:{type:"integer",minimum:0}}),
+        execute: action((_board, room, args) => ({
+          ...(args.connectorOffset!==undefined && this.hasLeadTools(room) ?
+            {connectorTools:this.connectors!.catalog(this.rosters.get(room)!.roleConnectors!.lead!,args.connectorOffset)} : {}),
           workerRoles: this.workerRoles, workerControls:_board.snapshot().workerControls ?? {}, customTypes:this.staffing(room).types, roleCatalog, personas: teamPersonas, runtimes: ["openworker", ...this.availableRuntimes], can_spawn: !!this.spawnWorker && this.gitRefs.has(room),
         })),
       },
@@ -1157,7 +1164,7 @@ export class CliTeam {
           }
           const item = board.recordIntegration(args.id, { branch: result.branch, commit: result.commit, submission:result.submission },turnId);
           if (!item) throw new UsageError("The branch was updated but the board could not save its receipt. Inspect the branch before retrying.");
-          return { ...result, item };
+          return { ...result, item, delivery:"For a runnable web app, start and verify a loopback preview of this integration checkout now and give the user the live URL. Leave it running unless the user requested otherwise. Respect approval decisions." };
         }),
       },
     } };
@@ -1339,7 +1346,8 @@ export class CliTeam {
               if (conversation?.id) member.rooms.delete(conversation.id);
               const model = card?.execution?.model ?? member.persona?.model;
               const override=this.workerApproval(room,member.name);
-              const choiceForTask = { ...choice, ...(override ? {mode:override,reviewer:override==="auto-approve" ? choice.reviewer ?? (model ? parseModel(model) : choice.model) : undefined} : {}), ...(model ? {model:parseModel(model)} : {}),limits:card?.execution?.limits };
+              const grants=this.rosters.get(room)?.roleConnectors?.[member.persona?.role ?? ""];
+              const choiceForTask = { ...choice, connectorGrants:this.connectors?.hasActive(grants), ...(override ? {mode:override,reviewer:override==="auto-approve" ? choice.reviewer ?? (model ? parseModel(model) : choice.model) : undefined} : {}), ...(model ? {model:parseModel(model)} : {}),limits:card?.execution?.limits };
               const created = card?.resolution || card?.continuation?.resuming ? await engine.resumeWorker(card.workerSession!,choiceForTask,workspace!.path,!!card.verification) : engine.start(choiceForTask, workspace?.path, !!card?.verification);
               const session = await created.ensureWorkerSession("Worker for " + member.name);
               if(board && this.sharedLocal && !target && engine.harness){
@@ -1514,7 +1522,7 @@ export class CliTeam {
 
   private approval(name: string, approval: Approval, control: MailroomWorkerControl, room: Mailroom, taskId: string, onceOnly=false, localWorkspace?:string): ReturnType<TurnHandlers["onApproval"]> {
     return this.decision("Waiting for tool approval", control,
-      (handlers) => handlers.onApproval(approval, name, room,{signal:control.signal,onceOnly,localWorkspace}), "cancel", { room, view: { agent: "worker:" + name, tool: approval.tool, sessionLabel:boardSessionLabel(approval.tool,onceOnly), taskId,requestKey:approval.session_id+"/"+approval.id,summary:approval.tool,arguments:approval.arguments } });
+      (handlers) => handlers.onApproval(approval, name, room,{signal:control.signal,onceOnly,localWorkspace}), "cancel", { room, view: { agent: "worker:" + name, tool: approval.tool, sessionLabel:boardSessionLabel(approval.tool,onceOnly), taskId,requestKey:approval.session_id+"/"+approval.id,summary:approval.tool,reviewReason:approval.reviewReason,arguments:approval.arguments } });
   }
 
   private question(name: string, question: Question, control: MailroomWorkerControl): ReturnType<TurnHandlers["onQuestion"]> {

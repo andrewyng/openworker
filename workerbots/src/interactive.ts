@@ -95,7 +95,8 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
   const style: Style = makeStyle(io.color);
   const rich = io.isTTY && process.env.TERM !== "dumb";
   const dock = rich ? new TerminalDock(io.output as NodeJS.WriteStream,style) : undefined;
-  const screen = new Screen(dock ?? io.output, { style, spinner: rich, reasoning: options.reasoning, conversation: rich });
+  const screen = new Screen(dock ?? io.output, { style, spinner: rich, reasoning: options.reasoning, conversation: rich,
+    artifactUrl: id=>conversation.workBoard?.mocks.url(id) });
   const teamOnly = ["/attach-plan","/answer","/chat","/settings","/board","/board-links", "/pairing", "/invite-token", "/team-operating-model"];
   const commands = COMMANDS.filter(([signature]) => {
     const name = signature.split(" ")[0]!;
@@ -216,7 +217,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       refreshMode();
     }
   }
-  let activeApproval: {sessionLabel?:string; scope?:ReturnType<typeof ticketApprovalScope>; key:string; room:Conversation["mailroom"]; agent:string; tool:string; summary:string; arguments:Approval["arguments"]; signal?:AbortSignal} | undefined;
+  let activeApproval: {reviewReason?:string; sessionLabel?:string; scope?:ReturnType<typeof ticketApprovalScope>; key:string; room:Conversation["mailroom"]; agent:string; tool:string; summary:string; arguments:Approval["arguments"]; signal?:AbortSignal} | undefined;
 
   async function workspaceView() {
     const conversationForView = conversation;
@@ -231,7 +232,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         return [...queued.filter(row => row !== pending), {
           agent: active.agent, tool: active.tool, taskId: pending?.taskId,
           turnId: pending?.turnId ?? (active.agent === "lead" ? conversationForView.trace.snapshot().turns.at(-1)?.id : undefined),
-          requestKey: active.key, sessionLabel: active.sessionLabel, timedScope:active.scope?.label, timedTicket:active.scope?.ticket, summary: active.summary, arguments: active.arguments,
+          requestKey: active.key, reviewReason:active.reviewReason, sessionLabel: active.sessionLabel, timedScope:active.scope?.label, timedTicket:active.scope?.ticket, summary: active.summary, arguments: active.arguments,
         }];
       }, () => conversation.mailroom === room ? conversation.id : undefined, (key, decision, minutes, range) => {
         const active = activeApproval;
@@ -324,9 +325,12 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       const tool = shortTool(approval.tool);
       const action = toolLine(tool, approval.arguments);
       const panel = await fileApprovalPreview(tool, approval.arguments, rich ? options?.localWorkspace : undefined);
+      const reason=approval.reviewReason && "Reviewer · "+approval.reviewReason;
+      if(reason)panel.details=[reason,"",...panel.details];
       if (worker) panel.title = worker + " · " + panel.title;
       if (!rich) {
         say();
+        if(reason)say(style.dim(reason));
         if (worker) say(style.dim(`Worker · ${worker}`));
         say(`${style.yellow("Allow this?")} ${style.bold(action)}`);
         for (const line of toolDetail(tool, approval.arguments, style)) say("    " + line);
@@ -346,7 +350,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       const requestKey = approval.session_id + "/" + approval.id;
       const withdraw = () => { if (activeApproval?.key === requestKey) prompter.withdrawApproval(); };
       options?.signal?.addEventListener("abort",withdraw,{once:true});
-      activeApproval={sessionLabel:boardSessionLabel(approval.tool,options?.onceOnly),scope,key:requestKey, signal:options?.signal, room:room ?? conversation.mailroom, agent:worker?"worker:"+worker:"lead",tool:approval.tool,
+      activeApproval={reviewReason:approval.reviewReason,sessionLabel:boardSessionLabel(approval.tool,options?.onceOnly),scope,key:requestKey, signal:options?.signal, room:room ?? conversation.mailroom, agent:worker?"worker:"+worker:"lead",tool:approval.tool,
         summary:toolLine(tool,approval.arguments),arguments:approval.arguments};
       try {
       if (conversation.workBoard && activeApproval.room === conversation.mailroom && !views.has(conversation.mailroom)) {

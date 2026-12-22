@@ -371,6 +371,10 @@ A clean original checkout is expected. Review the diff and test the integrated c
 | Integration conflict | Send the listed conflicts back to the builder’s existing checkout. Resolve, run focused checks, commit the merge and submit again. Review the new revision. |
 | Worker interrupted | Inspect its files and side effects before using `/worker resolve` or `/board resolve`. An uncertain outcome can block another assignment. |
 
+### Visual reviews
+
+Use Markdown for written plans. For a visual review the Lead should attach a self-contained HTML mock using `work.upload_artifact` with a `.html` filename and the `html` field. Inline CSS and scripts work. The sandbox blocks external assets and storage. Use **View mock** on the review or open **Resources** to preview or download the HTML. Opening a mock does not approve the design. After a restart, use the fresh link on the Board.
+
 ### Managed static previews
 
 For a local native agent, `preview.start` accepts a committed subdirectory such as `public` containing `index.html`. It serves a snapshot of supported static assets on `127.0.0.1`, with an OS-selected port. Limits are 128 files, 8 MiB per file and 16 MiB total. Keep private files outside the served folder. Other processes on the machine can access the URL.
@@ -390,7 +394,7 @@ Pass the returned ID to `preview.check`. The tool opens a fresh installed Chrome
 }
 ```
 
-Use up to 12 actions. A click matches exact visible text. Key choices are Tab, Enter, Space, Escape and the arrow keys. Check the title, text, stylesheets and focus in the returned observations. The screenshot is optional. Use `preview.stop` with the same ID when done. Start another preview after a new commit. A worker’s preview ends with its assignment, so use the Lead’s integrated preview for delivery.
+Use up to 12 actions. A click matches exact visible text. Key choices are Tab, Enter, Space, Escape and the arrow keys. Check the title, text, stylesheets and focus in the returned observations. The screenshot is optional. Stop temporary checks with `preview.stop`. A worker’s preview ends with its assignment. For web apps the Lead should verify and leave a preview running from the integration checkout unless you opt out. The latest managed static preview appears under **Resources** on the matching ticket. An operator can stop it and restart the same committed folder while the CLI is running. If the integration revision changes, ask the Lead for a new preview. Apps that need a backend use the process tools and a separate readiness check. The static preview controls do not manage arbitrary processes.
 
 ### Activity and usage
 
@@ -448,7 +452,7 @@ roles:
 
 For local native teams, choose **Team → Add agent → Tools** to add a Streamable HTTP endpoint and authorize a connector. Complete OAuth in the browser when required. Choose the tools the role should receive. Reuse the connection from **Settings → MCP connections** and edit grants under **Models & keys → Agent defaults → Manage tools**.
 
-The host brokers calls for active assignments. Native agents of the same role share that role’s grants. Calls follow the agent’s approval policy. The CLI profile can reuse connections across projects. OAuth storage requires the system credential store.
+The host brokers calls for active assignments. Native agents of the same role share that role’s grants. New worker assignments receive connector discovery only with active role grants. Reading the local list of granted tools needs no approval. Invoking an external tool follows the agent’s approval policy. When an automated review escalates a decision, the approval prompt includes the reviewer’s reason if available. The CLI profile can reuse connections across projects. OAuth storage requires the system credential store.
 
 For a project-specific MCP server, register an executable or a loopback Streamable HTTP endpoint. Repeat `--tool` for each allowed tool. Substitute your executable and tool names.
 

@@ -2662,6 +2662,7 @@ function approvalRows(requests: NonNullable<SessionViewSnapshot["approvals"]>, i
       heading = fieldLabel(tool);
     if (ticketAction) heading = tool === "workspace.integrate" ? "Merge the reviewed change?" : "Cancel this ticket?";
     row.append(element("small",(inChat?"Approval needed · ":"")+name+(task?" · "+task.id:"")));
+    if(request.reviewReason)row.append(element("div","Reviewer · "+request.reviewReason,"approval-purpose"));
     approvalBody(row,tool,args,heading,ticketAction,request.justification);
     if (!inChat) {
       const target = request.agent === "lead" && request.turnId
@@ -5275,7 +5276,16 @@ function activityThumbnail(image: TicketImage, card: string, board: TicketBoard)
   return link;
 }
 
-function artifactLink(artifact: TicketArtifact, title = artifact.caption): HTMLAnchorElement {
+function localPreviewLink(title:string,url:string) {
+  const link=element("a",title);
+  link.href=url;
+  link.target="_blank";
+  link.rel="noopener noreferrer";
+  return link;
+}
+
+function artifactLink(artifact: TicketArtifact, title = artifact.caption, download=false): HTMLAnchorElement {
+  if(artifact.previewUrl && !download)return localPreviewLink(title,artifact.previewUrl);
   const link = element("a", title);
   link.href = "artifacts/" + artifact.id;
   link.download = artifact.filename;
@@ -5283,6 +5293,11 @@ function artifactLink(artifact: TicketArtifact, title = artifact.caption): HTMLA
 }
 
 function artifactResource(artifact: TicketArtifact, board: TicketBoard): HTMLElement {
+  if(artifact.previewUrl){
+    const row=element("div",undefined,"operator-actions");
+    row.append(artifactLink(artifact),artifactLink(artifact,"Download HTML",true));
+    return row;
+  }
   if (!artifact.mediaType.startsWith("image/")) return artifactLink(artifact);
   const figure = element("figure", undefined, "evidence-figure");
   const link = ticketImageLink({path:"artifacts/" + artifact.id,caption:artifact.caption},artifact.card,board);
@@ -5834,7 +5849,12 @@ function operatorPanel(card:WorkItem,board:NonNullable<typeof data.workBoard>) {
   panel.append(element("h3",request ? request.by+(review ? " requested a review" : " asked a question") :
     writeKey ? "Assigned to you" : "Assigned to the local operator"));
   if (request) panel.append(ticketMarkdown(request.prompt,{card:card.id,board}));
-  if (review && [board.screenshots,board.videos,board.artifacts].some(files=>files?.some(file=>file.card===card.id))) {
+  const mock=review && board.artifacts?.slice().reverse().find(file=>file.card===card.id && file.previewUrl &&
+    (request.prompt.includes("artifact:"+file.id) || request.prompt.includes(file.previewUrl)));
+  if(mock){
+    if(!request.prompt.includes("[View mock](artifact:"+mock.id+")"))panel.append(artifactLink(mock,"View mock"));
+  }
+  else if (review && [board.screenshots,board.videos,board.artifacts].some(files=>files?.some(file=>file.card===card.id))) {
     const resources=element("button","View attachments","task-action");
     resources.type="button";
     resources.onclick=()=>{
@@ -6046,6 +6066,30 @@ function renderWork(): void {
     resources.push(element("h3", "OpenShell sandbox · " + assignment.worker + " · " + assignment.ref),
       element("p", name + " (" + id + ")\nGateway " + gateway + " · Workspace " + gatewayWorkspace));
   }
+  const preview=board.preview?.commit===card.integrated?.commit ? board.preview : undefined;
+  if(preview){
+    const row=element("div",undefined,"operator-actions");
+    if(preview.url)row.append(localPreviewLink("Open app",preview.url));
+    else row.append(element("span","Preview stopped"));
+    row.append(element("small",preview.directory+" · "+preview.commit.slice(0,8)));
+    if(writeKey){
+      const button=element("button",preview.url?"Stop preview":"Restart preview","task-action");
+      const status=element("span");
+      status.setAttribute("role","status");
+      button.onclick=async()=>{
+        button.disabled=true;
+        try {
+          const response=await fetch("api/cards/"+card.id+"/preview",{method:"POST",
+            headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},
+            body:JSON.stringify({id:preview.id,action:preview.url?"stop":"restart"})});
+          if(!response.ok)throw new Error((await response.json()).error);
+          await refresh(false);
+        }catch(error){status.textContent=error instanceof Error?error.message:"Could not change preview.";button.disabled=false;}
+      };
+      row.append(button,status);
+    }
+    resources.unshift(element("h3","Local preview"),row);
+  }
   const clips=board.videos?.filter(clip=>clip.card===card.id) ?? [];
   const images=board.screenshots?.filter(image=>image.card===card.id) ?? [];
   if (images.length) {
@@ -6078,7 +6122,7 @@ function renderWork(): void {
   if (!resources.length) resources.push(element("p", "No resources attached to this ticket yet.", "ticket-empty"));
   if (!activity.length) activity.push(element("p", "No activity recorded yet.", "ticket-empty"));
   content.push(ticketDetailTabs(card.id, {Milestones: milestonePanel(card), Acceptance: acceptance, Activity: activity, Resources: resources},
-    images.length + clips.length + artifacts.length + (card.plans?.length ?? 0)));
+    images.length + clips.length + artifacts.length + Number(!!preview) + (card.plans?.length ?? 0)));
   if (writeKey && card.canResume) {
     const resume=element("button","Resume checkpoint","task-action");
     const status=element("p");

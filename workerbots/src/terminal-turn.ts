@@ -96,7 +96,8 @@ export class TerminalReply {
   private fence = false;
   private fenceMarker = false;
 
-  constructor(private readonly style: Style, private readonly width: () => number, private readonly write: (text: string) => void) {}
+  constructor(private readonly style: Style, private readonly width: () => number, private readonly write: (text: string) => void,
+    private readonly artifactUrl?: (id:string)=>string|undefined) {}
 
   push(delta: string): void {
     for (const part of delta.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").split(/(\n|[^\S\n]+)/)) {
@@ -128,6 +129,12 @@ export class TerminalReply {
     }
     if (!this.fence && !this.column && /^#{1,6}$/.test(word)) { this.heading = true; return; }
     if (!this.fence && !this.column && /^[-*]$/.test(word)) word = "•";
+    if (!this.fence && !this.code) {
+      word=word.replace(/\]\(artifact:(art_[a-f0-9]{64})\)/g,(_match,id)=>{
+        const url=this.artifactUrl?.(id);
+        return url ? "] "+url : "] (ticket Resources)";
+      });
+    }
     let output = "";
     let length = 0;
     for (const token of this.fence ? [word] : word.split(/(\*\*|`)/)) {

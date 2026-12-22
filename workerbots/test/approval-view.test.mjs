@@ -436,7 +436,7 @@ test("approval cards describe the action and open the requesting agent's chat", 
   const approvals = [
     {agent:"lead",tool:"workspace.integrate",turnId:"request-turn",requestKey:"fixture-merge",arguments:{id:"work-1",revision:6,commit}},
     {agent:"lead",tool:"work__cancel",arguments:{id:"work-2",revision:4}},
-    {agent:"worker:qa",tool:"coding__run_shell",taskId:"task-1",arguments:{command:longCommand,timeout_seconds:5},justification:"Check the pipeline."},
+    {agent:"worker:qa",tool:"coding__run_shell",taskId:"task-1",arguments:{command:longCommand,timeout_seconds:5},justification:"Check the pipeline.",reviewReason:"The destination is outside the assigned project."},
   ];
   const view = await openMailroomView(room,trace,()=>board,()=>approvals);
   t.after(()=>view.close());
@@ -466,6 +466,7 @@ test("approval cards describe the action and open the requesting agent's chat", 
   assert.equal(await worker.locator("code").textContent(),longCommand);
   assert.equal(await worker.locator("button").count(),0);
   await worker.getByText("Check the pipeline.").waitFor();
+  await worker.getByText("Reviewer · The destination is outside the assigned project.").waitFor();
   assert.ok(await worker.locator(".approval-command").evaluate(el=>el.scrollWidth>el.clientWidth && el.scrollHeight>el.clientHeight));
   assert.doesNotMatch(await worker.innerText(),/timeout|request details/i);
   await worker.getByText("View conversation").click();
@@ -1575,4 +1576,114 @@ test("live tools group around commentary, fold on completion and preview only kn
   await ref("work-1").click();
   await page.waitForURL(/#task\/work-1$/);
   assert.deepEqual(errors,[]);
+});
+
+test("scheduler HTML mock runs outside the Board, keeps its download and opens from the terminal",async t=>{
+  const {TerminalReply}=await import("../dist/terminal-turn.js");
+  const {makeStyle}=await import("../dist/render.js");
+  const {home}=await sandbox(t);
+  const room=new Mailroom(), file=join(home,"board.json");
+  let board=new WorkBoard(file,room,{},()=>false,()=>{});
+  t.after(async()=>{board.close();await room.close()});
+  const lead=(name,args)=>board.executeTool({role:"lead"},name,args,{sessionId:"s",turnId:"t",callId:crypto.randomUUID()});
+  const {item}=await lead("create",{title:"Build me a scheduler app",criteria:"Monthly view"});
+  const id=item.id;
+  const upload=(filename,text)=>lead("upload_artifact",{id,filename,data_base64:Buffer.from(text).toString("base64")});
+  const plan=await upload("plan.md","# Scheduler");
+  assert.equal(plan.previewUrl,undefined);
+  const html='<title>Scheduler mock</title><button onclick="this.textContent=\'Agenda\'">Month</button>';
+  assert.ok((await lead("upload_artifact",{id,filename:"wrong.md",html})).error);
+  assert.ok((await lead("upload_artifact",{id,filename:"wrong.html",html,data_base64:"eA=="})).error);
+  const mock=await lead("upload_artifact",{id,filename:"scheduler.html",html});
+  assert.match(mock.previewUrl,/^http:\/\/127\.0\.0\.1:\d+\//);
+  const prompt="Review the [personal scheduler wireframe](artifact:"+mock.artifactId+").";
+  const request=await lead("request_input",{id,revision:item.revision,kind:"review",prompt});
+  assert.ok(request.item,request.error);
+  let output="";
+  const reply=new TerminalReply(makeStyle(false),()=>100,s=>output+=s,id=>board.mocks.url(id));
+  for(const c of prompt)reply.push(c);
+  reply.finish();
+  assert.ok(output.includes(mock.previewUrl));
+  assert.doesNotMatch(output,/art_/);
+  board.close();
+  board=new WorkBoard(file,room,{},()=>false,()=>{});
+  const view=await openMailroomView(room,new SessionTrace(),()=>board,undefined,()=>"s");
+  t.after(()=>view.close());
+  const browser=await chromium.launch({channel:"chrome"});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  page.setDefaultTimeout(5500);
+  await page.goto(view.url+"#write="+view.writeKey+"&view=task%2F"+id);
+  const link=page.getByRole("link",{name:"View mock",exact:true});
+  const url=await link.getAttribute("href");
+  assert.notEqual(new URL(url).origin,new URL(view.url).origin);
+  assert.notEqual(url,mock.previewUrl);
+  const raw=await fetch(view.url+"artifacts/"+mock.artifactId);
+  assert.match(raw.headers.get("content-disposition"),/^attachment/);
+  assert.equal(await raw.text(),html);
+  assert.equal((await fetch(url+"x")).status,404);
+  assert.equal((await fetch(url,{method:"POST"})).status,404);
+  const popup=page.waitForEvent("popup");
+  await link.click();
+  const mockPage=await popup;
+  await mockPage.getByRole("button",{name:"Month"}).click();
+  assert.equal(await mockPage.locator("button").textContent(),"Agenda");
+  assert.equal(await mockPage.evaluate(()=>window.opener===null),true);
+  assert.equal(await mockPage.evaluate(()=>{try{localStorage.getItem("x");return false}catch{return true}}),true);
+  assert.equal(board.snapshot().items[0].humanRequest.kind,"review");
+  await page.getByRole("button",{name:"Approve",exact:true}).click();
+  await until(()=>!board.snapshot().items[0].humanRequest);
+});
+
+test("Daymark delivery binds Resources to the integration revision and restricts restarts to its operator",async t=>{
+  const {execFileSync}=await import("node:child_process");
+  const {TeamPreviews}=await import("../dist/team-preview.js");
+  const {home,work}=await sandbox(t);
+  const git=(...args)=>execFileSync("git",args,{cwd:work,encoding:"utf8"}).trim();
+  git("init","-q");
+  await mkdir(join(work,"public"));
+  await writeFile(join(work,"public/index.html"),"<title>Daymark</title><button>Agenda</button>");
+  const commit=()=>git("-c","user.name=Fixture","-c","user.email=test@localhost","commit","--allow-empty","-qm","Daymark");
+  git("add","public");commit();
+  const sha=git("rev-parse","HEAD");
+  const room=new Mailroom(),file=join(home,"board.json");
+  const seed=new WorkBoard(file,room,{},()=>false,()=>{});
+  const item=seed.execute({role:"lead"},"create",{title:"Build me a scheduler app",criteria:"Month and agenda"},{sessionId:"s",turnId:"t",callId:"create"}).item;
+  seed.close();
+  const {readFile}=await import("node:fs/promises");
+  const state=JSON.parse(await readFile(file,"utf8"));
+  Object.assign(state.items[0],{status:"done",integrated:{commit:sha,branch:"openworker/test"}});
+  await writeFile(file,JSON.stringify(state));
+  const board=new WorkBoard(file,room,{},()=>false,()=>{});
+  const previews=new TeamPreviews();
+  board.bindPreviews("s",previews);
+  const view=await openMailroomView(room,new SessionTrace(),()=>board,undefined,()=>"s");
+  t.after(async()=>{previews.close();await view.close();board.close();await room.close()});
+  const {start}=previews.tools(async()=>({owner:"Lead",path:work})).tools;
+  const launch=await start.execute({directory:"public"},{sessionId:"s",callId:"launch",signal:AbortSignal.timeout(10000)});
+  assert.equal(launch.commit,sha);
+  const browser=await chromium.launch({channel:"chrome"});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  page.setDefaultTimeout(6000);
+  await page.goto(view.url+"#write="+view.writeKey+"&view=task%2F"+item.id);
+  await page.getByRole("tab",{name:"Resources"}).click();
+  const link=page.getByRole("link",{name:"Open app",exact:true});
+  assert.equal(await link.getAttribute("href"),launch.url);
+  const api=view.url+"api/cards/"+item.id+"/preview";
+  const post=(key,id,action)=>fetch(api,{method:"POST",headers:{origin:new URL(view.url).origin,
+    "Content-Type":"application/json","X-OpenWorker-Write":key},body:JSON.stringify({action,id})});
+  assert.equal((await post("viewer",launch.id,"stop")).status,403);
+  assert.equal(await board.controlPreview("work-2","s",launch.id,"stop"),false);
+  assert.equal(await board.controlPreview(item.id,"wrong",launch.id,"stop"),false);
+  await page.getByText("Stop preview",{exact:true}).click();
+  await page.getByText("Restart preview",{exact:true}).click();
+  const url=await link.getAttribute("href");
+  assert.match(await (await fetch(url)).text(),/Daymark/);
+  assert.equal((await post(view.writeKey,launch.id,"stop")).status,409);
+  const current=previews.current("s");
+  assert.equal((await post(view.writeKey,current.id,"stop")).status,200);
+  commit();
+  assert.equal((await post(view.writeKey,current.id,"restart")).status,409);
+  assert.equal(previews.current("s"),undefined);
 });

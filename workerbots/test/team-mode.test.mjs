@@ -166,7 +166,9 @@ test("local native assignments enforce role tools on a shared OAuth MCP connecti
     const session = { id: "session_" + name, async snapshot() { return {}; } };
     const context = { sessionId: session.id, signal: AbortSignal.timeout(3000) };
     return { shared: true, engine: {
-      start() { return {
+      start(choice) {
+        assert.equal(choice.connectorGrants,true);
+        return {
         id: session.id,
         async ensureWorkerSession() { return session; },
         async runTurn() {
@@ -191,6 +193,10 @@ test("local native assignments enforce role tools on a shared OAuth MCP connecti
   const board = team.board(room);
   const registrations = team.sharedRegistrations(Mailroom.tools("lead", () => room), team.mcp.tools("lead", () => ({ board, actor: { role: "lead" } })));
   const gateway = registrations.find(item => item.namespace === "connectors").tools;
+  const personas=registrations.find(item=>item.namespace==="team").tools.personas;
+  const catalog=async()=> (await personas.execute({connectorOffset:0},
+    {sessionId:lead,turnId:"turn",signal:AbortSignal.timeout(3000)})).connectorTools;
+  assert.equal(await catalog(),undefined);
   const view = await openMailroomView(room, new SessionTrace(), () => board, undefined, () => lead, undefined,
     (session, action, args) => team.workerAccess(session, action, args));
   t.after(() => view.close());
@@ -229,6 +235,9 @@ test("local native assignments enforce role tools on a shared OAuth MCP connecti
   const add = (name, role, tool) => operator("add", {
     name, role, connectorTools: [grant(tool)], previousTools: [],
   });
+  await operator("set-role-tools",{role:"lead",connectorTools:[grant("read_ticket")],previousTools:[]});
+  assert.deepEqual((await catalog()).tools.map(tool=>tool.name),["read_ticket"]);
+  assert.equal(endpoint.calls.length,0);
   await add("builder", "implementer", "write_ticket");
   await operator("add", { name: "builder-two", role: "implementer" });
   await add("inspector", "verifier", "read_ticket");
@@ -257,6 +266,7 @@ test("local native assignments enforce role tools on a shared OAuth MCP connecti
   const outside = { sessionId: "session_builder", signal: new AbortController().signal };
   assert.match((await gateway.call_tool.execute({ connection, tool: "write_ticket", arguments: {} }, outside)).error, /unavailable/);
   await operator("connector-disconnect", { connection });
+  assert.equal(await catalog(),undefined);
   assert.equal(credentials.size, 0);
   assert.equal((await operator("connector-list")).connections[0].status, "disconnected");
 });

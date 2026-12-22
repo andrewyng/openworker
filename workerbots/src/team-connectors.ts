@@ -185,6 +185,13 @@ export class TeamConnectors {
     this.store = new ConnectorStore(home, credentials);
   }
 
+  hasActive(grants:ConnectorGrant[] = []) {
+    return grants.some(grant=>{
+      const connection=this.store.get(grant.connection);
+      return connection?.status==="connected" && connection.tools.some(t=>t.name===grant.tool);
+    });
+  }
+
   connections() {
     return this.store.list().map(({ tools, ...row }) => ({
       ...row, tools: tools.map(({ name, description }) => ({ name, ...(description ? { description } : {}) })),
@@ -210,24 +217,28 @@ export class TeamConnectors {
     return row;
   }
 
+  catalog(grants:ConnectorGrant[], start:Json|undefined) {
+    const tools = grants.flatMap(grant => {
+      const connection = this.store.get(grant.connection);
+      const tool = connection?.status === "connected" && connection.tools.find(tool => tool.name === grant.tool);
+      return tool ? [{ connection: grant.connection, label: connection!.label, ...tool }] : [];
+    });
+    const offset = typeof start === "number" && Number.isSafeInteger(start) && start >= 0 ? start : 0;
+    const page = tools.slice(offset, offset + 3);
+    return publicResult({ tools: page, ...(offset + page.length < tools.length ? { nextOffset: offset + page.length } : {}) });
+  }
+
   applicationTools(scope: (session: string) => RoleGrantCheck): ApplicationTools {
     return { namespace: "connectors", tools: {
       list_tools: {
         description: "List the connected MCP tools available to this assignment, including names and input schemas.",
         inputSchema: { type: "object", additionalProperties: false, properties: { offset: { type: "integer", minimum: 0 } } },
         execute: (args, context) => {
-          const tools = scope(context.sessionId)().flatMap(grant => {
-            const connection = this.store.get(grant.connection);
-            const tool = connection?.status === "connected" && connection.tools.find(tool => tool.name === grant.tool);
-            return tool ? [{ connection: grant.connection, label: connection!.label, ...tool }] : [];
-          });
-          const offset = typeof args.offset === "number" && Number.isSafeInteger(args.offset) && args.offset >= 0 ? args.offset : 0;
-          const page = tools.slice(offset, offset + 3);
-          return publicResult({ tools: page, ...(offset + page.length < tools.length ? { nextOffset: offset + page.length } : {}) });
+          return this.catalog(scope(context.sessionId)(),args.offset);
         },
       },
       call_tool: {
-        description: "Call one allowed MCP tool. Use connectors.list_tools to find its connection ID, name and argument schema.",
+        description: "Call a tool already granted to this role, using its connection ID, name and argument schema.",
         inputSchema: { type: "object", required: ["connection", "tool", "arguments"], additionalProperties: false,
           properties: { connection: { type: "string" }, tool: { type: "string" }, arguments: { type: "object" } } },
         execute: async (args, context) => {

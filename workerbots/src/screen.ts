@@ -35,6 +35,7 @@ export interface ScreenOptions {
   spinner: boolean;
   reasoning: boolean;
   conversation?: boolean;
+  artifactUrl?: (id:string)=>string|undefined;
   /** Where the agent's own words go, when that differs from the activity lines. */
   textOut?: Writable;
 }
@@ -169,7 +170,7 @@ export class Screen {
           this.flushActions();
           if (!this.reply) {
             if (this.last !== "none") this.side.line("");
-            this.reply = new TerminalReply(this.style, () => (this.out as NodeJS.WriteStream).columns || 80, text => this.text.write(text));
+            this.reply = new TerminalReply(this.style, () => (this.out as NodeJS.WriteStream).columns || 80, text => this.text.write(text), this.options.artifactUrl);
           }
           this.reply.push(event.text);
           this.last = "text";
