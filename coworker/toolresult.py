@@ -19,6 +19,7 @@ JSON: only the largest string field(s) are bounded, everything else is untouched
 
 from __future__ import annotations
 
+import heapq
 import json
 import re
 from pathlib import Path
@@ -118,15 +119,13 @@ def bound_tool_result(
 
     if isinstance(result, dict):
         out: dict[str, Any] = dict(result)
-        # Bound the largest string field, re-measure, repeat for the next largest if the
-        # whole message is still over budget (a result can carry two big fields).
-        for _ in range(4):
-            key = max(
-                (k for k, v in out.items() if isinstance(v, str)),
-                key=lambda k: _nbytes(out[k]),
-                default=None,
-            )
-            if key is None or _nbytes(out[key]) < _MIN_KEEP:
+        # Visit each field at most once. A minimum-sized preview can still be the
+        # largest field, and spilling it again would overwrite the original text.
+        keys = heapq.nlargest(
+            4, (k for k, v in out.items() if isinstance(v, str)), key=lambda k: _nbytes(out[k])
+        )
+        for key in keys:
+            if _nbytes(out[key]) < _MIN_KEEP:
                 break
             others = _nbytes(serialize_result({k: v for k, v in out.items() if k != key}))
             budget = max_bytes - others - _MARKER_RESERVE
