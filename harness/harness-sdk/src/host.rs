@@ -419,7 +419,7 @@ impl Host {
         if let Some(store) = &sqlite {
             store.configure_observer_capture(config.desktop.integration_policies.clone())?;
         }
-        let catalog = catalog::Catalog::open(&config.state_dir)?;
+        let catalog = catalog::Catalog::open(&config.state_dir, &config.desktop.data_options)?;
         let callbacks = crate::callbacks::Bridge::new();
         let provider_callbacks = crate::provider_callbacks::Bridge::new(callbacks.events.clone());
         let review_callbacks = crate::review_callbacks::Bridge::new(callbacks.events.clone());
@@ -469,7 +469,7 @@ impl Host {
         let mut connections = openworker_runtime::connections::Manager::open(&config.state_dir)?;
         connections.set_integrations(integrations.clone())?;
         let connections = Arc::new(connections);
-        let mut definitions = catalog::merge(&config.agents, catalog.load()?)?;
+        let mut definitions = catalog.merge(&config.agents, catalog.load()?)?;
         let flat = crate::agents::compile::flatten(&definitions)?;
         ensure!(
             flat.keys().all(|id| !id.starts_with("tt_")),
@@ -790,7 +790,7 @@ impl Host {
             .get(&agent.id)
             .cloned();
         if let Some(existing) = existing {
-            if let Some(conflict) = crate::AgentDefinitionConflict::between(&existing, &agent)? {
+            if let Some(conflict) = self.catalog.conflict(&existing, &agent)? {
                 if self.config.desktop.tool_fingerprinting {
                     return Err(conflict.into());
                 }
@@ -799,7 +799,10 @@ impl Host {
             // Persist a definition originally supplied in HostConfig when the
             // application explicitly registers it through this API.
             self.catalog.insert(&agent)?;
-            let registry = self.registry.read().unwrap();
+            let mut registry = self.registry.write().unwrap();
+            if catalog::Catalog::memory_changed(&existing, &agent) {
+                registry.definitions.insert(agent.id.clone(), agent.clone());
+            }
             return Ok(json!({"agent":registry.agents[&agent.id],"duplicate":true}));
         }
         {
