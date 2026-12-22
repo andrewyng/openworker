@@ -3125,6 +3125,7 @@ export function detectProvider(apiKey: string): string | null {
   if (!key) return null;
   if (key.startsWith("sk-ant-")) return "anthropic";
   if (key.startsWith("sk-orca-")) return "orcarouter";
+  if (key.startsWith("sk-nc-")) return "nodecode";
   if (key.startsWith("sk-or-")) return "openrouter";
   if (key.startsWith("AIza")) return "gemini";
   if (key.startsWith("nvapi-")) return "nvidia";

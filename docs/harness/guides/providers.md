@@ -10,6 +10,7 @@ The session saves its resolved model. Unavailable models fail explicitly.
 | Anthropic | Native Messages | `name: "Anthropic", api: "anthropic"` |
 | Google Gemini | Google OpenAI-compatible Chat Completions | Google's `/v1beta/openai` base URL and a Gemini API key |
 | Sarvam AI | Chat Completions | `https://api.sarvam.ai/v2` base URL and a Sarvam API key |
+| Nodecode | Chat Completions | `https://api.nodecode.ai/v1` base URL and a Nodecode API key |
 | OpenRouter or a compatible proxy | Chat Completions | Custom `baseUrl` and credentials |
 | Ollama / vLLM | Chat Completions | Local base URL and an installed model ID |
 
@@ -90,6 +91,35 @@ harness.set_model_provider(
         .credentials(Credentials::from_env("SARVAM_API_KEY").memory_only()),
 ).await?;
 // Then use Model::new("Sarvam", "sarvam-105b") as the agent's default model.
+```
+<!-- /sdk-tabs -->
+
+**Nodecode.** Nodecode serves `nodecode-cyber-v1` (1M context) through an OpenAI-compatible
+Chat Completions API at `https://api.nodecode.ai/v1`. Create a key at
+[nodecode.ai/account/keys](https://nodecode.ai/account/keys) and see the
+[Cyber v1 docs](https://nodecode.ai/docs/cyber) for model details.
+
+<!-- sdk-tabs -->
+### TypeScript
+
+```typescript
+await harness.setModelProvider({
+  name: 'Nodecode', api: 'chat-completions',
+  baseUrl: 'https://api.nodecode.ai/v1',
+  credentials: { apiKeyEnv: 'NODECODE_API_KEY', storage: 'memory' },
+});
+// Then use { provider: 'Nodecode', name: 'nodecode-cyber-v1' } as the agent's defaultModel.
+```
+
+### Rust
+
+```rust,ignore
+harness.set_model_provider(
+    ModelProvider::chat_completions("Nodecode")
+        .base_url("https://api.nodecode.ai/v1")
+        .credentials(Credentials::from_env("NODECODE_API_KEY").memory_only()),
+).await?;
+// Then use Model::new("Nodecode", "nodecode-cyber-v1") as the agent's default model.
 ```
 <!-- /sdk-tabs -->
 

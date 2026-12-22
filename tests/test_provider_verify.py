@@ -16,6 +16,7 @@ from coworker.providers import detect_provider, verify_provider_key
     [
         ("sk-ant-api03-abc", "anthropic"),
         ("sk-orca-v1-abc", "orcarouter"),
+        ("sk-nc-test-abc", "nodecode"),
         ("sk-or-v1-abc", "openrouter"),
         ("AIzaSyAbc123", "gemini"),
         ("nvapi-abc123", "nvidia"),
@@ -155,6 +156,22 @@ def test_verify_sarvam_bad_key_is_a_403(monkeypatch):
     # Sarvam answers a bad key with 403 invalid_api_key_error, not 401 (live, 2026-11-17).
     _patch_get(monkeypatch, status=403)
     assert verify_provider_key("sarvam", api_key="sk-wrong") == {
+        "ok": False,
+        "error": "Invalid API key.",
+    }
+
+
+def test_verify_nodecode_endpoint(monkeypatch):
+    cap: dict = {}
+    _patch_get(monkeypatch, status=200, capture=cap)
+    assert verify_provider_key("nodecode", api_key="sk-nc-x") == {"ok": True}
+    assert cap["url"] == "https://api.nodecode.ai/v1/models"
+    assert cap["headers"]["Authorization"] == "Bearer sk-nc-x"
+
+
+def test_verify_nodecode_bad_key_is_401(monkeypatch):
+    _patch_get(monkeypatch, status=401)
+    assert verify_provider_key("nodecode", api_key="sk-nc-wrong") == {
         "ok": False,
         "error": "Invalid API key.",
     }

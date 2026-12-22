@@ -978,6 +978,32 @@ def _read_sarvam(items: list[dict[str, Any]], extra: list[dict[str, Any]]) -> li
     return rows
 
 
+_NODECODE_KINDS: dict[str, str] = {"chat": CHAT, "image": "image"}
+
+
+def _read_nodecode(items: list[dict[str, Any]], extra: list[dict[str, Any]]) -> list[LiveModel]:
+    """Nodecode's /v1/models declares per row its `kind` (chat, image), `name`,
+    `context_length`, and `max_output_tokens`."""
+    rows = []
+    for it in items:
+        mid = _ident(it, "id")
+        if not mid:
+            continue
+        raw_kind = _str(it.get("kind"))
+        if raw_kind is None:
+            kind, detail = None, None
+        elif raw_kind in _NODECODE_KINDS:
+            kind, detail = _NODECODE_KINDS[raw_kind], None
+        else:
+            kind, detail = "specialised", raw_kind
+        rows.append(_row(
+            mid, _label(it, mid, "name"), kind, "provider" if raw_kind else "none", detail,
+            context=_first_int(it, "context_length"),
+            max_output=_first_int(it, "max_output_tokens"),
+        ))
+    return rows
+
+
 _READERS: dict[str, Callable[[list[dict[str, Any]], list[dict[str, Any]]], list[LiveModel]]] = {
     "openrouter": _read_openrouter,
     "openrouter-account": _read_openrouter,
@@ -1004,6 +1030,7 @@ _READERS: dict[str, Callable[[list[dict[str, Any]], list[dict[str, Any]]], list[
     "minimax": _bare_reader(_MINIMAX_RULES),
     "nebius": _read_nebius,
     "sarvam": _read_sarvam,
+    "nodecode": _read_nodecode,
 }
 _BARE = _bare_reader([])  # Z.AI, Cerebras, SambaNova, Upstage, Qwen compat, SiliconFlow (?sub_type=chat), custom servers
 
