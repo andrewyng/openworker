@@ -297,14 +297,27 @@ export function RightRail({
   // Edge-triggered on the ACTUAL transition — a callback-identity change must never
   // replay "open" while the viewer sits open (that re-collapsed a nav the user had
   // just expanded; owner-hit 2026-08-21).
+  // A hidden rail renders nothing, so it has no open preview: report it closed so App
+  // restores the left nav (#135).
   const prevPreviewOpen = useRef(false);
   useEffect(() => {
-    const open = !!selected || !!teamView;
+    const open = active && (!!selected || !!teamView);
     if (open !== prevPreviewOpen.current) {
       prevPreviewOpen.current = open;
       onPreviewChange?.(open);
     }
-  }, [!!selected, !!teamView, onPreviewChange]);
+  }, [active, !!selected, !!teamView, onPreviewChange]);
+  // Hiding the rail closes the viewer (#135): drop the selection and void any content
+  // read still in flight, so showing the rail again starts from the list. Keyed on
+  // `active` alone, so it clears only when the rail goes hidden: a chip clicked while
+  // hidden selects in the same batch that un-hides the rail, and that selection must
+  // survive (owner-hit 2026-08-15).
+  useEffect(() => {
+    if (active) return;
+    artifactContentRequest.current += 1;
+    setSelected(null);
+    setContent(null);
+  }, [active]);
   useEffect(() => { if (teamView) { setSelected(null); setContent(null); } }, [!!teamView]);
 
   const reloadSelected = () => {
