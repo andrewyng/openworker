@@ -373,7 +373,15 @@ A clean original checkout is expected. Review the diff and test the integrated c
 
 ### Visual reviews
 
-Use Markdown for written plans. For a visual review the Lead should attach a self-contained HTML mock using `work.upload_artifact` with a `.html` filename and the `html` field. Inline CSS and scripts work. The sandbox blocks external assets and storage. Use **View mock** on the review or open **Resources** to preview or download the HTML. Opening a mock does not approve the design. After a restart, use the fresh link on the Board.
+For a UI review, ask for an interactive HTML mock. Open **View mock** from the ticket or follow the artifact link in Lead chat. The viewer uses the Board’s address. HTML runs in an isolated frame with inline scripts and styles. External assets and persistent storage are blocked. **Download** preserves the original file.
+
+1. In **Preview**, try the interaction you want to discuss.
+2. Select **Annotate** to freeze the visible design. In **Element** mode, hover to outline a visible HTML control and click to include its label and CSS selector. Use **Free pin** to mark any spot, including whitespace. Screenshots use location pins. Enter a comment beside each pin, or remove a pin with ×. The current tab keeps a draft when storage is available.
+3. **Request changes** sends the comments together with the annotated image when capture succeeds. If capture is unavailable, the agent receives numbered comments and positions. **Approve design** is a separate decision available when the draft is empty. A standalone artifact uses **Send feedback** and cannot approve a review.
+
+Reopen a file from **Activity** or **Resources** to read past feedback. Image uploads and screenshots support pins. Text files support written feedback. Only operators can submit. A stale review must be reopened from its ticket.
+
+Agents publish a single file with `work.upload_artifact`. For HTML, supply a `.html` filename and the complete `html` string, up to 1 MiB. Include `[View mock](artifact:ID)` with the returned ID in the review prompt and chat. Use `work.read_attachment` with the message ID in the operator’s reply to retrieve the annotated image.
 
 ### Managed static previews
 
@@ -425,6 +433,8 @@ Use `work.list_conversations` to discover channels. `work.open_conversation` tak
 In **Team**, select the Lead and open **Lead memory**. Review requirements, technical preferences, testing and delivery, or other project memories. **Always include** supplies the preference on each turn. The Lead can search other memories as needed. A request for this task alone does not change your saved defaults.
 
 ### Skills
+
+The bundled `artifact-design` skill guides the Lead and Implementers when creating interactive HTML mocks and responding to pins. It is enabled by default for those roles when no explicit role assignment exists. An explicit list, including an empty list, takes precedence. Existing CSS conventions and compiled inline Tailwind styles are both supported.
 
 Select a managed native agent under **Team → Role skills**. Check the source and select skills for everyone with that role. Remove missing entries by unchecking them. Changes apply on the next turn and grant no tool permissions.
 

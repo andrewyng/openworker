@@ -1,5 +1,5 @@
 import { isClaudeAlias } from "./model-catalog.js";
-import { discoverSkills, roleAssignments, setRoleSkills, skillChoices, skillRef } from "./skill-library.js";
+import { discoverSkills, managedDesignSkill, roleAssignments, setRoleSkills, skillChoices, skillRef } from "./skill-library.js";
 import { checkpoint, needsCompaction } from "./milestones.js";
 import { parseLimits, type ModelLimits } from "./model-limits.js";
 import {roleCatalog} from "./role-catalog.js";
@@ -924,7 +924,7 @@ export class CliTeam {
         }
         return await mail[tool.slice("mailroom_".length)]!.execute(args, ctx) as Json;
       });
-      const initialPrompt = [canRecord?"For marketing deliverables, direct your own browser_record shots, captions and gameplay. Use work_share_video to share the recorded MP4 in the requested channel. Report the revision and video ID on your ticket. Marketing tasks do not require a code submission.":"",preview?"Use browser_play to open the local HTML and play the game. Each call returns an image and visible text. Use caption to attach a screenshot to the review. Use work_share_screenshot to share it in a channel.":"",`Your worker name is ${name}. Role: ${persona.role}.`, persona.instructions, task.text,
+      const initialPrompt = [canRecord?"For marketing deliverables, direct your own browser_record shots, captions and gameplay. Use work_share_video to share the recorded MP4 in the requested channel. Report the revision and video ID on your ticket. Marketing tasks do not require a code submission.":"",preview?"Use browser_play to open the local HTML and play the game. Each call returns an image and visible text. Use caption to attach a screenshot to the review. Use work_share_screenshot to share it in a channel.":"",`Your worker name is ${name}. Role: ${persona.role}.`, persona.instructions, this.skillProject && managedDesignSkill(this.skillProject,persona.role), task.text,
         card.procedure?.mode===2 ? "Use Git for code delivery and report with work_report, including repository, branch and commit in git." : "Use workspace_submit for committed implementation changes. Report verification against the full SHA you tested.",
         "Before reporting, call work_get with your last known ticket revision. Use work_report with expected_ticket_revision, outcome, summary and optional details. Use work_comment for progress updates. End your turn after reporting."].filter(Boolean).join("\n\n");
       const autoReview=this.workerApproval(room,name)==="auto-approve" || (this.vendorReview.get(room) ?? (this.roomChoices.get(room)?.mode==="auto-approve"));

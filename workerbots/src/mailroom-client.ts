@@ -1,3 +1,4 @@
+import { artifactViewer } from "./artifact-viewer.js";
 import { approvalHelp, approvalLabels } from "./approval-modes.js";
 import type { ApprovalMode } from "./config.js";
 import { modelName } from "./model-catalog.js";
@@ -305,7 +306,13 @@ function clearWorkReceipt():void {
   find("work-receipt").hidden = true;
 }
 
+function renderArtifact(){
+  if(checkingAccess)return;
+  artifactViewer(data.workBoard,writeKey,()=>refresh(false));
+}
+
 function applyRoute(): void {
+  renderArtifact();
   // Keep old Mailroom and session trace bookmarks useful after retiring Diagnostics.
   if (["#all","#mailroom","#trace"].includes(location.hash)) {
     history.replaceState(null,"",location.hash==="#trace" ? "#lead/activity" : "#lead/messages");
@@ -1690,15 +1697,15 @@ window.addEventListener("resize",dismissPreview);
 window.addEventListener("keydown",e=>{if(e.key==="Escape")dismissPreview();});
 
 function appendChatLinks(container:HTMLElement,text:string){
-  const pattern=/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>`]+)/gi;
+  const pattern=/\[([^\]\n]+)\]\((artifact:art_[0-9a-f]{64}|https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>`]+)/gi;
   let offset=0;
   for(const match of text.matchAll(pattern)){
     const raw=match[2] ?? match[3]!;
     const href=match[2] ? raw : raw.replace(/[.,!?)]+$/,"");
-    if(!URL.canParse(href))continue;
+    const file=data.workBoard?.artifacts?.find(a=>href==="artifact:"+a.id || href===a.previewUrl);
+    if(!file && (!URL.canParse(href) || href.startsWith("artifact:")))continue;
     appendLocalText(container,text.slice(offset,match.index));
-    const link=element("a",match[1] ?? href);
-    link.href=href;link.target="_blank";link.rel="noopener noreferrer";
+    const link=file ? artifactLink(file,match[1] ?? file.caption) : localPreviewLink(match[1] ?? href,href);
     container.append(link,document.createTextNode(raw.slice(href.length)));
     offset=match.index+match[0].length;
   }
@@ -3529,6 +3536,7 @@ function validWriteKey(value: string | null): value is string {
 
 let browserKey:string|null=null;
 let accessCheck=0;
+let checkingAccess=false;
 function storedBrowserKey():string|null{
   try{return localStorage.getItem(keySlot);}catch{return null;}
 }
@@ -3542,13 +3550,14 @@ function renderBoardMode(){
   find("mode-help").textContent=browserKey ? "Create tasks and manage agents." : "Run /board in the CLI to get the operator URL.";
 }
 async function checkBrowserAccess(){
+  checkingAccess=true;
   const check=++accessCheck;
   const link=location.hash.startsWith("#write=") ? new URLSearchParams(location.hash.slice(1)) : undefined;
   const candidate=link?.get("write") ?? storedBrowserKey();
   const route=link?.get("view") ?? "";
   if(link){
     const destination=["lead","work","approvals","settings","team"].includes(route) ||
-      /^(task\/work-[1-9]\d*|settings\/(procedure|lead|memory|models|connections|approvals|appearance))$/.test(route) ? route : "work";
+      /^(artifact\/art_[0-9a-f]{64}(?:\/work-[1-9]\d*)?|task\/work-[1-9]\d*|settings\/(procedure|lead|memory|models|connections|approvals|appearance))$/.test(route) ? route : "work";
     history.replaceState(null,"",location.pathname+"?operator#"+destination);
   }
   let valid=false;
@@ -3557,6 +3566,7 @@ async function checkBrowserAccess(){
     catch{/* Stay read-only when the Board cannot confirm access. */}
   }
   if(check!==accessCheck)return;
+  checkingAccess=false;
   browserKey=valid?candidate:null;
   if(valid && link){try{localStorage.setItem(keySlot,candidate!);}catch{/* This tab can still write. */}}
   writeKey=location.search==="?operator"?browserKey:null;
@@ -5285,7 +5295,9 @@ function localPreviewLink(title:string,url:string) {
 }
 
 function artifactLink(artifact: TicketArtifact, title = artifact.caption, download=false): HTMLAnchorElement {
-  if(artifact.previewUrl && !download)return localPreviewLink(title,artifact.previewUrl);
+  if(!download && (artifact.previewUrl || artifact.mediaType.startsWith("image/") ||
+      /\.(md|txt|json|csv|log|css|js|ts)$/i.test(artifact.filename)))
+    return routeLink(title,"artifact/"+artifact.id+"/"+artifact.card);
   const link = element("a", title);
   link.href = "artifacts/" + artifact.id;
   link.download = artifact.filename;
@@ -5301,7 +5313,7 @@ function artifactResource(artifact: TicketArtifact, board: TicketBoard): HTMLEle
   if (!artifact.mediaType.startsWith("image/")) return artifactLink(artifact);
   const figure = element("figure", undefined, "evidence-figure");
   const link = ticketImageLink({path:"artifacts/" + artifact.id,caption:artifact.caption},artifact.card,board);
-  figure.append(link, element("figcaption", artifact.caption));
+  figure.append(link, artifactLink(artifact));
   return figure;
 }
 
@@ -5760,6 +5772,8 @@ function ticketActivity(card: WorkItem, board: NonNullable<SessionViewSnapshot["
     const body = element("div");
     body.append(element("p", reply.prompt));
     if (reply.note) body.append(element("p", reply.note));
+    const feedback=card.artifactFeedback?.find(f=>f.at===reply.answeredAt);
+    if(feedback)body.append(routeLink("Review feedback","artifact/"+feedback.artifactId+"/"+card.id));
     rows.push({ label: reply.by + " · " + label, time: reply.answeredAt, content: body });
   }
   for (const comment of card.discussion ?? [])
@@ -6094,7 +6108,11 @@ function renderWork(): void {
   const images=board.screenshots?.filter(image=>image.card===card.id) ?? [];
   if (images.length) {
     const gallery = element("div", undefined, "ticket-resource-gallery");
-    gallery.append(...images.map(image => screenshotFigure(image,{card:card.id,board})));
+    for(const image of images){
+      const figure=screenshotFigure(image,{card:card.id,board});
+      figure.append(routeLink("Open viewer","artifact/art_"+image.id+"/"+card.id));
+      gallery.append(figure);
+    }
     resources.push(element("h3", "Screenshots"), gallery);
   }
   if (clips.length) resources.push(element("h3", "Videos"), ...clips.map(videoFigure));
@@ -6188,6 +6206,7 @@ document.addEventListener("keydown",e=>{
 });
 
 function renderSnapshot(): void {
+  renderArtifact();
   workLink.hidden = !data.workBoard;
   find("team-link").hidden = !data.workBoard;
   find("approvals-link").hidden = !data.workBoard;

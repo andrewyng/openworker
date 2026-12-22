@@ -1,3 +1,4 @@
+import {parseFeedback, feedbackNote, type ArtifactFeedback} from "./artifact-feedback.js";
 import type { Delivery, TeamPreviews } from "./team-preview.js";
 import { MockPreviews } from "./mock-previews.js";
 import { parseLimits, type ModelLimits } from "./model-limits.js";
@@ -49,6 +50,7 @@ type WorkReport = {
 
 type TicketPlan = { turn:string; markdown:string; version:number; attachedAt:string };
 export type WorkItem = {
+  artifactFeedback?: ArtifactFeedback[];
   plans?: TicketPlan[];
   planRef?: {ticket:string; version:number};
   attachedPlan?: TicketPlan & {ticket:string};
@@ -191,7 +193,7 @@ export const workTools = {
   read_channel: { roles: ["lead","worker"], description: "Read channel history, including posts while muted. Use before for older posts.", properties:{channel:channelName,before:{type:"integer"}}, required:["channel"] },
   mute_channel: { roles:["worker"], description:"Mute automatic updates for this attempt. Omit channel to mute all channels.", properties:{channel:channelName}, required:[] },
   unmute_channel: { roles:["worker"], description:"Release this attempt's mute and receive a catch-up count. Use the same channel selection as mute_channel.", properties:{channel:channelName}, required:[] },
-  read_attachment:{roles:["lead","worker"],description:"Open the attachment from a user message addressed to you. Supply the message ID from the handoff.",properties:{message:{type:"string"}},required:["message"]},
+  read_attachment:{roles:["lead","worker"],description:"Open an attachment from a user message or an annotated review addressed to you. Supply the message ID from the handoff.",properties:{message:{type:"string"}},required:["message"]},
   upload_artifact: {
     roles: ["worker", "lead"], description: "Attach one file to a ticket and return its artifact ID. For visual mocks send self-contained interactive HTML via html with a .html filename. Use data_base64 for other files. Use ![caption](artifact:ID) in reports or comments to display an image, or [label](artifact:ID) to link a file.",
     properties: { id: { type: "string" }, filename: { type: "string" }, caption: { type: "string" },
@@ -747,7 +749,7 @@ export class WorkBoard {
     const output=this.execute(actor,name,args,ctx) as Record<string,Json>;
     if(name==="upload_artifact" && output.artifact){
       const url=await this.mocks.publish(output.artifact as TicketArtifact);
-      if(url)return {...output,previewUrl:url,continuation:"Use this live URL for the mock. Reference its artifact ID in the review prompt."};
+      if(url)return {...output,previewUrl:url,continuation:"Use [View mock](artifact:ID) with the returned artifactId in your review prompt and chat so the operator can annotate it."};
       if(/\.html?$/i.test(String(args.filename)))return {...output,previewError:"Mock saved but unavailable for preview. Do not claim a live URL."};
     }
     if(name!=="request_input" || output.blocking!==false || typeof output.questionId!=="string")return output;
@@ -847,6 +849,16 @@ export class WorkBoard {
     }
   }
 
+  feedbackImage(id:string,actor?:WorkActor){
+    if(actor?.role==="viewer")return;
+    for(const item of this.state.items) {
+      const match=item.artifactFeedback?.find(f=>f.imageId===id);
+      if(!match)continue;
+      if(actor?.role==="worker" && (match.taskId!==actor.taskId || this.assignment(actor.taskId)?.id!==item.id))return;
+      return this.journal.chatBlob(id);
+    }
+  }
+
   // Only the operator TUI and write-authorized Board route may call this. There is no agent tool
   // for supplying a response or completing the operator’s work.
   respondAsOperator(id:string,args:Record<string,Json>) {
@@ -855,13 +867,33 @@ export class WorkBoard {
     if (this.closed || this.failed || !card || (!sameAdvisory && card.revision!==args.revision) ||
         (args.questionId!==undefined && args.questionId!==card.humanRequest?.questionId))
       throw new UsageError("This ticket changed. Refresh it before responding.");
-    const note=args.note===undefined || args.note==="" ? "" : shortText(args.note,4000);
+    let note=args.note===undefined || args.note==="" ? "" : shortText(args.note,4000);
     if (note===undefined) throw new UsageError("Enter a note up to 4000 bytes.");
     const next:WorkItem={...card,revision:card.revision+1};
     const request=card.humanRequest;
     const action=args.action;
     let label:string;
-    if (card.humanTask && card.status==="assigned" && card.assignee==="You") {
+    let capture:{id:string;bytes:Buffer}|undefined;
+    if(args.artifactId!==undefined){
+      const {feedback,image}=parseFeedback(args,request?.taskId);
+      const artifact=this.journal.ticketArtifacts().find(a=>a.card===id && a.id===feedback.artifactId);
+      const screenshot=this.journal.ticketImages().find(a=>a.card===id && "art_"+a.id===feedback.artifactId);
+      if(!artifact && !screenshot)throw new UsageError("This artifact is unavailable on this ticket.");
+      if(request ? (request.kind!=="review" || !request.questionId || args.questionId!==request.questionId ||
+          !request.prompt.includes("artifact:"+feedback.artifactId) || action==="comment") :
+          (action!=="comment" || card.humanTask))
+        throw new UsageError("This review changed. Reopen the ticket before responding.");
+      if(image){
+        feedback.imageId="feedback-"+randomUUID();
+        capture={id:feedback.imageId,bytes:image};
+      }
+      note=feedbackNote(feedback,artifact?.filename ?? "Screenshot");
+      next.artifactFeedback=[...card.artifactFeedback ?? [],feedback];
+    }
+    if (action==="comment" && args.artifactId!==undefined && !request) {
+      next.discussion=[...card.discussion ?? [],{actor:"You",text:note,at:new Date().toISOString()}];
+      label="You left artifact feedback";
+    } else if (card.humanTask && card.status==="assigned" && card.assignee==="You") {
       if (action==="complete") {
         if (!card.dependencies.every(dep=>this.state.items.some(c=>c.id===dep && c.status==="done")))
           throw new UsageError("Finish the prerequisites first.");
@@ -881,11 +913,13 @@ export class WorkBoard {
       if (action!=="approve" && !note) throw new UsageError("Enter an answer or describe the requested changes.");
       label=action==="approve" ? "You approved the review" : action==="changes" ? "You requested changes" : "You answered the question";
       next.humanRequest=undefined;
-      next.humanHistory=[...card.humanHistory ?? [],{...request,outcome:String(action),note,answeredAt:new Date().toISOString()}];
+      const answeredAt=args.artifactId!==undefined ? next.artifactFeedback!.at(-1)!.at : new Date().toISOString();
+      next.humanHistory=[...card.humanHistory ?? [],{...request,outcome:String(action),note,answeredAt}];
     } else throw new UsageError("There is no active request for this ticket.");
     const quick=request?.questionId && this.quickAnswers.get(request.questionId);
     const alert=quick || (request?.taskId && !card.report) || action==="return" ? undefined :
       id+" · "+label+". Read work.get and continue within the original scope. This is not tool authorization.";
+    if(capture)this.journal.saveChatBlob(capture.id,capture.bytes);
     if (!this.saveItem(next,undefined,alert,undefined,undefined,{tool:"operator.respond",action:label}))
       throw new UsageError(saveError);
     if(quick)quick(note);
@@ -1765,6 +1799,11 @@ export class WorkBoard {
 
   private executeCard(actor: WorkActor, name: WorkTool, args: Record<string, Json>, ctx?: Provenance): unknown {
     if(name==="read_attachment"){
+      if(typeof args.message==="string" && args.message.startsWith("feedback-")){
+        const body=this.feedbackImage(args.message,actor);
+        return body ? {filename:"feedback.png",mediaType:"image/png",imageData:body.toString("base64")} :
+          {error:"No feedback image for this assignment."};
+      }
       const m=this.state.agentMessages?.find(m=>m.id===args.message);
       const own=actor.role==="lead" ? m?.agent==="lead" : actor.role==="worker" && m?.agent==="worker:"+actor.name &&
         (m.task===actor.taskId || (!!m.assignment && m.assignment===this.assignment(actor.taskId)?.assignmentRef));
@@ -1880,7 +1919,13 @@ export class WorkBoard {
       switch (name) {
         case "request_input": {
           if(item.humanRequest)return {error:"A question is already pending on this ticket. Read work.get before asking another."};
-          const prompt=shortText(args.prompt,4000);
+          let prompt=shortText(args.prompt,4000);
+          if(prompt && args.kind==="review"){
+            for(const file of this.journal.ticketArtifacts().filter(a=>a.card===item.id)){
+              const url=this.mocks.url(file.id);
+              if(url)prompt=prompt.replaceAll(url,"artifact:"+file.id);
+            }
+          }
           if (!prompt || (args.kind!=="question" && args.kind!=="review")) return {error:"Provide a question or review request."};
           const choices:string[]=[];
           if(args.choices!=null){

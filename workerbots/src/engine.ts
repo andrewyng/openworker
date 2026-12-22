@@ -1,6 +1,6 @@
 import { isClaudeAlias } from "./model-catalog.js";
 import { ModelOutputLimits, type OutputBudget } from "./output-limits.js";
-import { discoverSkills, skillContext } from "./skill-library.js";
+import { discoverSkills, managedDesignSkill, skillContext } from "./skill-library.js";
 import { parseLimits, type ModelLimits } from "./model-limits.js";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import {
@@ -380,6 +380,7 @@ export class Engine {
       const team = engine.team;
       if (team) {
         const mail = Mailroom.tools("lead", ({ sessionId }) => team.leadRoom(sessionId), undefined, team.count > 1 || !!options.git);
+        if(team.mcp)team.mcp.nativeImages=!options.connected && harness.capabilities.application_tool_images===true;
         const work = team.mcp?.tools("lead", ({ sessionId }) => {
           const room = team.leadRoom(sessionId);
           const board = room && team.board(room);
@@ -874,7 +875,9 @@ export class Conversation {
     const leadRuntime=this.engine.options.leadRuntime ?? (this.engine.options.harnessProtocol ? "openworker" : undefined);
     if (leadRuntime || this.engine.options.connected) {
       const {project, guide, procedure, preferences} = guidance();
-      const addendum = [project, guide, procedure, preferences].filter(Boolean).join("\n\n");
+      const design=boardRoles || this.engine.options.boardWorkerRole ?
+        managedDesignSkill(this.engine.options.skillProject ?? paths.workspace,this.engine.options.boardWorkerRole ?? "lead") : "";
+      const addendum = [project, guide, procedure, preferences,design].filter(Boolean).join("\n\n");
       if (options.attachments?.length) throw new UsageError("The managed Lead currently accepts text messages.");
       if (this.managedAbort) throw new UsageError("The Lead is already processing a message.");
       const started = Date.now();

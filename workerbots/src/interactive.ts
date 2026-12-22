@@ -96,7 +96,12 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
   const rich = io.isTTY && process.env.TERM !== "dumb";
   const dock = rich ? new TerminalDock(io.output as NodeJS.WriteStream,style) : undefined;
   const screen = new Screen(dock ?? io.output, { style, spinner: rich, reasoning: options.reasoning, conversation: rich,
-    artifactUrl: id=>conversation.workBoard?.mocks.url(id) });
+    artifactUrl: id=>{
+      const view=views.get(conversation.mailroom);
+      if(view && conversation.workBoard?.journal.artifact(id))
+        return view.url+(view.writeKey?"?operator":"")+"#artifact/"+id;
+      return conversation.workBoard?.mocks.url(id);
+    } });
   const teamOnly = ["/attach-plan","/answer","/chat","/settings","/board","/board-links", "/pairing", "/invite-token", "/team-operating-model"];
   const commands = COMMANDS.filter(([signature]) => {
     const name = signature.split(" ")[0]!;

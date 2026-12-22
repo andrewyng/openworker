@@ -3,7 +3,7 @@ import { DirectWorkerMcp } from "./direct-worker-mcp.js";
 import type { InvitedWorker } from "./invited-worker.js";
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { ApplicationTools, Json, ToolContext } from "@openworkerai/harness-sdk";
+import { ToolImageResult, type ApplicationTools, type Json, type ToolContext } from "@openworkerai/harness-sdk";
 import { boardToolNames, workTools, type WorkActor, type WorkBoard, type WorkTool } from "./work-board.js";
 
 const protocolVersions = ["2025-11-25", "2025-06-18", "2025-03-26"];
@@ -37,6 +37,7 @@ async function body(request: IncomingMessage, maxBytes: number): Promise<unknown
 }
 
 export class WorkMcp {
+  nativeImages=false;
   private readonly bindings = new Map<string, Binding>();
   private readonly viewers = new Map<WorkBoard, string>();
   private readonly direct = new Map<string, DirectWorkerMcp>();
@@ -114,7 +115,12 @@ export class WorkMcp {
                   context.signal.throwIfAborted();
                 }
               }
-              return await this.call(binding, name, args, context);
+              const output=await this.call(binding, name, args, context);
+              const image=object(output);
+              if(this.nativeImages && name==="read_attachment" && typeof args.message==="string" &&
+                args.message.startsWith("feedback-") && typeof image?.imageData==="string" && image.mediaType==="image/png")
+                return new ToolImageResult({filename:"feedback.png"},{mimeType:"image/png",base64:image.imageData});
+              return output;
             } catch {
               return { error: "Could not reach the Work board. Read its current state before retrying a change." };
             }

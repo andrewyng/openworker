@@ -1466,7 +1466,7 @@ test("role skill edits apply across native agents and stay scoped to the assigne
     await team.workerAccess("s_test","set-role-skills",{role,previous:assigned,skills:["project:shared"]});
     assert.deepEqual(roleAssignments(work,role),["project:shared"]);
   }
-  assert.deepEqual(skillContext(work,"lead",[]),{});
+  assert.deepEqual(Object.keys(skillContext(work,"lead",[])),["bundled:artifact-design"]);
   await writeFile(file,"edited\r\n");
   for(const role of ["journey-designer","verifier"])
     assert.equal(skillContext(work,role,[])["project:shared"].text,"edited\r\n");
@@ -1808,4 +1808,23 @@ test("an advisory question does not suspend the managed worker or block submissi
   assert.equal(get().status,"review",get().result);
   assert.ok(get().submission.commit);
   assert.equal(room.snapshot().tasks.length,1);
+});
+
+test("bundled artifact-design defaults respect explicit role choices across native and managed agents",async t=>{
+  const {work}=await sandbox(t);
+  const {managedDesignSkill,roleAssignments,setRoleSkills,skillChoices,skillContext}=await import("../dist/skill-library.js");
+  const id="bundled:artifact-design";
+  for(const role of ["lead","implementer"]){
+    const skill=skillChoices(work,role).find(s=>s.id===id);
+    assert.ok(skill.available && skill.assigned && skill.description);
+    assert.equal(managedDesignSkill(work,role),skillContext(work,role,[])[id].text);
+    setRoleSkills(work,role,[],[id]);
+    assert.deepEqual(roleAssignments(work,role),[]);
+    assert.equal(managedDesignSkill(work,role),"");
+    assert.deepEqual(skillContext(work,role,[]),{});
+    assert.ok(skillContext(work,role,[id])[id]);
+    setRoleSkills(work,role,[id],[]);
+    assert.deepEqual(roleAssignments(work,role),[id]);
+  }
+  assert.equal(managedDesignSkill(work,"verifier"),"");
 });

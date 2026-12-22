@@ -173,9 +173,14 @@ test("one ChatGPT sign-in powers a native Lead, a native Implementer and a compl
   const dir = join(f.work, ".agents", "skills", "welcome-check");
   await mkdir(dir, {recursive:true});
   await writeFile(join(dir,"SKILL.md"),"Checks specific to this fixture worker");
+  const skills=await fetch(new URL("api/worker-access",board.url),{method:"POST",
+    headers:{origin:new URL(board.url).origin,"Content-Type":"application/json","X-OpenWorker-Write":board.key},
+    body:JSON.stringify({action:"role-skills",role:"implementer"})});
+  const {assigned}=await skills.json();
+  assert.deepEqual(assigned,["bundled:artifact-design"]);
   const setSkills = key => fetch(new URL("api/worker-access",board.url), {method:"POST",
     headers:{origin:new URL(board.url).origin,"Content-Type":"application/json","X-OpenWorker-Write":key},
-    body:JSON.stringify({action:"set-role-skills",role:"implementer",skills:["project:welcome-check"],previous:[]})});
+    body:JSON.stringify({action:"set-role-skills",role:"implementer",skills:["project:welcome-check"],previous:assigned})});
   assert.equal((await setSkills("viewer")).status,403);
   assert.equal((await setSkills(board.key)).status,200);
   const workerModel=await fetch(new URL("api/worker-access",board.url),{method:"POST",

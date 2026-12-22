@@ -31,7 +31,7 @@ export async function openMailroomView(
     response.setHeader("Cache-Control", "no-store");
     response.setHeader("Referrer-Policy", "no-referrer");
     response.setHeader("X-Content-Type-Options", "nosniff");
-    response.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+    response.setHeader("Content-Security-Policy", "default-src 'none'; frame-src http://127.0.0.1:*; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'");
     if(request.headers.host===expectedHost && request.method==="GET" && request.url?.startsWith("/openrouter-callback?")){
       const query=new URL(request.url,"http://"+expectedHost).searchParams;
       try{
@@ -98,7 +98,7 @@ export async function openMailroomView(
         let size = 0;
         for await (const chunk of request) {
           size += chunk.length;
-          if (size > (agentEndpoint ? 1450000 : 32768)) { response.writeHead(413).end(JSON.stringify({ error: "This task exceeds the request size limit." })); return; }
+          if (size > (agentEndpoint || cardEndpoint?.[2]==="respond" ? 1450000 : 32768)) { response.writeHead(413).end(JSON.stringify({ error: "This task exceeds the request size limit." })); return; }
           chunks.push(chunk);
         }
         const args = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, Json>;
@@ -289,6 +289,13 @@ export async function openMailroomView(
       response.writeHead(206,{"Content-Range":"bytes "+start+"-"+end+"/"+bytes.length,"Content-Length":end-start+1}).end(bytes.subarray(start,end+1));
       return;
     }
+    const feedback=/^feedback\/(feedback-[0-9a-f-]{36})\.png$/.exec(path);
+    if(feedback){
+      const png=workBoard?.()?.feedbackImage(feedback[1]!);
+      if(!png){response.writeHead(404).end();return;}
+      response.writeHead(200,{"Content-Type":"image/png"}).end(png);
+      return;
+    }
     const image=/^images\/([0-9a-f]{64})\.png$/.exec(path);
     if(image){
       const png=workBoard?.()?.journal.image(image[1]!);
@@ -314,6 +321,8 @@ export async function openMailroomView(
       case "procedures.js": response.setHeader("Content-Type","text/javascript; charset=utf-8"); response.end(readFileSync(new URL("./procedures.js",import.meta.url))); break;
       case "lead-memory-client.js": response.setHeader("Content-Type", "text/javascript; charset=utf-8"); response.end(readFileSync(new URL("./lead-memory-client.js", import.meta.url))); break;
       case "lead-preferences.js": response.setHeader("Content-Type", "text/javascript; charset=utf-8"); response.end(readFileSync(new URL("./lead-preferences.js", import.meta.url))); break;
+      case "artifact-target.js": response.setHeader("Content-Type","text/javascript; charset=utf-8");response.end(readFileSync(new URL("./artifact-target.js",import.meta.url)));break;
+      case "artifact-viewer.js": response.setHeader("Content-Type","text/javascript; charset=utf-8");response.end(readFileSync(new URL("./artifact-viewer.js",import.meta.url)));break;
       case "app.js": response.setHeader("Content-Type", "text/javascript; charset=utf-8"); response.end(js); break;
       case "agent-portraits.webp": response.setHeader("Content-Type", "image/webp"); response.end(portraits); break;
       case "snapshot.json": {
@@ -347,9 +356,11 @@ export async function openMailroomView(
     throw new Error("Could not bind the mailroom view");
   }
   expectedHost = "127.0.0.1:" + address.port;
+  const removeBoard=workBoard?.()?.mocks.allowBoard("http://"+expectedHost);
   return {
     url: "http://" + expectedHost + route, writeKey,
     close: () => new Promise<void>((resolve) => {
+      removeBoard?.();
       server.close(() => resolve());
       server.closeAllConnections();
     }),
