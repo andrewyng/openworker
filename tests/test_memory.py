@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 
 import aisuite as ai
+import pytest
 from coworker.conversations import ConversationStore
 from coworker.memory import (
     INDEX_THRESHOLD_CHARS,
@@ -866,3 +867,36 @@ def test_memory_search_tool(tmp_path):
     result_all = reg.execute("memory_search", {"query": "use", "limit": 1})
     assert len(result_all["memories"]) == 1
 
+
+@pytest.mark.parametrize(
+    "query", ["用户", "周报", "中文", "中文 周报", "周报，中文", "PostgreSQL", "postgre"]
+)
+def test_search_matches_inside_chinese_text(tmp_path, query):
+    store = _store(tmp_path)
+    item = store.add("用户喜欢用中文写周报，项目使用PostgreSQL数据库", scope=Scope.GLOBAL)
+
+    assert [m.id for m in store.search(query)] == [item.id]
+
+
+def test_search_chinese_requires_every_term_and_respects_workspace(tmp_path):
+    store = _store(tmp_path)
+    mine = store.add("每周五发周报", workspace="/proj")
+    store.add("每周五发周报", workspace="/other")
+
+    assert [m.id for m in store.search("周报", workspace="/proj")] == [mine.id]
+    assert store.search("周报 月报", workspace="/proj") == []
+
+
+def test_search_matches_japanese_and_honours_limit(tmp_path):
+    store = _store(tmp_path)
+    for _ in range(3):
+        store.add("毎週金曜日にリリースする", scope=Scope.GLOBAL)
+
+    assert len(store.search("金曜日", limit=2)) == 2
+
+
+def test_search_treats_underscore_literally(tmp_path):
+    store = _store(tmp_path)
+    store.add("变量名是 userXid", scope=Scope.GLOBAL)
+
+    assert store.search("user_id") == []
