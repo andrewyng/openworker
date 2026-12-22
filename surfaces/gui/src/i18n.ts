@@ -10,11 +10,26 @@ import { initReactI18next } from "react-i18next";
 
 import en from "./locales/en.json";
 import zh from "./locales/zh.json";
+import vi from "./locales/vi.json";
 
 const STORAGE_KEY = "openworker.lang";
 
-export const SUPPORTED_LANGS = ["en", "zh"] as const;
+export const SUPPORTED_LANGS = ["en", "zh", "vi"] as const;
 export type Lang = (typeof SUPPORTED_LANGS)[number];
+
+/** Map a BCP 47 tag (e.g. "zh-CN", "vi-VN") to a supported UI language; English otherwise. */
+export function langFromTag(tag: string): Lang {
+  const l = tag.toLowerCase();
+  if (l.startsWith("zh")) return "zh";
+  if (l.startsWith("vi")) return "vi";
+  return "en";
+}
+
+/** Locale tag for Intl number/date formatting in the current UI language. */
+export function intlLocale(lang: string): string {
+  const l = langFromTag(lang);
+  return l === "zh" ? "zh-CN" : l === "vi" ? "vi-VN" : "en-US";
+}
 
 /** The user's explicit choice wins; otherwise follow the system locale. */
 function resolveLang(): Lang {
@@ -27,7 +42,7 @@ function resolveLang(): Lang {
     /* localStorage unavailable — fall through to system locale */
   }
   const nav = (typeof navigator !== "undefined" && navigator.language) || "";
-  return nav.toLowerCase().startsWith("zh") ? "zh" : "en";
+  return langFromTag(nav);
 }
 
 export async function initI18n() {
@@ -35,6 +50,7 @@ export async function initI18n() {
     resources: {
       en: { translation: en },
       zh: { translation: zh },
+      vi: { translation: vi },
     },
     lng: resolveLang(),
     fallbackLng: "en",
@@ -69,6 +85,5 @@ export function getStoredLanguage(): Lang | null {
 }
 
 export function getCurrentLanguage(): Lang {
-  const l = i18n.language;
-  return (l && l.startsWith("zh") ? "zh" : "en") as Lang;
+  return langFromTag(i18n.language || "");
 }

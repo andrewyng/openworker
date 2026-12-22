@@ -1037,13 +1037,13 @@ function AppearanceSection() {
       <div className={CARD + " p-4 mb-4"}>
         <div className={FIELD_LABEL}>{t("settings.language")}</div>
         <div className="seg mt-2.5" role="radiogroup" aria-label={t("settings.language_aria")}>
-          {(["system", "en", "zh"] as const).map((lng) => (
+          {(["system", "en", "zh", "vi"] as const).map((lng) => (
             <button
               key={lng}
               className={lng === currentLang ? "active" : ""}
               onClick={() => changeLang(lng)}
             >
-              {lng === "zh" ? t("settings.language_zh") : lng === "en" ? t("settings.language_en") : t("settings.language_system")}
+              {lng === "system" ? t("settings.language_system") : t(`settings.language_${lng}`)}
             </button>
           ))}
         </div>
