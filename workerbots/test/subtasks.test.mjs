@@ -545,3 +545,72 @@ test("attached plans survive restart and only the selected revision reaches the 
   assert.equal(f.get(child).attachedPlan.markdown,original.result);
   assert.equal(f.get(parent).attachedPlan.markdown,revised.result);
 });
+
+test("required questions pause only their own ticket, never grant a review and survive restart",async t=>{
+  const f=await fixture(t);
+  const a=f.create({title:"Scheduler"}), b=f.create({title:"Browser"});
+  const args={kind:"question",prompt:"Who is it for?",choices:["Me","A team"],recommended:0};
+  assert.match(f.change(a,"request_input",{...args,blocking:false}).error,/defaultAnswer/);
+  assert.match(f.change(a,"request_input",{...args,kind:"review",blocking:false,defaultAnswer:"Approved",choices:[]}).error,/advisory/);
+  assert.match(f.change(a,"request_input",{...args,recommended:3}).error,/index/);
+  const one=f.change(a,"request_input",args);
+  const two=f.change(b,"request_input",args);
+  assert.equal(one.blocking,true);
+  assert.notEqual(one.questionId,two.questionId);
+  assert.match(f.change(a,"assign",{worker:"dev"}).error,/operator/);
+  f.restart();
+  assert.throws(()=>f.board.respondAsOperator(a,{questionId:two.questionId,revision:one.ticket_revision,action:"answer",note:"Me"}));
+  f.board.respondAsOperator(b,{questionId:two.questionId,revision:two.ticket_revision,action:"answer",note:"A team"});
+  await f.finish(b);
+  assert.equal(f.get(a).humanRequest.questionId,one.questionId);
+  assert.equal(f.get(a).status,"backlog");
+});
+
+test("quick advisory replies return with the tool and avoid a duplicate wake",async t=>{
+  const f=await fixture(t);
+  const id=f.create();
+  const ctx={sessionId:"s",turnId:"turn",callId:randomUUID()};
+  const promise=f.board.executeTool({role:"lead"},"request_input",
+    {id,revision:1,kind:"question",prompt:"First day?",blocking:false,defaultAnswer:"Monday"},ctx);
+  const request=f.get(id).humanRequest;
+  assert.equal(request.defaultAnswer,"Monday");
+  f.board.respondAsOperator(id,{questionId:request.questionId,revision:2,action:"answer",note:"Sunday"});
+  const receipt=await promise;
+  assert.equal(receipt.status,"answered");
+  assert.equal(receipt.answer,"Sunday");
+  assert.equal(receipt.ticket_revision,3);
+  assert.equal(f.board.pendingNotices().length,0);
+  assert.equal(f.get(id).humanHistory[0].note,"Sunday");
+});
+
+test("advisory timeout continues work and later answers bind to question identity",async t=>{
+  const f=await fixture(t),id=f.create();
+  const request={id,revision:1,kind:"question",prompt:"First day?",blocking:false,defaultAnswer:"Monday"};
+  const result=await f.board.executeTool({role:"lead"},"request_input",request,{sessionId:"s",turnId:"t",callId:randomUUID()});
+  assert.equal(result.status,"pending");
+  assert.equal(result.defaultAnswer,"Monday");
+  const changed=f.change(id,"plan_milestones",{milestones:[{title:"Build",criteria:"Calendar"}]});
+  assert.ok(changed.item,changed.error);
+  f.restart();
+  const answer={revision:2,questionId:result.questionId,action:"answer",note:"Sunday"};
+  f.board.respondAsOperator(id,answer);
+  assert.throws(()=>f.board.respondAsOperator(id,answer));
+  assert.equal(f.board.pendingNotices().filter(n=>n.text.includes("answered")).length,1);
+  assert.equal(f.get(id).humanHistory[0].note,"Sunday");
+  const next=f.change(id,"request_input",{...request,revision:f.get(id).revision});
+  assert.notEqual(next.questionId,result.questionId);
+  assert.throws(()=>f.board.respondAsOperator(id,answer));
+  assert.equal(f.get(id).humanRequest.questionId,next.questionId);
+});
+
+test("advisory preference allows unrelated work and subtask dispatch until the parent is closed",async t=>{
+  const f=await fixture(t),parent=f.create();
+  const ask=f.change(parent,"request_input",{kind:"question",prompt:"Which theme?",blocking:false,defaultAnswer:"Light"});
+  const child=f.create({parentId:parent});
+  await f.finish(child);
+  const current=f.get(parent);
+  assert.equal(current.status,"review");
+  assert.equal(current.humanRequest.questionId,ask.questionId);
+  f.board.respondAsOperator(parent,{revision:ask.ticket_revision,questionId:ask.questionId,action:"answer",note:"Dark"});
+  assert.equal(f.get(parent).humanHistory.at(-1).note,"Dark");
+});

@@ -215,6 +215,10 @@ export class Prompter {
             this.selected = (this.selected + (key.name === "down" ? 1 : -1) + count) % count;
           } else if (typing) return false;
           else if (/^[1-9]$/.test(key.sequence ?? "") && Number(key.sequence) <= count) this.selected = Number(key.sequence) - 1;
+          else if(question.ticket && key.sequence && !key.ctrl && !key.meta && key.sequence.length===1) {
+            this.selected=count-1;
+            return false;
+          }
           return true;
         }
         if (this.approval.command) {
@@ -448,6 +452,9 @@ export class Prompter {
     return true;
   }
 
+  savedTicketAnswer?:string;
+  get answerDraft() { return this.rl.line; }
+
   withdrawApproval(): void {
     this.settle(INTERRUPTED);
   }
@@ -527,12 +534,13 @@ export class Prompter {
         this.io.output.write(prompt);
       } else if (this.interactiveKeys && options.status) {
         this.composer = { details:options.details,status: options.status, prompt,choices:options.choices };
-        this.selected = options.choices && !options.approval ? -1 : 0;
+        this.selected = options.approval?.question?.recommended ?? (options.choices && !options.approval ? -1 : 0);
+        if(options.approval?.question?.ticket && options.initial && options.choices)this.selected=options.choices.length-1;
         this.dismissed = false;
         this.refreshComposer(true);
       } else this.showPrompt(prompt);
       if(options.initial!==undefined){
-        this.cancelField=true;
+        this.cancelField=!options.approval?.question?.ticket;
         if(this.interactiveKeys)this.replaceLine(options.initial);
       }
       const first = await this.next();
@@ -556,6 +564,7 @@ export class Prompter {
       }
     } finally {
       this.cancelField=false;
+      this.savedTicketAnswer=this.approval?.question?.ticket ? this.rl.line : undefined;
       this.approval = undefined;
       this.composer = undefined;
       this.asking = false;

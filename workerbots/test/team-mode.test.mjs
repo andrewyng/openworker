@@ -1786,3 +1786,16 @@ test("llama.cpp verifies chat and the selected model before saving a local crede
   for(const filename of ["provider-defaults.json","provider-endpoints.json","model-catalogs.json"])
     assert.ok(!(await readFile(join(f.root,filename),"utf8")).includes(key));
 });
+
+test("an advisory question does not suspend the managed worker or block submission",async t=>{
+  const {board,execute,room}=await fixture(t,true,true);
+  const card=execute("create",{title:"Advisory preference",role:"implementer",criteria:"Save the result"}).item;
+  assert.ok(execute("assign",{id:card.id,revision:card.revision}).item);
+  const get=()=>board.snapshot().items[0];
+  await until(()=>get().humanRequest?.blocking===false);
+  assert.equal(get().humanRequest.defaultAnswer,"Monday");
+  await until(()=>["review","blocked"].includes(get().status));
+  assert.equal(get().status,"review",get().result);
+  assert.ok(get().submission.commit);
+  assert.equal(room.snapshot().tasks.length,1);
+});

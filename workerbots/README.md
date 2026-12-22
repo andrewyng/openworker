@@ -73,7 +73,7 @@ The example below uses a custom roster. While `pixel` tunes Gravity Run, `nova` 
 
 ### Decide when to be asked
 
-The Lead starts in **Ask me** mode. Local native workers start in **Approve for me** mode. AI reviews the agent’s proposed tool calls and can approve them, deny them, or ask you when unsure.
+New local native Leads and workers start in **Approve for me** mode. Use **Shift+Tab** to switch to **Ask me**. AI reviews the agent’s proposed tool calls and can approve them, deny them, or ask you when unsure.
 
 In the terminal, type `/worker`, select a worker and press **Tab** to switch its mode. Pending requests still need a decision.
 

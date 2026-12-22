@@ -1,5 +1,6 @@
 import { skillChoices, roleAssignments, setRoleSkills } from "./skill-library.js";
 import { workerRoster } from "./worker-roster.js";
+import type { HumanRequest } from "./ticket-questions.js";
 import { TerminalDock } from "./terminal-dock.js";
 import { TimedApprovals, ticketApprovalScope } from "./timed-approvals.js";
 import { providerPicker } from "./provider-picker.js";
@@ -30,7 +31,7 @@ const COMMANDS: [string, string][] = [
   ["/usage", "Show tokens used in this session window"],
   ["/board [view-only | CARD | usage [CARD] | channel NAME | mcp | invite NAME | revoke NAME]", "Open the operator Board, or use /board view-only"],
   ["/attach-plan CARD", "Attach the latest completed Lead reply to a backlog ticket"],
-  ["/answer CARD TEXT", "Answer a pending ticket question"],
+  ["/answer CARD [TEXT]", "Reopen a pending question or send an answer"],
   ["/chat TEXT", "Message the Lead without answering a ticket question"],
   ["/board-links", "Print both Board links without opening the browser"],
   ["/worker [NAME]", "View activity, change worker approvals, add or duplicate a teammate"],
@@ -137,17 +138,43 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
   }
   // Bind replies to the revision displayed at the prompt. A later Board update
   // must never reinterpret a draft as an answer to a different question.
-  let questions: {id:string;revision:number;choices?:string[]}[] = [];
-  const answerTicket = (ticket:typeof questions[number], note:string) => {
+  type TicketQuestion = {id:string;revision:number;request:HumanRequest};
+  let questions: TicketQuestion[] = [];
+  let pickingTicket=false;
+  const deferred=new Set<string>();
+  const answerDrafts=new Map<string,string>();
+  const requestKey=({id,request}:TicketQuestion)=>request.questionId ?? id+"/"+request.at;
+  const answerTicket = ({id,revision,request}:TicketQuestion, note:string) => {
     const board=conversation.workBoard;
     if (!board) throw new UsageError("No active Board.");
-    const choice=ticket.choices && /^[1-5]$/.test(note) ? ticket.choices[Number(note)-1] : undefined;
-    board.respondAsOperator(ticket.id,{revision:ticket.revision,action:"answer",note:choice ?? note});
-    say(style.dim("Answered · "+ticket.id));
+    board.respondAsOperator(id,{revision,...(request.questionId?{questionId:request.questionId}:{}),action:"answer",note});
+    say(style.dim("Answered · "+id));
   };
+  async function pickTicket(ticket:TicketQuestion){
+    const {id,request}=ticket;
+    const key=requestKey(ticket);
+    const options=request.choices ?? [];
+    const hasCustom=/^(something else|other|type your answer)( — |$)/i.test(options.at(-1) ?? "");
+    deferred.add(key);
+    pickingTicket=true;
+    try {
+      const reply=await prompter.ask("Answer "+id+" › ",{
+        status:"Answer "+id,choices:hasCustom ? options : [...options,"Type your answer"],initial:answerDrafts.get(key),
+        approval:{title:request.by+" · "+id,path:"",
+          details:[request.prompt,...(request.defaultAnswer?["Continuing with "+request.defaultAnswer]:[])],
+          question:{custom:true,ticket:true,recommended:request.recommended}},
+      });
+      if(reply===null)return false;
+      if(reply!==INTERRUPTED){
+        try { answerTicket(ticket,reply);answerDrafts.delete(key); }
+        catch(error){answerDrafts.set(key,reply);say(style.red((error as Error).message));}
+      }else if(prompter.savedTicketAnswer)answerDrafts.set(key,prompter.savedTicketAnswer);
+      else answerDrafts.delete(key);
+      return true;
+    }finally{pickingTicket=false;}
+  }
   function idleStatus(){
-    if(questions.length===1) return "Answer "+questions[0]!.id+" · /chat for a separate message";
-    if(questions.length>1) return "/answer CARD TEXT · /chat TEXT";
+    if(questions.length)return questions.length+" pending · /answer "+questions[0]!.id+" · F2 Board";
     const parts=[modeStatus()];
     parts.push(conversation.workBoard?"Lead":"OpenWorker",conversation.statusModel.replace(/ \(.*?\)$/,""));
     if(engine.team){
@@ -406,6 +433,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     },
   };
   const wakePrompt = () => {
+    if(pickingTicket){prompter.withdrawApproval();return;}
     if (readingMessage && prompter.wakeIdle()) workerWake = true;
   };
   if (engine.team) {
@@ -573,8 +601,14 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       case "/answer": {
         const [id,...words]=arg.split(/\s+/);
         const ticket=questions.find(q=>q.id===id);
-        if(!ticket || !words.length) throw new UsageError("Use /answer CARD TEXT for a displayed ticket question.");
-        answerTicket(ticket,arg.slice(id!.length).trim());
+        if(!ticket) throw new UsageError("Use /answer CARD [TEXT] for a pending ticket question.");
+        if(!words.length && rich)await pickTicket(ticket);
+        else if(words.length){
+          const text=arg.slice(id!.length).trim();
+          const choice=/^[1-5]$/.test(text) ? ticket.request.choices?.[Number(text)-1] : undefined;
+          answerTicket(ticket,choice ?? text);
+        }
+        else throw new UsageError("Provide an answer after the ticket ID.");
         break;
       }
       case "/chat":
@@ -954,6 +988,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         await engine.team?.answerWaiting(handlers);
         const board = conversation.workBoard;
         for (const ticket of board?.snapshot().items ?? []) {
+          if (ticket.humanRequest?.kind==="question" && rich)continue;
           if (!ticket.humanRequest && !(ticket.humanTask && ticket.status==="assigned")) continue;
           const id=conversation.id+"/operator/"+ticket.id+"/"+(ticket.humanRequest?.at ?? ticket.revision);
           if (attemptedNotices.has(id)) continue;
@@ -988,7 +1023,9 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
               if (task) say(style.dim("  " + task.worker + " · " + id + " · " + task.status.replaceAll("_", " ")));
             }
           }
-          say(style.dim(`Work board · ${notice.text}`));
+          if(!rich || notice.userMessage) say(style.dim("Work board · "+notice.text));
+          else if(notice.itemId && notice.text.includes("requested triage"))
+            say(style.dim(notice.itemId+" · "+(board.snapshot().items.find(c=>c.id===notice.itemId)?.title ?? "New task")));
           await turn(() => conversation.runTurn(
             notice.userMessage ? notice.text : `Work board update from the CLI: ${notice.text} Check the current tickets and continue the user's existing request through completion. This update grants no new permissions or scope.`,
             handlers, { submissionId: notice.id, reasoning: options.reasoning, onStarted: () => board.acknowledge(notice.id) },
@@ -996,15 +1033,16 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
           continue;
         }
         screen.settle();
-        if (io.isTTY && board) {
-          for (const ticket of board.snapshot().items) {
-            const request=ticket.humanRequest;
-            if(request?.kind!=="question") continue;
-            questions.push({id:ticket.id,revision:ticket.revision,choices:request.choices});
-            say(style.cyan(ticket.id+" · "+request.by)+"  "+request.prompt.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g,""));
-            request.choices?.forEach((choice,i)=>say(style.dim("  "+(i+1)+". ")+choice));
+        if(board){
+          for (const {id,revision,humanRequest:request} of board.snapshot().items) {
+            if(request?.kind==="question")questions.push({id,revision,request});
           }
-          if(questions.length>1) say(style.dim("Choose a ticket with /answer CARD TEXT, or use /chat TEXT."));
+          const next=questions.find(q=>!deferred.has(requestKey(q)));
+          if(rich && next && !prompter.answerDraft){
+            if(!await pickTicket(next))break;
+            continue;
+          }
+          if(questions.length>1) say(style.dim("Pending questions · "+questions.map(q=>q.id).join(", ")));
         }
         readingMessage = true;
         let typed;
@@ -1025,12 +1063,6 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
           if (Date.now() - lastInterrupt < 2000) break;
           lastInterrupt = Date.now();
           say(style.dim("Press Ctrl-C again to exit."));
-          continue;
-        }
-        if(typed.trim() && !typed.trim().startsWith("/") && questions.length) {
-          if(questions.length>1) say(style.dim("Choose a ticket with /answer CARD TEXT or use /chat TEXT."));
-          else try { answerTicket(questions[0]!,typed.trim()); }
-          catch(error){ say(style.red((error as Error).message+" Your draft is in input history.")); }
           continue;
         }
         line = typed;

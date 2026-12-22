@@ -157,7 +157,7 @@ These commands belong in the interactive prompt. Availability depends on the ses
 | `/status`, `/usage` | Show session details or tokens used in this window. |
 | `/activity`, `Ctrl+O` | Inspect the last turn’s tool calls and decisions in a rich terminal. |
 | `/attach-plan CARD` | Attach the latest completed Lead reply as a Markdown plan to a backlog ticket or open parent. |
-| `/answer CARD TEXT`, `/chat TEXT` | Answer a ticket question or message the Lead separately. With one displayed question, type the answer directly. |
+| `/answer CARD [TEXT]`, `/chat TEXT` | Reopen a question or answer it directly. Press Esc in the ticket picker to answer later and return to chat. |
 | `/board`, `/ui` | Open the operator Board or team workspace. |
 | `/board view-only` | Open in View mode and print the viewer link. |
 | `/board-links`, `/board links` | Print links without opening the browser. Redirected output points to a private file. |
@@ -279,7 +279,7 @@ Provider IDs start with a lowercase letter and contain up to 32 lowercase letter
 | `auto-approve` | **Approve for me** | AI can approve or deny the agent’s proposed tool calls. When unsure, it asks you. |
 | `bypass-approvals` | Bypass approvals | Skip routine approval prompts. Fixed runtime restrictions and explicit owner merge decisions still apply. |
 
-A new local Lead defaults to **Ask me**. Managed native Implementers and Verifiers start with **Approve for me** unless you change the Board default. Changing the Lead’s mode leaves worker choices alone.
+New native Board Leads and supported local Codex Leads default to **Approve for me**. Use `--approval-mode ask` for manual review. Explicit settings and resumed sessions keep their choices. Solo sessions and transports without a reviewer keep manual approval by default. Managed native Implementers and Verifiers start with **Approve for me** unless you change the Board default. Changing the Lead’s mode leaves worker choices alone.
 
 - **Lead.** Use the Lead composer, **Settings → Approvals**, `/approvals MODE` or Shift+Tab. On a supported local native Lead, switch between **Ask me** and **Approve for me** during a turn. The new mode applies to future tool calls. A pending request still needs an answer. Switching to **Bypass approvals** requires an idle Lead. A standalone native conversation can continue in a copy after a mode change.
 - **Worker.** The worker composer, Settings and `/worker` control the same per-worker policy. Press Tab on a worker or type `/worker implementer-1 approvals reviewer`. Use `manual` to switch back. Only local native workers with runtime support can change during a task. A waiting approval still requires its own answer.
@@ -316,7 +316,7 @@ Use **Team → Add agent** to add a managed worker or invite another client. Cus
 
 In **New task**, choose **You** to take a task yourself. No worker starts. Open **For you** on the Work board and mark it done when you finish, or return it to Backlog. A dependent ticket waits for completion.
 
-When an agent asks a question on a ticket, answer in chat, the terminal, the ticket or **For you**. In chat, check the reply target above the composer. Select **Separate message** to keep the question open. Answering clears it across views and resumes work. Review sign-offs and tool approvals still require their own decisions.
+When an agent asks a question on a ticket, answer in chat, the terminal, the ticket or **For you**. In chat, check the reply target above the composer. Select **Answer later** to keep the question open and continue chatting. Use the pending question count to return to it. The terminal picker supports arrows, number keys, Enter and free text. Esc defers a ticket question. Use `/answer work-1` to reopen it. An answer clears the question across views. Required questions pause the affected ticket while the Lead can work elsewhere. Advisory questions show the default the agent will use after three seconds. Later answers are delivered while the assignment is active. A default never counts as user consent. Reviews and tool approvals always use separate decisions.
 
 To save a proposal, hover over a completed Lead reply or focus its **Attach as plan** action. Preview the Markdown and choose a ticket. **Resources → Plans** keeps each version available to read or download. The latest version goes to future assignments, including subtasks without their own plan. Existing assignments keep the version they started with. Attaching a plan does not answer a question, approve a review or dispatch work.
 

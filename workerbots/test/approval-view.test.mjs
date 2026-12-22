@@ -1444,7 +1444,7 @@ test("scheduler regression: one answer in Lead chat unblocks planning without st
   const lead=(name,args)=>board.execute({role:"lead"},name,args,{sessionId:"s",turnId:"t",callId:crypto.randomUUID()});
   const task=lead("create",{title:"Build me a scheduler app",criteria:"Build me a scheduler app"}).item;
   const ask=(card)=>lead("request_input",{id:card.id,revision:card.revision,kind:"question",
-    choices:["Personal calendar","Appointment booking","Staff shifts"],prompt:"What kind of scheduler should I build: a personal calendar, an appointment booking app, or a staff shift planner?"}).item;
+    recommended:0,choices:["Personal calendar — Manage your events","Appointment booking — Let others book","Team shifts — Schedule work","Something else — Describe your needs"],prompt:"What kind of scheduler should I build: a personal calendar, an appointment booking app, or a staff shift planner?"}).item;
   const pending=ask(task);
   const plan=revision=>lead("plan_milestones",{id:task.id,revision,milestones:[
     {title:"Build the personal weekly calendar",criteria:"Edit events"},{title:"Verify and submit",criteria:"Events survive reload"}]});
@@ -1452,8 +1452,26 @@ test("scheduler regression: one answer in Lead chat unblocks planning without st
   await page.goto(view.url+"#write="+view.writeKey+"&view=lead");
   await page.locator("#ticket-reply").getByText(/personal calendar/).waitFor();
   const answer="start with a personal calendar with a weekly view, editable events, and storage in your browser.";
-  await page.getByRole("button",{name:"Personal calendar",exact:true}).click();
-  assert.equal(await page.locator("#agent-text").inputValue(),"Personal calendar");
+  const panel=page.locator("#ticket-reply");
+  const choices=panel.locator(".question-choices button");
+  await panel.getByText("Recommended").waitFor();
+  const tops=await choices.evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().top));
+  assert.equal(new Set(tops).size,4);
+  assert.ok(await panel.evaluate(n=>n.scrollHeight<=n.clientHeight));
+  await choices.first().click();
+  const draft=await page.locator("#agent-text").inputValue();
+  assert.match(draft,/^Personal calendar/);
+  await panel.getByText("Answer later").click();
+  assert.equal(await page.locator("#agent-text").inputValue(),"");
+  await page.reload();
+  await panel.locator("select").waitFor();
+  assert.equal(await panel.locator("select").inputValue(),"");
+  await page.locator("#agent-text").fill("A separate message");
+  await page.locator("#agent-text").press("Enter");
+  await until(()=>board.snapshot().items[0].humanRequest && board.workspaceSnapshot().agentMessages.length===1);
+  await page.waitForFunction(()=>!document.querySelector("#ticket-reply").inert && !document.querySelector("#agent-text").value);
+  await panel.locator("select").selectOption({index:1});
+  assert.equal(await page.locator("#agent-text").inputValue(),draft);
   await page.locator("#agent-text").fill(answer);
   await page.locator("#agent-text").press("Enter");
   await page.locator("#ticket-reply").waitFor({state:"hidden"});
@@ -1468,9 +1486,26 @@ test("scheduler regression: one answer in Lead chat unblocks planning without st
   const other=ask(lead("create",{title:"Second",criteria:"Check"}).item);
   await page.locator("#ticket-reply").waitFor();
   await page.locator("#agent-text").fill("draft");
+  const third=lead("create",{title:"Calendar preferences",criteria:"Set a default"}).item;
+  const advisory=lead("request_input",{id:third.id,revision:third.revision,kind:"question",
+    prompt:"Start the week on which day?",blocking:false,defaultAnswer:"Monday"}).item;
+  const target=panel.locator("select");
+  await panel.locator("option").filter({hasText:"Answer "+third.id}).waitFor({state:"attached"});
+  const secondKey=await target.inputValue();
+  await target.selectOption({label:"Answer "+third.id+" · Lead"});
+  await panel.getByText("Optional · Continuing with Monday").waitFor();
+  assert.equal(await page.locator("#agent-text").inputValue(),"");
+  await page.locator("#agent-text").fill("Sunday");
+  await target.selectOption(secondKey);
+  assert.equal(await page.locator("#agent-text").inputValue(),"draft");
   board.respondAsOperator(other.id,{revision:other.revision,action:"answer",note:"Elsewhere"});
   await page.locator("#ticket-reply").getByText(/draft is saved/).waitFor();
   assert.equal(await page.locator("#agent-text").inputValue(),"draft");
+  await target.selectOption({label:"Answer "+third.id+" · Lead"});
+  assert.equal(await page.locator("#agent-text").inputValue(),"Sunday");
+  await page.locator("#agent-text").press("Enter");
+  await panel.waitFor({state:"hidden"});
+  assert.equal(board.snapshot().items.find(item=>item.id===advisory.id).humanHistory[0].note,"Sunday");
 });
 
 test("operator previews a Lead reply and explicitly attaches Markdown to the chosen backlog ticket",async t=>{

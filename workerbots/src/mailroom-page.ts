@@ -723,15 +723,24 @@ input, select, textarea { accent-color: var(--accent); }
 .chat-message summary,.event-log summary { cursor:pointer }
 .chat-note { display:block; margin:4px 0 }
 .event-log { margin:0 0 18px 41px; padding:10px 13px; border:1px solid var(--line); border-radius:7px; font-size:12px; color:var(--muted) }
-#ticket-reply { width:min(var(--session-width),100% - 2 * var(--session-gutter)); margin:8px auto 0; padding:12px 16px; border:1px solid var(--line); border-radius:12px; max-height:22vh; overflow:auto; font-size:14px; overflow-wrap:anywhere }
+#ticket-reply { width:min(var(--session-width),100% - 2 * var(--session-gutter)); margin:8px auto 0; padding:12px 16px; border:1px solid var(--line); border-radius:12px; max-height:52vh; overflow:auto; font-size:14px; overflow-wrap:anywhere }
 #ticket-reply header { display:flex; align-items:center; flex-wrap:wrap; gap:10px; color:var(--muted); margin-bottom:6px }
 #ticket-reply select { color:inherit; background:var(--surface); border:0; border-radius:5px; margin-left:-5px; font:inherit; font-size:13px; padding:3px; cursor:pointer; max-width:100% }
 #ticket-reply select:hover {background:var(--surface-muted)}
 #ticket-reply [role="status"] {color:var(--muted)}
-#ticket-reply header button { margin-left:auto }
-.question-choices {display:flex; flex-wrap:wrap; gap:6px; margin-top:8px}
-.question-choices button {font:inherit; font-size:13px; padding:5px 10px; border:1px solid var(--line); border-radius:14px; background:var(--surface); color:var(--ink)}
-.question-choices button:hover {background:var(--accent-hover)}
+#ticket-reply header button { margin-left:auto; padding:4px 8px; font-size:13px }
+#ticket-reply header a {font-size:12px}
+#ticket-reply.deferred {border:0;padding:0 10px}
+#ticket-reply.deferred header {margin:0}
+.question-prompt {line-height:1.45}
+.question-choices {display:grid;gap:3px;margin-block:8px 2px}
+.question-choices button {display:flex;align-items:baseline;gap:4px 10px;flex-wrap:wrap;font:inherit;font-size:14px;padding:7px 10px;text-align:left;border:1px solid transparent;border-radius:8px;background:var(--surface);color:var(--ink);cursor:pointer}
+.question-choices button::before {content:"";border:1px solid var(--muted);border-radius:50%;width:12px;height:12px;box-sizing:border-box;flex:none}
+.question-choices button[aria-pressed=true]::before {border:4px solid var(--accent)}
+.question-choices button:hover,.question-choices button[aria-pressed=true] {background:var(--surface-muted)}
+.question-choices button small {font-size:12px;color:var(--muted);margin:0}
+.question-choices button .recommended {font-weight:550}
+.question-choices .choice-detail {flex-basis:100%;padding-left:22px}
 .chat-compose { flex:none; margin:8px clamp(12px,3vw,38px) 18px; padding:10px 12px; background:var(--surface); border:1px solid var(--control-border); border-radius:12px; box-shadow:0 3px 12px var(--shadow) }
 .chat-compose:focus-within { border-color:var(--accent-edge) }
 .chat-compose textarea { box-sizing:border-box; width:100%; border:0; outline:0; resize:vertical; min-height:44px; max-height:20vh; font:inherit; font-size:14px; background:transparent; color:inherit }
@@ -912,7 +921,7 @@ input, select, textarea { accent-color: var(--accent); }
 .inspect-body { overflow:auto; height:100%; display:grid; grid-template-columns:minmax(0,720px) minmax(145px,220px); justify-content:start; align-content:start; align-items:start; gap:clamp(24px,5vw,90px); padding:var(--content-top) var(--content-gutter) 36px; scrollbar-gutter:stable; overflow-wrap:anywhere }
 .issue-content { min-width:0; }
 #for-operator[aria-pressed=true],.operator-panel .primary { color:var(--accent-ink);background:var(--accent-soft);border-color:var(--accent) }
-.operator-panel { margin:16px 0;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface-muted);overflow-wrap:anywhere }
+.operator-panel { margin:16px 0;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);overflow-wrap:anywhere }
 .issue-content .operator-panel h3 { margin:0 0 6px }
 .operator-panel textarea { display:block;width:100%;min-height:68px;resize:vertical;margin:10px 0;padding:9px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--ink);font:inherit }
 .operator-actions { display:flex;flex-wrap:wrap;gap:8px;align-items:center }

@@ -560,7 +560,7 @@ function renderAgentTasks(cards: WorkItem[]): void {
         const label=next<0 ? "All milestones complete" : "Milestone "+(next+1)+" of "+card.milestones.length+" · "+card.milestones[next]!.title;
         link.append(element("small",label));
       }
-      if(card.humanRequest)link.append(element("small","Waiting for your input"));
+      if(card.humanRequest)link.append(element("small",card.humanRequest.blocking===false ? "Optional question" : "Waiting for your input"));
       return link;
     });
     find(id).replaceChildren(...(links.length ? links : [element("p",empty,"rail-empty")]));
@@ -1994,7 +1994,7 @@ function renderAgent(): void {
   const muted=attempts.some(a=>!a.ended && a.muted.length);
   if (muted) subtitle.append(element("span","Channel updates muted","tag"));
   const input=find<HTMLTextAreaElement>("agent-text");
-  if (changed) {input.value=readDraft(selected);find("agent-send-status").textContent="";}
+  if (changed) {input.value=readDraft(questionDraft(selected,replyTargets.get(selected) ?? ""));find("agent-send-status").textContent="";}
   input.disabled=!writeKey || !board || historyMode || !!chatTaskId && chatTaskId !== active?.taskId;
   compose.dataset.access=writeKey ? "operator" : "viewer";
   find("agent-send").setAttribute("aria-label",lead ? (lastTurn?.status==="running"?(data.sessionTrace.runtime?"Queue message":"Steer current turn"):"Send") : active?.execution?.runtime==="openworker"?"Steer current turn":"Queue message");
@@ -2069,7 +2069,10 @@ function resizeComposer(){
   if(previousScroll)chatInput.scrollTop=previousScroll;
   if(following)feed.scrollTop=feed.scrollHeight;
 }
-function updateSend(){find<HTMLButtonElement>("agent-send").disabled=chatInput.disabled || chatPosting || (!chatInput.value.trim() && !composeFiles.has(selected));}
+function updateSend(){
+  find("ticket-reply").inert=chatPosting;
+  find<HTMLButtonElement>("agent-send").disabled=chatInput.disabled || chatPosting || (!chatInput.value.trim() && !composeFiles.has(selected));
+}
 
 let chatPosting=false;
 const retries=new Map<string,{task:string;text:string;file:File|undefined;id:string}>();
@@ -2128,77 +2131,125 @@ find<HTMLFormElement>("board-question").onsubmit=async event=>{
 // Keep the target pinned to the displayed revision while the user types.
 // An answer from a second tab must not turn this draft into a regular message.
 const replyTargets = new Map<string,string>();
-function suggestedAnswers(choices:string[],input:HTMLTextAreaElement) {
+const ticketQuestionKey=(card:WorkItem)=>[card.id,card.revision,card.humanRequest?.questionId ?? ""].join("/");
+const questionDraft=(agent:string,target:string)=>target ? agent+"/answer/"+(target.split("/")[2] || target) : agent;
+let choiceEvents=new AbortController();
+function suggestedAnswers(request:NonNullable<WorkItem["humanRequest"]>,input:HTMLTextAreaElement) {
   const row=element("div",undefined,"question-choices");
-  for(const answer of choices){
-    const button=element("button",answer,"task-action");
+  const choices=request.choices ?? [];
+  let previous=choices.find(answer=>answer===input.value || input.value.startsWith(answer+"\n"));
+  const paint=()=>{
+    for(const [i,button] of [...row.querySelectorAll("button")].entries())
+      button.setAttribute("aria-pressed",String(input.value===choices[i] || input.value.startsWith(choices[i]+"\n")));
+  };
+  for(const [i,answer] of choices.entries()){
+    const [label,...detail]=answer.split(" — ");
+    const button=element("button");
     button.type="button";
+    button.append(element("span",label));
+    if(i===request.recommended)button.append(element("small","Recommended","recommended"));
+    if(detail.length)button.append(element("small",detail.join(" — "),"choice-detail"));
     button.onclick=()=>{
-      if(!input.value.trim()){
-        input.value=answer;
-        input.dispatchEvent(new Event("input"));
-      }
+      const draft=input.value;
+      const note=previous && (draft===previous || draft.startsWith(previous+"\n")) ? draft.slice(previous.length).trimStart() : draft;
+      const custom=/^(something else|other|type your answer)$/i.test(label!);
+      input.value=custom ? note : answer+(note && note!==answer ? "\n"+note : "");
+      previous=custom ? undefined : answer;
+      input.dispatchEvent(new Event("input"));
       input.focus();
     };
     row.append(button);
   }
+  input.addEventListener("input",paint,{signal:input===chatInput ? choiceEvents.signal : undefined});
+  paint();
   return row;
 }
 
+function chooseReply(agent:string,target:string) {
+  const previous=replyTargets.get(agent) ?? "";
+  saveDraft(questionDraft(agent,previous),chatInput.value);
+  replyTargets.set(agent,target);
+  chatInput.value=readDraft(questionDraft(agent,target));
+  agentRevision="";
+  renderAgent();
+  chatInput.focus();
+}
+
 function renderTicketReply(name:string, items:WorkItem[]) {
+  choiceEvents.abort();choiceEvents=new AbortController();
   const panel=find("ticket-reply");
   panel.hidden=true;
   if(chatInput.disabled) return;
   const questions=items.filter(c=>c.humanRequest?.kind==="question" &&
     (selected==="lead" || c.humanRequest.by===name && (!chatTaskId || c.taskId===chatTaskId)));
-  const key=(c:WorkItem)=>c.id+"/"+c.revision;
   const draft=chatInput.value || composeFiles.has(selected);
-  const previous=replyTargets.get(selected);
+  // Advisory questions can outlive a revision while work continues.
+  const last=replyTargets.get(selected);
+  const advisory=last && questions.find(c=>c.humanRequest?.blocking===false &&
+    c.humanRequest.questionId && c.humanRequest.questionId===last.split("/")[2]);
+  const previous=advisory ? ticketQuestionKey(advisory) : last;
   if(!questions.length && !(draft && previous)) {
     replyTargets.delete(selected);
+    panel.replaceChildren();
     return;
   }
-  const target=previous!==undefined && (draft || questions.some(c=>key(c)===previous) || !previous)
-    ? previous : !draft && questions.length===1 ? key(questions[0]!) : "";
-  const ticket=questions.find(c=>key(c)===target);
+  const one=questions.length===1 ? questions[0] : undefined;
+  const wasDeferred=(c:WorkItem)=>readDraft("later/"+questionDraft(selected,ticketQuestionKey(c)))==="yes";
+  const target=previous!==undefined && (draft || questions.some(c=>ticketQuestionKey(c)===previous) || !previous)
+    ? previous : !draft && one && !wasDeferred(one) ? ticketQuestionKey(one) : "";
+  const ticket=questions.find(c=>ticketQuestionKey(c)===target);
   replyTargets.set(selected,target);
+  if(target && previous===undefined && !draft)chatInput.value=readDraft(questionDraft(selected,target));
   panel.hidden=false;
   const header=element("header");
+  panel.classList.toggle("deferred",!target);
   const select=element("select");
   select.setAttribute("aria-label","Reply target");
-  select.add(new Option("Separate message",""));
-  for(const c of questions)select.add(new Option("Answer "+c.id+" · "+c.humanRequest!.by,key(c)));
+  select.add(new Option(target?"Separate message":questions.length+" pending question"+(one?"":"s")+" · Answer…",""));
+  for(const c of questions)select.add(new Option("Answer "+c.id+" · "+c.humanRequest!.by,ticketQuestionKey(c)));
   if(target && !ticket)select.add(new Option("Question changed · choose again",target));
   select.value=target;
   select.onchange=()=>{
-    replyTargets.set(selected,select.value);
-    agentRevision="";renderAgent();chatInput.focus();
+    saveDraft("later/"+questionDraft(selected,target),select.value?"":"yes");
+    if(select.value)saveDraft("later/"+questionDraft(selected,select.value),"");
+    chooseReply(selected,select.value);
   };
   header.append(select);
   panel.replaceChildren(header);
   if(!ticket){
-    panel.append(element("span",target?"This question changed. Your draft is saved.":questions.length===1
-      ? questions[0]!.humanRequest!.prompt : "Choose a ticket above to answer a question."));
+    if(target)panel.append(element("span","This question changed. Your draft is saved."));
     return;
   }
-  const decide=element("button","You decide","task-action");
-  decide.type="button";
-  decide.onclick=()=>{
-    if(chatInput.value.trim() || composeFiles.has(selected))return chatInput.focus();
-    chatInput.value="You decide";chatInput.dispatchEvent(new Event("input"));compose.requestSubmit();
+  const request=ticket.humanRequest!;
+  const later=element("button","Answer later","task-action");
+  later.type="button";
+  later.onclick=()=>{
+    for(const c of questions)saveDraft("later/"+questionDraft(selected,ticketQuestionKey(c)),"yes");
+    chooseReply(selected,"");
   };
-  if(!ticket.humanRequest!.choices?.length)header.append(decide);
-  panel.append(element("div",ticket.humanRequest!.prompt));
-  if(ticket.humanRequest!.choices)panel.append(suggestedAnswers(ticket.humanRequest!.choices,chatInput));
+  header.append(routeLink("Open ticket","task/"+ticket.id),later);
+  panel.append(element("div",request.prompt,"question-prompt"));
+  if(request.blocking===false)panel.append(element("small","Optional · Continuing with "+request.defaultAnswer));
+  if(request.choices?.length)panel.append(suggestedAnswers(request,chatInput));
+  else {
+    const decide=element("button","You decide","task-action");
+    decide.type="button";
+    decide.onclick=()=>{
+      if(!chatInput.value.trim()){chatInput.value="You decide";chatInput.dispatchEvent(new Event("input"));}
+      chatInput.focus();
+    };
+    panel.append(decide);
+  }
   chatInput.placeholder="Answer "+ticket.id+"…";
   find("agent-send").setAttribute("aria-label","Send answer");
+  updateSend();
 }
 
 async function postTicketAnswer(target:string,text:string){
-  const [id,revision]=target.split("/");
+  const [id,revision,questionId]=target.split("/");
   const response=await fetch("api/cards/"+id+"/respond",{method:"POST",
     headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},
-    body:JSON.stringify({revision:Number(revision),action:"answer",note:text})});
+    body:JSON.stringify({revision:Number(revision),questionId:questionId || undefined,action:"answer",note:text})});
   if(!response.ok)throw new Error((await response.json()).error);
 }
 
@@ -2212,7 +2263,7 @@ new ResizeObserver(()=>{
     resizeComposer();
   }
 }).observe(compose);
-chatInput.oninput=()=>{saveDraft(selected,chatInput.value);resizeComposer();updateSend();};
+chatInput.oninput=()=>{saveDraft(questionDraft(selected,replyTargets.get(selected) ?? ""),chatInput.value);resizeComposer();updateSend();};
 chatInput.onkeydown=e=>{if(e.key==="Enter" && !e.shiftKey && !e.isComposing){e.preventDefault();compose.requestSubmit();}};
 compose.onsubmit=async e=>{
   e.preventDefault();
@@ -2231,7 +2282,11 @@ compose.onsubmit=async e=>{
       await postTicketAnswer(target,text);
       replyTargets.delete(agent);
     }else await messagePost(agent,retry.id,task,text,file);
-    if(readDraft(agent).trim()===text){saveDraft(agent,"");if(selected===agent){chatInput.value="";resizeComposer();}}
+    const key=questionDraft(agent,target ?? "");
+    if(readDraft(key).trim()===text){
+      saveDraft(key,"");
+      if(selected===agent){chatInput.value=target ? readDraft(agent) : "";resizeComposer();}
+    }
     if(composeFiles.get(agent)?.file===file)clearComposeFile(agent);
     retries.delete(agent);
     if(target)await refresh(false);
@@ -4706,7 +4761,7 @@ function refreshRouting(): void {
 }
 
 function canParent(card:WorkItem) {
-  return !card.humanTask && !card.humanRequest && !card.milestones?.length && card.strategy!=="single" && !card.verifies && !card.closes && card.status!=="done" && card.status!=="cancelled";
+  return !card.humanTask && (!card.humanRequest || card.humanRequest.blocking===false) && !card.milestones?.length && card.strategy!=="single" && !card.verifies && !card.closes && card.status!=="done" && card.status!=="cancelled";
 }
 function openEditor(card?: WorkItem, parentId?:string): void {
   if (!writeKey) return;
@@ -4872,6 +4927,7 @@ function assignmentLabel(item: WorkItem): string {
 
 function operatorLabel(item:WorkItem) {
   if (item.humanRequest?.kind==="review") return writeKey ? "Waiting for your review" : "Waiting for operator review";
+  if (item.humanRequest?.blocking===false) return "Optional question";
   if (item.humanRequest) return writeKey ? "Waiting for your answer" : "Waiting for operator input";
   if (item.humanTask && item.status==="assigned") return writeKey ? "Your task" : "Operator task";
   if (item.triage) return "Awaiting Lead assignment";
@@ -5815,7 +5871,7 @@ function operatorPanel(card:WorkItem,board:NonNullable<typeof data.workBoard>) {
       try {
         const res=await fetch("api/cards/"+card.id+"/respond",{method:"POST",
           headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey},
-          body:JSON.stringify({revision:card.revision,action,note})});
+          body:JSON.stringify({revision:card.revision,questionId:request?.questionId,action,note})});
         if (!res.ok) throw new Error((await res.json()).error);
         await refresh(false);
       } catch(error) {
@@ -5825,7 +5881,14 @@ function operatorPanel(card:WorkItem,board:NonNullable<typeof data.workBoard>) {
     };
     actions.append(button);
   }
-  if(request?.choices)panel.append(suggestedAnswers(request.choices,input));
+  if(request?.blocking===false)panel.append(element("small","Optional · Continuing with "+request.defaultAnswer));
+  if(request?.choices?.length)panel.append(suggestedAnswers(request,input));
+  if(request?.kind==="question"){
+    const send=actions.querySelector("button")!;
+    const change=()=>{send.disabled=!input.value.trim();};
+    input.oninput=change;
+    change();
+  }
   panel.append(input,actions,status);
   return panel;
 }
@@ -5878,7 +5941,7 @@ function renderWork(): void {
   const content: HTMLElement[] = [
     element("h2", card.title),
   ];
-  if (card.description) content.push(ticketDescription(card, board));
+  if (card.description && card.description.trim()!==card.title.trim()) content.push(ticketDescription(card, board));
   const writers={operator:"User",lead:"Lead",worker:"Worker",board:"Board",unknown:"Unknown"};
   if (card.handoff) {
     const note = element("details", undefined, "ticket-handoff");
@@ -5897,6 +5960,7 @@ function renderWork(): void {
     const field=panel.querySelector("textarea");
     if (draft && field && draft.closest<HTMLElement>(".operator-panel")?.dataset.prompt===panel.dataset.prompt) {
       field.value=draft.value;
+      field.dispatchEvent(new Event("input"));
       if (restoreFocus) queueMicrotask(()=>{field.focus({preventScroll:true});field.setSelectionRange(draft.selectionStart,draft.selectionEnd);});
     }
     content.push(panel);
@@ -5904,7 +5968,7 @@ function renderWork(): void {
   const parent=board.items.find(item=>item.id===card.parentId);
   if (parent) content.unshift(routeLink("← "+parent.id+" · "+parent.title,"task/"+parent.id));
   if (card.subtasks?.length || (writeKey && canParent(card))) content.push(taskRelationships(card,board.items));
-  const acceptance = card.criteria ? [element("h3", "Acceptance criteria"), ticketMarkdown(card.criteria, {card:card.id, board})]
+  const acceptance = card.criteria && card.criteria.trim()!==card.title.trim() ? [element("h3", "Acceptance criteria"), ticketMarkdown(card.criteria, {card:card.id, board})]
     : [element("p", "No acceptance criteria yet.", "ticket-empty")];
   const activity: HTMLElement[] = [];
   const resources = ticketDelivery(card, board);
@@ -5933,7 +5997,7 @@ function renderWork(): void {
     propertyList.append(entry);
   }
   if (card.humanRequest) {
-    property("Needs input",writeKey ? "You" : "Local operator");
+    property(card.humanRequest.blocking===false?"Optional input":"Needs input",writeKey ? "You" : "Local operator");
     property("Requested by",card.humanRequest.by);
   } else if (card.triage) property("Triage",card.triage === "pending" ? "Queued for the Lead" : "Delivered to the Lead");
   if(!card.humanTask && card.procedure)property("Operating procedure", "Mode "+(card.procedure.mode+1)+" · "+modes[card.procedure.mode]);
@@ -6034,7 +6098,7 @@ function renderWork(): void {
     };
     content.push(resume,status);
   }
-  if (writeKey && !card.humanRequest && card.status === "backlog") {
+  if (writeKey && (!card.humanRequest || card.humanRequest.blocking===false) && card.status === "backlog") {
     const change = element("button", "Change routing", "task-action");
     change.onclick = () => openEditor(card);
     content.push(change);

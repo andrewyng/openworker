@@ -263,7 +263,7 @@ test("a restarted Board offers operator access while the same approval is pendin
     t.after(() => process.child.kill());
     return {process, output: () => output};
   };
-  const first = start(["--board"]);
+  const first = start(["--board","--approval-mode","ask"]);
   first.process.child.stdin.write(plan([write("pending.txt","pending")]) + "\n");
   await until(() => first.output().includes("Allow?"));
   const {base:oldUrl,key:oldKey} = privateBoard(first.output());
@@ -825,7 +825,7 @@ test("serve handles decisions without stdin and restores the Board on a fixed po
     };
     return {board,state,post,stop};
   };
-  const first=await launch([]);
+  const first=await launch(["--approval-mode","ask"]);
   const port=new URL(first.board.base).port;
   const task={requestId:randomUUID(),title:"Verify the Spark build",route:"none"};
   assert.equal((await first.post("cards",task,"viewer")).status,403);

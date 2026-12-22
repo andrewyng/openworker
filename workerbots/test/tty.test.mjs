@@ -322,7 +322,7 @@ test("tmux keeps both Lead replies visible after resizing a detached session", {
   assert.equal(rendered.match(/Resource fixture finished/g)?.length,2);
   assert.equal(rendered.match(/TEST_RESOURCE_GRANTS/g)?.length,2);
   assert.doesNotMatch(rendered,/@ tickets|\/ commands/);
-  assert.match(rendered.trimEnd().split("\n").at(-1),/Ask me · Shift\+Tab to switch · Lead .*F2 Board/);
+  assert.match(rendered.trimEnd().split("\n").at(-1),/Approve for me · Shift\+Tab to switch · Lead .*F2 Board/);
   send("/exit");
 });
 
@@ -446,17 +446,21 @@ test("scheduler: a terminal reply resolves the displayed ticket question and wak
   execFileSync("git",["init","-q",s.work]);
   execFileSync("git",["-C",s.work,"-c","user.name=Fixture","-c","user.email=test@localhost","commit","--allow-empty","-qm","Base"]);
   const prompt=plan([call("work__create",{title:"Build me a scheduler app",criteria:"Weekly view"}),
-    call("work__request_input",{id:"work-1",revision:1,kind:"question",prompt:"What kind of scheduler?",choices:["Calendar","Booking"]})]);
+    call("work__request_input",{id:"work-1",revision:1,kind:"question",prompt:"What kind of scheduler?",choices:["Calendar","Booking","Something else — Describe the workflow"]})]);
   const screen=await terminal(s,[
     {expect:PROMPT,send:prompt+"\r"},
-    {expect:"Answer work-1",send:"1\r",timeout:30},
+    {expect:"Esc Answer later.*1. Calendar",send:"\x1b",timeout:30},
+    {expect:"1 pending · /answer work-1",send:"/answer work-1\r"},
+    {expect:"Esc Answer later.*1. Calendar",send:"\x1b[B\x1b[A\r"},
     // The scripted provider asks its standard example question on every
     // non-scripted turn. Reaching it proves the Board woke the Lead.
-    {expect:"Answered .*work-1.*You answered the question.*Hello ExampleApp",send:"\x1b",timeout:30},
+    {expect:"Answered .*work-1.*Hello ExampleApp",send:"\x1b",timeout:30},
     {expect:PROMPT,send:"/exit\r",timeout:30},
   ],["--board","--approval-mode","bypass-approvals"]);
   assert.match(screen.slice(-1600),/\[pty\] ok/);
   assert.match(screen,/1\. Calendar/);
+  assert.match(screen,/3\. Something else/);
+  assert.doesNotMatch(screen,/4\. Type your answer/);
   const root=join(s.home,"projects",readdirSync(join(s.home,"projects"))[0]);
   const board=JSON.parse(readFileSync(join(root,readdirSync(root).find(f=>f.startsWith("work-board-")))));
   assert.equal(board.items[0].humanHistory[0].note,"Calendar");

@@ -63,6 +63,7 @@ export class TerminalActivity {
       this.approvedShells.push(["Ran 1 shell command", approval.label, approval.scope].join(" · "));
       return;
     }
+    if(event.tool==="work.request_input")return;
     this.successes.set(event.tool, (this.successes.get(event.tool) ?? 0) + 1);
   }
 

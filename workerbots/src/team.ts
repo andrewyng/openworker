@@ -3,6 +3,7 @@ import { discoverSkills, roleAssignments, setRoleSkills, skillChoices, skillRef 
 import { checkpoint, needsCompaction } from "./milestones.js";
 import { parseLimits, type ModelLimits } from "./model-limits.js";
 import {roleCatalog} from "./role-catalog.js";
+import {requiresInput} from "./ticket-questions.js";
 import {roleInstructions} from "./role-skills.js";
 import { runCodexTurn } from "./codex-lead.js";
 import { runAcp } from "./acp.js";
@@ -34,13 +35,16 @@ import { capabilityTags, customRole, type CustomRole, type TeamStaffing, support
 // Let the model end its turn while the operator considers the ticket. A
 // response may already have arrived before the provider closed the stream.
 async function operatorFollowUp(board:WorkBoard, taskId:string, prior:number, control:MailroomWorkerControl) {
-  if (board.assignment(taskId)?.humanRequest) {
+  if (requiresInput(board.assignment(taskId))) {
     control.waiting("Waiting for your response on the Board");
     try { await board.waitForOperator(taskId,control.signal); }
     finally { control.waiting(); }
   }
   const current=board.assignment(taskId);
-  const answers=current?.humanHistory?.slice(prior).filter(reply=>reply.taskId===taskId);
+  const answers=[];
+  for(const reply of current?.humanHistory?.slice(prior) ?? []){
+    if(reply.taskId===taskId && await board.needsWorkerFollowUp(reply))answers.push(reply);
+  }
   if (!current || !answers?.length || current.report) return;
   return {
     current,
@@ -732,7 +736,7 @@ export class CliTeam {
           }
           if (github && tool === "workspace.submit") return {error:"Push with Git and report the branch and SHA with work.report."};
           const work = boardToolNames("worker").find((name) => tool === `work.${name}`);
-          if (work) return board.execute(actor, work, args, context) as Json;
+          if (work) return board.executeTool(actor, work, args, context);
           if(tool==="workspace.finish_merge"){
             try {return await this.finishWorkerMerge({board,actor,workspace,ref}) as Json}
             catch(error){return {error:error instanceof Error?error.message:"Could not finish the merge."}}
@@ -906,7 +910,7 @@ export class CliTeam {
           }catch(error){return {error:error instanceof Error?error.message:"Browser preview failed."};}finally{previewBusy=false;}
         }
         const key = work.find((key) => tool === "work_" + key);
-        if (key) return board.execute(actor, key, args, ctx) as Json;
+        if (key) return board.executeTool(actor, key, args, ctx);
         if(tool==="workspace_finish_merge") return await this.finishWorkerMerge({board,actor,ref,workspace}) as Json;
         if (tool === "workspace_submit") {
           pendingSubmit ??= this.submitAssignment({ board, actor, workspace, ref }, authorized)
@@ -1084,7 +1088,7 @@ export class CliTeam {
             throw new UsageError("The Lead sandbox selection must match the published procedure.");
           const source=board.sourceFor(card),evidence=typeof args.evidence==="string"?args.evidence.trim():"";
           if(args.action!=="open" && (!evidence || evidence.length>4000))throw new UsageError("Provide a short account of what you did.");
-          if(card.humanRequest)throw new UsageError("Wait for the operator’s response first.");
+          if(requiresInput(card))throw new UsageError("Wait for the operator’s response first.");
           if(args.action==="blocked")return board.finishLeadStage(card.id,evidence,"blocked");
           if(args.action==="finish" && card.milestones?.some(m=>!m.completedAt))
             throw new UsageError("Complete the remaining milestones before finishing this stage.");
@@ -1202,7 +1206,7 @@ export class CliTeam {
     const card = binding?.board.assignment(binding.actor.taskId);
     if (!binding?.workspace || !binding.ref || !card || card.verifies || card.procedure?.mode===2 || !authorized())
       return { error: "Only the current implementation worker can submit a revision." };
-    if (card.humanRequest) return {error:"Wait for the operator’s response before submission."};
+    if (requiresInput(card)) return {error:"Wait for the operator’s response before submission."};
     if (card.milestones?.some(m=>!m.completedAt)) return {error:"Complete the remaining milestones before submission."};
     try {
       const id = createHash("sha256").update(binding.ref.scope + "/" + card.assignmentRef).digest("hex").slice(0, 32);
@@ -1398,6 +1402,7 @@ export class CliTeam {
                     for (const id of data?.notice_ids??[]) {
                       const match=typeof id==="string" && /^channel-post-([0-9]+)$/.exec(id);
                       if (typeof id === "string" && id.startsWith("dm-")) board.setMessageDelivery(id.slice(3), "turn");
+                      if (typeof id === "string" && id.startsWith("answer-")) board.markAnswerDelivered(id.slice(7));
                       if (match) board.journal.settleSteer(refId,Number(match[1]),true);
                     }
                   }

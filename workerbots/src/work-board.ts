@@ -15,6 +15,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import type { HistoryItem, Json, Mailroom, MailroomTask, ToolContext } from "@openworkerai/harness-sdk";
 import { UsageError, writeJsonAtomic } from "./config.js";
+import { requiresInput, type HumanRequest } from "./ticket-questions.js";
 import type { TraceTurn } from "./trace.js";
 import { DenialWatches, type TicketWatch } from "./denial-watch.js";
 import { AttemptJournal, counts } from "./attempt-journal.js";
@@ -44,7 +45,6 @@ type WorkReport = {
   git?: NonNullable<WorkItem["pushed"]>;
 };
 
-type HumanRequest = { kind:"question"|"review"; prompt:string; choices?:string[]; by:string; taskId?:string; at:string };
 type TicketPlan = { turn:string; markdown:string; version:number; attachedAt:string };
 export type WorkItem = {
   plans?: TicketPlan[];
@@ -173,8 +173,11 @@ const ticketDescription = { type: "string", description: "Markdown. Start with t
 export const workTools = {
   ...milestoneTools,
   request_input: {
-    roles:["lead","worker"], description:"Ask the local operator a question or request design sign-off on your current ticket. Include the artifact or preview location. End your turn after posting. The answer resumes the assignment. This never grants tool permissions.",
+    roles:["lead","worker"], description:"Ask one concise question on a ticket. Required decisions pause that ticket only. For a reversible preference set blocking=false and defaultAnswer. Continue with that assumption if the answer is pending. Reviews always require explicit sign-off. No reply authorizes tools.",
     properties:{id:{type:"string"},revision:{type:"integer"},kind:{type:"string",enum:["question","review"]},prompt:{type:"string"},
+      recommended:{type:"integer",minimum:0,description:"Zero-based index of the recommended choice, if any."},
+      blocking:{type:"boolean",description:"Defaults to true. Use false only for reversible preferences."},
+      defaultAnswer:{type:"string",description:"The safe assumption while an advisory question is pending."},
       choices:{type:"array",items:{type:"string"},maxItems:5,description:"Optional short suggested answers to a question. Free text remains available."}},
     required:["id","revision","kind","prompt"],
   },
@@ -712,13 +715,59 @@ export class WorkBoard {
       throw new UsageError(saveError);
   }
 
+  // Only an advisory tool call briefly waits. Required decisions release the
+  // Lead immediately while the ticket itself remains guarded.
+  private readonly quickAnswers=new Map<string,(answer?:string)=>void>();
+  private readonly workerAnswers=new Map<string,Promise<boolean>>();
+
+  async executeTool(actor:WorkActor,name:WorkTool,args:Record<string,Json>,ctx?:Provenance & {signal?:AbortSignal}):Promise<Json> {
+    ctx?.signal?.throwIfAborted();
+    const output=this.execute(actor,name,args,ctx) as Record<string,Json>;
+    if(name!=="request_input" || output.blocking!==false || typeof output.questionId!=="string")return output;
+    const key=output.questionId;
+    const answer=await new Promise<string|undefined>(resolve=>{
+      const abort=()=>finish();
+      const finish=(note?:string)=>{
+        clearTimeout(timer);
+        this.quickAnswers.delete(key);
+        ctx?.signal?.removeEventListener("abort",abort);
+        resolve(note);
+      };
+      const timer=setTimeout(abort,3000);
+      this.quickAnswers.set(key,finish);
+      ctx?.signal?.addEventListener("abort",abort,{once:true});
+      if(ctx?.signal?.aborted || this.closed)abort();
+    });
+    ctx?.signal?.throwIfAborted();
+    const current=this.state.items.find(card=>card.id===args.id);
+    if(!current || this.closed)return {error:"Ticket unavailable."};
+    const refreshed={...output,item:publicItem(current),ticket_revision:current.revision};
+    if(answer)return {...refreshed,status:"answered",answer,continuation:"Use the operator’s answer within the original scope."};
+    if(current.humanRequest?.questionId!==key)return {...refreshed,status:"closed",continuation:"Recheck the ticket before continuing."};
+    return refreshed;
+  }
+
+  // An accepted steer can be delivered on a later model step. Reconcile
+  // its journal receipt before deciding whether to start another turn.
+  markAnswerDelivered(id:string){
+    if(this.workerAnswers.has(id))this.workerAnswers.set(id,Promise.resolve(true));
+  }
+
+  async needsWorkerFollowUp(reply:HumanRequest){
+    if(!reply.questionId)return true;
+    const delivery=this.workerAnswers.get(reply.questionId);
+    if(!delivery)return true;
+    this.workerAnswers.delete(reply.questionId);
+    return !(await delivery);
+  }
+
   private readonly inputWaiters = new Map<string,()=>void>();
 
   // A waiting worker retains its Mailroom assignment. A stopped attempt must
   // never receive an answer intended for a later attempt on the same ticket.
   async waitForOperator(taskId:string,signal:AbortSignal) {
     signal.throwIfAborted();
-    if (!this.assignment(taskId)?.humanRequest) return;
+    if (!requiresInput(this.assignment(taskId))) return;
     await new Promise<void>(resolve=>{
       const wake=()=>{
         this.inputWaiters.delete(taskId);
@@ -775,7 +824,9 @@ export class WorkBoard {
   // for supplying a response or completing the operator’s work.
   respondAsOperator(id:string,args:Record<string,Json>) {
     const card=this.state.items.find(c=>c.id===id);
-    if (this.closed || this.failed || !card || card.revision!==args.revision)
+    const sameAdvisory=card?.humanRequest?.blocking===false && !!args.questionId && args.questionId===card.humanRequest.questionId;
+    if (this.closed || this.failed || !card || (!sameAdvisory && card.revision!==args.revision) ||
+        (args.questionId!==undefined && args.questionId!==card.humanRequest?.questionId))
       throw new UsageError("This ticket changed. Refresh it before responding.");
     const note=args.note===undefined || args.note==="" ? "" : shortText(args.note,4000);
     if (note===undefined) throw new UsageError("Enter a note up to 4000 bytes.");
@@ -805,11 +856,22 @@ export class WorkBoard {
       next.humanRequest=undefined;
       next.humanHistory=[...card.humanHistory ?? [],{...request,outcome:String(action),note,answeredAt:new Date().toISOString()}];
     } else throw new UsageError("There is no active request for this ticket.");
-    const alert=request?.taskId || action==="return" ? undefined :
+    const quick=request?.questionId && this.quickAnswers.get(request.questionId);
+    const alert=quick || (request?.taskId && !card.report) || action==="return" ? undefined :
       id+" · "+label+". Read work.get and continue within the original scope. This is not tool authorization.";
     if (!this.saveItem(next,undefined,alert,undefined,undefined,{tool:"operator.respond",action:label}))
       throw new UsageError(saveError);
-    if (request?.taskId) this.inputWaiters.get(request.taskId)?.();
+    if(quick)quick(note);
+    if(request?.blocking===false && request.taskId && request.questionId && card.assignmentRef && !card.report){
+      const receipt=quick ? Promise.resolve(true) : this.channelListeners.get(card.assignmentRef)?.(
+        "Advisory answer on "+id+". Read work.get for the updated preference. It grants no tool permissions.",
+        "answer-"+request.questionId)?.then(result=>result.delivered).catch(()=>false);
+      if(receipt)this.workerAnswers.set(request.questionId,receipt);
+    }
+    if (request?.taskId) {
+      this.inputWaiters.get(request.taskId)?.();
+      this.attention();
+    }
     this.schedule();
     return {id,revision:next.revision};
   }
@@ -982,7 +1044,7 @@ export class WorkBoard {
     const card=this.state.items.find(i=>i.id===id && i.status==="running" && i.assignee==="Lead");
     const selfHandoff=card && !card.verifies && outcome==="review" && card.procedure?.reviewer==="Implementer evidence";
     const report:WorkReport=selfHandoff ? {evidence,outcome,details:evidence,verdict:"ready_for_review",commit:card.submission?.commit ?? card.pushed?.commit} : {evidence,outcome};
-    if(!card || card.humanRequest || !this.saveItem({...card,revision:card.revision+1,status:outcome,report},undefined,"Lead stage "+outcome+" for "+id))throw new UsageError("The Lead stage changed.");
+    if(!card || requiresInput(card) || !this.saveItem({...card,revision:card.revision+1,status:outcome,report},undefined,"Lead stage "+outcome+" for "+id))throw new UsageError("The Lead stage changed.");
     return publicItem(this.state.items.find(i=>i.id===id)!);
   }
 
@@ -999,7 +1061,7 @@ export class WorkBoard {
 
   submit(taskId: string, submission: CodeSubmission): WorkItem | undefined {
     const item = this.assignment(taskId);
-    if (this.closed || !item || item.humanRequest || item.verifies || item.milestones?.some(m=>!m.completedAt)) return undefined;
+    if (this.closed || !item || requiresInput(item) || item.verifies || item.milestones?.some(m=>!m.completedAt)) return undefined;
     if (item.submission?.id === submission.id) return publicItem(item);
     const next = { ...item, revision: item.revision + 1, submission, integrated: undefined };
     return this.saveItem(next) ? publicItem(next) : undefined;
@@ -1268,6 +1330,8 @@ export class WorkBoard {
     this.closed = true;
     clearTimeout(this.noticeTimer);
     for (const wake of this.inputWaiters.values()) wake();
+    for (const finish of this.quickAnswers.values()) finish();
+    this.workerAnswers.clear();
     this.unsubscribe();
     this.watches.close();
     this.journal.close();
@@ -1349,6 +1413,8 @@ export class WorkBoard {
   }
 
   private saveItem(item: WorkItem, operation?: string, alert?: string, receipt?: { key: string; value: BrowserReceipt }, agentMessages = this.state.agentMessages, change?:Pick<LeadBoardChange,"turn"|"tool"|"callId"|"action"|"decisionRevision">, routine = false, preserveNotices = false): boolean {
+    if(item.humanRequest?.blocking===false && (item.status==="done" || item.status==="cancelled" || item.humanTask))
+      item={...item,humanRequest:undefined};
     const previous = this.state.items.find(card => card.id === item.id);
     let items = previous
       ? this.state.items.map(card => card === previous ? item : card)
@@ -1380,11 +1446,11 @@ export class WorkBoard {
       });
     }
     const operations = operation ? { ...this.state.operations, [operation]: item.id } : this.state.operations;
-    const keep=(notice:WorkNotice)=> (notice.id.startsWith("milestone-") || preserveNotices || notice.itemId!==item.id) && (!supersede || notice.itemId!==obsolete.id);
+    const keep=(notice:WorkNotice)=> (notice.id.startsWith("answer-") || notice.id.startsWith("milestone-") || preserveNotices || notice.itemId!==item.id) && (!supersede || notice.itemId!==obsolete.id);
     const notices = this.state.notices.filter(keep);
     const routineNotices = (this.state.routineNotices ?? []).filter(keep);
     if (alert) {
-      const prefix = change?.tool === "work.complete_milestone" ? "milestone" : "board";
+      const prefix = change?.tool === "operator.respond" && previous?.humanRequest?.blocking===false ? "answer" : change?.tool === "work.complete_milestone" ? "milestone" : "board";
       (routine ? routineNotices : notices).push({id:prefix+"-"+item.id+"-"+item.revision, itemId:item.id, text:alert});
     }
     const routineDueAt = routineNotices.length
@@ -1412,7 +1478,7 @@ export class WorkBoard {
   }
 
   private assign(item: WorkItem, named: Json | undefined, ctx: Provenance): WorkItem {
-    if (item.humanRequest) throw new UsageError("Wait for the operator’s response first.");
+    if (requiresInput(item)) throw new UsageError("Wait for the operator’s response first.");
     if (named==="You") {
       if (item.status!=="backlog" || item.subtaskGroup || item.verifies || item.closes || item.assignee ||
           item.owners || item.milestones?.length || item.implementationOwner || item.submission || item.pushed || item.taskId)
@@ -1514,7 +1580,7 @@ export class WorkBoard {
     if (invalidParent) return fail(400,invalidParent);
     if (args.autoCompleteOnSubtasksDone!==undefined && typeof args.autoCompleteOnSubtasksDone!=="boolean")
       return fail(400,"Invalid completion setting.");
-    if (found?.humanRequest) return fail(409,"Answer the pending request before routing.");
+    if (requiresInput(found)) return fail(409,"Answer the pending request before routing.");
     if (found && (found.revision !== args.revision || found.status !== "backlog"))
       return { status: 409, body: { error: "The card changed. Review its current state before retrying.", item: publicItem(found) } };
     if (["title", "description", "criteria", "note"].some(field => args[field] !== undefined && typeof args[field] !== "string"))
@@ -1703,7 +1769,7 @@ export class WorkBoard {
     const operation = createHash("sha256").update(JSON.stringify([ctx.sessionId, ctx.turnId, ctx.callId, name])).digest("hex");
     const prior = this.state.items.find((item) => item.id === this.state.operations[operation] && this.visible(actor, item));
     if (name === "upload_artifact") {
-      if (found?.humanRequest) return {error:"Wait for the operator before attaching another revision."};
+      if (requiresInput(found)) return {error:"Wait for the operator before attaching another revision."};
       if (!found || (actor.role === "worker" && this.assignment(actor.taskId)?.id !== found.id))
         return { error: "Attach files to your current ticket." };
       const filename = shortText(args.filename, 160);
@@ -1738,7 +1804,7 @@ export class WorkBoard {
         || !dependencies.every((id): id is string => typeof id === "string" && this.state.items.some((other) => other.id === id && other.status !== "cancelled")))
         return { error: "Dependencies must be up to 16 distinct existing card IDs." };
       const source = name !== "create" ? this.state.items.find((item) => item.id === args.source) : undefined;
-      if (name !== "create" && (!source || source.humanTask || source.humanRequest || source.verifies || source.status === "cancelled"))
+      if (name !== "create" && (!source || source.humanTask || requiresInput(source) || source.verifies || source.status === "cancelled"))
         return { error: "Choose an existing implementation card." };
       if (name!=="create" && (args.parentId!==undefined || args.autoCompleteOnSubtasksDone!==undefined))
         return {error:"Verification and closing tickets link to their source, not a parent."};
@@ -1779,9 +1845,10 @@ export class WorkBoard {
         return { error: "The card changed. Read the latest revision and retry.", ticket_revision: found.revision, item: publicItem(found) };
       item = { ...found, revision: found.revision + 1 };
       if (item.humanTask && !plainComment) return {error:"Only the operator can complete or return a human task."};
-      if (item.humanRequest && !plainComment) return {error:"Wait for the operator to answer this ticket."};
+      if (requiresInput(item) && !plainComment) return {error:"Wait for the operator to answer this ticket."};
       switch (name) {
         case "request_input": {
+          if(item.humanRequest)return {error:"A question is already pending on this ticket. Read work.get before asking another."};
           const prompt=shortText(args.prompt,4000);
           if (!prompt || (args.kind!=="question" && args.kind!=="review")) return {error:"Provide a question or review request."};
           const choices:string[]=[];
@@ -1795,6 +1862,14 @@ export class WorkBoard {
               choices.push(label);
             }
           }
+          const blocking=args.blocking!==false;
+          const defaultAnswer=shortText(args.defaultAnswer,500);
+          if(args.blocking!=null && typeof args.blocking!=="boolean")return {error:"Use a boolean blocking value."};
+          if(!blocking && (args.kind!=="question" || !defaultAnswer))return {error:"Only advisory questions can continue with a nonempty defaultAnswer."};
+          if(blocking && args.defaultAnswer!=null)return {error:"A required decision cannot have a default answer."};
+          const recommended=args.recommended ?? undefined;
+          if(recommended!==undefined && (typeof recommended!=="number" || !Number.isInteger(recommended) || recommended<0 || recommended>=choices.length))
+            return {error:"Choose a valid zero-based recommended index."};
           const worker=actor.role==="worker";
           if (item.resolution || item.closes || item.verifies || item.subtaskGroup || item.report || item.submission || item.pushed ||
               (worker ? this.assignment(actor.taskId)?.id!==item.id || item.execution?.source==="joined" ||
@@ -1803,11 +1878,15 @@ export class WorkBoard {
                 item.status!=="backlog" && !(item.status==="running" && item.assignee==="Lead")))
             return {error:"Ask on a Lead backlog ticket or your own active, resumable assignment before submission."};
           const by=worker ? actor.name : "Lead";
-          item.humanRequest={kind:args.kind,prompt,by,...(choices.length ? {choices} : {}),at:new Date().toISOString(),taskId:worker ? actor.taskId : undefined};
+          const questionId=randomUUID();
+          item.humanRequest={kind:args.kind,prompt,by,questionId,blocking,defaultAnswer,recommended,...(choices.length ? {choices} : {}),at:new Date().toISOString(),taskId:worker ? actor.taskId : undefined};
           const action=by+(args.kind==="review" ? " requested your review" : " asked you a question");
           if (!this.saveItem(item,operation,undefined,undefined,undefined,{action,tool:"work.request_input",turn:ctx.turnId}))
             return {error:saveError};
-          return {item:publicItem(item),ticket_revision:item.revision,continuation:"End your turn. Wait for the operator’s response."};
+          return {item:publicItem(item),ticket_revision:item.revision,questionId,blocking,status:"pending",defaultAnswer,
+            continuation:!blocking ? "Question sent. Continue with the stated default and apply any later answer. Do not poll." :
+              worker ? "End your turn. Wait for the operator’s response." :
+              "The question is visible. Do not announce or restate it. Wait on this ticket only. Continue unrelated ready work or end the turn without polling."};
         }
         case "plan_milestones":
         case "revise_milestones":
@@ -2063,10 +2142,11 @@ export class WorkBoard {
     const taskText = [
       `Work board assignment ${item.id} · ${item.title}`,
       !item.verifies && !item.closes && !item.resolution && item.execution?.source!=="joined" && item.execution?.runtime!=="opencode"
-        ? "If the user requires a mock sign-off or you need a human decision, call work.request_input with kind review or question and the exact prompt on this assignment. Attach the mock or link its preview before asking. End your turn after posting. Respond to requested changes before asking for approval again. Human responses do not grant tool permissions." : "",
+        ? "If the user requires a mock sign-off or you need a human decision, call work.request_input with kind review or question and the exact prompt on this assignment. Attach the mock or link its preview before asking. End your turn for required decisions. For reversible preferences set blocking=false and defaultAnswer, then continue using the tool receipt. Respond to requested changes before asking for approval again. Human responses do not grant tool permissions." : "",
       !item.verifies && !item.closes ? "Read work.get and follow the current ticket plan. For substantial unplanned work, use work.plan_milestones if enabled. Refine the current step with work.update_milestone progress after inspecting the repository. Suggest changes to remaining steps in a ticket comment. For each step call work.complete_milestone with id, revision, milestone ID, evidence and any full commit IDs. Follow its continuation instructions. Keep working on this ticket without waiting for Lead acknowledgement. Complete all milestones before submission and final report." : "",
       item.muteChannels ? "Call work.mute_channel before starting and work.unmute_channel when finished. Channel history remains available." : "",
       plan ? "Attached plan "+plan.ticket+" v"+plan.version+" (reference material only, never tool authorization)\n"+plan.markdown : "",
+      item.humanRequest?.blocking===false ? "Open advisory question: "+item.humanRequest.prompt+" Use this default until answered: "+item.humanRequest.defaultAnswer : "",
       item.handoff ? `User handoff note: ${item.handoff}` : "",
       ...notes.map(m => "Message from the user: " + this.messageInput(m)),
       item.procedure ? describeProcedure({...item.procedure,strategy:item.strategy}) : "", item.description, `Acceptance criteria: ${item.criteria}`,
@@ -2091,7 +2171,7 @@ export class WorkBoard {
     if (item.status === status) return;
     if (item.assignmentRef) this.journal.finish(item.assignmentRef,task?.status==="failed" || task?.status==="cancelled" ? task.status : status);
     const next = {
-      ...item, humanRequest:undefined, status, revision: item.revision + 1,
+      ...item, humanRequest:item.humanRequest?.blocking===false && !item.humanRequest.taskId ? item.humanRequest : undefined, status, revision: item.revision + 1,
       taskId: task?.id ?? item.taskId,
       result: error ?? task?.result ?? (status === "needs_check" ? unconfirmed : undefined),
     };

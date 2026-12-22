@@ -252,7 +252,7 @@ export class WorkMcp {
         if (!name || !args || (binding.tool && binding.tool !== name))
           return error(-32602, "Unknown tool or invalid arguments.");
         if (binding.context?.signal.aborted) return error(-32603, "This tool call was cancelled.");
-        const output = binding.board.execute(binding.actor, name, args, binding.context);
+        const output = await binding.board.executeTool(binding.actor, name, args, binding.context);
         return result({
           content: [{ type: "text", text: JSON.stringify(output) }], structuredContent: output,
           ...(object(output)?.error !== undefined ? { isError: true } : {}),

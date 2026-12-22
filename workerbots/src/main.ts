@@ -69,7 +69,7 @@ Sessions
 
 Choices
   -m, --model <provider/model>   For example anthropic/claude-sonnet-5-5
-      --approval-mode <mode>     ask (default), auto-approve or bypass-approvals
+      --approval-mode <mode>     ask, auto-approve (supported Leads) or bypass-approvals
       --reviewer-model <p/m>     Model that reviews proposed agent actions
       --dir <path>               Work in this folder instead of the current one
       --sandbox off              Run locally with your own permissions
@@ -639,6 +639,11 @@ export async function main(argv: string[]): Promise<number> {
     if (teamMode && !entry) entry = index.list().find(candidate => candidate.boardRoles);
     if (flags.continue && !entry) throw new UsageError("There is no session to continue in this folder yet.");
     const localCodexReview = leadRuntime==="codex" && !openshell && protocol!=="acp";
+    // Only default to review on transports that actually run a reviewer.
+    const reviewedLead = !!boardRoles && !flags.connect &&
+      (localCodexReview || (leadRuntime==="openworker" && harnessProtocol!=="acp"));
+    const initialMode = approvalMode(flags["approval-mode"],
+      entry?.mode ?? config.approvalMode ?? (reviewedLead ? "auto-approve" : "ask"));
     const editableNativeBoard = !!entry?.boardRoles && !entry.subagents && !entry.leadRuntime && !entry.harnessProtocol;
     if (entry && !flags.fork) {
       if (entry.boardRoles && ((flags.model && flags.model !== entry.model) ||
@@ -664,7 +669,7 @@ export async function main(argv: string[]): Promise<number> {
       const spec = specs.find((candidate) => candidate.id === provider);
       if (!spec) throw new UsageError(`Unknown provider "${provider}". Configure it in config.json.`);
       const reviewer = flags["reviewer-model"] ?? entry?.reviewer ?? config.reviewerModel;
-      if (reviewer && (flags["approval-mode"] ?? entry?.mode ?? config.approvalMode) === "auto-approve" && parseModel(reviewer).provider !== provider)
+      if (reviewer && initialMode === "auto-approve" && parseModel(reviewer).provider !== provider)
         throw new UsageError("Choose a reviewer from the same provider for this OpenShell session.");
       const baseUrl = openShellModelUrl(flags["openshell-model-url"] ?? saved?.modelUrl ?? spec.baseUrl, openshell.keyless || !spec.keyEnv);
       specs = [{ ...spec, baseUrl }];
@@ -689,7 +694,7 @@ export async function main(argv: string[]): Promise<number> {
       const model = leadRuntime !== "openworker" && !specs.some(spec => usable(spec, env))
         ? parseModel(requested ?? "anthropic/" + specs.find(spec => spec.id === "anthropic")!.defaultModel)
         : resolveModel(requested, config, specs, env);
-      const mode = approvalMode(flags["approval-mode"], entry?.mode ?? config.approvalMode ?? "ask");
+      const mode = initialMode;
       const reviewerText = flags["reviewer-model"] ?? entry?.reviewer ?? config.reviewerModel;
       const reviewer = !localCodexReview && mode === "auto-approve" ? (reviewerText ? resolveModel(reviewerText, config, specs, env) : model) : undefined;
       // A run with nobody there, or one told not to ask, never waits on a question.
