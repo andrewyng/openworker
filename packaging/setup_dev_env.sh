@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # One-time dev bootstrap for a fresh checkout: creates the Python venv every
-# from-source flow expects at .venv — the browser dev flow runs its
-# openworker-server directly, and the Tauri desktop shell falls back to it when
-# no packaged sidecar binary is present (src-tauri/src/lib.rs, resolution step 3).
+# from-source flow expects at .venv — the browser dev flow runs the server module
+# directly (`python -m coworker.server.run`), and the Tauri desktop shell falls
+# back to the venv when no packaged sidecar binary is present
+# (src-tauri/src/lib.rs, resolution step 3).
 #
 # Usage: bash packaging/setup_dev_env.sh
 set -euo pipefail
@@ -19,7 +20,13 @@ probe='import sys; print("%d.%d.%d" % sys.version_info[:3]); sys.exit(0 if sys.v
 for candidate in python3.14 python3.13 python3.12 python3.11 python3.10 python3 python; do
   path="$(command -v "$candidate" 2>/dev/null)" || continue
   if version="$("$path" -c "$probe" 2>/dev/null)"; then
-    PYTHON="$path"
+    # A versioned name on PATH is often a symlink into a relocated install
+    # (~/.local/bin/python3.14 -> ~/.local/share/uv/python/...). Building the
+    # venv through the symlink records that directory as `home`, which has no
+    # stdlib, and the venv's own python then dies on `import encodings` during
+    # ensurepip. Resolve the interpreter first. Done in python, not
+    # `readlink -f`, because BSD readlink has no -f (macOS).
+    PYTHON="$("$path" -c 'import os, sys; print(os.path.realpath(sys.executable))' 2>/dev/null || echo "$path")"
     break
   fi
   found+=("$path (${version:-not runnable})")
