@@ -16,17 +16,24 @@ VENV="$ROOT/.venv"
 # first and fall back to bare python3.
 PYTHON=""
 found=()
-probe='import sys; print("%d.%d.%d" % sys.version_info[:3]); sys.exit(0 if sys.version_info >= (3, 10) else 1)'
+probe='import os, sys; print("%d.%d.%d" % sys.version_info[:3]); print(os.path.realpath(sys.executable)); sys.exit(0 if sys.version_info >= (3, 10) else 1)'
 for candidate in python3.14 python3.13 python3.12 python3.11 python3.10 python3 python; do
   path="$(command -v "$candidate" 2>/dev/null)" || continue
-  if version="$("$path" -c "$probe" 2>/dev/null)"; then
-    # A versioned name on PATH is often a symlink into a relocated install
+  if out="$("$path" -c "$probe" 2>/dev/null)"; then
+    version="${out%%$'\n'*}"
+    # The probe also reports the interpreter's real path, because a versioned
+    # name on PATH is often a symlink into a relocated install
     # (~/.local/bin/python3.14 -> ~/.local/share/uv/python/...). Building the
     # venv through the symlink records that directory as `home`, which has no
     # stdlib, and the venv's own python then dies on `import encodings` during
-    # ensurepip. Resolve the interpreter first. Done in python, not
-    # `readlink -f`, because BSD readlink has no -f (macOS).
-    PYTHON="$("$path" -c 'import os, sys; print(os.path.realpath(sys.executable))' 2>/dev/null || echo "$path")"
+    # ensurepip. Resolved in python, not `readlink -f`, because BSD readlink has
+    # no -f (macOS). Keep `path` when the line is missing or unusable.
+    real="${out#*$'\n'}"
+    if [[ "$real" != "$out" && "$real" == /* && -x "$real" ]]; then
+      PYTHON="$real"
+    else
+      PYTHON="$path"
+    fi
     break
   fi
   found+=("$path (${version:-not runnable})")
