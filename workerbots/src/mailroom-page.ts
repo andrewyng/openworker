@@ -1971,7 +1971,7 @@ dialog.av {
 .av-paper iframe,.av-paper > img,.av-layer,.av button.av-target {position:absolute;inset:0;width:100%;height:100%;border:0;padding:0;display:block}
 .av-paper pre {overflow:auto;max-height:100%;margin:0;padding:24px;white-space:pre-wrap;overflow-wrap:anywhere}
 .av button.av-target {cursor:crosshair;background:none}
-.av button.av-pin,.av-note span {background:var(--pin);color:var(--pin-label);width:24px;height:24px;
+.av button.av-pin,.av-number {background:var(--pin);color:var(--pin-label);width:24px;height:24px;
   display:grid;place-content:center;border-radius:50%;font-size:12px;font-weight:600;line-height:1}
 .av button.av-pin {position:absolute;transform:translate(-50%,-50%);border:2px solid white;box-shadow:0 1px 5px #0004;
   margin:0;min-width:0;padding:0}
@@ -1983,19 +1983,28 @@ dialog.av {
 .av p {white-space:pre-wrap;font-size:13px;line-height:1.55;margin:6px 0 14px}
 .av-hint,.av-status {color:var(--muted)}
 .av p.av-status:empty {display:none}
-.av-previous,.av-note {border-top:1px solid var(--line);padding:16px 0 4px;margin-top:12px;font-size:13px}
+.av-previous {border-top:1px solid var(--line);padding:16px 0 4px;margin-top:12px;font-size:13px}
 .av-previous strong {color:var(--ink);font-weight:550}
 .av-previous img {display:block;width:100%;margin:10px 0 6px;border:1px solid var(--line);border-radius:6px}
-.av-note {display:grid;grid-template-columns:24px 1fr 22px;align-items:start;gap:8px}
-.av-note > div {min-width:0}
-.av-note strong {display:block;color:var(--ink);font-size:13px;font-weight:550}
-.av-note code,.av-previous code {display:block;font-size:11px;color:var(--muted);white-space:normal;overflow-wrap:anywhere;margin:3px 0 9px}
-.av-note code {text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.av-note {border-top:1px solid var(--line);font-size:13px}
+.av-note summary {display:grid;grid-template-columns:24px minmax(0,1fr) 14px;gap:10px;align-items:center;
+  list-style:none;cursor:pointer;color:var(--text);min-height:44px}
+.av-note summary::-webkit-details-marker {display:none}
+.av-note summary::after {content:"";width:6px;height:6px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
+.av-note[open] summary::after {transform:rotate(45deg)}
+.av-note summary:hover,.av-note[open] summary {color:var(--ink)}
+.av-snippet,.av-pin-label {text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.av-pin-label {font-weight:550}
+.av-note[open] .av-snippet,.av-note:not([open]) .av-pin-label {display:none}
+.av-note-body {margin:0 0 12px 34px;position:relative}
+.av-note-body code {display:block;font-size:11px;color:var(--muted);margin:0 0 9px;overflow-wrap:anywhere}
+.av-note-body textarea {display:block}
 .av-select-mode {display:flex;gap:4px;padding:2px;background:var(--surface-muted);border-radius:8px;margin-top:12px;margin-bottom:10px}
 .av-select-mode button {flex:1;border-radius:6px;padding:4px}
 .av-select-mode button[aria-pressed=true] {background:var(--surface-raised);box-shadow:0 1px 3px #0002;font-weight:550}
 .av-outline {pointer-events:none;position:absolute;box-sizing:border-box;box-shadow:inset 0 0 0 2px var(--pin);background:#447ee921;border-radius:4px}
-.av-note button {font-size:18px;color:var(--muted);padding:1px}
+.av-note button {position:absolute;top:-35px;right:22px;font-size:18px;color:var(--muted);padding:2px 6px;background:var(--surface)}
+.av-note[open] .av-pin-label {padding-right:24px}
 .av textarea {border:1px solid var(--control-border);background:var(--surface);color:var(--ink);width:100%;min-width:0;
   font:inherit;font-size:13px;line-height:1.5;resize:vertical;padding:10px 12px;border-radius:9px;box-sizing:border-box}
 .av > footer,.av aside > footer {padding:16px 20px 20px;border-top:1px solid var(--line);display:grid;gap:9px}

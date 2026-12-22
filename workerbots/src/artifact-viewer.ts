@@ -13,6 +13,26 @@ function node<K extends keyof HTMLElementTagNameMap>(tag:K,text="",cls="") {
   return el;
 }
 
+function pinRow(pin:Pin,number:string){
+  const row=node("details","","av-note");
+  row.setAttribute("name","artifact-pin");
+  const summary=node("summary"),snippet=node("span","","av-snippet");
+  const label=node("span",pin.target?.label || "Free pin","av-pin-label");
+  summary.append(node("span",number,"av-number"),snippet,label);
+  const content=node("div","","av-note-body");
+  if(pin.target){
+    const selector=node("code",pin.target.selector);
+    selector.title=pin.target.selector;
+    content.append(selector);
+  }
+  row.append(summary,content);
+  function updateSnippet(){
+    snippet.textContent=pin.text.trim() || "Add a comment…";
+  }
+  updateSnippet();
+  return {row,content,updateSnippet};
+}
+
 function captureFrame(frame:HTMLIFrameElement) {
   return new Promise<Snapshot|undefined>(resolve=>{
     const {port1,port2}=new MessageChannel();
@@ -185,8 +205,9 @@ export function artifactViewer(board:WorkSnapshot|undefined,writeKey:string|null
       block.append(link);
     }
     entry.pins.forEach((pin,i)=>{
-      block.append(node("p",(i+1)+". "+(pin.target?pin.target.label+" — ":"")+pin.text));
-      if(pin.target)block.append(node("code",pin.target.selector));
+      const {row,content}=pinRow(pin,String(i+1));
+      content.append(node("p",pin.text));
+      block.append(row);
     });
     if(entry.comment)block.append(node("p",entry.comment));
     notes.append(block);
@@ -223,6 +244,14 @@ export function artifactViewer(board:WorkSnapshot|undefined,writeKey:string|null
     }catch{status.textContent="This draft cannot be saved across reloads.";}
     update();
   }
+  function collapsePin(){
+    const open=notes.querySelector<HTMLDetailsElement>(".av-note[open]");
+    if(open)open.open=false;
+  }
+  general.onfocus=collapsePin;
+  dialog.addEventListener("click",event=>{
+    if(!(event.target as Element).closest(".av-note,.av-pin,.av-target"))collapsePin();
+  });
   function drawPins(focus=-1){
     if(canEdit)layer.replaceChildren(pinTarget,outline);
     list.replaceChildren();
@@ -232,25 +261,24 @@ export function artifactViewer(board:WorkSnapshot|undefined,writeKey:string|null
       marker.style.left="clamp(13px, "+100*(pin.target ? pin.target.left+pin.target.width : pin.x)+"%, 100% - 13px)";
       marker.style.top="clamp(13px, "+100*(pin.target?.top ?? pin.y)+"%, 100% - 13px)";
       marker.setAttribute("aria-label","Edit pin "+number);
-      const row=node("div","","av-note"),text=node("textarea"),remove=node("button","×");
+      const {row,content,updateSnippet}=pinRow(pin,number);
+      const text=node("textarea"),remove=node("button","×");
       text.setAttribute("aria-label","Pin "+number+" feedback");
-      text.placeholder="What should change?";text.rows=2;text.value=pin.text;
-      text.oninput=()=>{pin.text=text.value;save();};
+      text.placeholder="What should change?";text.rows=4;text.value=pin.text;
+      text.oninput=()=>{pin.text=text.value;updateSnippet();save();};
       text.onfocus=()=>{marker.classList.add("active");highlight(pin.target);};
       text.onblur=()=>{marker.classList.remove("active");highlight();};
-      marker.onclick=()=>text.focus();
+      function edit(){
+        row.open=true;
+        text.focus();
+        row.scrollIntoView({block:"nearest"});
+      }
+      marker.onclick=edit;
       remove.setAttribute("aria-label","Remove pin "+number);
       remove.onclick=()=>{pins.splice(index,1);drawPins();save();};
-      const content=node("div");
-      if(pin.target){
-        const selector=node("code",pin.target.selector);
-        selector.title=pin.target.selector;
-        content.append(node("strong",pin.target.label),selector);
-      }
-      content.append(text);
-      row.append(node("span",number),content,remove);
+      content.append(text,remove);
       layer.append(marker);list.append(row);
-      if(index===focus)text.focus();
+      if(index===focus)edit();
     });
     update();
   }
