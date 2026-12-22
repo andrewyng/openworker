@@ -374,6 +374,16 @@ def test_is_context_overflow():
     assert not is_context_overflow(Exception("connection reset"))
 
 
+def test_bedrock_token_throttle_is_not_a_context_overflow():
+    # Bedrock's tokens-per-minute (and per-day) throttle says "Too many tokens": a rate
+    # limit, which compacting cannot fix.
+    assert not is_context_overflow(Exception(
+        "An error occurred (ThrottlingException) when calling the ConverseStream operation "
+        "(reached max retries: 4): Too many tokens, please wait before trying again."
+    ))
+    assert not is_context_overflow(Exception("Too many tokens per day, please wait before trying again."))
+
+
 def test_overflow_limit_reads_the_figure_the_provider_names():
     """OPE-252: the provider's own refusal is the one source that is never wrong about its
     limit; the engine saves it as the model's window."""

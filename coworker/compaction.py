@@ -786,11 +786,22 @@ _OVERFLOW_MARKERS = (
     "exceeds the maximum number of tokens",
 )
 
+# A rate limit that reads like an overflow. Bedrock throttles on tokens per minute (and per
+# day) with "ThrottlingException ... Too many tokens, please wait before trying again.",
+# which holds the "too many tokens" marker above. Compacting cannot help a rate limit: the
+# engine trimmed 10% of the history and re-sent, once per iteration of the turn.
+_RATE_LIMIT_MARKERS = (
+    "throttlingexception",
+    "please wait before trying again",
+)
+
 
 def is_context_overflow(exc: BaseException) -> bool:
     """A raw context-overflow 400 from the main model (compaction mispredicted, e.g. the
     estimate path) — routed into the compaction policy instead of surfacing."""
     text = str(exc).lower()
+    if any(marker in text for marker in _RATE_LIMIT_MARKERS):
+        return False
     return any(marker in text for marker in _OVERFLOW_MARKERS)
 
 

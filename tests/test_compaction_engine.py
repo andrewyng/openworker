@@ -208,6 +208,27 @@ def test_raw_overflow_routes_into_compaction_and_retries(tmp_path):
     assert provider.main_calls == 2
 
 
+def test_bedrock_token_throttle_surfaces_and_leaves_history_alone(tmp_path):
+    # "Too many tokens, please wait before trying again." is Bedrock's rate limit. Read as
+    # an overflow it trimmed the history and re-sent on every iteration of the turn.
+    class ThrottledProvider(CompactingProvider):
+        def complete(self, *, model, messages, tools=None, **settings):
+            self.main_calls += 1
+            raise RuntimeError(
+                "An error occurred (ThrottlingException) when calling the ConverseStream "
+                "operation (reached max retries: 4): Too many tokens, please wait before "
+                "trying again."
+            )
+
+    provider = ThrottledProvider([])
+    engine = make_engine(tmp_path, provider, messages=long_history(turns=30), cap=1_000_000)
+    events = collect(engine)
+    assert any(e.type == EventType.ERROR for e in events)
+    assert not any(e.type == EventType.COMPACTED for e in events)
+    assert engine.compaction_state is None
+    assert provider.main_calls == 1
+
+
 def test_non_overflow_provider_errors_still_surface(tmp_path):
     class FailingProvider(CompactingProvider):
         def complete(self, *, model, messages, tools=None, **settings):
