@@ -274,7 +274,10 @@ def test_deepseek_and_kimi_fields():
     assert all(r.kind == "chat" for r in kimi.values())
 
 
-def test_anthropic_facts_dated_twins_and_retirement():
+def test_anthropic_facts_dated_twins_and_retirement(monkeypatch):
+    # This listing was captured on November 10; its future retirement must not
+    # turn the fixture's facts test into a failure when the wall clock advances.
+    monkeypatch.setattr(live_models, "_today", lambda: "2026-11-10")
     rows = _parsed("anthropic")
     opus = rows["claude-opus-5-5"]
     assert (opus.kind, opus.kind_source, opus.context, opus.max_output, opus.input_image, opus.input_pdf, opus.tools, opus.reasoning) == ("chat", "provider", 1_000_000, 128_000, True, True, True, True)
@@ -291,6 +294,18 @@ def test_anthropic_facts_dated_twins_and_retirement():
     ]})}
     assert set(rows) == {"claude-x", "claude-old"} and rows["claude-x"].aliases == ("claude-x-20250101",)
     assert (rows["claude-old"].kind, rows["claude-old"].reason_phrase) == ("retired", "Deprecated · ended 2024-06-01")
+
+
+@pytest.mark.parametrize(("today", "kind"), [
+    ("2026-11-29", "chat"),
+    ("2026-11-30", "retired"),
+    ("2026-12-01", "retired"),
+])
+def test_anthropic_retirement_date_boundary(monkeypatch, today, kind):
+    monkeypatch.setattr(live_models, "_today", lambda: today)
+    sonnet = _parsed("anthropic")["claude-sonnet-4-5-20250929"]
+    assert sonnet.kind == kind
+    assert sonnet.retires_at == "2026-11-30"
 
 
 def test_xai_joins_the_window_from_the_second_list_and_keeps_aliases():
