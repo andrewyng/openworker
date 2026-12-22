@@ -739,6 +739,10 @@ class PermissionEngine:
     # The write half (RiskOverrideStore.set_trust) — how ApprovalOutcome.ALWAYS_TRUST
     # lands on disk. Kept as an injected callable so this module never imports the store.
     grant_trust: Optional[Callable[[str], None]] = None
+    # #996 standing "never allow" rules: (tool name, command) → matching rule label or
+    # None. Checked right after the self-protection floor, so every mode (including the
+    # bypass modes and Auto-Approve), every allowlist and every trust rule are below it.
+    block_overrides: Optional[Callable[[str, str], Optional[str]]] = None
     # Shared, possibly-mutable list of roots (RootDir-like / dicts). When omitted, the single
     # `workspace_root` is the sole writable root (back-compat). Kept by reference and re-read on
     # every check, so runtime add/remove of folders takes effect without rebuilding the engine.
@@ -843,6 +847,16 @@ class PermissionEngine:
                     False,
                     f"refusing to modify OpenWorker's own settings: {hit}",
                     needs_user=False,
+                )
+
+        # STANDING "NEVER ALLOW" RULES (#996). A floor the user set, not an approval:
+        # it holds in every mode (including Bypass), over every allowlist, session grant,
+        # task rule and trust rule. No click in the flow can lift it — only the user can.
+        if self.block_overrides is not None:
+            blocked = self.block_overrides(tool_name, str(arguments.get("command", "")))
+            if blocked:
+                return Decision(
+                    False, f"blocked by your never-allow rule: {blocked}", needs_user=False
                 )
 
         # Discuss / plan modes: read-only.
