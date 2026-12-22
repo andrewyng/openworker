@@ -9837,6 +9837,11 @@ class SessionManager:
             fire_at=fire_at,
             timezone=timezone,
         )
+        from ..automation.store import schedule_error
+
+        problem = schedule_error(schedule)
+        if problem:
+            return {"ok": False, "error": problem}
         from ..automation.models import grant_entries
 
         task = ScheduledTask(

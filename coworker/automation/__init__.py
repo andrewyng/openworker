@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from .models import Schedule, ScheduledTask, TaskRun
 from .scheduler import Scheduler
-from .store import TaskStore, compute_next_run
+from .store import TaskStore, compute_next_run, schedule_error
 from .tools import scheduling_tools
 
 __all__ = [
@@ -14,5 +14,6 @@ __all__ = [
     "Scheduler",
     "TaskStore",
     "compute_next_run",
+    "schedule_error",
     "scheduling_tools",
 ]
