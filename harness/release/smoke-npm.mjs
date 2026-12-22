@@ -24,6 +24,10 @@ try {
    ...npmArgs,'install','--registry',registry,'--@openworkerai:registry='+registry,'--cache',join(dir,'cache'),'--no-audit','--no-fund',
    '@openworkerai/harness-sdk@'+version,'create-openworker@'+version,'@openworkerai/agent-teams-cli@'+version,builder.name+'@'+builder.version
  ],{cwd:dir,env}));
+ const sdkDir=join(dir,'node_modules/@openworkerai/harness-sdk');
+ const sdk=JSON.parse(await readFile(join(sdkDir,'package.json'),'utf8'));
+ assert.equal(sdk.bin?.['openworker-eval'],undefined);
+ await assert.rejects(readFile(join(sdkDir,'dist/eval-cli.js')),{code:'ENOENT'});
  const cli=JSON.parse(await readFile(join(dir,'node_modules/@openworkerai/agent-teams-cli/package.json'),'utf8'));
  assert.equal(cli.dependencies['@openworkerai/harness-sdk'],version);
  assert.equal(cli.dependencies['better-sqlite3'],lock.packages[''].dependencies['better-sqlite3']);

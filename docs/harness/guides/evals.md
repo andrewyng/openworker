@@ -956,8 +956,9 @@ let options = Options { experiment: "baseline".into(), checks, ..Options::defaul
 `openworker-harness eval run` runs a dataset file against an agent described in a config
 file, prints the report, and answers with its exit code. It is made for CI: a pull request
 that makes the agent worse fails its check. `openworker-harness` is the engine program
-both SDKs run; with the TypeScript SDK installed, `npx openworker-eval` runs the same
-command.
+both SDKs run. Use the matching native binary for the commands below. The npm SDK
+includes programmatic evaluation APIs. The TypeScript command is available only
+from a source checkout after running `npm --prefix harness/typescript-sdk run build`.
 
 ```sh
 export SUPPORT_MODEL_KEY=...           # the key is read from the environment, never from the file
@@ -1025,8 +1026,7 @@ The config file describes the agent and its model. Paths in it are read from its
 The report goes to standard output; one line per trial, as it ends, goes to standard error.
 Every case is sent with `converse`, so cases of several messages work too.
 
-A CI job that runs the evals on every pull request and compares them with the report
-saved from the main branch:
+This CI example assumes the matching native binary is available on PATH.
 
 ```yaml
 # .github/workflows/evals.yml
@@ -1039,7 +1039,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: npm ci
-      - run: npx openworker-eval run evals/cases.jsonl --config evals/eval.json --baseline evals/main-report.json --save-report report.json --label commit=${{ github.sha }}
+      - run: openworker-harness eval run evals/cases.jsonl --config evals/eval.json --baseline evals/main-report.json --save-report report.json --label commit=${{ github.sha }}
         env:
           SUPPORT_MODEL_KEY: ${{ secrets.SUPPORT_MODEL_KEY }}
       - uses: actions/upload-artifact@v4
@@ -1087,7 +1087,7 @@ names the agent; every option above works the same, and the harness is shut down
 
 ```ts
 // evals/setup.mjs
-import { Harness } from "@openworker/sdk";
+import { Harness } from "@openworkerai/harness-sdk";
 import { registerShopTools, createShopAgent } from "../src/shop.js";
 
 export async function setup() {
@@ -1104,7 +1104,7 @@ export async function setup() {
 ```
 
 ```sh
-npx openworker-eval run evals/cases.jsonl --setup evals/setup.mjs --baseline evals/main-report.json
+node harness/typescript-sdk/dist/eval-cli.js run evals/cases.jsonl --setup evals/setup.mjs --baseline evals/main-report.json
 ```
 
 `setup()` may also return `session: trial => ...`, to make each trial's session your own way;
@@ -1123,7 +1123,7 @@ It reads the state folder the app writes to, so close the app first; while it ru
 command says the folder is in use rather than waiting.
 
 ```sh
-npx openworker-eval check --setup evals/setup.mjs --rule every_reply --since 7d --sample 20% --save
+node harness/typescript-sdk/dist/eval-cli.js check --setup evals/setup.mjs --rule every_reply --since 7d --sample 20% --save
 ```
 
 | Option | Default | Meaning |
@@ -1725,7 +1725,7 @@ Turns still running are left out. Ready-made checks and judges run in the engine
 written as code run in your app. A judge is a model call per turn, within the daily limits,
 so try a judge rule with `limit` or `sample` first. File checks are refused: a past turn has
 no listing of its folder from before it. Conversation checks are not made here; score one
-conversation with `scoreConversation`. From the command line: `openworker-eval check`
+conversation with `scoreConversation`. From a built source checkout, run `node harness/typescript-sdk/dist/eval-cli.js check`
 ([above](#check-past-chats-check)).
 
 ### TypeScript

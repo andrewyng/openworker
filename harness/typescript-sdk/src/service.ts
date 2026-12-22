@@ -1,4 +1,5 @@
 import { approvalDecisionOf } from "./approval-decision.js";
+import { applicationServices } from "./application-services.js";
 import {registerAgent, type Definition as ConnectedAgentDefinition} from "./registration.mjs";
 export type {Definition as ConnectedAgentDefinition, Tool as ConnectedTool} from "./registration.mjs";
 import { validateIntegrationOptions } from "./integration-options.js";
@@ -318,6 +319,12 @@ export class ServiceWorkspaceProvider {
   }
 }
 export class Service {
+  /** Only lookup and invocation are available over Serve. */
+  readonly services = applicationServices(async name => {
+    if (this.capabilities.features?.applicationServices !== true)
+      throw new HarnessError("Setup", "Serve does not support application services");
+    return this.json("GET", `/v1/services/${name}`);
+  }, (name, method, input) => this.json("POST", `/v1/services/${name}/call`, { method, input }));
   readonly workspaces = {
     startProvider: (input: WorkspaceProviderOptions) => ServiceWorkspaceProvider.start(this, input),
   };
