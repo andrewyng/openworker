@@ -613,6 +613,26 @@ test("a legacy runtime without local tool policy still supports timed ticket app
   assert.match(resumed.stdout,/Approvals\s+Approve for me/);
 });
 
+test("a changed Lead explains how to start fresh and preserves the saved Board", opts, async t => {
+  const s = await sandbox(t);
+  const fixture = new URL("./fixtures/previous-lead-instructions.mjs", import.meta.url);
+  const previous = { ...s, env: { ...s.env, NODE_OPTIONS: "--import=" + fixture.href } };
+  const first = await session(previous, ["/status", "/exit"], ["--approval-mode", "ask"]);
+  assert.equal(first.code, 0, first.stderr);
+  const id = first.stdout.match(/Continue it with: owteams-cli -s ([0-9a-f]{8})/)?.[1];
+  assert.ok(id, first.stdout);
+  for (const args of [[], ["-s", id]]) {
+    const next = await session(s, ["/exit"], args);
+    assert.notEqual(next.code, 0);
+    assert.match(next.stderr, /Lead definition changed.*Start fresh.*OW_HOME/);
+    assert.doesNotMatch(next.stderr, /ow-coder-|use a new agent name/);
+  }
+  const original = await session(previous, ["/status", "/exit"]);
+  assert.equal(original.code, 0, original.stderr);
+  assert.match(original.stdout, new RegExp("Session +" + id));
+  assert.match(original.stdout, /Approvals +Ask me/);
+});
+
 test("a local Lead resumes its conversation and asks again for a changed Board tool",opts,async t=>{
   const s=await sandbox(t);
   const git=(...args)=>execFileSync("git",["-C",s.work,...args]);
