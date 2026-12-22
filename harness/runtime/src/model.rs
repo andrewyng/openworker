@@ -1391,12 +1391,16 @@ pub fn public_items(items: &[Value]) -> Vec<Value> {
         .filter(|item| item["type"] != "reasoning")
         .map(|item| {
             let mut item = item.clone();
-            if let Some(blocks) = item["content"].as_array_mut() {
-                for block in blocks {
-                    if block["type"] == "input_image" {
-                        *block = json!({"type":"input_image","content_withheld":true});
-                    } else if block["type"] == "input_file" {
-                        *block = json!({"type":"input_file","filename":block["filename"],"content_withheld":true});
+            // A user message keeps its files in `content`; a tool result keeps
+            // its images (a screenshot, for one) in `output`.
+            for field in ["content", "output"] {
+                if let Some(blocks) = item.get_mut(field).and_then(Value::as_array_mut) {
+                    for block in blocks {
+                        if block["type"] == "input_image" {
+                            *block = json!({"type":"input_image","content_withheld":true});
+                        } else if block["type"] == "input_file" {
+                            *block = json!({"type":"input_file","filename":block["filename"],"content_withheld":true});
+                        }
                     }
                 }
             }

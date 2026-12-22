@@ -206,3 +206,17 @@ async fn quota_and_authentication_failures_keep_their_own_cause() {
     assert_eq!(error.kind, Failure::Authentication);
     assert_ne!(error.code, Some(TOOL_IMAGE_REJECTED));
 }
+
+/// Prompt content copied for trace exports never carries a tool's image.
+#[test]
+fn exported_prompt_content_withholds_a_tool_image() {
+    let exported = openworker_runtime::model::public_items(&history(true));
+    let text = serde_json::to_string(&exported).unwrap();
+    assert!(!text.contains(PNG));
+    assert!(!text.contains("base64"));
+    assert!(text.contains("content_withheld"));
+    // The words of the tool result stay, and so does everything else.
+    assert_eq!(exported.len(), history(true).len());
+    let without = history(false);
+    assert_eq!(openworker_runtime::model::public_items(&without), without);
+}
