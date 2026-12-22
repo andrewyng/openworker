@@ -66,6 +66,30 @@ def test_writes_are_limited_to_the_sessions_folders_and_the_entries_come_and_go(
     assert not os.path.exists(provider._dir)
 
 
+def _sddl(path) -> str:
+    import subprocess
+
+    return subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Acl -LiteralPath '{path}').Sddl"], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_a_traverse_entry_comes_and_goes_without_touching_the_rest_of_the_list(tmp_path):
+    """It is written to the folder alone, without the walk through its contents (#1019)."""
+    from coworker.sandbox import winsec
+
+    sid = "S-1-5-21-1-2-3-4244"
+    winsec.grant_write(str(tmp_path), sid)  # an entry the folder below inherits
+    folder = tmp_path / "middle"
+    folder.mkdir()
+    before = _sddl(folder)
+    try:
+        winsec.grant_traverse(str(folder), sid)
+        assert _sddl(folder) != before
+        winsec.revoke(str(folder), sid, propagate=False)
+        assert _sddl(folder) == before
+    finally:
+        winsec.revoke(str(tmp_path), sid)
+
+
 @full
 def test_a_new_folder_is_usable_without_a_restart(tmp_path):
     ws, provider, project = _open(tmp_path)
