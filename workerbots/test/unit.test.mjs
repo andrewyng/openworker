@@ -1622,3 +1622,34 @@ test("a deferred Lead resumes before and after concurrent workspace preparation"
   assert.equal(await reopened.prepareProject(saved),one);
   assert.equal(execFileSync("git",["-C",project,"rev-list","--count","HEAD"],{encoding:"utf8"}).trim(),"1");
 });
+
+test("only granted workers see discovery and local policy never preauthorizes connector calls",async()=>{
+  const {Conversation}=await import("../dist/engine.js");
+  const worker={mode:"ask",mailroomRole:"worker",boardWorkerRole:"implementer",gitTeam:"local"};
+  const plain=buildAgent(worker);
+  assert.ok(!plain.tools.includes("connectors.list_tools"));
+  assert.ok(!plain.tools.includes("connectors.call_tool"));
+  const granted=buildAgent({...worker,roleConnectorTools:true});
+  assert.ok(granted.tools.includes("connectors.list_tools"));
+  assert.ok(granted.approvals.tools.includes("connectors.call_tool"));
+  assert.ok(!granted.approvals.tools.includes("connectors.list_tools"));
+  const lead=buildAgent({mode:"ask",mailroomRole:"lead",boardLead:true,gitTeam:"local",roleConnectorTools:true});
+  assert.ok(!lead.tools.includes("connectors.list_tools"));
+  assert.ok(lead.approvals.tools.includes("connectors.call_tool"));
+  let allowed;
+  const local={engine:{harness:{capabilities:{local_tool_policy:true}},
+    options:{boardWorkerRole:"implementer",gitWorker:true,roleConnectorTools:true}}};
+  await Conversation.prototype.bindBoardPolicy.call(local,{setLocalToolPolicy:names=>{allowed=names;}},{});
+  assert.deepEqual(allowed.filter(n=>n.startsWith("connectors.")),["connectors.list_tools"]);
+});
+
+test("reviewer explanations are bound to an escalation and respect withheld reasons",async()=>{
+  const {escalation}=await import("../dist/engine.js");
+  const data={id:"approval-a",kind:"approval",review:{verdict:"unsure",reason:"Missing project context."}};
+  const review=extra=>escalation({type:"interaction_required",data:{...data,...extra}});
+  assert.deepEqual(review({}),{id:data.id,reason:data.review.reason});
+  assert.equal(review({review_reason_withheld:true}),undefined);
+  assert.equal(review({review:{verdict:"approved",reason:"Done"}}),undefined);
+  assert.equal(review({review:null}),undefined);
+  assert.equal(review({kind:"question"}),undefined);
+});

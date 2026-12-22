@@ -54,7 +54,7 @@ export async function runManagedLead(input: LeadTurn, text: string, guide: strin
   for (const name of boardToolNames("lead")) {
     const { description, properties, required } = workTools[name];
     work.tools[name] = { description, inputSchema: { type: "object", properties, required, additionalProperties: false },
-      execute: (args, context) => board.execute({ role: "lead" }, name, args, context) as Json };
+      execute: (args, context) => board.executeTool({ role: "lead" }, name, args, context) };
   }
   const registered = new Map<string, { qualified: string; tool: ApplicationTool }>();
   for (const group of [work, ...team.leadTools()]) {

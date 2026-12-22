@@ -35,7 +35,7 @@ Want to keep the team working when you close your laptop? Run [`owteams serve` o
 
 ## Try Orbit Arcade
 
-Paste this into the Lead chat. To start from the browser instead, type `/board`, select **New task**, enter the request and choose **Let Lead assign**.
+Paste this into the Lead chat. To start from the browser instead, press **F2** or type `/board`, select **New task**, enter the request and choose **Let Lead assign**.
 
 > Build Orbit Arcade, a browser arcade with a neon lobby and three games. In Meteor Drift, dodge asteroids and collect fuel. In Signal Match, flip cards to pair constellations. In Gravity Run, slingshot a ship around planets.
 >
@@ -46,6 +46,8 @@ Paste this into the Lead chat. To start from the browser instead, type `/board`,
 ```text
 @work-10 Give tied scores the same rank. Keep both players on the leaderboard.
 ```
+
+**Discuss the design.** For a bigger project, ask the Lead to outline a user journey or technical approach before building. It can suggest choices, explain its assumptions and revise a draft. Choose **Just build it** to skip a proposal. A question on a ticket can be answered right in chat.
 
 **Try the result.** Open the preview URL the Lead shares. Play a round, switch games, and check the leaderboard. The team’s built-in browser checks need Chrome installed locally. Ask the Lead to stop the preview when you’re done.
 
@@ -66,12 +68,12 @@ The example below uses a custom roster. While `pixel` tunes Gravity Run, `nova` 
 | Take a task yourself | Choose **New task → You**. Use **For you** on the Board to find your tasks and answer questions or review a mock. |
 | Keep a long task with one worker | In **New task**, choose **Single agent** and pick a worker. Follow its progress in [Milestones](docs/cli-reference.md#keep-one-worker-on-a-long-task). |
 | Choose who builds, verifies and integrates | Open **Settings → Operating procedure**. |
-| Remember a preference across sessions | Tell the Lead “Remember to show me a mock before changing a screen.” Review it in **Settings → Lead memory**. |
-| Give a role skills or connected tools | Open **Settings → Models & keys → Agent defaults**. |
+| Remember a preference across sessions | Tell the Lead “Remember to show me a mock before changing a screen.” Review it in **Team → Lead → Lead memory**. |
+| Give a role skills or connected tools | Select an agent in **Team → Role skills**. Manage tools under **Settings → Models & keys → Agent defaults**. |
 
 ### Decide when to be asked
 
-The Lead starts in **Ask me** mode. Local native workers start in **Approve for me** mode. AI reviews the agent’s proposed tool calls and can approve them, deny them, or ask you when unsure.
+New local native Leads and workers start in **Approve for me** mode. Use **Shift+Tab** to switch to **Ask me**. AI reviews the agent’s proposed tool calls and can approve them, deny them, or ask you when unsure.
 
 In the terminal, type `/worker`, select a worker and press **Tab** to switch its mode. Pending requests still need a decision.
 
@@ -81,7 +83,8 @@ In the browser, **Settings → Approvals** lets you set the default for new work
 
 | Command | What it does |
 | --- | --- |
-| `/board` | Opens the operator Board. Keep this link private. |
+| **Esc** | Dismiss an open menu or stop the running turn. Ctrl+C still works. |
+| **F2** or `/board` | Opens the operator Board. Keep this link private. |
 | `/board view-only` | Opens View mode and prints the local viewer link. |
 | `/worker` | Shows assignments, status and approvals. Press **Enter** for activity. |
 | `/providers` | Connects another provider or model server. |

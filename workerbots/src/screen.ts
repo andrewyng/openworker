@@ -35,6 +35,7 @@ export interface ScreenOptions {
   spinner: boolean;
   reasoning: boolean;
   conversation?: boolean;
+  artifactUrl?: (id:string)=>string|undefined;
   /** Where the agent's own words go, when that differs from the activity lines. */
   textOut?: Writable;
 }
@@ -118,7 +119,7 @@ export class Screen {
       // Drawn directly so the line-start tracking is not disturbed.
       const width = (this.out as NodeJS.WriteStream).columns || 80;
       const label = this.activity?.running || "Working";
-      const message = label + " · " + duration(seconds * 1000) + " · Ctrl-C to stop";
+      const message = label + " · " + duration(seconds * 1000) + " · Esc to stop";
       this.raw(`\r\x1b[2K${this.style.cyan(FRAMES[this.frame]!)} ${this.style.dim(message.slice(0, Math.max(1, width - 4)))}`);
     };
     draw();
@@ -169,7 +170,7 @@ export class Screen {
           this.flushActions();
           if (!this.reply) {
             if (this.last !== "none") this.side.line("");
-            this.reply = new TerminalReply(this.style, () => (this.out as NodeJS.WriteStream).columns || 80, text => this.text.write(text));
+            this.reply = new TerminalReply(this.style, () => (this.out as NodeJS.WriteStream).columns || 80, text => this.text.write(text), this.options.artifactUrl);
           }
           this.reply.push(event.text);
           this.last = "text";

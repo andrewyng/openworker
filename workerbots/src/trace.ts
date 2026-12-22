@@ -29,7 +29,7 @@ export type TraceTurn = {
 };
 export type TraceSnapshot = { runtime?: string; turns: TraceTurn[]; error?: string };
 export type BoardDecision = "once" | "deny" | "session";
-export type PendingApprovalView = { sessionLabel?:string; justification?:string; timedScope?:string; timedTicket?:string; agent: string; tool: string; taskId?: string; turnId?: string; requestKey?: string; summary?: string; arguments?: Json };
+export type PendingApprovalView = { reviewReason?:string; sessionLabel?:string; justification?:string; timedScope?:string; timedTicket?:string; agent: string; tool: string; taskId?: string; turnId?: string; requestKey?: string; summary?: string; arguments?: Json };
 export type BoardQuestion={id:string;agent:string;text:string;options:string[];custom?:boolean};
 export interface LeadApprovalSettings {
   mode: import("./config.js").ApprovalMode;

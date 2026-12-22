@@ -166,7 +166,9 @@ test("local native assignments enforce role tools on a shared OAuth MCP connecti
     const session = { id: "session_" + name, async snapshot() { return {}; } };
     const context = { sessionId: session.id, signal: AbortSignal.timeout(3000) };
     return { shared: true, engine: {
-      start() { return {
+      start(choice) {
+        assert.equal(choice.connectorGrants,true);
+        return {
         id: session.id,
         async ensureWorkerSession() { return session; },
         async runTurn() {
@@ -191,6 +193,10 @@ test("local native assignments enforce role tools on a shared OAuth MCP connecti
   const board = team.board(room);
   const registrations = team.sharedRegistrations(Mailroom.tools("lead", () => room), team.mcp.tools("lead", () => ({ board, actor: { role: "lead" } })));
   const gateway = registrations.find(item => item.namespace === "connectors").tools;
+  const personas=registrations.find(item=>item.namespace==="team").tools.personas;
+  const catalog=async()=> (await personas.execute({connectorOffset:0},
+    {sessionId:lead,turnId:"turn",signal:AbortSignal.timeout(3000)})).connectorTools;
+  assert.equal(await catalog(),undefined);
   const view = await openMailroomView(room, new SessionTrace(), () => board, undefined, () => lead, undefined,
     (session, action, args) => team.workerAccess(session, action, args));
   t.after(() => view.close());
@@ -229,6 +235,9 @@ test("local native assignments enforce role tools on a shared OAuth MCP connecti
   const add = (name, role, tool) => operator("add", {
     name, role, connectorTools: [grant(tool)], previousTools: [],
   });
+  await operator("set-role-tools",{role:"lead",connectorTools:[grant("read_ticket")],previousTools:[]});
+  assert.deepEqual((await catalog()).tools.map(tool=>tool.name),["read_ticket"]);
+  assert.equal(endpoint.calls.length,0);
   await add("builder", "implementer", "write_ticket");
   await operator("add", { name: "builder-two", role: "implementer" });
   await add("inspector", "verifier", "read_ticket");
@@ -257,6 +266,7 @@ test("local native assignments enforce role tools on a shared OAuth MCP connecti
   const outside = { sessionId: "session_builder", signal: new AbortController().signal };
   assert.match((await gateway.call_tool.execute({ connection, tool: "write_ticket", arguments: {} }, outside)).error, /unavailable/);
   await operator("connector-disconnect", { connection });
+  assert.equal(await catalog(),undefined);
   assert.equal(credentials.size, 0);
   assert.equal((await operator("connector-list")).connections[0].status, "disconnected");
 });
@@ -375,15 +385,17 @@ test("verification choice is shared, staffs a persistent Verifier and affects pr
     create: async entry => { entries.push(entry); },
   };
   await board.bindLeadMemory(memory);
-  let questions = 0;
-  board.askVerification = async () => { questions++; return verificationChoices[1]; };
+
   const gate = execute("create",{title:"Gate",criteria:"Ready"}).item;
   const create = () => execute("create",{title:"Feature",role:"implementer",criteria:"Tests",dependencies:[gate.id]}).item;
   const first = create();
-  assert.equal(questions,0);
+  assert.equal(entries[0].content,verificationChoices[0]);
   const signal = new AbortController().signal;
   await Promise.all([board.beforeCoding(signal), board.beforeCoding(signal)]);
-  assert.equal(questions,1);
+  assert.equal(entries.length,1);
+  assert.equal(board.verificationStrategy,verificationChoices[0]);
+  entries[0].content=verificationChoices[1];
+  await board.refreshVerification();
   assert.equal(entries[0].alwaysInclude,true);
   const assigned = execute("assign",{id:first.id,revision:1}).item;
   assert.equal(assigned.owners.reviewer,"verifier-1");
@@ -404,7 +416,7 @@ test("verification choice is shared, staffs a persistent Verifier and affects pr
   resumed.bindLead("s_test",room,ref);
   const restored = resumed.board(room);
   await restored.bindLeadMemory(memory);
-  restored.askVerification = async () => { throw Error("duplicate question"); };
+
   await restored.beforeCoding(signal);
   assert.equal(restored.snapshot().roles["verifier-1"],"verifier");
   assert.equal(restored.snapshot().roles["verifier-2"],"verifier");
@@ -412,13 +424,13 @@ test("verification choice is shared, staffs a persistent Verifier and affects pr
 
 test("custom verification instructions, capacity and published procedures are respected", async t => {
   const {team,board,execute}=await fixture(t,false,true,{verifier:1});
-  const entries=[];
+  const entries=[{key:"verification",content:"Independently verify database changes.",alwaysInclude:true}];
   await board.bindLeadMemory({
     list:async()=>({initialized:true,entries}),
     create:async entry=>{entries.push(entry);},
   });
   const signal=new AbortController().signal;
-  board.askVerification=async()=>"Independently verify database changes.";
+
   await board.beforeCoding(signal);
   assert.equal(board.verificationStrategy,"Independently verify database changes.");
   assert.equal(board.snapshot().roles["verifier-1"],undefined);
@@ -1454,7 +1466,7 @@ test("role skill edits apply across native agents and stay scoped to the assigne
     await team.workerAccess("s_test","set-role-skills",{role,previous:assigned,skills:["project:shared"]});
     assert.deepEqual(roleAssignments(work,role),["project:shared"]);
   }
-  assert.deepEqual(skillContext(work,"lead",[]),{});
+  assert.deepEqual(Object.keys(skillContext(work,"lead",[])),["bundled:artifact-design"]);
   await writeFile(file,"edited\r\n");
   for(const role of ["journey-designer","verifier"])
     assert.equal(skillContext(work,role,[])["project:shared"].text,"edited\r\n");
@@ -1783,4 +1795,36 @@ test("llama.cpp verifies chat and the selected model before saving a local crede
   assert.equal(reloaded[0].baseUrl,"http://127.0.0.1:8080/v1");
   for(const filename of ["provider-defaults.json","provider-endpoints.json","model-catalogs.json"])
     assert.ok(!(await readFile(join(f.root,filename),"utf8")).includes(key));
+});
+
+test("an advisory question does not suspend the managed worker or block submission",async t=>{
+  const {board,execute,room}=await fixture(t,true,true);
+  const card=execute("create",{title:"Advisory preference",role:"implementer",criteria:"Save the result"}).item;
+  assert.ok(execute("assign",{id:card.id,revision:card.revision}).item);
+  const get=()=>board.snapshot().items[0];
+  await until(()=>get().humanRequest?.blocking===false);
+  assert.equal(get().humanRequest.defaultAnswer,"Monday");
+  await until(()=>["review","blocked"].includes(get().status));
+  assert.equal(get().status,"review",get().result);
+  assert.ok(get().submission.commit);
+  assert.equal(room.snapshot().tasks.length,1);
+});
+
+test("bundled artifact-design defaults respect explicit role choices across native and managed agents",async t=>{
+  const {work}=await sandbox(t);
+  const {managedDesignSkill,roleAssignments,setRoleSkills,skillChoices,skillContext}=await import("../dist/skill-library.js");
+  const id="bundled:artifact-design";
+  for(const role of ["lead","implementer"]){
+    const skill=skillChoices(work,role).find(s=>s.id===id);
+    assert.ok(skill.available && skill.assigned && skill.description);
+    assert.equal(managedDesignSkill(work,role),skillContext(work,role,[])[id].text);
+    setRoleSkills(work,role,[],[id]);
+    assert.deepEqual(roleAssignments(work,role),[]);
+    assert.equal(managedDesignSkill(work,role),"");
+    assert.deepEqual(skillContext(work,role,[]),{});
+    assert.ok(skillContext(work,role,[id])[id]);
+    setRoleSkills(work,role,[id],[]);
+    assert.deepEqual(roleAssignments(work,role),[id]);
+  }
+  assert.equal(managedDesignSkill(work,"verifier"),"");
 });

@@ -52,7 +52,8 @@ for (const pairedBuilder of [false,true]) test(pairedBuilder ? "paired Implement
       if (isLead) for (const card of ["work-2", "work-3"]) {
         if (users.some(text => text.includes(card + " is ready for review"))) leadUpdates.add(card);
       }
-      const workerCard = /Work board assignment (work-\d+)/.exec(users[0] ?? "")?.[1];
+      // Retained skills can precede the delegated assignment in user-role messages.
+      const workerCard = /Work board assignment (work-\d+)/.exec(users.join("\n"))?.[1];
       // A batched "worker joined" notice can become the last user-role
       // message between tool calls. Finish the scripted assignment exactly once.
       const assigning = isLead && !assignmentsQueued && users.some(text => text.includes("Assign the fixture"));

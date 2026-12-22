@@ -494,3 +494,123 @@ test("operator answers survive restart and stale sign-offs cannot approve a diff
   assert.ok(f.board.pendingNotices().some(n=>n.text.includes("approved")));
   assert.equal(f.room.snapshot().tasks.length,0);
 });
+
+test("Lead proposal choices survive restart and permit revision or a direct build",async t=>{
+  const f=await fixture(t);
+  const id=f.create({title:"Scheduler",criteria:"Weekly calendar"});
+  const choices=["User journey","Technical approach","Both","Just build it"];
+  const ask=(values,kind="question")=>f.change(id,"request_input",{kind,prompt:"Would a short proposal help?",choices:values});
+  assert.match(ask(choices,"review").error,/question only/);
+  assert.match(ask(["Duplicate","Duplicate"]).error,/distinct/);
+  const pending=ask(choices).item;
+  f.restart();
+  assert.deepEqual(f.get(id).humanRequest.choices,choices);
+  assert.match(f.change(id,"assign",{worker:"dev"}).error,/operator/);
+  f.board.respondAsOperator(id,{revision:pending.revision,action:"answer",note:"Both"});
+  const second=ask(["Start building","Request changes"]).item;
+  f.board.respondAsOperator(id,{revision:second.revision,action:"answer",note:"Revise the mobile flow first"});
+  const last=ask(choices).item;
+  f.board.respondAsOperator(id,{revision:last.revision,action:"answer",note:"Just build it"});
+  assert.deepEqual(f.get(id).humanHistory.map(h=>h.note),["Both","Revise the mobile flow first","Just build it"]);
+  await f.finish(id);
+  await f.finish(f.create({title:"Fix typo"}));
+});
+
+test("attached plans survive restart and only the selected revision reaches the assignment",async t=>{
+  const f=await fixture(t);
+  const id=f.create({title:"Scheduler",strategy:"single"});
+  const plan=(id,result)=>({id,status:"completed",result});
+  const original=plan("draft","# Old draft");
+  const revised=plan("revised","# Revised journey");
+  assert.throws(()=>f.board.attachPlan(id,1,{...original,status:"running"}));
+  f.board.attachPlan(id,1,original);
+  assert.equal(f.board.attachPlan(id,1,original).version,1);
+  assert.throws(()=>f.board.attachPlan(id,1,revised),/current backlog/);
+  f.board.attachPlan(id,2,revised);
+  assert.equal(f.board.pendingNotices().length,0);
+  f.restart();
+  assert.equal(f.board.snapshot().items[0].plans.length,2);
+  assert.equal(f.get(id).plans,undefined);
+  assert.equal(f.get(id).attachedPlan.version,2);
+  await f.finish(id);
+  const text=f.room.snapshot().tasks[0].text;
+  assert.equal(text.split("# Revised journey").length,2);
+  assert.doesNotMatch(text,/Old draft/);
+  const parent=f.create({title:"Parent"});
+  f.board.attachPlan(parent,1,original);
+  const child=f.create({parentId:parent});
+  await f.finish(child);
+  assert.match(f.room.snapshot().tasks.at(-1).text,/Attached plan .* v1/);
+  f.board.attachPlan(parent,f.get(parent).revision,revised);
+  assert.equal(f.get(child).attachedPlan.markdown,original.result);
+  assert.equal(f.get(parent).attachedPlan.markdown,revised.result);
+});
+
+test("required questions pause only their own ticket, never grant a review and survive restart",async t=>{
+  const f=await fixture(t);
+  const a=f.create({title:"Scheduler"}), b=f.create({title:"Browser"});
+  const args={kind:"question",prompt:"Who is it for?",choices:["Me","A team"],recommended:0};
+  assert.match(f.change(a,"request_input",{...args,blocking:false}).error,/defaultAnswer/);
+  assert.match(f.change(a,"request_input",{...args,kind:"review",blocking:false,defaultAnswer:"Approved",choices:[]}).error,/advisory/);
+  assert.match(f.change(a,"request_input",{...args,recommended:3}).error,/index/);
+  const one=f.change(a,"request_input",args);
+  const two=f.change(b,"request_input",args);
+  assert.equal(one.blocking,true);
+  assert.notEqual(one.questionId,two.questionId);
+  assert.match(f.change(a,"assign",{worker:"dev"}).error,/operator/);
+  f.restart();
+  assert.throws(()=>f.board.respondAsOperator(a,{questionId:two.questionId,revision:one.ticket_revision,action:"answer",note:"Me"}));
+  f.board.respondAsOperator(b,{questionId:two.questionId,revision:two.ticket_revision,action:"answer",note:"A team"});
+  await f.finish(b);
+  assert.equal(f.get(a).humanRequest.questionId,one.questionId);
+  assert.equal(f.get(a).status,"backlog");
+});
+
+test("quick advisory replies return with the tool and avoid a duplicate wake",async t=>{
+  const f=await fixture(t);
+  const id=f.create();
+  const ctx={sessionId:"s",turnId:"turn",callId:randomUUID()};
+  const promise=f.board.executeTool({role:"lead"},"request_input",
+    {id,revision:1,kind:"question",prompt:"First day?",blocking:false,defaultAnswer:"Monday"},ctx);
+  const request=f.get(id).humanRequest;
+  assert.equal(request.defaultAnswer,"Monday");
+  f.board.respondAsOperator(id,{questionId:request.questionId,revision:2,action:"answer",note:"Sunday"});
+  const receipt=await promise;
+  assert.equal(receipt.status,"answered");
+  assert.equal(receipt.answer,"Sunday");
+  assert.equal(receipt.ticket_revision,3);
+  assert.equal(f.board.pendingNotices().length,0);
+  assert.equal(f.get(id).humanHistory[0].note,"Sunday");
+});
+
+test("advisory timeout continues work and later answers bind to question identity",async t=>{
+  const f=await fixture(t),id=f.create();
+  const request={id,revision:1,kind:"question",prompt:"First day?",blocking:false,defaultAnswer:"Monday"};
+  const result=await f.board.executeTool({role:"lead"},"request_input",request,{sessionId:"s",turnId:"t",callId:randomUUID()});
+  assert.equal(result.status,"pending");
+  assert.equal(result.defaultAnswer,"Monday");
+  const changed=f.change(id,"plan_milestones",{milestones:[{title:"Build",criteria:"Calendar"}]});
+  assert.ok(changed.item,changed.error);
+  f.restart();
+  const answer={revision:2,questionId:result.questionId,action:"answer",note:"Sunday"};
+  f.board.respondAsOperator(id,answer);
+  assert.throws(()=>f.board.respondAsOperator(id,answer));
+  assert.equal(f.board.pendingNotices().filter(n=>n.text.includes("answered")).length,1);
+  assert.equal(f.get(id).humanHistory[0].note,"Sunday");
+  const next=f.change(id,"request_input",{...request,revision:f.get(id).revision});
+  assert.notEqual(next.questionId,result.questionId);
+  assert.throws(()=>f.board.respondAsOperator(id,answer));
+  assert.equal(f.get(id).humanRequest.questionId,next.questionId);
+});
+
+test("advisory preference allows unrelated work and subtask dispatch until the parent is closed",async t=>{
+  const f=await fixture(t),parent=f.create();
+  const ask=f.change(parent,"request_input",{kind:"question",prompt:"Which theme?",blocking:false,defaultAnswer:"Light"});
+  const child=f.create({parentId:parent});
+  await f.finish(child);
+  const current=f.get(parent);
+  assert.equal(current.status,"review");
+  assert.equal(current.humanRequest.questionId,ask.questionId);
+  f.board.respondAsOperator(parent,{revision:ask.ticket_revision,questionId:ask.questionId,action:"answer",note:"Dark"});
+  assert.equal(f.get(parent).humanHistory.at(-1).note,"Dark");
+});

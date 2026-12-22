@@ -8,6 +8,7 @@ export type TicketArtifact = {
   id: string;
   card: string;
   filename: string;
+  previewUrl?: string;
   caption: string;
   mediaType: string;
   agent: string;

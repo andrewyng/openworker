@@ -156,6 +156,8 @@ These commands belong in the interactive prompt. Availability depends on the ses
 | --- | --- |
 | `/status`, `/usage` | Show session details or tokens used in this window. |
 | `/activity`, `Ctrl+O` | Inspect the last turn’s tool calls and decisions in a rich terminal. |
+| `/attach-plan CARD` | Attach the latest completed Lead reply as a Markdown plan to a backlog ticket or open parent. |
+| `/answer CARD [TEXT]`, `/chat TEXT` | Reopen a question or answer it directly. Press Esc in the ticket picker to answer later and return to chat. |
 | `/board`, `/ui` | Open the operator Board or team workspace. |
 | `/board view-only` | Open in View mode and print the viewer link. |
 | `/board-links`, `/board links` | Print links without opening the browser. Redirected output points to a private file. |
@@ -176,6 +178,8 @@ These commands belong in the interactive prompt. Availability depends on the ses
 | `/compact [GUIDANCE]` | Summarize prior context between turns. The original transcript remains available. |
 | `/pairing`, `/invite-token`, `/board invite`, `/board revoke` | [Pair, invite or revoke a worker](#join-an-existing-team). |
 | `/help`, `/exit` | List commands or leave the session. |
+
+Press **F2** to open the Board without losing your draft. **Esc** dismisses a menu first, then stops the foreground turn. Ctrl+C still works. During a turn, use `/status`, `/usage`, `/activity`, `/help` and `/board` immediately. Commands that change sessions need an idle prompt.
 
 End a line with a backslash for multiline input. Pasted blocks are sent together. Enter during a native Board Lead turn sends guidance when steering is available. Other transports may queue the next message. Type `@` and part of a ticket ID, then use arrows and Tab or Enter to insert a reference. Ctrl+C stops a turn. Press it twice at an empty prompt to exit.
 
@@ -275,7 +279,7 @@ Provider IDs start with a lowercase letter and contain up to 32 lowercase letter
 | `auto-approve` | **Approve for me** | AI can approve or deny the agent’s proposed tool calls. When unsure, it asks you. |
 | `bypass-approvals` | Bypass approvals | Skip routine approval prompts. Fixed runtime restrictions and explicit owner merge decisions still apply. |
 
-A new local Lead defaults to **Ask me**. Managed native Implementers and Verifiers start with **Approve for me** unless you change the Board default. Changing the Lead’s mode leaves worker choices alone.
+New native Board Leads and supported local Codex Leads default to **Approve for me**. Use `--approval-mode ask` for manual review. Explicit settings and resumed sessions keep their choices. Solo sessions and transports without a reviewer keep manual approval by default. Managed native Implementers and Verifiers start with **Approve for me** unless you change the Board default. Changing the Lead’s mode leaves worker choices alone.
 
 - **Lead.** Use the Lead composer, **Settings → Approvals**, `/approvals MODE` or Shift+Tab. On a supported local native Lead, switch between **Ask me** and **Approve for me** during a turn. The new mode applies to future tool calls. A pending request still needs an answer. Switching to **Bypass approvals** requires an idle Lead. A standalone native conversation can continue in a copy after a mode change.
 - **Worker.** The worker composer, Settings and `/worker` control the same per-worker policy. Press Tab on a worker or type `/worker implementer-1 approvals reviewer`. Use `manual` to switch back. Only local native workers with runtime support can change during a task. A waiting approval still requires its own answer.
@@ -296,17 +300,25 @@ For eligible requests in Lead chat or **Approvals**, a timed permission can cove
 
 The host serves a loopback Board while the CLI runs. `/board` opens **Operator mode**. The private link grants editing, messaging and approval access. Do not paste it into a ticket, commit or shared log. With redirected output, the CLI prints the location of a private links file. `/board view-only` opens **View mode** even in a browser previously authorized to operate this Board. An authorized tab can switch modes. Viewers can still read the Board and its evidence. A loopback link only works on the host unless you arrange a separate connection.
 
+Use **Hide sidebar** next to OpenWorker to reclaim the left panel. **Show sidebar** in the header restores it. The browser remembers the setting. Hover over a linked ticket, agent or known local commit in chat, or focus it with the keyboard, to preview its Board details. Press Esc to dismiss the preview.
+
+While an agent works, expand groups of related operations to see individual commands, results and times. Completed progress folds under **Worked for**. Open it to inspect failures or filter for Board changes. Questions and approvals stay actionable above the composer.
+
 Open an agent’s chat and select the **Inspect session** sidebar icon in the upper right to see current and queued tickets, milestone progress, recent completions, context usage, skills and approvals. **Agent messages** links handoffs and replies to their assignments and opens the agent’s DMs and group chats. On a ticket, **Activity** keeps the assignment, submission and review together.
 
 In **Tools & MCP**, Operator mode shows registered native session tools and MCP tools assigned to the role. External runtimes and View mode show tools seen in recorded activity. Context estimates, token totals and compaction counts depend on what the runtime reports.
 
 In **New task**, choose Unassigned, Let Lead assign, a role or a named worker. Routing to the Lead requests triage and dispatch. A reserved card waits if the worker is busy or offline. Change routing while the card is in Backlog. A direct operator message can steer an active native task or wait for the next assignment. Compatible chats accept one UTF-8 text file up to 64 KiB or one PNG, JPEG or WebP up to 1 MiB.
 
-Use **Team → Add agent** to add a managed worker or invite another client. Custom roles save instructions, a capability summary, tags and skill references. **Tiles**, **List** and **Canvas** show the roster. **Readiness** helps diagnose runtime and model configuration. Pause idle workers, drain busy ones or resume them from Team. Draining lets the active task finish and releases unstarted assignments to Backlog.
+Use **Team → Add agent** to add a managed worker or invite another client. Custom roles save instructions, a capability summary, tags and skill references. **Tiles**, **List** and **Canvas** show the roster. Pause idle workers, drain busy ones or resume them from Team. Draining lets the active task finish and releases unstarted assignments to Backlog.
 
 ### Take a task or review a mock
 
 In **New task**, choose **You** to take a task yourself. No worker starts. Open **For you** on the Work board and mark it done when you finish, or return it to Backlog. A dependent ticket waits for completion.
+
+When an agent asks a question on a ticket, answer in chat, the terminal, the ticket or **For you**. In chat, check the reply target above the composer. Select **Answer later** to keep the question open and continue chatting. Use the pending question count to return to it. The terminal picker supports arrows, number keys, Enter and free text. Esc defers a ticket question. Use `/answer work-1` to reopen it. An answer clears the question across views. Required questions pause the affected ticket while the Lead can work elsewhere. Advisory questions show the default the agent will use after three seconds. Later answers are delivered while the assignment is active. A default never counts as user consent. Reviews and tool approvals always use separate decisions.
+
+To save a proposal, hover over a completed Lead reply or focus its **Attach as plan** action. Preview the Markdown and choose a ticket. **Resources → Plans** keeps each version available to read or download. The latest version goes to future assignments, including subtasks without their own plan. Existing assignments keep the version they started with. Attaching a plan does not answer a question, approve a review or dispatch work.
 
 For design sign-off, tell the Lead “Have the designer attach the mock to the ticket and ask me to review it before implementation.” The builder keeps the ticket. **Status** shows the workflow stage, **Assignee** shows who owns the work, and **Needs input** identifies who should respond. A Lead question during triage can leave the assignee unassigned. In **For you**, open the ticket, inspect the mock, and choose **Approve** or **Request changes**. For a question, choose **Send answer**. A waiting local worker continues in its session. A response to the Lead sends a Board update. Tool approvals stay separate.
 
@@ -333,7 +345,7 @@ The following names are agent tools. Use slash commands in the terminal and tool
 5. A Verifier checks the exact submitted commit and records the results. Accept a passing review before integration. In local worktree mode, the Lead uses `workspace.integrate` and checks the receipt before accepting the implementation.
 6. Check the combined result. A grouping parent normally returns to the Lead for review. **Mark Done once all subtasks are Done** opts into automatic closure. A parent with its own assignment still requires its handoff. A cancellation needs attention. A reopened child reopens an automatically closed parent or alerts the Lead for a manually closed one.
 
-Interactive starter teams can ask about independent verification when preparing or dispatching the first implementation. Choose Lead discretion, independent verification, Implementer evidence or custom instructions. Requiring independent checks can add a reusable Verifier. **Settings → Lead memory → Verification strategy** changes the preference for future work. An explicit procedure and existing ticket owners take precedence.
+Starter teams default to **Let the Lead decide** without interrupting the first assignment. Choose Lead discretion, independent verification, Implementer evidence or custom instructions. Requiring independent checks can add a reusable Verifier. **Settings → Lead memory → Verification strategy** changes the preference for future work. An explicit procedure and existing ticket owners take precedence.
 
 ### Inspect the result
 
@@ -359,6 +371,18 @@ A clean original checkout is expected. Review the diff and test the integrated c
 | Integration conflict | Send the listed conflicts back to the builder’s existing checkout. Resolve, run focused checks, commit the merge and submit again. Review the new revision. |
 | Worker interrupted | Inspect its files and side effects before using `/worker resolve` or `/board resolve`. An uncertain outcome can block another assignment. |
 
+### Visual reviews
+
+For a UI review, ask for an interactive HTML mock. Open **View mock** from the ticket or follow the artifact link in Lead chat. The viewer uses the Board’s address. HTML runs in an isolated frame with inline scripts and styles. External assets and persistent storage are blocked. **Download** preserves the original file.
+
+1. In **Preview**, try the interaction you want to discuss.
+2. Select **Annotate** to freeze the visible design. In **Element** mode, hover to outline a visible HTML control and click to include its label and CSS selector. Use **Free pin** to mark any spot, including whitespace. Screenshots use location pins. A new pin opens for typing. Click the one-line summary or the pin to edit the comment. Click the summary again to collapse it, or remove the pin with ×. The current tab keeps a draft when storage is available.
+3. **Request changes** sends the comments together with the annotated image when capture succeeds. If capture is unavailable, the agent receives numbered comments and positions. **Approve design** is a separate decision available when the draft is empty. A standalone artifact uses **Send feedback** and cannot approve a review.
+
+Reopen a file from **Activity** or **Resources** to read past feedback. Image uploads and screenshots support pins. Text files support written feedback. Only operators can submit. A stale review must be reopened from its ticket.
+
+Agents publish a single file with `work.upload_artifact`. For HTML, supply a `.html` filename and the complete `html` string, up to 1 MiB. Include `[View mock](artifact:ID)` with the returned ID in the review prompt and chat. Use `work.read_attachment` with the message ID in the operator’s reply to retrieve the annotated image.
+
 ### Managed static previews
 
 For a local native agent, `preview.start` accepts a committed subdirectory such as `public` containing `index.html`. It serves a snapshot of supported static assets on `127.0.0.1`, with an OS-selected port. Limits are 128 files, 8 MiB per file and 16 MiB total. Keep private files outside the served folder. Other processes on the machine can access the URL.
@@ -378,11 +402,11 @@ Pass the returned ID to `preview.check`. The tool opens a fresh installed Chrome
 }
 ```
 
-Use up to 12 actions. A click matches exact visible text. Key choices are Tab, Enter, Space, Escape and the arrow keys. Check the title, text, stylesheets and focus in the returned observations. The screenshot is optional. Use `preview.stop` with the same ID when done. Start another preview after a new commit. A worker’s preview ends with its assignment, so use the Lead’s integrated preview for delivery.
+Use up to 12 actions. A click matches exact visible text. Key choices are Tab, Enter, Space, Escape and the arrow keys. Check the title, text, stylesheets and focus in the returned observations. The screenshot is optional. Stop temporary checks with `preview.stop`. A worker’s preview ends with its assignment. For web apps the Lead should verify and leave a preview running from the integration checkout unless you opt out. The latest managed static preview appears under **Resources** on the matching ticket. An operator can stop it and restart the same committed folder while the CLI is running. If the integration revision changes, ask the Lead for a new preview. Apps that need a backend use the process tools and a separate readiness check. The static preview controls do not manage arbitrary processes.
 
 ### Activity and usage
 
-Open a ticket’s **Activity** to inspect assignments, evidence, reviews and retries. The agent view groups tools and decisions by turn. **Diagnostics** exposes Mailroom and session traces. Use `/board usage` for measured session totals or `/board usage work-1` for a single ticket. Each attempt has its own record. Verification usage contributes once to its source ticket. Unattributed Lead usage stays under coordination.
+Open a ticket’s **Activity** to inspect assignments, evidence, reviews and retries. The agent view groups tools and decisions by turn. Use **Inspect session** for agent messages, tools and usage. Use `/board usage` for measured session totals or `/board usage work-1` for a single ticket. Each attempt has its own record. Verification usage contributes once to its source ticket. Unattributed Lead usage stays under coordination.
 
 Usage receipts live in `telemetry.sqlite` alongside project journals. Cached input is part of input. A context estimate for the most recent call is separate from cumulative usage. Missing measurements appear as **Not reported** or **partial**. These counts cannot tell you how much of an account’s subscription allowance remains.
 
@@ -406,7 +430,13 @@ Use `work.list_conversations` to discover channels. `work.open_conversation` tak
 | One task | Include the exception in the request, such as “Skip the mock for this task.” Ask the Lead to remember a preference if it should persist. |
 | Assigned role | Set the role’s instructions, installed skills and connector grants. Use a separate role if only some workers should have a tool. |
 
+In **Team**, select the Lead and open **Lead memory**. Review requirements, technical preferences, testing and delivery, or other project memories. **Always include** supplies the preference on each turn. The Lead can search other memories as needed. A request for this task alone does not change your saved defaults.
+
 ### Skills
+
+The bundled `artifact-design` skill guides the Lead and Implementers when creating interactive HTML mocks and responding to pins. It is enabled by default for those roles when no explicit role assignment exists. An explicit list, including an empty list, takes precedence. Existing CSS conventions and compiled inline Tailwind styles are both supported.
+
+Select a managed native agent under **Team → Role skills**. Check the source and select skills for everyone with that role. Remove missing entries by unchecking them. Changes apply on the next turn and grant no tool permissions.
 
 Use `/skill` to browse, load or unload a skill for the conversation, or assign it to a role. `/skill load personal:release-review` loads the personal copy by name. The prefix identifies the source.
 
@@ -432,7 +462,7 @@ roles:
 
 For local native teams, choose **Team → Add agent → Tools** to add a Streamable HTTP endpoint and authorize a connector. Complete OAuth in the browser when required. Choose the tools the role should receive. Reuse the connection from **Settings → MCP connections** and edit grants under **Models & keys → Agent defaults → Manage tools**.
 
-The host brokers calls for active assignments. Native agents of the same role share that role’s grants. Calls follow the agent’s approval policy. The CLI profile can reuse connections across projects. OAuth storage requires the system credential store.
+The host brokers calls for active assignments. Native agents of the same role share that role’s grants. New worker assignments receive connector discovery only with active role grants. Reading the local list of granted tools needs no approval. Invoking an external tool follows the agent’s approval policy. When an automated review escalates a decision, the approval prompt includes the reviewer’s reason if available. The CLI profile can reuse connections across projects. OAuth storage requires the system credential store.
 
 For a project-specific MCP server, register an executable or a loopback Streamable HTTP endpoint. Repeat `--tool` for each allowed tool. Substitute your executable and tool names.
 

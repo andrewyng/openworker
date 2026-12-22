@@ -1,5 +1,6 @@
 import { skillChoices, roleAssignments, setRoleSkills } from "./skill-library.js";
 import { workerRoster } from "./worker-roster.js";
+import type { HumanRequest } from "./ticket-questions.js";
 import { TerminalDock } from "./terminal-dock.js";
 import { TimedApprovals, ticketApprovalScope } from "./timed-approvals.js";
 import { providerPicker } from "./provider-picker.js";
@@ -10,7 +11,6 @@ import { join, sep } from "node:path";
 import type { HistoryItem, Interruption } from "@openworkerai/harness-sdk";
 import { APPROVAL_MODES, approvalHelp, approvalLabels, UsageError, type ApprovalMode, type CliConfig } from "./config.js";
 import type { Approval, Conversation, Engine, Question, SessionChoice, TurnHandlers, TurnResult } from "./engine.js";
-import { verificationChoices } from "./lead-preferences.js";
 import { shortTool } from "./events.js";
 import { INTERRUPTED, Prompter, type Io } from "./prompter.js";
 import { formatModel, resolveModel, type ProviderSpec } from "./providers.js";
@@ -30,6 +30,9 @@ const COMMANDS: [string, string][] = [
   ["/status", "Show session, model and approval mode"],
   ["/usage", "Show tokens used in this session window"],
   ["/board [view-only | CARD | usage [CARD] | channel NAME | mcp | invite NAME | revoke NAME]", "Open the operator Board, or use /board view-only"],
+  ["/attach-plan CARD", "Attach the latest completed Lead reply to a backlog ticket"],
+  ["/answer CARD [TEXT]", "Reopen a pending question or send an answer"],
+  ["/chat TEXT", "Message the Lead without answering a ticket question"],
   ["/board-links", "Print both Board links without opening the browser"],
   ["/worker [NAME]", "View activity, change worker approvals, add or duplicate a teammate"],
   ["/activity", "Inspect the last turn’s tools and decisions"],
@@ -40,7 +43,7 @@ const COMMANDS: [string, string][] = [
   ["/sessions", "List this project's sessions. `/sessions 2` switches to one"],
   ["/output-limit", "Show or set output tokens per call · [provider/model] [tokens|default]"],
   ["/model", "Show the model. `/model provider/name` continues in a copy with that model"],
-  ["/approvals", "Show or change approval mode. Change the Board Lead’s mode between turns."],
+  ["/approvals", "Show or change approval mode. Switch a supported Lead during a turn."],
   ["/providers", "Set up a model provider and its credentials"],
   ["/compact [guidance]", "Summarize earlier conversation history"],
   ["/ui", "Open the team workspace in your browser"],
@@ -92,8 +95,14 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
   const style: Style = makeStyle(io.color);
   const rich = io.isTTY && process.env.TERM !== "dumb";
   const dock = rich ? new TerminalDock(io.output as NodeJS.WriteStream,style) : undefined;
-  const screen = new Screen(dock ?? io.output, { style, spinner: rich, reasoning: options.reasoning, conversation: rich });
-  const teamOnly = ["/settings","/board","/board-links", "/pairing", "/invite-token", "/team-operating-model"];
+  const screen = new Screen(dock ?? io.output, { style, spinner: rich, reasoning: options.reasoning, conversation: rich,
+    artifactUrl: id=>{
+      const view=views.get(conversation.mailroom);
+      if(view && conversation.workBoard?.journal.artifact(id))
+        return view.url+(view.writeKey?"?operator":"")+"#artifact/"+id;
+      return conversation.workBoard?.mocks.url(id);
+    } });
+  const teamOnly = ["/attach-plan","/answer","/chat","/settings","/board","/board-links", "/pairing", "/invite-token", "/team-operating-model"];
   const commands = COMMANDS.filter(([signature]) => {
     const name = signature.split(" ")[0]!;
     if (name === "/skill") return !!engine.options.boardRoles && !engine.options.leadRuntime && !engine.options.harnessProtocol;
@@ -133,7 +142,45 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     if(turnHint)prompter.updateStatus(modeStatus()+turnHint,approvalStatus());
     else if(readingMessage)prompter.updateStatus(idleStatus());
   }
+  // Bind replies to the revision displayed at the prompt. A later Board update
+  // must never reinterpret a draft as an answer to a different question.
+  type TicketQuestion = {id:string;revision:number;request:HumanRequest};
+  let questions: TicketQuestion[] = [];
+  let pickingTicket=false;
+  const deferred=new Set<string>();
+  const answerDrafts=new Map<string,string>();
+  const requestKey=({id,request}:TicketQuestion)=>request.questionId ?? id+"/"+request.at;
+  const answerTicket = ({id,revision,request}:TicketQuestion, note:string) => {
+    const board=conversation.workBoard;
+    if (!board) throw new UsageError("No active Board.");
+    board.respondAsOperator(id,{revision,...(request.questionId?{questionId:request.questionId}:{}),action:"answer",note});
+    say(style.dim("Answered · "+id));
+  };
+  async function pickTicket(ticket:TicketQuestion){
+    const {id,request}=ticket;
+    const key=requestKey(ticket);
+    const options=request.choices ?? [];
+    const hasCustom=/^(something else|other|type your answer)( — |$)/i.test(options.at(-1) ?? "");
+    deferred.add(key);
+    pickingTicket=true;
+    try {
+      const reply=await prompter.ask("Answer "+id+" › ",{
+        status:"Answer "+id,choices:hasCustom ? options : [...options,"Type your answer"],initial:answerDrafts.get(key),
+        approval:{title:request.by+" · "+id,path:"",
+          details:[request.prompt,...(request.defaultAnswer?["Continuing with "+request.defaultAnswer]:[])],
+          question:{custom:true,ticket:true,recommended:request.recommended}},
+      });
+      if(reply===null)return false;
+      if(reply!==INTERRUPTED){
+        try { answerTicket(ticket,reply);answerDrafts.delete(key); }
+        catch(error){answerDrafts.set(key,reply);say(style.red((error as Error).message));}
+      }else if(prompter.savedTicketAnswer)answerDrafts.set(key,prompter.savedTicketAnswer);
+      else answerDrafts.delete(key);
+      return true;
+    }finally{pickingTicket=false;}
+  }
   function idleStatus(){
+    if(questions.length)return questions.length+" pending · /answer "+questions[0]!.id+" · F2 Board";
     const parts=[modeStatus()];
     parts.push(conversation.workBoard?"Lead":"OpenWorker",conversation.statusModel.replace(/ \(.*?\)$/,""));
     if(engine.team){
@@ -143,6 +190,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       const pending=engine.team.approvalsFor(conversation.mailroom).length;
       if(pending)parts.push(pending+" awaiting approval");
     }
+    if(engine.options.boardRoles) parts.push("F2 Board");
     return parts.join(" · ");
   }
   function switchFromTerminal(mode: ApprovalMode){
@@ -174,7 +222,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       refreshMode();
     }
   }
-  let activeApproval: {sessionLabel?:string; scope?:ReturnType<typeof ticketApprovalScope>; key:string; room:Conversation["mailroom"]; agent:string; tool:string; summary:string; arguments:Approval["arguments"]; signal?:AbortSignal} | undefined;
+  let activeApproval: {reviewReason?:string; sessionLabel?:string; scope?:ReturnType<typeof ticketApprovalScope>; key:string; room:Conversation["mailroom"]; agent:string; tool:string; summary:string; arguments:Approval["arguments"]; signal?:AbortSignal} | undefined;
 
   async function workspaceView() {
     const conversationForView = conversation;
@@ -189,7 +237,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         return [...queued.filter(row => row !== pending), {
           agent: active.agent, tool: active.tool, taskId: pending?.taskId,
           turnId: pending?.turnId ?? (active.agent === "lead" ? conversationForView.trace.snapshot().turns.at(-1)?.id : undefined),
-          requestKey: active.key, sessionLabel: active.sessionLabel, timedScope:active.scope?.label, timedTicket:active.scope?.ticket, summary: active.summary, arguments: active.arguments,
+          requestKey: active.key, reviewReason:active.reviewReason, sessionLabel: active.sessionLabel, timedScope:active.scope?.label, timedTicket:active.scope?.ticket, summary: active.summary, arguments: active.arguments,
         }];
       }, () => conversation.mailroom === room ? conversation.id : undefined, (key, decision, minutes, range) => {
         const active = activeApproval;
@@ -267,21 +315,6 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
 
   }
   const handlers: TurnHandlers = {
-    chooseVerification: io.isTTY ? async signal => {
-      const withdraw = () => prompter.withdrawApproval();
-      signal.addEventListener("abort", withdraw, { once:true });
-      try {
-        const choice = await handlers.onQuestion({
-          id:"verification-strategy", session_id:conversation.id!, agent:"lead", kind:"question",
-          question:"How should we verify implementation work in this workspace? I’ll remember your choice.",
-          options:[...verificationChoices],
-        });
-        if (typeof choice === "string") return choice;
-        if ("customAnswer" in choice) return choice.customAnswer;
-        await conversation.cancel();
-        return undefined;
-      } finally { signal.removeEventListener("abort", withdraw); }
-    } : undefined,
     onEvent: (event) => screen.event(event),
     onApproval: async (approval: Approval, worker, room, options) => {
       if (options?.signal?.aborted) return "cancel";
@@ -297,9 +330,12 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       const tool = shortTool(approval.tool);
       const action = toolLine(tool, approval.arguments);
       const panel = await fileApprovalPreview(tool, approval.arguments, rich ? options?.localWorkspace : undefined);
+      const reason=approval.reviewReason && "Reviewer · "+approval.reviewReason;
+      if(reason)panel.details=[reason,"",...panel.details];
       if (worker) panel.title = worker + " · " + panel.title;
       if (!rich) {
         say();
+        if(reason)say(style.dim(reason));
         if (worker) say(style.dim(`Worker · ${worker}`));
         say(`${style.yellow("Allow this?")} ${style.bold(action)}`);
         for (const line of toolDetail(tool, approval.arguments, style)) say("    " + line);
@@ -319,7 +355,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       const requestKey = approval.session_id + "/" + approval.id;
       const withdraw = () => { if (activeApproval?.key === requestKey) prompter.withdrawApproval(); };
       options?.signal?.addEventListener("abort",withdraw,{once:true});
-      activeApproval={sessionLabel:boardSessionLabel(approval.tool,options?.onceOnly),scope,key:requestKey, signal:options?.signal, room:room ?? conversation.mailroom, agent:worker?"worker:"+worker:"lead",tool:approval.tool,
+      activeApproval={reviewReason:approval.reviewReason,sessionLabel:boardSessionLabel(approval.tool,options?.onceOnly),scope,key:requestKey, signal:options?.signal, room:room ?? conversation.mailroom, agent:worker?"worker:"+worker:"lead",tool:approval.tool,
         summary:toolLine(tool,approval.arguments),arguments:approval.arguments};
       try {
       if (conversation.workBoard && activeApproval.room === conversation.mailroom && !views.has(conversation.mailroom)) {
@@ -368,31 +404,30 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     onQuestion: async (question: Question, worker) => {
       screen.pauseWork();
       screen.settle();
-      const verification = question.id === "verification-strategy";
-      const custom = verification || !question.options.length || engine.harness.capabilities.custom_question_answers === true;
+      const custom = !question.options.length || engine.harness.capabilities.custom_question_answers === true;
       if (!rich) {
         say();
         if (worker) say(style.dim(`Worker · ${worker}`));
         say(`${style.yellow("The agent asks:")} ${question.question}`);
       }
-      activeQuestion={id:randomUUID(),agent:worker?"worker:"+worker:"lead",text:question.question,options:question.options,custom:verification};
+      activeQuestion={id:randomUUID(),agent:worker?"worker:"+worker:"lead",text:question.question,options:question.options,custom};
       try {
       if(!rich){
         question.options.forEach((o, i) => say(`  ${i + 1}. ${o}`));
-        if (question.options.length) say(style.dim(verification ? "  Choose a number or type custom instructions." : "  Type the number of your choice."));
+        if (question.options.length) say(style.dim("  Type the number of your choice."));
       }
       for (;;) {
         const reply = await prompter.ask("  Answer: ",rich ? {
           status:"↑↓ navigate · Enter to answer · Esc to cancel",
-          choices:[...question.options, ...(custom ? [verification ? "Custom instructions" : question.options.length ? "Type something else" : "Type your answer"] : [])],
+          choices:[...question.options, ...(custom ? [question.options.length ? "Type something else" : "Type your answer"] : [])],
           approval:{
-            title:verification ? "Lead · Verification" : worker ?? (engine.options.boardRoles ? "Lead" : "Agent"),
+            title:worker ?? (engine.options.boardRoles ? "Lead" : "Agent"),
             path:"",details:question.question.split("\n"),
-            question:{custom, recommended:verification ? 0 : undefined},
+            question:{custom},
           },
         } : {});
         if (reply === null || reply === INTERRUPTED) return { cancel: true };
-        const answer = rich ? reply.trim() || undefined : pickAnswer(question.options, reply) ?? (verification ? reply.trim() || undefined : undefined);
+        const answer = rich ? reply.trim() || undefined : pickAnswer(question.options, reply);
         if (answer === undefined) {
           if (reply.trim()) say(style.dim(`  Type a number from 1 to ${question.options.length}.`));
           continue;
@@ -407,6 +442,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     },
   };
   const wakePrompt = () => {
+    if(pickingTicket){prompter.withdrawApproval();return;}
     if (readingMessage && prompter.wakeIdle()) workerWake = true;
   };
   if (engine.team) {
@@ -437,6 +473,20 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     say();
   };
 
+  let stopping=false;
+  let opening: Promise<unknown> | undefined;
+  function liveCommand(text:string) {
+    const isBoard=/^\/(?:ui|board(?:-links)?)(?:\s|$)/.test(text);
+    if (isBoard && opening) return;
+    if (isBoard && turnHint && !conversation.id) {
+      say(style.dim("Board is starting. Try again when the Lead is ready."));
+      return;
+    }
+    const done=command(text).catch(error=>say(style.red((error as Error).message)));
+    if (isBoard) opening=done.finally(()=>{opening=undefined;});
+  }
+  if(engine.options.boardRoles)prompter.onBoard=()=>liveCommand("/board");
+
   const turn = async (run: () => Promise<TurnResult>, firstMessage?:string): Promise<void> => {
     say();
     const steering=engine.options.boardRoles && !engine.options.leadRuntime && !engine.options.harnessProtocol && engine.harness.capabilities.session_steering===true;
@@ -454,7 +504,13 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         else say(style.dim("During a turn, use /approvals ask or /approvals auto-approve."));
         return;
       }
-      if(!board || text.startsWith("/")){
+      if(text.startsWith("/")){
+        if(/^\/(?:status|help|usage|activity|ui|board-links|board(?:\s+(?:view-only|links|usage(?:\s+work-\d+)?|work-\d+))?)$/.test(text)){
+          liveCommand(text);
+        } else say(style.dim("Use "+text.split(/\s/)[0]+" after this turn. It was not queued."));
+        return;
+      }
+      if(!board){
         nextInputs.push(text);
         say(style.dim("Queued for after this turn."));return;
       }
@@ -466,7 +522,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       }
       say(style.dim(steering?"Guidance saved for the Lead.":"Queued for the Lead’s next turn."));
     };
-    turnHint=" · "+(steering?"Enter to steer Lead":"Enter to queue a message")+" · Ctrl-C to stop";
+    turnHint=" · "+(steering?"Enter to steer Lead":"Enter to queue a message")+(engine.options.boardRoles?" · F2 Board":"")+" · Esc to stop";
     prompter.startBusy(modeStatus()+turnHint,submit);
     screen.startWork();
     try {
@@ -484,13 +540,15 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     }finally{
       nextInputs.push(...early);
       turnHint=undefined;
+      stopping=false;
       prompter.endBusy();
       await modeSwitch?.done;
     }
   };
 
   prompter.onInterrupt = () => {
-    if (!conversation.busy) return;
+    if (!conversation.busy || stopping) return;
+    stopping=true;
     screen.line(style.dim("Stopping…"));
     void conversation.cancel();
   };
@@ -541,10 +599,35 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     const name = line.trim().split(/\s+/, 1)[0];
     const arg = line.trim().slice(name?.length ?? 0).trim();
     switch (name) {
+      case "/attach-plan": {
+        const board=conversation.workBoard;
+        const card=board?.snapshot().items.find(item=>item.id===arg);
+        if(!board || !card)throw new UsageError("Use /attach-plan CARD with an existing ticket.");
+        const saved=board.attachPlan(arg,card.revision,conversation.trace.snapshot().turns.at(-1));
+        say("Attached plan v"+saved.version+" to "+saved.id+".");
+        break;
+      }
+      case "/answer": {
+        const [id,...words]=arg.split(/\s+/);
+        const ticket=questions.find(q=>q.id===id);
+        if(!ticket) throw new UsageError("Use /answer CARD [TEXT] for a pending ticket question.");
+        if(!words.length && rich)await pickTicket(ticket);
+        else if(words.length){
+          const text=arg.slice(id!.length).trim();
+          const choice=/^[1-5]$/.test(text) ? ticket.request.choices?.[Number(text)-1] : undefined;
+          answerTicket(ticket,choice ?? text);
+        }
+        else throw new UsageError("Provide an answer after the ticket ID.");
+        break;
+      }
+      case "/chat":
+        if(!arg)throw new UsageError("Use /chat TEXT.");
+        await turn(()=>conversation.runTurn(arg,handlers,{reasoning:options.reasoning}),arg);
+        break;
       case "/help":
         for (const [n, d] of commands) say(`  ${n.padEnd(11)} ${style.dim(d)}`);
         if (engine.options.boardRoles) say(style.dim("  Type @ in a message to find a Board ticket by ID or title."));
-        say(style.dim("  End a line with \\ to keep typing on the next line. Ctrl-C stops a running turn."));
+        say(style.dim("  End a line with \\ to keep typing on the next line. Esc or Ctrl-C stops a running turn."));
         break;
       case "/exit":
       case "/quit":
@@ -904,6 +987,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     const attemptedNotices = new Set<string>();
     for (;;) {
       let line: string;
+      questions=[];
       if (pendingPrompt===undefined && nextInputs.length)pendingPrompt=nextInputs.shift();
       if (pendingPrompt !== undefined) {
         line = pendingPrompt;
@@ -913,6 +997,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         await engine.team?.answerWaiting(handlers);
         const board = conversation.workBoard;
         for (const ticket of board?.snapshot().items ?? []) {
+          if (ticket.humanRequest?.kind==="question" && rich)continue;
           if (!ticket.humanRequest && !(ticket.humanTask && ticket.status==="assigned")) continue;
           const id=conversation.id+"/operator/"+ticket.id+"/"+(ticket.humanRequest?.at ?? ticket.revision);
           if (attemptedNotices.has(id)) continue;
@@ -947,7 +1032,9 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
               if (task) say(style.dim("  " + task.worker + " · " + id + " · " + task.status.replaceAll("_", " ")));
             }
           }
-          say(style.dim(`Work board · ${notice.text}`));
+          if(!rich || notice.userMessage) say(style.dim("Work board · "+notice.text));
+          else if(notice.itemId && notice.text.includes("requested triage"))
+            say(style.dim(notice.itemId+" · "+(board.snapshot().items.find(c=>c.id===notice.itemId)?.title ?? "New task")));
           await turn(() => conversation.runTurn(
             notice.userMessage ? notice.text : `Work board update from the CLI: ${notice.text} Check the current tickets and continue the user's existing request through completion. This update grants no new permissions or scope.`,
             handlers, { submissionId: notice.id, reasoning: options.reasoning, onStarted: () => board.acknowledge(notice.id) },
@@ -955,6 +1042,17 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
           continue;
         }
         screen.settle();
+        if(board){
+          for (const {id,revision,humanRequest:request} of board.snapshot().items) {
+            if(request?.kind==="question")questions.push({id,revision,request});
+          }
+          const next=questions.find(q=>!deferred.has(requestKey(q)));
+          if(rich && next && !prompter.answerDraft){
+            if(!await pickTicket(next))break;
+            continue;
+          }
+          if(questions.length>1) say(style.dim("Pending questions · "+questions.map(q=>q.id).join(", ")));
+        }
         readingMessage = true;
         let typed;
         let refresh: NodeJS.Timeout | undefined;
@@ -992,6 +1090,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       attemptedNotices.clear();
       await turn(() => conversation.runTurn(text, handlers, { reasoning: options.reasoning }),text);
     }
+    await opening;
     if (conversation.id) {
       const resume = `owteams-cli -s ${shortId(conversation.id)}`;
       say(style.dim(engine.options.openshell

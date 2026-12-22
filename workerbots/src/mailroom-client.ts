@@ -1,3 +1,4 @@
+import { artifactViewer } from "./artifact-viewer.js";
 import { approvalHelp, approvalLabels } from "./approval-modes.js";
 import type { ApprovalMode } from "./config.js";
 import { modelName } from "./model-catalog.js";
@@ -86,6 +87,20 @@ let selectedWork: string | undefined;
 let workRevision = "";
 let chooseInitialView = true;
 let agentRevision = "";
+
+const sidebar=find("sidebar"), hideSidebar=find("hide-sidebar"), showSidebar=find("show-sidebar");
+function sidebarVisible(visible:boolean, remember:boolean) {
+  sidebar.hidden=!visible;
+  showSidebar.hidden=visible;
+  sidebar.parentElement!.classList.toggle("sidebar-hidden",!visible);
+  if(remember) {
+    (visible ? hideSidebar : showSidebar).focus();
+    try { localStorage.setItem("openworker.sidebar",visible?"shown":"hidden"); } catch { /* Storage is optional. */ }
+  }
+}
+hideSidebar.onclick=()=>sidebarVisible(false,true);
+showSidebar.onclick=()=>sidebarVisible(true,true);
+try { sidebarVisible(localStorage.getItem("openworker.sidebar")!=="hidden",false); } catch { /* Start expanded. */ }
 
 function workerNames(): string[] {
   return [...new Set([...(data.workers ?? (data.worker ? [data.worker] : [])), ...Object.keys(data.workBoard?.roles ?? {})])];
@@ -291,7 +306,13 @@ function clearWorkReceipt():void {
   find("work-receipt").hidden = true;
 }
 
+function renderArtifact(){
+  if(checkingAccess)return;
+  artifactViewer(data.workBoard,writeKey,()=>refresh(false));
+}
+
 function applyRoute(): void {
+  renderArtifact();
   // Keep old Mailroom and session trace bookmarks useful after retiring Diagnostics.
   if (["#all","#mailroom","#trace"].includes(location.hash)) {
     history.replaceState(null,"",location.hash==="#trace" ? "#lead/activity" : "#lead/messages");
@@ -546,7 +567,7 @@ function renderAgentTasks(cards: WorkItem[]): void {
         const label=next<0 ? "All milestones complete" : "Milestone "+(next+1)+" of "+card.milestones.length+" · "+card.milestones[next]!.title;
         link.append(element("small",label));
       }
-      if(card.humanRequest)link.append(element("small","Waiting for your input"));
+      if(card.humanRequest)link.append(element("small",card.humanRequest.blocking===false ? "Optional question" : "Waiting for your input"));
       return link;
     });
     find(id).replaceChildren(...(links.length ? links : [element("p",empty,"rail-empty")]));
@@ -1112,6 +1133,7 @@ function elapsedText(start: number, finish: number) {
 
 function activityStatus(status: TraceStatus | MailroomTask["status"], start: number, finish: number | undefined, pending: boolean) {
   const label=element("span",undefined,"work-status");
+  label.dataset.state=status;
   const live=status==="running" || status==="waiting";
   if (live && pending) label.textContent="Waiting for your approval";
   else if (status==="running") {
@@ -1428,10 +1450,39 @@ function turnSteps(calls: ToolCall[], updates: {time:string; text:string; order?
   return steps;
 }
 
+// Use recorded operations only. Never infer success from a command string.
+function activityCategory(step:TurnStep) {
+  const call=step.call;
+  if(call?.outcome==="Failed" || call?.decision?.startsWith("Denied"))return;
+  if(step.scope==="changes")return "Board updates";
+  if(!call || call.outcome!=="Finished")return;
+  if(step.scope==="board")return "Board calls";
+  if(["coding.read_file","coding.search_files","coding.list_files"].includes(call.tool))return "file lookups";
+  if(["coding.write_file","coding.apply_patch","coding.edit_file"].includes(call.tool))return "file edits";
+  if(call.tool.startsWith("coding.git_"))return "Git operations";
+  if(call.tool==="coding.run_shell")return "shell commands";
+  return "other tool calls";
+}
+
 function activityList(steps:TurnStep[], empty:string) {
   if (!steps.length) return element("p",empty,"turn-empty");
   const list = element("ol",undefined,"turn-steps");
-  list.append(...steps.map(step=>step.node));
+  for(let i=0;i<steps.length;){
+    const first=steps[i]!,category=activityCategory(first);
+    let end=i+1;
+    while(category && end<steps.length && activityCategory(steps[end]!)===category)end++;
+    if(end===i+1)list.append(first.node);
+    else {
+      const row=element("li"), group=element("details",undefined,"activity-group");
+      group.dataset.group=first.call?.id ?? first.time+"/"+first.order+"/"+category;
+      const summary=element("summary");
+      summary.append(activityIcon(first.call?.tool ?? "work.assign"),document.createTextNode((end-i)+" "+category));
+      const events=element("ol");
+      events.append(...steps.slice(i,end).map(step=>step.node));
+      group.append(summary,events);row.append(group);list.append(row);
+    }
+    i=end;
+  }
   return list;
 }
 
@@ -1485,6 +1536,9 @@ function activityDisclosure(key:string, status:HTMLElement, steps:TurnStep[], wo
   }
   const summary=element("summary");
   summary.append(status);
+  block.dataset.live=String(status.dataset.state==="running" || status.dataset.state==="waiting");
+  const failures=steps.filter(s=>s.call?.outcome==="Failed" || s.call?.decision?.startsWith("Denied")).length;
+  if(failures)summary.append(element("span",failures+" failed or denied","activity-errors"));
   block.append(summary);
   appendActivityFilter(block,key,steps);
   return block;
@@ -1567,20 +1621,95 @@ function workerTurn(task:MailroomTask, entry:AssignmentTimelineEntry|undefined, 
   return row;
 }
 
+// Resolve only references present in the current local Board snapshot.
+type LocalRef = {route:string;title:string;detail:string};
+let localRefs=new Map<string,LocalRef>();
+function indexReferences(board:SessionViewSnapshot["workBoard"]){
+  localRefs=new Map();
+  if(!board)return;
+  const ambiguous=new Set<string>();
+  for(const item of board.items){
+    const route="task/"+item.id;
+    localRefs.set(item.id,{route,title:item.title,detail:[item.id,workLabels[item.status],item.assignee ?? "Unassigned"].join(" · ")});
+    for(const hash of [item.integrated?.commit,item.submission?.commit]){
+      if(!hash || !/^[\da-f]{40,64}$/.test(hash))continue;
+      const label=item.integrated?.commit===hash?"Integrated":"Submitted";
+      const entry={route,title:label+" · "+hash.slice(0,12),detail:item.id+" · "+item.title};
+      for(const token of [hash,hash.slice(0,7),hash.slice(0,8),hash.slice(0,12)]){
+        const old=localRefs.get(token);
+        if(old && old.route!==route)ambiguous.add(token);
+        else localRefs.set(token,entry);
+      }
+    }
+  }
+  for(const token of ambiguous)localRefs.delete(token);
+  for(const name of ["Lead",...workerNames()]){
+    const agent=name==="Lead"?"lead":"worker:"+name;
+    const info=agentInfo(agent);
+    const task=info.current[0] ?? info.waiting[0];
+    const detail=[fieldLabel(info.role),info.model && modelName(info.model),task ? task.id+" · "+task.title : info.status].filter(Boolean).join(" · ");
+    if(!localRefs.has(name))localRefs.set(name,{route:chatRoute(agent),title:name,detail});
+  }
+}
+
+function appendLocalText(container:HTMLElement,text:string) {
+  let offset=0;
+  for(const match of text.matchAll(/(?<![\w./-])@?([a-zA-Z0-9][\w-]*)(?![\w/-])/g)){
+    const ref=localRefs.get(match[1]!);
+    if(!ref)continue;
+    const link=routeLink(match[0],ref.route,"local-ref");
+    link.dataset.reference=match[1];
+    container.append(document.createTextNode(text.slice(offset,match.index)),link);
+    offset=match.index+match[0].length;
+  }
+  container.append(document.createTextNode(text.slice(offset)));
+}
+
+const tip=find("reference-preview");
+let previewLink:HTMLAnchorElement|undefined;
+function dismissPreview(){
+  previewLink?.removeAttribute("aria-describedby");
+  previewLink=undefined;
+  tip.hidden=true;
+}
+function previewReference(event:Event){
+  const link=(event.target as Element).closest<HTMLAnchorElement>("a");
+  if(!link || link===previewLink)return;
+  const ref=localRefs.get(link.dataset.reference ?? link.textContent?.trim() ?? "");
+  if(!ref || link.getAttribute("href")!=="#"+ref.route)return;
+  dismissPreview();
+  previewLink=link;
+  tip.replaceChildren(element("strong",ref.title),element("small",ref.detail));
+  tip.hidden=false;
+  link.setAttribute("aria-describedby",tip.id);
+  const box=link.getBoundingClientRect();
+  tip.style.left=Math.max(8,Math.min(box.left,innerWidth-tip.offsetWidth-10))+"px";
+  tip.style.top=Math.max(8,box.bottom+tip.offsetHeight+12<innerHeight ? box.bottom+6 : box.top-tip.offsetHeight-6)+"px";
+}
+const sessionFeed=find("agent-feed");
+sessionFeed.addEventListener("mouseover",previewReference);
+sessionFeed.addEventListener("focusin",previewReference);
+sessionFeed.addEventListener("mouseout",()=>{if(previewLink!==document.activeElement)dismissPreview();});
+sessionFeed.addEventListener("focusout",dismissPreview);
+sessionFeed.addEventListener("scroll",dismissPreview);
+window.addEventListener("hashchange",dismissPreview);
+window.addEventListener("resize",dismissPreview);
+window.addEventListener("keydown",e=>{if(e.key==="Escape")dismissPreview();});
+
 function appendChatLinks(container:HTMLElement,text:string){
-  const pattern=/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>`]+)/gi;
+  const pattern=/\[([^\]\n]+)\]\((artifact:art_[0-9a-f]{64}|https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>`]+)/gi;
   let offset=0;
   for(const match of text.matchAll(pattern)){
     const raw=match[2] ?? match[3]!;
     const href=match[2] ? raw : raw.replace(/[.,!?)]+$/,"");
-    if(!URL.canParse(href))continue;
-    container.append(document.createTextNode(text.slice(offset,match.index)));
-    const link=element("a",match[1] ?? href);
-    link.href=href;link.target="_blank";link.rel="noopener noreferrer";
+    const file=data.workBoard?.artifacts?.find(a=>href==="artifact:"+a.id || href===a.previewUrl);
+    if(!file && (!URL.canParse(href) || href.startsWith("artifact:")))continue;
+    appendLocalText(container,text.slice(offset,match.index));
+    const link=file ? artifactLink(file,match[1] ?? file.caption) : localPreviewLink(match[1] ?? href,href);
     container.append(link,document.createTextNode(raw.slice(href.length)));
     offset=match.index+match[0].length;
   }
-  container.append(document.createTextNode(text.slice(offset)));
+  appendLocalText(container,text.slice(offset));
 }
 
 // Render the common inline markup without interpreting message text as HTML.
@@ -1627,6 +1756,43 @@ function leadMessage(author:string,text:string,time:string,kind:string,note?:str
   return row;
 }
 
+function attachProposal(turn:string,markdown:string,items:WorkItem[]) {
+  const dialog=find<HTMLDialogElement>("plan-dialog");
+  const tickets=find<HTMLSelectElement>("plan-ticket");
+  const status=find("plan-result");
+  const save=find<HTMLButtonElement>("plan-save");
+  const candidates=items.filter(c=>c.status==="backlog" || c.subtaskGroup && (c.status==="running" || c.status==="review"));
+  tickets.replaceChildren(new Option("Choose a ticket",""));
+  for(const card of candidates)tickets.add(new Option(card.id+" · "+card.title,card.id));
+  if(candidates.length===1)tickets.selectedIndex=1;
+  find("plan-preview").replaceChildren(ticketMarkdown(markdown));
+  const choose=()=>{
+    const ticket=candidates.find(c=>c.id===tickets.value);
+    save.disabled=!ticket;
+    const version=ticket?.plans?.at(-1)?.version;
+    status.textContent=version?"This will replace v"+version+" for future assignments. Earlier versions stay in Resources.":
+      !candidates.length?"Create a backlog ticket first.":"Attaching a plan does not start work.";
+  };
+  tickets.onchange=choose;
+  choose();
+  find("plan-cancel").onclick=()=>dialog.close();
+  save.onclick=async()=>{
+    const ticket=candidates.find(c=>c.id===tickets.value);
+    if(!ticket || !writeKey)return;
+    save.disabled=true;
+    try{
+      const response=await fetch("api/cards/"+ticket.id+"/plan",{method:"POST",
+        headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey},
+        body:JSON.stringify({revision:ticket.revision,turn})});
+      const result=await response.json();
+      if(!response.ok)throw new Error(result.error);
+      dialog.close();
+      await refresh(false);
+    }catch(error){status.textContent=(error as Error).message;save.disabled=false;}
+  };
+  dialog.showModal();
+}
+
 function renderAgent(): void {
   const lead = selected === "lead";
   const name = lead ? "Lead" : selected.slice(7);
@@ -1664,6 +1830,8 @@ function renderAgent(): void {
   const key = JSON.stringify([selected,historyMode,runId,chatTaskId,board,approvals,data.approvalSettings,data.approvalGrants,data.modelSettings?.roleConnectors,data.modelSettings?.lead,data.modelSettings?.nativeDefault,!!writeKey,data.sessionTrace,data.messages,data.tasks,usageHour]);
   if (key === agentRevision) return;
   agentRevision = key;
+  dismissPreview();
+  indexReferences(board);
   const feed = find("agent-feed");
   const changed = feed.dataset.thread !== selected;
   const previousTop = feed.scrollTop;
@@ -1676,6 +1844,7 @@ function renderAgent(): void {
   const focused = document.activeElement;
   const focusedTab = focused instanceof HTMLSelectElement && focused.closest(".turn-filter-row") ? focused.id : undefined;
   const focusedSummary = focused?.closest<HTMLDetailsElement>("#agent-feed details")?.dataset.key;
+  const previous = new Map([...feed.querySelectorAll<HTMLDetailsElement>("details.lead-work")].map(d=>[d.dataset.key,d]));
   const expanded = new Set([...feed.querySelectorAll<HTMLDetailsElement>("details[open]")].map(d=>d.dataset.key));
   feed.dataset.thread=selected;
   const changes=board?.leadActivity ?? [];
@@ -1686,6 +1855,12 @@ function renderAgent(): void {
   }
   const rows: {time:string; key:string; node:HTMLElement}[] = [];
   function add(time:string, key:string, node:HTMLElement) { rows.push({time,key,node}); }
+  for(const card of board?.items ?? []) {
+    for (const answer of card.humanHistory ?? []) {
+      if(answer.kind!=="question" || (!lead && answer.by!==name) || (chatTaskId && answer.taskId!==chatTaskId))continue;
+      add(answer.answeredAt,"answer-"+card.id+"-"+answer.at,leadMessage("You",answer.note,answer.answeredAt,"user","Answered "+card.id));
+    }
+  }
   if (lead) {
     const activeTurnId = data.sessionTrace.turns.at(-1)?.id;
     const turns = new Set(data.sessionTrace.turns.map(turn => turn.id));
@@ -1696,18 +1871,27 @@ function renderAgent(): void {
         add(turn.time,"req-"+turn.id,leadMessage("You",turn.request,turn.time,"user","CLI"));
       const pendingTools = new Set(approvals.filter(request => (request.turnId ?? activeTurnId) === turn.id)
         .map(request => request.tool.replace("__",".")));
-      if (!expanded.has("work-"+turn.id)) leadFilters.delete(turn.id);
+      if (!expanded.has("work-"+turn.id) || (turn.finishedAt && previous.get("work-"+turn.id)?.dataset.live==="true")) leadFilters.delete(turn.id);
       const updates = [...(turn.messages ?? []), ...(!turn.finishedAt && turn.draft ? [turn.draft] : [])]
         .filter(update=>update.text !== turn.result);
-      const intro = updates.shift();
+      // Progress belongs inside the disclosure, including the first message.
+      // When the final answer arrives the whole progress stream folds together.
+      const replyText=turn.result || (turn.status==="completed" ? updates.pop()?.text : undefined);
       const disclosure = leadDisclosure(turn,changes.filter(change=>change.turn===turn.id),pendingTools,updates);
-      if (intro || disclosure || turn.result) {
-        const reply=leadMessage("Lead",turn.result ?? "",turn.time,"agent",automatic?"Board update":undefined);
+      if (disclosure || replyText) {
+        const reply=leadMessage("Lead",replyText ?? "",turn.time,"agent",automatic?"Board update":undefined);
         const body=reply.querySelector(".chat-body")!;
         const result=body.lastElementChild!;
-        if (intro) body.insertBefore(publicMessageText(intro.text),result);
         if (disclosure) body.insertBefore(disclosure,result);
-        if (!turn.result) result.remove();
+        if (!replyText) result.remove();
+        else if(writeKey && board && turn.result && turn.status==="completed"){
+          const attached=board.items.filter(c=>c.plans?.some(p=>p.turn===turn.id));
+          for(const c of attached)body.append(routeLink("Plan on "+c.id,"task/"+c.id,"chat-plan"));
+          const button=element("button",attached.length?"Attach elsewhere":"Attach as plan","chat-plan");
+          button.type="button";
+          button.onclick=()=>attachProposal(turn.id,turn.result!,board.items);
+          body.querySelector("header")!.append(button);
+        }
         add(turn.time,"work-"+turn.id,reply);
       }
     }
@@ -1736,7 +1920,7 @@ function renderAgent(): void {
       assigned.append(activityIcon("work.assign"),document.createTextNode("Assigned to "+name+" · "),
         card ? routeLink(card.id+" · "+card.title,"task/"+card.id) : element("span",runTitle(task.text,"Worker assignment")));
       add(entry?.time || task.createdAt,"assigned-"+task.id,assigned);
-      if(!expanded.has("activity-"+task.id))leadFilters.delete("worker-"+task.id);
+      if(!expanded.has("activity-"+task.id) || (task.status!=="running" && task.status!=="waiting" && previous.get("activity-"+task.id)?.dataset.live==="true"))leadFilters.delete("worker-"+task.id);
       add(task.createdAt,"activity-"+task.id,workerTurn(task,entry,approvals,number));
     }
   }
@@ -1763,7 +1947,16 @@ function renderAgent(): void {
     const heading=time ? formatDate.format(date) : "Assignment date unavailable";
     if (heading!==day) {day=heading;content.append(element("div",heading,"chat-day"));}
     const details=node instanceof HTMLDetailsElement ? node : node.querySelector("details");
-    if (details) {details.dataset.key=key;details.open=expanded.has(key);}
+    if (details) {
+      details.dataset.key=key;
+      const old=previous.get(key);
+      const live=details.dataset.live==="true";
+      details.open=live ? old?.open ?? true : old?.dataset.live!=="true" && expanded.has(key);
+      if(old && details.open){
+        const opened=new Set([...old.querySelectorAll<HTMLDetailsElement>(".activity-group[open]")].map(group=>group.dataset.group));
+        for(const group of details.querySelectorAll<HTMLDetailsElement>(".activity-group"))group.open=opened.has(group.dataset.group);
+      }
+    }
     if (node.matches(".chat-message")) node.dataset.message = selected + "/" + key;
     node.dataset.chatRow = key;
     content.append(node);
@@ -1808,7 +2001,7 @@ function renderAgent(): void {
   const muted=attempts.some(a=>!a.ended && a.muted.length);
   if (muted) subtitle.append(element("span","Channel updates muted","tag"));
   const input=find<HTMLTextAreaElement>("agent-text");
-  if (changed) {input.value=readDraft(selected);find("agent-send-status").textContent="";}
+  if (changed) {input.value=readDraft(questionDraft(selected,replyTargets.get(selected) ?? ""));find("agent-send-status").textContent="";}
   input.disabled=!writeKey || !board || historyMode || !!chatTaskId && chatTaskId !== active?.taskId;
   compose.dataset.access=writeKey ? "operator" : "viewer";
   find("agent-send").setAttribute("aria-label",lead ? (lastTurn?.status==="running"?(data.sessionTrace.runtime?"Queue message":"Steer current turn"):"Send") : active?.execution?.runtime==="openworker"?"Steer current turn":"Queue message");
@@ -1845,6 +2038,7 @@ function renderAgent(): void {
   }
   if (!picker.disabled && model) picker.textContent+=" ⌄";
   input.dataset.task=active?.taskId ?? "";
+  renderTicketReply(name,board?.items ?? []);
   resizeComposer();
   if (!historyMode) {
     layoutMessages(feed);
@@ -1882,7 +2076,10 @@ function resizeComposer(){
   if(previousScroll)chatInput.scrollTop=previousScroll;
   if(following)feed.scrollTop=feed.scrollHeight;
 }
-function updateSend(){find<HTMLButtonElement>("agent-send").disabled=chatInput.disabled || chatPosting || (!chatInput.value.trim() && !composeFiles.has(selected));}
+function updateSend(){
+  find("ticket-reply").inert=chatPosting;
+  find<HTMLButtonElement>("agent-send").disabled=chatInput.disabled || chatPosting || (!chatInput.value.trim() && !composeFiles.has(selected));
+}
 
 let chatPosting=false;
 const retries=new Map<string,{task:string;text:string;file:File|undefined;id:string}>();
@@ -1938,6 +2135,131 @@ find<HTMLFormElement>("board-question").onsubmit=async event=>{
     if(!response.ok)throw Error();await refresh(false);
   }catch{form.querySelector("small")!.textContent="Check the current question and try again.";}
 };
+// Keep the target pinned to the displayed revision while the user types.
+// An answer from a second tab must not turn this draft into a regular message.
+const replyTargets = new Map<string,string>();
+const ticketQuestionKey=(card:WorkItem)=>[card.id,card.revision,card.humanRequest?.questionId ?? ""].join("/");
+const questionDraft=(agent:string,target:string)=>target ? agent+"/answer/"+(target.split("/")[2] || target) : agent;
+let choiceEvents=new AbortController();
+function suggestedAnswers(request:NonNullable<WorkItem["humanRequest"]>,input:HTMLTextAreaElement) {
+  const row=element("div",undefined,"question-choices");
+  const choices=request.choices ?? [];
+  let previous=choices.find(answer=>answer===input.value || input.value.startsWith(answer+"\n"));
+  const paint=()=>{
+    for(const [i,button] of [...row.querySelectorAll("button")].entries())
+      button.setAttribute("aria-pressed",String(input.value===choices[i] || input.value.startsWith(choices[i]+"\n")));
+  };
+  for(const [i,answer] of choices.entries()){
+    const [label,...detail]=answer.split(" — ");
+    const button=element("button");
+    button.type="button";
+    button.append(element("span",label));
+    if(i===request.recommended)button.append(element("small","Recommended","recommended"));
+    if(detail.length)button.append(element("small",detail.join(" — "),"choice-detail"));
+    button.onclick=()=>{
+      const draft=input.value;
+      const note=previous && (draft===previous || draft.startsWith(previous+"\n")) ? draft.slice(previous.length).trimStart() : draft;
+      const custom=/^(something else|other|type your answer)$/i.test(label!);
+      input.value=custom ? note : answer+(note && note!==answer ? "\n"+note : "");
+      previous=custom ? undefined : answer;
+      input.dispatchEvent(new Event("input"));
+      input.focus();
+    };
+    row.append(button);
+  }
+  input.addEventListener("input",paint,{signal:input===chatInput ? choiceEvents.signal : undefined});
+  paint();
+  return row;
+}
+
+function chooseReply(agent:string,target:string) {
+  const previous=replyTargets.get(agent) ?? "";
+  saveDraft(questionDraft(agent,previous),chatInput.value);
+  replyTargets.set(agent,target);
+  chatInput.value=readDraft(questionDraft(agent,target));
+  agentRevision="";
+  renderAgent();
+  chatInput.focus();
+}
+
+function renderTicketReply(name:string, items:WorkItem[]) {
+  choiceEvents.abort();choiceEvents=new AbortController();
+  const panel=find("ticket-reply");
+  panel.hidden=true;
+  if(chatInput.disabled) return;
+  const questions=items.filter(c=>c.humanRequest?.kind==="question" &&
+    (selected==="lead" || c.humanRequest.by===name && (!chatTaskId || c.taskId===chatTaskId)));
+  const draft=chatInput.value || composeFiles.has(selected);
+  // Advisory questions can outlive a revision while work continues.
+  const last=replyTargets.get(selected);
+  const advisory=last && questions.find(c=>c.humanRequest?.blocking===false &&
+    c.humanRequest.questionId && c.humanRequest.questionId===last.split("/")[2]);
+  const previous=advisory ? ticketQuestionKey(advisory) : last;
+  if(!questions.length && !(draft && previous)) {
+    replyTargets.delete(selected);
+    panel.replaceChildren();
+    return;
+  }
+  const one=questions.length===1 ? questions[0] : undefined;
+  const wasDeferred=(c:WorkItem)=>readDraft("later/"+questionDraft(selected,ticketQuestionKey(c)))==="yes";
+  const target=previous!==undefined && (draft || questions.some(c=>ticketQuestionKey(c)===previous) || !previous)
+    ? previous : !draft && one && !wasDeferred(one) ? ticketQuestionKey(one) : "";
+  const ticket=questions.find(c=>ticketQuestionKey(c)===target);
+  replyTargets.set(selected,target);
+  if(target && previous===undefined && !draft)chatInput.value=readDraft(questionDraft(selected,target));
+  panel.hidden=false;
+  const header=element("header");
+  panel.classList.toggle("deferred",!target);
+  const select=element("select");
+  select.setAttribute("aria-label","Reply target");
+  select.add(new Option(target?"Separate message":questions.length+" pending question"+(one?"":"s")+" · Answer…",""));
+  for(const c of questions)select.add(new Option("Answer "+c.id+" · "+c.humanRequest!.by,ticketQuestionKey(c)));
+  if(target && !ticket)select.add(new Option("Question changed · choose again",target));
+  select.value=target;
+  select.onchange=()=>{
+    saveDraft("later/"+questionDraft(selected,target),select.value?"":"yes");
+    if(select.value)saveDraft("later/"+questionDraft(selected,select.value),"");
+    chooseReply(selected,select.value);
+  };
+  header.append(select);
+  panel.replaceChildren(header);
+  if(!ticket){
+    if(target)panel.append(element("span","This question changed. Your draft is saved."));
+    return;
+  }
+  const request=ticket.humanRequest!;
+  const later=element("button","Answer later","task-action");
+  later.type="button";
+  later.onclick=()=>{
+    for(const c of questions)saveDraft("later/"+questionDraft(selected,ticketQuestionKey(c)),"yes");
+    chooseReply(selected,"");
+  };
+  header.append(routeLink("Open ticket","task/"+ticket.id),later);
+  panel.append(element("div",request.prompt,"question-prompt"));
+  if(request.blocking===false)panel.append(element("small","Optional · Continuing with "+request.defaultAnswer));
+  if(request.choices?.length)panel.append(suggestedAnswers(request,chatInput));
+  else {
+    const decide=element("button","You decide","task-action");
+    decide.type="button";
+    decide.onclick=()=>{
+      if(!chatInput.value.trim()){chatInput.value="You decide";chatInput.dispatchEvent(new Event("input"));}
+      chatInput.focus();
+    };
+    panel.append(decide);
+  }
+  chatInput.placeholder="Answer "+ticket.id+"…";
+  find("agent-send").setAttribute("aria-label","Send answer");
+  updateSend();
+}
+
+async function postTicketAnswer(target:string,text:string){
+  const [id,revision,questionId]=target.split("/");
+  const response=await fetch("api/cards/"+id+"/respond",{method:"POST",
+    headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},
+    body:JSON.stringify({revision:Number(revision),questionId:questionId || undefined,action:"answer",note:text})});
+  if(!response.ok)throw new Error((await response.json()).error);
+}
+
 const compose=find<HTMLFormElement>("agent-compose");
 const chatInput=find<HTMLTextAreaElement>("agent-text");
 // Inspect and the sidebar can resize the chat without resizing the window.
@@ -1948,7 +2270,7 @@ new ResizeObserver(()=>{
     resizeComposer();
   }
 }).observe(compose);
-chatInput.oninput=()=>{saveDraft(selected,chatInput.value);resizeComposer();updateSend();};
+chatInput.oninput=()=>{saveDraft(questionDraft(selected,replyTargets.get(selected) ?? ""),chatInput.value);resizeComposer();updateSend();};
 chatInput.onkeydown=e=>{if(e.key==="Enter" && !e.shiftKey && !e.isComposing){e.preventDefault();compose.requestSubmit();}};
 compose.onsubmit=async e=>{
   e.preventDefault();
@@ -1961,10 +2283,20 @@ compose.onsubmit=async e=>{
   }
   chatPosting=true;updateSend();renderComposeFile();
   try {
-    await messagePost(agent,retry.id,task,text,file);
-    if(readDraft(agent).trim()===text){saveDraft(agent,"");if(selected===agent){chatInput.value="";resizeComposer();}}
+    const target=replyTargets.get(agent);
+    if(target){
+      if(file)throw new Error("Send files as a separate message.");
+      await postTicketAnswer(target,text);
+      replyTargets.delete(agent);
+    }else await messagePost(agent,retry.id,task,text,file);
+    const key=questionDraft(agent,target ?? "");
+    if(readDraft(key).trim()===text){
+      saveDraft(key,"");
+      if(selected===agent){chatInput.value=target ? readDraft(agent) : "";resizeComposer();}
+    }
     if(composeFiles.get(agent)?.file===file)clearComposeFile(agent);
     retries.delete(agent);
+    if(target)await refresh(false);
     if(selected===agent)find("agent-send-status").textContent= "";
   } catch(error){if(selected===agent)find("agent-send-status").textContent=error instanceof Error?error.message:"Delivery unconfirmed. Retry to recover the receipt.";}
   finally {chatPosting=false;agentRevision="";if(selected==="lead" || selected.startsWith("worker:"))renderAgent();}
@@ -2337,6 +2669,7 @@ function approvalRows(requests: NonNullable<SessionViewSnapshot["approvals"]>, i
       heading = fieldLabel(tool);
     if (ticketAction) heading = tool === "workspace.integrate" ? "Merge the reviewed change?" : "Cancel this ticket?";
     row.append(element("small",(inChat?"Approval needed · ":"")+name+(task?" · "+task.id:"")));
+    if(request.reviewReason)row.append(element("div","Reviewer · "+request.reviewReason,"approval-purpose"));
     approvalBody(row,tool,args,heading,ticketAction,request.justification);
     if (!inChat) {
       const target = request.agent === "lead" && request.turnId
@@ -2481,6 +2814,19 @@ function renderTeamInspector() {
     for(const item of items)queue.append(routeLink(item.id+" · "+item.title,"task/"+item.id,"assignment-link"));
   }
   panel.replaceChildren(header,identity,facts,...(info.lead?[]:[workerSettings(info)]),queue,tabs,content);
+  if(writeKey){
+    const settings=element("div",undefined,"agent-configuration");
+    if(info.lead && data.leadMemoryAvailable)settings.append(routeLink("Lead memory","settings/memory","settings-button"));
+    const native=info.lead ? data.modelSettings?.lead.runtime==="openworker" : info.managed?.runtime==="openworker";
+    if(native){
+      const skills=element("button","Role skills","settings-button");
+      skills.type="button";skills.id="team-role-skills";
+      skills.onclick=()=>void editRoleSkills(info.lead?"lead":info.role,true)
+        .catch(e=>settings.append(element("small",e.message)));
+      settings.append(skills);
+    }
+    if(settings.childElementCount)facts.after(settings);
+  }
   if (writeKey && info.membership === "Joined" && info.status !== "Revoked") {
     const revoke=element("button","Revoke access","toggle");
     revoke.type="button";
@@ -3190,6 +3536,7 @@ function validWriteKey(value: string | null): value is string {
 
 let browserKey:string|null=null;
 let accessCheck=0;
+let checkingAccess=false;
 function storedBrowserKey():string|null{
   try{return localStorage.getItem(keySlot);}catch{return null;}
 }
@@ -3203,13 +3550,14 @@ function renderBoardMode(){
   find("mode-help").textContent=browserKey ? "Create tasks and manage agents." : "Run /board in the CLI to get the operator URL.";
 }
 async function checkBrowserAccess(){
+  checkingAccess=true;
   const check=++accessCheck;
   const link=location.hash.startsWith("#write=") ? new URLSearchParams(location.hash.slice(1)) : undefined;
   const candidate=link?.get("write") ?? storedBrowserKey();
   const route=link?.get("view") ?? "";
   if(link){
     const destination=["lead","work","approvals","settings","team"].includes(route) ||
-      /^(task\/work-[1-9]\d*|settings\/(procedure|lead|memory|models|connections|approvals|appearance))$/.test(route) ? route : "work";
+      /^(artifact\/art_[0-9a-f]{64}(?:\/work-[1-9]\d*)?|task\/work-[1-9]\d*|settings\/(procedure|lead|memory|models|connections|approvals|appearance))$/.test(route) ? route : "work";
     history.replaceState(null,"",location.pathname+"?operator#"+destination);
   }
   let valid=false;
@@ -3218,6 +3566,7 @@ async function checkBrowserAccess(){
     catch{/* Stay read-only when the Board cannot confirm access. */}
   }
   if(check!==accessCheck)return;
+  checkingAccess=false;
   browserKey=valid?candidate:null;
   if(valid && link){try{localStorage.setItem(keySlot,candidate!);}catch{/* This tab can still write. */}}
   writeKey=location.search==="?operator"?browserKey:null;
@@ -3932,24 +4281,34 @@ function defaultPicker(role:string,runtime:string,previous:string,workerRevision
   }
   pickProvider();
 }
-async function editRoleSkills(role: string) {
+async function editRoleSkills(role: string, fromTeam=false) {
   const { skills, assigned } = await accessRequest("role-skills", { role }) as {
     skills: { id: string; available: boolean; description: string }[]; assigned: string[];
   };
-  dialogStep("Skills for " + fieldLabel(role), "Agent defaults");
+  dialogStep("Skills for " + fieldLabel(role), fromTeam?"Team":"Agent defaults");
+  providerBody.append(element("p","Applies to every native agent in this role on its next turn. Tool permissions stay unchanged."));
+  if(!skills.length)providerBody.append(element("p","No skills found. Add a SKILL.md under .agents/skills in the project."));
   const selected = new Set(assigned);
   for (const skill of skills) {
     const row = element("label"), check = element("input");
     check.type = "checkbox";
+    row.className="role-skill-option";
     check.checked = selected.has(skill.id);
+    check.disabled=!skill.available && !check.checked;
     check.onchange = () => { if (check.checked) selected.add(skill.id); else selected.delete(skill.id); };
-    row.append(check, element("span", skill.id), element("small", skill.available ? skill.description : "Missing"));
+    const [scope,name]=skill.id.split(":",2);
+    const origin=scope==="project"?"Project":scope==="personal"?"Personal":scope==="bundled"?"Bundled":"Role";
+    row.append(check,element("span",name || skill.id),
+      element("small",[origin,skill.available?skill.description:"Missing · uncheck to remove"].filter(Boolean).join(" · ")));
+    row.title=skill.id;
     providerBody.append(row);
   }
   commitButton("Save role skills", async () => {
     await accessRequest("set-role-skills", { role, previous: assigned, skills: [...selected] });
     providerDialog.close();
-    find("default-feedback").textContent = "Skills saved for the role’s next turn.";
+    const message="Skills saved for the role’s next turn.";
+    if(fromTeam)find("team-inspector").querySelector(".agent-configuration")?.append(element("small",message));
+    else find("default-feedback").textContent=message;
   });
 }
 async function editRoleTools(role: string) {
@@ -4413,7 +4772,7 @@ function refreshRouting(): void {
 }
 
 function canParent(card:WorkItem) {
-  return !card.humanTask && !card.humanRequest && !card.milestones?.length && card.strategy!=="single" && !card.verifies && !card.closes && card.status!=="done" && card.status!=="cancelled";
+  return !card.humanTask && (!card.humanRequest || card.humanRequest.blocking===false) && !card.milestones?.length && card.strategy!=="single" && !card.verifies && !card.closes && card.status!=="done" && card.status!=="cancelled";
 }
 function openEditor(card?: WorkItem, parentId?:string): void {
   if (!writeKey) return;
@@ -4579,6 +4938,7 @@ function assignmentLabel(item: WorkItem): string {
 
 function operatorLabel(item:WorkItem) {
   if (item.humanRequest?.kind==="review") return writeKey ? "Waiting for your review" : "Waiting for operator review";
+  if (item.humanRequest?.blocking===false) return "Optional question";
   if (item.humanRequest) return writeKey ? "Waiting for your answer" : "Waiting for operator input";
   if (item.humanTask && item.status==="assigned") return writeKey ? "Your task" : "Operator task";
   if (item.triage) return "Awaiting Lead assignment";
@@ -4926,7 +5286,18 @@ function activityThumbnail(image: TicketImage, card: string, board: TicketBoard)
   return link;
 }
 
-function artifactLink(artifact: TicketArtifact, title = artifact.caption): HTMLAnchorElement {
+function localPreviewLink(title:string,url:string) {
+  const link=element("a",title);
+  link.href=url;
+  link.target="_blank";
+  link.rel="noopener noreferrer";
+  return link;
+}
+
+function artifactLink(artifact: TicketArtifact, title = artifact.caption, download=false): HTMLAnchorElement {
+  if(!download && (artifact.previewUrl || artifact.mediaType.startsWith("image/") ||
+      /\.(md|txt|json|csv|log|css|js|ts)$/i.test(artifact.filename)))
+    return routeLink(title,"artifact/"+artifact.id+"/"+artifact.card);
   const link = element("a", title);
   link.href = "artifacts/" + artifact.id;
   link.download = artifact.filename;
@@ -4934,10 +5305,15 @@ function artifactLink(artifact: TicketArtifact, title = artifact.caption): HTMLA
 }
 
 function artifactResource(artifact: TicketArtifact, board: TicketBoard): HTMLElement {
+  if(artifact.previewUrl){
+    const row=element("div",undefined,"operator-actions");
+    row.append(artifactLink(artifact),artifactLink(artifact,"Download HTML",true));
+    return row;
+  }
   if (!artifact.mediaType.startsWith("image/")) return artifactLink(artifact);
   const figure = element("figure", undefined, "evidence-figure");
   const link = ticketImageLink({path:"artifacts/" + artifact.id,caption:artifact.caption},artifact.card,board);
-  figure.append(link, element("figcaption", artifact.caption));
+  figure.append(link, artifactLink(artifact));
   return figure;
 }
 
@@ -5396,6 +5772,8 @@ function ticketActivity(card: WorkItem, board: NonNullable<SessionViewSnapshot["
     const body = element("div");
     body.append(element("p", reply.prompt));
     if (reply.note) body.append(element("p", reply.note));
+    const feedback=card.artifactFeedback?.find(f=>f.at===reply.answeredAt);
+    if(feedback)body.append(routeLink("Review feedback","artifact/"+feedback.artifactId+"/"+card.id));
     rows.push({ label: reply.by + " · " + label, time: reply.answeredAt, content: body });
   }
   for (const comment of card.discussion ?? [])
@@ -5485,7 +5863,12 @@ function operatorPanel(card:WorkItem,board:NonNullable<typeof data.workBoard>) {
   panel.append(element("h3",request ? request.by+(review ? " requested a review" : " asked a question") :
     writeKey ? "Assigned to you" : "Assigned to the local operator"));
   if (request) panel.append(ticketMarkdown(request.prompt,{card:card.id,board}));
-  if (review && [board.screenshots,board.videos,board.artifacts].some(files=>files?.some(file=>file.card===card.id))) {
+  const mock=review && board.artifacts?.slice().reverse().find(file=>file.card===card.id && file.previewUrl &&
+    (request.prompt.includes("artifact:"+file.id) || request.prompt.includes(file.previewUrl)));
+  if(mock){
+    if(!request.prompt.includes("[View mock](artifact:"+mock.id+")"))panel.append(artifactLink(mock,"View mock"));
+  }
+  else if (review && [board.screenshots,board.videos,board.artifacts].some(files=>files?.some(file=>file.card===card.id))) {
     const resources=element("button","View attachments","task-action");
     resources.type="button";
     resources.onclick=()=>{
@@ -5522,7 +5905,7 @@ function operatorPanel(card:WorkItem,board:NonNullable<typeof data.workBoard>) {
       try {
         const res=await fetch("api/cards/"+card.id+"/respond",{method:"POST",
           headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey},
-          body:JSON.stringify({revision:card.revision,action,note})});
+          body:JSON.stringify({revision:card.revision,questionId:request?.questionId,action,note})});
         if (!res.ok) throw new Error((await res.json()).error);
         await refresh(false);
       } catch(error) {
@@ -5531,6 +5914,14 @@ function operatorPanel(card:WorkItem,board:NonNullable<typeof data.workBoard>) {
       }
     };
     actions.append(button);
+  }
+  if(request?.blocking===false)panel.append(element("small","Optional · Continuing with "+request.defaultAnswer));
+  if(request?.choices?.length)panel.append(suggestedAnswers(request,input));
+  if(request?.kind==="question"){
+    const send=actions.querySelector("button")!;
+    const change=()=>{send.disabled=!input.value.trim();};
+    input.oninput=change;
+    change();
   }
   panel.append(input,actions,status);
   return panel;
@@ -5584,7 +5975,7 @@ function renderWork(): void {
   const content: HTMLElement[] = [
     element("h2", card.title),
   ];
-  if (card.description) content.push(ticketDescription(card, board));
+  if (card.description && card.description.trim()!==card.title.trim()) content.push(ticketDescription(card, board));
   const writers={operator:"User",lead:"Lead",worker:"Worker",board:"Board",unknown:"Unknown"};
   if (card.handoff) {
     const note = element("details", undefined, "ticket-handoff");
@@ -5603,6 +5994,7 @@ function renderWork(): void {
     const field=panel.querySelector("textarea");
     if (draft && field && draft.closest<HTMLElement>(".operator-panel")?.dataset.prompt===panel.dataset.prompt) {
       field.value=draft.value;
+      field.dispatchEvent(new Event("input"));
       if (restoreFocus) queueMicrotask(()=>{field.focus({preventScroll:true});field.setSelectionRange(draft.selectionStart,draft.selectionEnd);});
     }
     content.push(panel);
@@ -5610,7 +6002,7 @@ function renderWork(): void {
   const parent=board.items.find(item=>item.id===card.parentId);
   if (parent) content.unshift(routeLink("← "+parent.id+" · "+parent.title,"task/"+parent.id));
   if (card.subtasks?.length || (writeKey && canParent(card))) content.push(taskRelationships(card,board.items));
-  const acceptance = card.criteria ? [element("h3", "Acceptance criteria"), ticketMarkdown(card.criteria, {card:card.id, board})]
+  const acceptance = card.criteria && card.criteria.trim()!==card.title.trim() ? [element("h3", "Acceptance criteria"), ticketMarkdown(card.criteria, {card:card.id, board})]
     : [element("p", "No acceptance criteria yet.", "ticket-empty")];
   const activity: HTMLElement[] = [];
   const resources = ticketDelivery(card, board);
@@ -5639,7 +6031,7 @@ function renderWork(): void {
     propertyList.append(entry);
   }
   if (card.humanRequest) {
-    property("Needs input",writeKey ? "You" : "Local operator");
+    property(card.humanRequest.blocking===false?"Optional input":"Needs input",writeKey ? "You" : "Local operator");
     property("Requested by",card.humanRequest.by);
   } else if (card.triage) property("Triage",card.triage === "pending" ? "Queued for the Lead" : "Delivered to the Lead");
   if(!card.humanTask && card.procedure)property("Operating procedure", "Mode "+(card.procedure.mode+1)+" · "+modes[card.procedure.mode]);
@@ -5688,11 +6080,39 @@ function renderWork(): void {
     resources.push(element("h3", "OpenShell sandbox · " + assignment.worker + " · " + assignment.ref),
       element("p", name + " (" + id + ")\nGateway " + gateway + " · Workspace " + gatewayWorkspace));
   }
+  const preview=board.preview?.commit===card.integrated?.commit ? board.preview : undefined;
+  if(preview){
+    const row=element("div",undefined,"operator-actions");
+    if(preview.url)row.append(localPreviewLink("Open app",preview.url));
+    else row.append(element("span","Preview stopped"));
+    row.append(element("small",preview.directory+" · "+preview.commit.slice(0,8)));
+    if(writeKey){
+      const button=element("button",preview.url?"Stop preview":"Restart preview","task-action");
+      const status=element("span");
+      status.setAttribute("role","status");
+      button.onclick=async()=>{
+        button.disabled=true;
+        try {
+          const response=await fetch("api/cards/"+card.id+"/preview",{method:"POST",
+            headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},
+            body:JSON.stringify({id:preview.id,action:preview.url?"stop":"restart"})});
+          if(!response.ok)throw new Error((await response.json()).error);
+          await refresh(false);
+        }catch(error){status.textContent=error instanceof Error?error.message:"Could not change preview.";button.disabled=false;}
+      };
+      row.append(button,status);
+    }
+    resources.unshift(element("h3","Local preview"),row);
+  }
   const clips=board.videos?.filter(clip=>clip.card===card.id) ?? [];
   const images=board.screenshots?.filter(image=>image.card===card.id) ?? [];
   if (images.length) {
     const gallery = element("div", undefined, "ticket-resource-gallery");
-    gallery.append(...images.map(image => screenshotFigure(image,{card:card.id,board})));
+    for(const image of images){
+      const figure=screenshotFigure(image,{card:card.id,board});
+      figure.append(routeLink("Open viewer","artifact/art_"+image.id+"/"+card.id));
+      gallery.append(figure);
+    }
     resources.push(element("h3", "Screenshots"), gallery);
   }
   if (clips.length) resources.push(element("h3", "Videos"), ...clips.map(videoFigure));
@@ -5702,10 +6122,25 @@ function renderWork(): void {
     files.append(...artifacts.map(artifact => artifactResource(artifact,board)));
     resources.push(element("h3", "Attachments"), files);
   }
+  if(card.plans?.length){
+    resources.push(element("h3","Plans"));
+    for(const plan of [...card.plans].reverse()){
+      const row=element("details");
+      const current=plan===card.plans.at(-1);
+      row.open=current;
+      const filename=card.id+"-plan-v"+plan.version+".md";
+      const download=element("a","Download Markdown","page-link");
+      download.download=filename;
+      download.href="data:text/markdown;charset=utf-8,"+encodeURIComponent(plan.markdown);
+      row.append(element("summary","v"+plan.version+(current?" · Current":"")+" · "+new Date(plan.attachedAt).toLocaleString()),
+        ticketMarkdown(plan.markdown),download);
+      resources.push(row);
+    }
+  }
   if (!resources.length) resources.push(element("p", "No resources attached to this ticket yet.", "ticket-empty"));
   if (!activity.length) activity.push(element("p", "No activity recorded yet.", "ticket-empty"));
   content.push(ticketDetailTabs(card.id, {Milestones: milestonePanel(card), Acceptance: acceptance, Activity: activity, Resources: resources},
-    images.length + clips.length + artifacts.length));
+    images.length + clips.length + artifacts.length + Number(!!preview) + (card.plans?.length ?? 0)));
   if (writeKey && card.canResume) {
     const resume=element("button","Resume checkpoint","task-action");
     const status=element("p");
@@ -5725,7 +6160,7 @@ function renderWork(): void {
     };
     content.push(resume,status);
   }
-  if (writeKey && !card.humanRequest && card.status === "backlog") {
+  if (writeKey && (!card.humanRequest || card.humanRequest.blocking===false) && card.status === "backlog") {
     const change = element("button", "Change routing", "task-action");
     change.onclick = () => openEditor(card);
     content.push(change);
@@ -5771,6 +6206,7 @@ document.addEventListener("keydown",e=>{
 });
 
 function renderSnapshot(): void {
+  renderArtifact();
   workLink.hidden = !data.workBoard;
   find("team-link").hidden = !data.workBoard;
   find("approvals-link").hidden = !data.workBoard;

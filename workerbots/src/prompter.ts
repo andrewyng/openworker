@@ -50,7 +50,8 @@ export class Prompter {
   private ended = false;
   private asking = false;
   private collecting = false;
-  /** Called on Ctrl-C when no prompt is open, that is, while a turn runs. */
+  onBoard?: () => void;
+  /** Esc or Ctrl-C during a foreground turn. */
   onInterrupt: (() => void) | undefined;
 
   private composer?: {details?:readonly string[];expanded?:boolean; status: string; prompt: string; choices?:readonly string[] };
@@ -91,6 +92,10 @@ export class Prompter {
       const handle = (text: string | undefined, key: Key) => {
         if (this.secret) {
           this.secret.input.emit("keypress", text, key);
+          return;
+        }
+        if(key.name==="f2" && this.onBoard && this.composer){
+          this.onBoard();
           return;
         }
         if(this.composer?.details?.length && key.ctrl && key.name==="o"){
@@ -161,7 +166,7 @@ export class Prompter {
         .sort((a,b) => Number(b.id === query) - Number(a.id === query) || Number(b.id.slice(5)) - Number(a.id.slice(5)))
         .map(({id,title}) => ["@" + id, title.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")]);
     }
-    if (this.busy || !/^\/[^\s]*$/.test(this.rl.line)) return [];
+    if (!/^\/[^\s]*$/.test(this.rl.line)) return [];
     return this.commands.map(([signature, description]): [string, string] => [signature.split(" ")[0]!, description])
       .filter(([name]) => name.startsWith(this.rl.line));
   }
@@ -194,7 +199,11 @@ export class Prompter {
       if (this.approval) {
         const count = this.composer.choices.length;
         const denying = this.selected === count - 1;
-        if (key.name === "escape") { this.settle(INTERRUPTED); return true; }
+        if (key.name === "escape") {
+          if(this.approval.command){this.approval.command=false;this.replaceLine("");}
+          else this.settle(INTERRUPTED);
+          return true;
+        }
         if (key.ctrl && (key.name === "c" || key.name === "d")) return false;
         const question = this.approval.question;
         if (question) {
@@ -206,6 +215,10 @@ export class Prompter {
             this.selected = (this.selected + (key.name === "down" ? 1 : -1) + count) % count;
           } else if (typing) return false;
           else if (/^[1-9]$/.test(key.sequence ?? "") && Number(key.sequence) <= count) this.selected = Number(key.sequence) - 1;
+          else if(question.ticket && key.sequence && !key.ctrl && !key.meta && key.sequence.length===1) {
+            this.selected=count-1;
+            return false;
+          }
           return true;
         }
         if (this.approval.command) {
@@ -255,7 +268,12 @@ export class Prompter {
       this.selected = (this.selected + (key.name === "down" ? 1 : -1) + matches.length) % matches.length;
       return true;
     }
-    if (key.name === "escape") { this.dismissed = true; return true; }
+    if (key.name === "escape") {
+      if (matches.length || (mention && !this.dismissed)) this.dismissed = true;
+      else if (this.composer.expanded) this.composer.expanded = false;
+      else if (this.busy && !this.asking) this.onInterrupt?.();
+      return true;
+    }
     const enter = key.name === "return" || key.name === "enter";
     if (matches.length && (key.name === "tab" || enter)) {
       const name = matches[this.selected]![0];
@@ -434,6 +452,9 @@ export class Prompter {
     return true;
   }
 
+  savedTicketAnswer?:string;
+  get answerDraft() { return this.rl.line; }
+
   withdrawApproval(): void {
     this.settle(INTERRUPTED);
   }
@@ -513,12 +534,13 @@ export class Prompter {
         this.io.output.write(prompt);
       } else if (this.interactiveKeys && options.status) {
         this.composer = { details:options.details,status: options.status, prompt,choices:options.choices };
-        this.selected = options.choices && !options.approval ? -1 : 0;
+        this.selected = options.approval?.question?.recommended ?? (options.choices && !options.approval ? -1 : 0);
+        if(options.approval?.question?.ticket && options.initial && options.choices)this.selected=options.choices.length-1;
         this.dismissed = false;
         this.refreshComposer(true);
       } else this.showPrompt(prompt);
       if(options.initial!==undefined){
-        this.cancelField=true;
+        this.cancelField=!options.approval?.question?.ticket;
         if(this.interactiveKeys)this.replaceLine(options.initial);
       }
       const first = await this.next();
@@ -542,6 +564,7 @@ export class Prompter {
       }
     } finally {
       this.cancelField=false;
+      this.savedTicketAnswer=this.approval?.question?.ticket ? this.rl.line : undefined;
       this.approval = undefined;
       this.composer = undefined;
       this.asking = false;

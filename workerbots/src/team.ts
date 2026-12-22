@@ -1,8 +1,9 @@
 import { isClaudeAlias } from "./model-catalog.js";
-import { discoverSkills, roleAssignments, setRoleSkills, skillChoices, skillRef } from "./skill-library.js";
+import { discoverSkills, managedDesignSkill, roleAssignments, setRoleSkills, skillChoices, skillRef } from "./skill-library.js";
 import { checkpoint, needsCompaction } from "./milestones.js";
 import { parseLimits, type ModelLimits } from "./model-limits.js";
 import {roleCatalog} from "./role-catalog.js";
+import {requiresInput} from "./ticket-questions.js";
 import {roleInstructions} from "./role-skills.js";
 import { runCodexTurn } from "./codex-lead.js";
 import { runAcp } from "./acp.js";
@@ -34,13 +35,16 @@ import { capabilityTags, customRole, type CustomRole, type TeamStaffing, support
 // Let the model end its turn while the operator considers the ticket. A
 // response may already have arrived before the provider closed the stream.
 async function operatorFollowUp(board:WorkBoard, taskId:string, prior:number, control:MailroomWorkerControl) {
-  if (board.assignment(taskId)?.humanRequest) {
+  if (requiresInput(board.assignment(taskId))) {
     control.waiting("Waiting for your response on the Board");
     try { await board.waitForOperator(taskId,control.signal); }
     finally { control.waiting(); }
   }
   const current=board.assignment(taskId);
-  const answers=current?.humanHistory?.slice(prior).filter(reply=>reply.taskId===taskId);
+  const answers=[];
+  for(const reply of current?.humanHistory?.slice(prior) ?? []){
+    if(reply.taskId===taskId && await board.needsWorkerFollowUp(reply))answers.push(reply);
+  }
   if (!current || !answers?.length || current.report) return;
   return {
     current,
@@ -222,6 +226,10 @@ export class CliTeam {
   }
 
   get count(): number { return this.workers.length; }
+  hasLeadTools(room:Mailroom){
+    return this.connectors?.hasActive(this.rosters.get(room)?.roleConnectors?.lead) ?? false;
+  }
+
   leadRoom(id: string): Mailroom | undefined { return this.leadRooms.get(id); }
   board(room: Mailroom): WorkBoard | undefined { return this.boards.get(room); }
 
@@ -261,6 +269,7 @@ export class CliTeam {
         () => Object.fromEntries([...(this.invitations.get(room) ?? [])].map(([name, {worker}]) =>
           [name, {online: worker.online, membership:worker.membership, ...worker.reported}])), ref && this.spawnWorker ? [...new Set([...Object.keys(this.workerRoles),...Object.keys(roleCatalog),...Object.keys(this.rosters.get(room)?.types ?? {})])] : [],this.initializeProcedure && !!ref, ref && canAssignOwners ? (item,named)=>this.allocateOwners(id,room,ref,item,named) : undefined, this.procedureDirectory, this.leadSandbox, () => this.staffing(room), !!this.rosters.get(room)?.seeded && !this.workerRoles.verifier);
       this.boards.set(room, board);
+      if(ref && this.sharedLocal)board.bindPreviews(id,this.previews);
       if (ref && this.sharedLocal && this.rosters.get(room)?.seeded) {
         board.provisionVerifier = () => {
           const roster = this.rosters.get(room)!;
@@ -732,7 +741,7 @@ export class CliTeam {
           }
           if (github && tool === "workspace.submit") return {error:"Push with Git and report the branch and SHA with work.report."};
           const work = boardToolNames("worker").find((name) => tool === `work.${name}`);
-          if (work) return board.execute(actor, work, args, context) as Json;
+          if (work) return board.executeTool(actor, work, args, context);
           if(tool==="workspace.finish_merge"){
             try {return await this.finishWorkerMerge({board,actor,workspace,ref}) as Json}
             catch(error){return {error:error instanceof Error?error.message:"Could not finish the merge."}}
@@ -906,7 +915,7 @@ export class CliTeam {
           }catch(error){return {error:error instanceof Error?error.message:"Browser preview failed."};}finally{previewBusy=false;}
         }
         const key = work.find((key) => tool === "work_" + key);
-        if (key) return board.execute(actor, key, args, ctx) as Json;
+        if (key) return board.executeTool(actor, key, args, ctx);
         if(tool==="workspace_finish_merge") return await this.finishWorkerMerge({board,actor,ref,workspace}) as Json;
         if (tool === "workspace_submit") {
           pendingSubmit ??= this.submitAssignment({ board, actor, workspace, ref }, authorized)
@@ -915,7 +924,7 @@ export class CliTeam {
         }
         return await mail[tool.slice("mailroom_".length)]!.execute(args, ctx) as Json;
       });
-      const initialPrompt = [canRecord?"For marketing deliverables, direct your own browser_record shots, captions and gameplay. Use work_share_video to share the recorded MP4 in the requested channel. Report the revision and video ID on your ticket. Marketing tasks do not require a code submission.":"",preview?"Use browser_play to open the local HTML and play the game. Each call returns an image and visible text. Use caption to attach a screenshot to the review. Use work_share_screenshot to share it in a channel.":"",`Your worker name is ${name}. Role: ${persona.role}.`, persona.instructions, task.text,
+      const initialPrompt = [canRecord?"For marketing deliverables, direct your own browser_record shots, captions and gameplay. Use work_share_video to share the recorded MP4 in the requested channel. Report the revision and video ID on your ticket. Marketing tasks do not require a code submission.":"",preview?"Use browser_play to open the local HTML and play the game. Each call returns an image and visible text. Use caption to attach a screenshot to the review. Use work_share_screenshot to share it in a channel.":"",`Your worker name is ${name}. Role: ${persona.role}.`, persona.instructions, this.skillProject && managedDesignSkill(this.skillProject,persona.role), task.text,
         card.procedure?.mode===2 ? "Use Git for code delivery and report with work_report, including repository, branch and commit in git." : "Use workspace_submit for committed implementation changes. Report verification against the full SHA you tested.",
         "Before reporting, call work_get with your last known ticket revision. Use work_report with expected_ticket_revision, outcome, summary and optional details. Use work_comment for progress updates. End your turn after reporting."].filter(Boolean).join("\n\n");
       const autoReview=this.workerApproval(room,name)==="auto-approve" || (this.vendorReview.get(room) ?? (this.roomChoices.get(room)?.mode==="auto-approve"));
@@ -1016,8 +1025,10 @@ export class CliTeam {
     const staffing: ApplicationTools = { namespace: "team", tools: {
       personas: {
         description: "List predefined personas, enabled worker runtimes, and whether this team can create custom workers.",
-        inputSchema: schema({}),
-        execute: action((_board, room) => ({
+        inputSchema: schema({connectorOffset:{type:"integer",minimum:0}}),
+        execute: action((_board, room, args) => ({
+          ...(args.connectorOffset!==undefined && this.hasLeadTools(room) ?
+            {connectorTools:this.connectors!.catalog(this.rosters.get(room)!.roleConnectors!.lead!,args.connectorOffset)} : {}),
           workerRoles: this.workerRoles, workerControls:_board.snapshot().workerControls ?? {}, customTypes:this.staffing(room).types, roleCatalog, personas: teamPersonas, runtimes: ["openworker", ...this.availableRuntimes], can_spawn: !!this.spawnWorker && this.gitRefs.has(room),
         })),
       },
@@ -1084,7 +1095,7 @@ export class CliTeam {
             throw new UsageError("The Lead sandbox selection must match the published procedure.");
           const source=board.sourceFor(card),evidence=typeof args.evidence==="string"?args.evidence.trim():"";
           if(args.action!=="open" && (!evidence || evidence.length>4000))throw new UsageError("Provide a short account of what you did.");
-          if(card.humanRequest)throw new UsageError("Wait for the operator’s response first.");
+          if(requiresInput(card))throw new UsageError("Wait for the operator’s response first.");
           if(args.action==="blocked")return board.finishLeadStage(card.id,evidence,"blocked");
           if(args.action==="finish" && card.milestones?.some(m=>!m.completedAt))
             throw new UsageError("Complete the remaining milestones before finishing this stage.");
@@ -1153,7 +1164,7 @@ export class CliTeam {
           }
           const item = board.recordIntegration(args.id, { branch: result.branch, commit: result.commit, submission:result.submission },turnId);
           if (!item) throw new UsageError("The branch was updated but the board could not save its receipt. Inspect the branch before retrying.");
-          return { ...result, item };
+          return { ...result, item, delivery:"For a runnable web app, start and verify a loopback preview of this integration checkout now and give the user the live URL. Leave it running unless the user requested otherwise. Respect approval decisions." };
         }),
       },
     } };
@@ -1202,7 +1213,7 @@ export class CliTeam {
     const card = binding?.board.assignment(binding.actor.taskId);
     if (!binding?.workspace || !binding.ref || !card || card.verifies || card.procedure?.mode===2 || !authorized())
       return { error: "Only the current implementation worker can submit a revision." };
-    if (card.humanRequest) return {error:"Wait for the operator’s response before submission."};
+    if (requiresInput(card)) return {error:"Wait for the operator’s response before submission."};
     if (card.milestones?.some(m=>!m.completedAt)) return {error:"Complete the remaining milestones before submission."};
     try {
       const id = createHash("sha256").update(binding.ref.scope + "/" + card.assignmentRef).digest("hex").slice(0, 32);
@@ -1335,7 +1346,8 @@ export class CliTeam {
               if (conversation?.id) member.rooms.delete(conversation.id);
               const model = card?.execution?.model ?? member.persona?.model;
               const override=this.workerApproval(room,member.name);
-              const choiceForTask = { ...choice, ...(override ? {mode:override,reviewer:override==="auto-approve" ? choice.reviewer ?? (model ? parseModel(model) : choice.model) : undefined} : {}), ...(model ? {model:parseModel(model)} : {}),limits:card?.execution?.limits };
+              const grants=this.rosters.get(room)?.roleConnectors?.[member.persona?.role ?? ""];
+              const choiceForTask = { ...choice, connectorGrants:this.connectors?.hasActive(grants), ...(override ? {mode:override,reviewer:override==="auto-approve" ? choice.reviewer ?? (model ? parseModel(model) : choice.model) : undefined} : {}), ...(model ? {model:parseModel(model)} : {}),limits:card?.execution?.limits };
               const created = card?.resolution || card?.continuation?.resuming ? await engine.resumeWorker(card.workerSession!,choiceForTask,workspace!.path,!!card.verification) : engine.start(choiceForTask, workspace?.path, !!card?.verification);
               const session = await created.ensureWorkerSession("Worker for " + member.name);
               if(board && this.sharedLocal && !target && engine.harness){
@@ -1398,6 +1410,7 @@ export class CliTeam {
                     for (const id of data?.notice_ids??[]) {
                       const match=typeof id==="string" && /^channel-post-([0-9]+)$/.exec(id);
                       if (typeof id === "string" && id.startsWith("dm-")) board.setMessageDelivery(id.slice(3), "turn");
+                      if (typeof id === "string" && id.startsWith("answer-")) board.markAnswerDelivered(id.slice(7));
                       if (match) board.journal.settleSteer(refId,Number(match[1]),true);
                     }
                   }
@@ -1509,7 +1522,7 @@ export class CliTeam {
 
   private approval(name: string, approval: Approval, control: MailroomWorkerControl, room: Mailroom, taskId: string, onceOnly=false, localWorkspace?:string): ReturnType<TurnHandlers["onApproval"]> {
     return this.decision("Waiting for tool approval", control,
-      (handlers) => handlers.onApproval(approval, name, room,{signal:control.signal,onceOnly,localWorkspace}), "cancel", { room, view: { agent: "worker:" + name, tool: approval.tool, sessionLabel:boardSessionLabel(approval.tool,onceOnly), taskId,requestKey:approval.session_id+"/"+approval.id,summary:approval.tool,arguments:approval.arguments } });
+      (handlers) => handlers.onApproval(approval, name, room,{signal:control.signal,onceOnly,localWorkspace}), "cancel", { room, view: { agent: "worker:" + name, tool: approval.tool, sessionLabel:boardSessionLabel(approval.tool,onceOnly), taskId,requestKey:approval.session_id+"/"+approval.id,summary:approval.tool,reviewReason:approval.reviewReason,arguments:approval.arguments } });
   }
 
   private question(name: string, question: Question, control: MailroomWorkerControl): ReturnType<TurnHandlers["onQuestion"]> {

@@ -30,23 +30,17 @@ function terminal(s, steps, args = ["solo"]) {
 const PROMPT = "› $";
 const CTRL_C = "\u0003";
 
-test("a local Lead asks about verification once and restores its Verifier after restart", opts, async t => {
+test("a local Lead prepares the workspace without interrupting for verification", opts, async t => {
   const s = await sandbox(t);
-  const prepare = plan([call("workspace__prepare", {})]) + "\r";
-  const screen = await terminal(s, [
-    {expect:PROMPT,send:plan([call("work__list",{})])+"\r"},
-    {expect:"Worked for .*› $",send:prepare},
-    {expect:"How should we verify implementation work.*Always use an independent Verifier",send:"2\r",timeout:30},
-    {expect:"Answered .*Worked for .*› $",send:"/exit\r"},
+  const run=()=>terminal(s, [
+    {expect:PROMPT,send:plan([call("workspace__prepare", {})])+"\r"},
+    {expect:"Worked for .*› $",send:"/exit\r",timeout:30},
   ], []);
-  assert.match(screen,/\[pty\] ok, exit status 0/);
-  assert.equal((screen.match(/Answered · How should we verify/g) ?? []).length,1);
-  const second = await terminal(s, [
-    {expect:PROMPT,send:prepare},
-    {expect:"Worked for .*› $",send:"/worker\r"},
-    {expect:"verifier-1",send:"\x1b"},
-    {expect:PROMPT,send:"/exit\r"},
-  ], []);
+  const first=await run();
+  assert.match(first.slice(-500),/\[pty\] ok/);
+  assert.doesNotMatch(first,/How should we verify implementation work/);
+  const second=await run();
+  assert.match(second.slice(-500),/\[pty\] ok/);
   assert.doesNotMatch(second,/How should we verify implementation work/);
 });
 
@@ -256,7 +250,9 @@ test("Board opens in write or viewer mode and prints both links on request",opts
   s.env.PATH = s.root + ":" + s.env.PATH;
   s.env.OW_TEST_OPENED = join(s.root,"browser");
   const output = await terminal(s, [
-    {expect:PROMPT,send:"/bo"},
+    {expect:PROMPT,send:"my draft\x1bOQ"},
+    {expect:"Private operator · Work board",send:"!"},
+    {expect:"› my draft!$",send:"\u0015/bo"},
     {expect:"/board-links.*Tab fill",send:"\r"},
     {expect:"Private operator · Work board.*› $",send:"/board view-only\r"},
     {expect:"Viewer · Work board.*› $",send:"/board-links\r"},
@@ -266,10 +262,10 @@ test("Board opens in write or viewer mode and prints both links on request",opts
     {expect:"choose ticket",send:"\t"},
     {expect:"› Inspect @work-1 $",send:"\u0015/exit\r"},
   ],["--board","--approval-mode","bypass-approvals"]);
-  assert.ok(output.includes("[pty] ok, exit status 0"),"terminal interaction completed");
+  assert.ok(output.includes("[pty] ok, exit status 0"),output.split("[pty]").at(-1));
   assert.equal(output.match(/Private operator · Lead chat  http:/g)?.length,2);
   const launches = readFileSync(s.env.OW_TEST_OPENED,"utf8").trim().split("\n");
-  assert.equal(launches.length,2);
+  assert.equal(launches.length,3);
   const viewer=launches.find(address=>new URL(address).hash==="#work");
   const operator=launches.find(address=>new URLSearchParams(new URL(address).hash.slice(1)).get("view")==="work");
   assert.ok(viewer && operator,"Expected a viewer and an operator launch: "+launches.map(u=>new URL(u).hash.replace(/write=[^&]+/,"write=<private>")).join(", "));
@@ -326,7 +322,7 @@ test("tmux keeps both Lead replies visible after resizing a detached session", {
   assert.equal(rendered.match(/Resource fixture finished/g)?.length,2);
   assert.equal(rendered.match(/TEST_RESOURCE_GRANTS/g)?.length,2);
   assert.doesNotMatch(rendered,/@ tickets|\/ commands/);
-  assert.match(rendered.trimEnd().split("\n").at(-1),/Ask me · Shift\+Tab to switch · Lead/);
+  assert.match(rendered.trimEnd().split("\n").at(-1),/Approve for me · Shift\+Tab to switch · Lead .*F2 Board/);
   send("/exit");
 });
 
@@ -366,7 +362,7 @@ test("a busy Board Lead accepts terminal steering and preserves a draft across a
   git("-c","user.name=Fixture","-c","user.email=fixture@localhost","commit","--allow-empty","-qm","Base");
   const output=await terminal(s,[
     {expect:PROMPT,send:plan([shell("sleep 4")])+"\r"},
-    {expect:"\\$ sleep 4.*Ctrl-C to stop",send:"Focus on the score display\r"},
+    {expect:"\\$ sleep 4.*Esc to stop",send:"Focus on the score display\r"},
     {expect:"Guidance saved.*Worked for.*› $",send:"\x1b[Z".repeat(4)},
     {expect:"Ask me · Shift\\+Tab to switch",send:plan([write("result.txt","new")])+"\r"},
     {expect:"Enter to steer Lead",send:"keep this draft",pause:0},
@@ -390,7 +386,7 @@ test("Shift+Tab switches a running native Lead and leaves an open approval and d
   const s=await sandbox(t);
   const output=await terminal(s,[
     {expect:PROMPT,send:plan([shell("sleep 4"),write("pending.txt","new")])+"\r"},
-    {expect:"\\$ sleep 4.*Ctrl-C to stop",send:"keep my draft"+"\x1b[Z".repeat(4),pause:0},
+    {expect:"\\$ sleep 4.*Esc to stop",send:"keep my draft"+"\x1b[Z".repeat(4),pause:0},
     {expect:"Ask me · Shift\\+Tab to switch · Enter to steer Lead",pause:0},
     {expect:"› 1. Allow once",send:"\x1b[Z"},
     {expect:"Approve for me · Shift\\+Tab to switch for future calls",send:"3\r"},
@@ -443,4 +439,45 @@ test("worker roster adds and duplicates with the reviewer default and keeps sele
   ],["team"]);
   assert.match(output,/\[pty\] ok, exit status 0/);
   assert.deepEqual(readdirSync(s.work),[]);
+});
+
+test("scheduler: a terminal reply resolves the displayed ticket question and wakes the Lead",opts,async t=>{
+  const s=await sandbox(t);
+  execFileSync("git",["init","-q",s.work]);
+  execFileSync("git",["-C",s.work,"-c","user.name=Fixture","-c","user.email=test@localhost","commit","--allow-empty","-qm","Base"]);
+  const prompt=plan([call("work__create",{title:"Build me a scheduler app",criteria:"Weekly view"}),
+    call("work__request_input",{id:"work-1",revision:1,kind:"question",prompt:"What kind of scheduler?",choices:["Calendar","Booking","Something else — Describe the workflow"]})]);
+  const screen=await terminal(s,[
+    {expect:PROMPT,send:prompt+"\r"},
+    {expect:"Esc Answer later.*1. Calendar",send:"\x1b",timeout:30},
+    {expect:"1 pending · /answer work-1",send:"/answer work-1\r"},
+    {expect:"Esc Answer later.*1. Calendar",send:"\x1b[B\x1b[A\r"},
+    // The scripted provider asks its standard example question on every
+    // non-scripted turn. Reaching it proves the Board woke the Lead.
+    {expect:"Answered .*work-1.*Hello ExampleApp",send:"\x1b",timeout:30},
+    {expect:PROMPT,send:"/exit\r",timeout:30},
+  ],["--board","--approval-mode","bypass-approvals"]);
+  assert.match(screen.slice(-1600),/\[pty\] ok/);
+  assert.match(screen,/1\. Calendar/);
+  assert.match(screen,/3\. Something else/);
+  assert.doesNotMatch(screen,/4\. Type your answer/);
+  const root=join(s.home,"projects",readdirSync(join(s.home,"projects"))[0]);
+  const board=JSON.parse(readFileSync(join(root,readdirSync(root).find(f=>f.startsWith("work-board-")))));
+  assert.equal(board.items[0].humanHistory[0].note,"Calendar");
+});
+
+test("Esc closes a command menu first and live commands never steer the running turn",opts,async t=>{
+  const s=await sandbox(t);
+  const output=await terminal(s,[
+    {expect:PROMPT,send:plan([shell("sleep 30; echo late > late.txt")])+"\r"},
+    {expect:"\\$ sleep 30.*Esc to stop",send:"/st"},
+    {expect:"Tab fill",send:"\x1b"},
+    {expect:"Enter to queue a message · Esc to stop",send:"atus\r"},
+    {expect:"Session +.*Approvals",send:"/usage\r"},
+    {expect:"Session tokens",send:"/new\r"},
+    {expect:"not queued",send:"\x1b"},
+    {expect:"Stopped\\..*› $",send:"/exit\r"},
+  ],["solo","--approval-mode","bypass-approvals"]);
+  assert.match(output.slice(-1400),/\[pty\] ok, exit status 0/);
+  assert.equal(existsSync(join(s.work,"late.txt")),false);
 });

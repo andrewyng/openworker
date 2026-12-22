@@ -66,6 +66,11 @@ function mapping(project: string) {
   return { doc, file, dir, assignments, mode: stat ? stat.mode & 0o777 : 0o666 };
 }
 
+const designId="bundled:artifact-design";
+function defaultSkills(role:string) {
+  return role==="lead" || role==="implementer" ? [designId] : [];
+}
+
 export function setRoleSkills(project: string, role: string, refs: string[], previous: string[] | undefined) {
   if (!namePattern.test(role) || Object.hasOwn(Object.prototype, role)) throw new UsageError("Invalid skill role.");
   const next = [...new Set(refs.map(skillRef))].sort();
@@ -78,7 +83,7 @@ export function setRoleSkills(project: string, role: string, refs: string[], pre
     const current = assignments.get(role);
     // Migration only fills absent roles, including when another Board already migrated them.
     if (previous === undefined && current !== undefined) return;
-    if (previous && JSON.stringify((current ?? []).sort()) !== JSON.stringify([...previous].sort()))
+    if (previous && JSON.stringify((current ?? defaultSkills(role)).sort()) !== JSON.stringify([...previous].sort()))
       throw new UsageError("Role skills changed. Reopen the picker and try again.");
     if (!doc.get("roles")) doc.set("roles", doc.createNode({}));
     doc.setIn(["roles", role], next.map(id => /^project:[^:]+$/.test(id) ? id.slice(8) : id));
@@ -91,7 +96,7 @@ export function setRoleSkills(project: string, role: string, refs: string[], pre
 }
 
 export function roleAssignments(project: string, role: string) {
-  return mapping(project).assignments.get(role) ?? [];
+  return mapping(project).assignments.get(role) ?? defaultSkills(role);
 }
 
 function readSkill(skill: Skill) {
@@ -116,6 +121,13 @@ function readSkill(skill: Skill) {
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
+}
+
+// Managed runtimes receive their guidance as a prompt instead of SDK skills.
+export function managedDesignSkill(project:string,role:string) {
+  if(!roleAssignments(project,role).includes(designId))return "";
+  const skill=discoverSkills(project).get(designId);
+  return skill && readSkill(skill) || "";
 }
 
 export function skillContext(project: string, role: string, selected: string[]): InstructionSet {

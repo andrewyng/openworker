@@ -21,6 +21,14 @@ async function run() {
   }
   const first = await call("work_get", { id });
   let card = first.item;
+  if (card.title==="Advisory preference") {
+    console.log(JSON.stringify({type:"system",subtype:"init",session_id:"choice-"+id}));
+    const reply=await call("work_request_input",{id,revision:card.revision,kind:"question",
+      prompt:"Which day starts the week?",blocking:false,defaultAnswer:"Monday"});
+    assert.equal(reply.status,"pending");
+    assert.equal(reply.defaultAnswer,"Monday");
+    // The operator can leave this unanswered through submission.
+  }
   if (card.title==="Human sign-off") {
     const session="review-"+id;
     console.log(JSON.stringify({type:"system",subtype:"init",session_id:session}));

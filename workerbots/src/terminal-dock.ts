@@ -50,7 +50,7 @@ export interface ApprovalPanel {
   command?: boolean;
   diff?: boolean;
   numbered?: boolean;
-  question?: {custom: boolean; recommended?: number};
+  question?: {custom: boolean; recommended?: number; ticket?:boolean};
   details: readonly string[];
   choices: readonly string[];
   answer: string;
@@ -260,7 +260,7 @@ export class TerminalDock extends Writable {
     rows.push(...choices.slice(start,start+capacity));
     if(gapBeforeHint)rows.push("");
     const page=pages>1 ? " · PgUp/PgDn "+(this.approvalPage+1)+"/"+pages : "";
-    const controls=(panel.choices.length>1 ? "↑↓ Navigate · " : "")+(typing?"Enter Send":"Enter Select")+" · Esc Cancel";
+    const controls=(panel.choices.length>1 ? "↑↓ Navigate · " : "")+(typing?"Enter Send":"Enter Select")+(panel.question?.ticket?" · Esc Answer later":" · Esc Cancel");
     const hint=typing && Buffer.byteLength(panel.answer.trim())>4000 ? "Shorten your answer to 4,000 bytes"
       : (width>=controls.length+page.length+2 ? controls : "↑↓ · Enter · Esc")+page;
     rows.push(style.dim(("  "+hint).slice(0,width)),...bottom);
