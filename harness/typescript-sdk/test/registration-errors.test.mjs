@@ -33,10 +33,14 @@ test("explicitly disabling memory differs from inheriting enabled host memory", 
   skip: !process.env.OW_TS_TEST_HOST, timeout: 90000,
 }, async t => {
   const stateDir = await mkdtemp(join(tmpdir(), "ow-inherited-memory-"));
-  t.after(() => rm(stateDir, {recursive:true, force:true}));
-  const host = await Harness.start({stateDir, executable:process.env.OW_TS_TEST_HOST, sandbox:"off",
+  let host;
+  t.after(async () => {
+    // Windows keeps the state files locked until the host exits.
+    await host?.shutdown();
+    await rm(stateDir, {recursive:true, force:true});
+  });
+  host = await Harness.start({stateDir, executable:process.env.OW_TS_TEST_HOST, sandbox:"off",
     memory:true, memoryScope:"project/lead"});
-  t.after(() => host.shutdown());
   await host.setModelProvider({name:"Fixture",api:"responses",baseUrl:"http://127.0.0.1:1/v1",
     credentials:{apiKey:"local-fixture",storage:"memory"}});
   const definition = {name:"inherited",instructions:"Answer.",tools:[],defaultModel:{provider:"Fixture",name:"fixture"}};
