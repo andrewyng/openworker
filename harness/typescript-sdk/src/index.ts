@@ -1,4 +1,9 @@
 import { approvalDecisionOf } from "./approval-decision.js";
+import { ownedApplicationServices } from "./application-services.js";
+export type {
+  ApplicationServiceConfig, ApplicationServices, OwnedApplicationServices, PiiClient,
+  PiiCapabilities, PiiContext, PiiSpan, PiiTransform, SearchResult, WebSearchClient,
+} from "./application-services.js";
 import { validateIntegrationOptions } from "./integration-options.js";
 import {Attachment,attachmentArgument,stageInput,userInput,type UserInput} from "./attachments.js";
 export { Attachment } from "./attachments.js";
@@ -127,6 +132,12 @@ function interruptionOf(value: unknown): Interruption {
 
 /** Node.js host owner. Agent logic, storage and permission enforcement remain in Rust. */
 export class Harness {
+  /** Only the host owner can configure application endpoints. */
+  readonly services = ownedApplicationServices(async (method, params) => {
+    if (this.capabilities.application_services !== true)
+      throw new HarnessError("Setup", "Update the host to use application services");
+    return this.request(method, params);
+  });
   get observability(): Observability { return new Observability((method,args)=>this.request(method,args as Json)); }
   /**
    * Where to start testing an agent: send a message and score it, score a turn that ran, read a

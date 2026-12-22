@@ -45,10 +45,14 @@ if(target.platform==='linux') {
  pkg.os=['darwin'];delete pkg.libc;
  await writeFile(join(openshell,'package.json'),JSON.stringify(pkg,null,2)+'\n');
 }
+const cliPackage=JSON.parse(await readFile(join(root,'../workerbots/package.json'),'utf8'));
 for(const [source,directory,files] of [['typescript-sdk','typescript-sdk',['dist','examples','README.md','LICENSE']],['desktop-starters','desktop-starters',['create.mjs','templates','README.md']],['../workerbots/packaging/npm','workerbots',['bin.js','README.md']]]) {
  const dest=join(out,directory);await mkdir(dest);
  const pkg=JSON.parse(await readFile(join(root,source,'package.json'),'utf8'));
- if(pkg.version!==manifest.version)throw Error('Release version mismatch');
+ if(directory==='workerbots'){
+  if(pkg.version!==cliPackage.version || pkg.dependencies[cliPackage.name]!==cliPackage.version)
+   throw Error('The workerbots wrapper must match the Teams CLI');
+ }else if(pkg.version!==manifest.version)throw Error('SDK release version mismatch');
  delete pkg.private;delete pkg.scripts;delete pkg.devDependencies;
  if(directory==='typescript-sdk')pkg.optionalDependencies=Object.fromEntries(manifest.targets.map(t=>[`@openworkerai/harness-runtime-${t.platform}-${t.arch}`,manifest.version]));
  for(const file of files)await cp(join(root,source,file),join(dest,file),{recursive:true});

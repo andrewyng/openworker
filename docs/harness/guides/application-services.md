@@ -1,4 +1,4 @@
-# Application services in the Rust SDK
+# Application services in TypeScript and Rust
 
 An application can configure a named endpoint on a host it creates. Other
 applications connected to that host can use the same typed clients. A service
@@ -9,7 +9,65 @@ or automatically scan messages.
 configured methods, including `unmask`. A sandbox and session ID select a
 provider mapping. They do not authenticate the caller.
 
-## Create and configure
+## TypeScript
+
+Use `Harness.start()` to own a local runtime. Configure each endpoint once.
+The host stores the settings under its state directory. Keep credentials in
+the host environment and supply only their variable names in configuration.
+
+```ts
+import { Harness, type ApplicationServices } from "@openworkerai/harness-sdk";
+
+async function check(services: ApplicationServices) {
+  const privacy = await services.pii("privacy");
+  await privacy.ready();
+  const text = "Contact alice@example.com";
+  const context = { sandboxId: "example", sessionId: "report-1" };
+  const { spans } = await privacy.detect(text, "en");
+  const masked = await privacy.mask(text, "en", context);
+  const restored = await privacy.unmask(masked.text, context);
+  const search = await services.webSearch("research");
+  const { results } = await search.search("Rust programming language");
+  return { spans, restored, results };
+}
+
+const host = await Harness.start({ stateDir: "/absolute/path/to/state" });
+try {
+  await host.services.configure("privacy", {
+    kind: "pii", endpoint: "http://127.0.0.1:8080", timeoutMs: 12000,
+  });
+  await host.services.configure("research", {
+    kind: "web_search", endpoint: "https://search.example", credentialEnv: "SEARCH_TOKEN",
+  });
+  await check(host.services);
+} finally {
+  await host.shutdown();
+}
+```
+
+With Standalone Serve, the operator supplies the service file shown below.
+A connected app can reuse the same `check` function. Its services have no
+`configure` method. The server must advertise `features.applicationServices`.
+
+```ts
+const connected = await Harness.connect({
+  url: "http://127.0.0.1:8090",
+  namespace: "default",
+  credentials: { tokenEnv: "OW_APP_TOKEN" },
+});
+try {
+  await check(connected.services);
+} finally {
+  connected.disconnect();
+}
+```
+
+Use `privacy.live()` for liveness and `privacy.capabilities()` for supported
+languages and policies. PII offsets count Unicode code points. Use
+`Array.from(text).slice(span.start, span.end).join("")` for a detected span.
+Search results expose `publishedAt` when the provider supplies a date.
+
+## Rust
 
 ```rust
 use openworker_sdk::{Harness, Sandbox, services::{pii, web_search, PiiContext}};

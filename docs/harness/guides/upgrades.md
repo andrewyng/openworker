@@ -7,11 +7,15 @@ compatible API and worker builds together. See [release versions](releases.md).
 
 ## SQLite applications
 
-The attachment-capable runtime upgrades supported schema 7/8 databases to **9**.
-The application state lock prevents concurrent runtimes from opening the same
-state directory. Older binaries refuse schema 9. Keep a pre-upgrade backup if you
-need to restore the previous application; replacing the executable alone is not
-a database downgrade.
+SDK beta.10 opens SQLite execution journals from schemas 7 through 11 and
+automatically upgrades older supported journals to **schema 11**. This happens
+when the host opens the state directory, even if later agent registration fails.
+Only one runtime can hold a state directory at a time.
+
+Before upgrading, stop the application and back up the entire state directory.
+Try the upgrade on a copy. SDK beta.9 supports schemas 7 through 9 and cannot
+reopen schema 11. To roll back, stop the new process, keep any newer state
+separately, then restore the pre-upgrade backup and the matching client and runtime.
 
 ## PostgreSQL services
 

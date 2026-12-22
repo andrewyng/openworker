@@ -1,5 +1,5 @@
 use super::{catalog::ToolRevision, Host, Runtime};
-use crate::{agents::Agent, AgentDefinitionConflict, ToolRegistry};
+use crate::{agents::Agent, ToolRegistry};
 use anyhow::{ensure, Context, Result};
 use openworker_runtime::store::terminal;
 use openworker_tools::ToolDescriptor;
@@ -140,7 +140,7 @@ impl Host {
     pub(super) async fn revise_agent_tools(&self, existing: &Agent, agent: Agent) -> Result<Value> {
         let mut without_tool_edits = agent.clone();
         without_tool_edits.tools.clone_from(&existing.tools);
-        if let Some(conflict) = AgentDefinitionConflict::between(existing, &without_tool_edits)? {
+        if let Some(conflict) = self.catalog.conflict(existing, &without_tool_edits)? {
             return Err(conflict.into());
         }
         ensure!(

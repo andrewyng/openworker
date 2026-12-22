@@ -11,6 +11,7 @@ import {withCandidateRegistry} from './candidate-registry.mjs';
 import {checkBuilder} from './check-builder.mjs';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const version=JSON.parse(await readFile(join(root,'release/manifest.json'),'utf8')).version;
+const cliVersion=JSON.parse(await readFile(join(root,'../workerbots/package.json'),'utf8')).version;
 const archives=resolve(process.argv[2]);const dir=await mkdtemp(join(tmpdir(),'ow-packed-consumer-'));
 const npm=process.platform==='win32'?process.execPath:'npm';
 const npmArgs=process.platform==='win32'?[join(dirname(process.execPath),'node_modules/npm/bin/npm-cli.js')]:[];
@@ -22,10 +23,15 @@ try {
  await writeFile(join(dir,'package.json'),JSON.stringify({name:'packed-sdk-consumer',private:true,type:'module'}));
  await withCandidateRegistry(archives,registry=>promisify(execFile)(npm,[
    ...npmArgs,'install','--registry',registry,'--@openworkerai:registry='+registry,'--cache',join(dir,'cache'),'--no-audit','--no-fund',
-   '@openworkerai/harness-sdk@'+version,'create-openworker@'+version,'@openworkerai/agent-teams-cli@'+version,builder.name+'@'+builder.version
+   '@openworkerai/harness-sdk@'+version,'create-openworker@'+version,'@openworkerai/agent-teams-cli@'+cliVersion,builder.name+'@'+builder.version
  ],{cwd:dir,env}));
+ const sdkDir=join(dir,'node_modules/@openworkerai/harness-sdk');
+ const sdk=JSON.parse(await readFile(join(sdkDir,'package.json'),'utf8'));
+ assert.equal(sdk.bin?.['openworker-eval'],undefined);
+ await assert.rejects(readFile(join(sdkDir,'dist/eval-cli.js')),{code:'ENOENT'});
  const cli=JSON.parse(await readFile(join(dir,'node_modules/@openworkerai/agent-teams-cli/package.json'),'utf8'));
  assert.equal(cli.dependencies['@openworkerai/harness-sdk'],version);
+ assert.equal(cli.version,cliVersion);
  assert.equal(cli.dependencies['better-sqlite3'],lock.packages[''].dependencies['better-sqlite3']);
  execFileSync(process.execPath,['-e',"new (require('better-sqlite3'))(':memory:').close()"],{cwd:dir});
  assert.deepEqual(cli.bin,{'owteams-cli':'dist/main.js',owteams:'dist/main.js'});

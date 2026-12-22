@@ -2,52 +2,67 @@
 
 npm installs the SDK and the native runtime it requires.
 
-## Published packages
+## SDK beta.10 and Teams CLI beta.11
 
-Verified on November 13, 2026:
+These are the versions targeted by this release. Once published, install the
+exact versions to try the beta without following npm's `latest` tag.
 
-| Package | Version | Purpose |
-| --- | --- | --- |
-| `@openworkerai/harness-sdk` | **0.1.0-beta.4** | TypeScript/Node client |
-| Matching platform runtime | **0.1.0-beta.3** | Rust harness executable; selected automatically by npm |
-| `@openworkerai/openworker-harness-builder` | **0.1.0-beta.7** | App-building skill installer |
+```sh
+npm install --save-exact @openworkerai/harness-sdk@0.1.0-beta.10
+npm install --global @openworkerai/agent-teams-cli@0.1.0-beta.11
+```
 
-Install with `npm install @openworkerai/harness-sdk`, or append
-`@0.1.0-beta.4` to pin this release. Keep npm optional dependencies enabled and
-commit your lockfile. Node.js 20+ is supported; the complete Desktop/Web examples
-require **22.12+**. Native packages cover macOS, Windows and glibc Linux on ARM64
-and x64. Alpine/musl is not one of these targets.
+Teams CLI beta.11 pins SDK beta.10. The SDK selects the matching native runtime
+for macOS, Windows or glibc Linux on ARM64 or x64. Keep optional dependencies
+enabled and commit your lockfile. If you set `OPENWORKER_EXECUTABLE`, supply
+the matching beta.10 executable. Node.js 20+ is supported. The full desktop
+and web examples require Node.js 22.12 or later.
 
-Client beta.4 updates documentation; executable code and declarations match
-beta.3. Its native dependency remains beta.3. Do not replace that binary based on
-the client version alone. Applications that set `OPENWORKER_EXECUTABLE` must
-supply the runtime required by their installed client.
+The [builder skill](../../../skills/README.md) is versioned separately.
+Its installer records the tested SDK version in `references/installation.json`.
 
-Builder beta.7 targets SDK beta.4. The installer records its tested SDK version in
-`references/installation.json`. Skill versions advance independently of the SDK.
-The previous `build-with-sdk-skills` package and `openworker-apps` skill name are
-legacy. Use the [current installer](../../../skills/README.md).
+## Changes since SDK beta.9
 
-## What this release includes
+- [Application services](application-services.md) provide typed PII and web search
+  clients in TypeScript and Rust. A local owner can configure endpoints.
+  Apps connected to Standalone Serve use the operator's existing configuration.
+- Connected agents can register application tools, resume a session, steer work
+  and answer requests on hosts that advertise those capabilities.
+- Memory providers, automatic recall and conversation sinks are configurable.
+  Omitting memory inherits the host setting. Explicitly disabling it overrides
+  the host. Reopening an older agent accepts equivalent legacy settings.
+- [Observability](observability.md) and [evaluations](evals.md) support run records,
+  datasets, scoring and experiment comparisons. The npm SDK ships the evaluation
+  APIs without installing an `openworker-eval` command.
 
-The current runtime includes native user attachments, standalone sub-agents,
-attempt-aware streaming, provider usage/caching support and optional recording.
-Use [attachments](attachments.md), [delegation](subagents.md),
-[streaming](streaming.md) and [observability](observability.md) for their APIs.
-A remote service must advertise the corresponding capabilities too.
+## Compatibility checks before upgrading
 
-Application-tool images and per-session reviewer guidance have their own capability
-checks. These guides identify limits; a feature in GitHub `main` is not automatically
-available in every older package or custom host.
+Back up the complete state directory before starting the new runtime. Read the
+[storage upgrade instructions](upgrades.md) before attempting a rollback.
+
+TypeScript applications can still construct a `RunResult` without `turnId` and use
+a health report as `Record<string, unknown>`. Handle `StateInUse` in exhaustive
+error handling and `allowWithBlockedItems` in safety decisions. When reading
+`Agent.memory`, account for configuration objects as well as booleans.
+
+Rust callers using exhaustive patterns should handle `Error::StateInUse` and
+`RunResult.turn_id`. Include `labels` in full `TurnOptions` literals or use
+`..Default::default()`. Check full literals for `HostConfig`, `DesktopOptions`
+and `service::SessionOptions` as well.
+
+If Teams CLI cannot resume an old Board because its Lead definition changed,
+the CLI explains how to start fresh in a separate directory or profile.
+The saved Board stays in place.
 
 ## Rust from source
 
-The npm release is not a crates.io publication. Use a pinned Git dependency for
-Rust. This docs revision uses the following source revision:
+Pin the Git revision used to build your SDK release. Replace `RELEASE_COMMIT`
+with the commit recorded in the matching release archive's `release.json`.
+The npm package and Rust source have separate distribution channels.
 
 ```toml
 [dependencies]
-openworker-sdk = { git = "https://github.com/andrewyng/openworker.git", rev = "4af48474" }
+openworker-sdk = { git = "https://github.com/andrewyng/openworker.git", rev = "RELEASE_COMMIT" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 futures-util = "0.3"
 anyhow = "1"

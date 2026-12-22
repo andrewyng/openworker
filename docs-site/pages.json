@@ -20,6 +20,10 @@
     "slug": "tools"
   },
   {
+    "source": "docs/harness/guides/application-services.md",
+    "slug": "application-services"
+  },
+  {
     "source": "docs/harness/guides/sessions.md",
     "slug": "sessions"
   },

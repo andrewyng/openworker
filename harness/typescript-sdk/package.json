@@ -1,11 +1,8 @@
 {
   "name": "@openworkerai/harness-sdk",
-  "version": "0.1.0-beta.7",
+  "version": "0.1.0-beta.10",
   "description": "Node.js client for the OpenWorker Rust harness over managed private stdio",
   "type": "module",
-  "bin": {
-    "openworker-eval": "dist/eval-cli.js"
-  },
   "license": "MIT",
   "engines": {
     "node": ">=20"
@@ -22,6 +19,7 @@
   },
   "files": [
     "dist",
+    "!dist/eval-cli.*",
     "docs",
     "examples",
     "README.md",
@@ -32,7 +30,7 @@
     "test:team-placement": "npm run build && node --test test/team-placement.test.mjs",
     "test:coding-presets:integration": "npm run build && node --test --test-concurrency=1 test/coding-presets-live.test.mjs",
     "build": "tsc -p tsconfig.json && node scripts/stage-registration.mjs",
-    "test": "npm run build && node --test test/config.test.mjs test/transport.test.mjs test/attempt-output.test.mjs test/mailroom.test.mjs",
+    "test": "npm run build && tsc --strict --noEmit --module nodenext --target es2022 test/beta9-compatibility.mts && node --test test/config.test.mjs test/transport.test.mjs test/attempt-output.test.mjs test/mailroom.test.mjs",
     "test:stream-events": "npm run build && node --test --test-concurrency=1 test/stream-events.test.mjs",
     "test:integration": "npm run build && node --test --test-concurrency=1 test/integration.test.mjs",
     "test:dynamic-agents": "npm run build && node --test --test-concurrency=1 test/dynamic-agents.test.mjs",
@@ -46,7 +44,7 @@
     "test:session-options": "npm run build && node --test --test-concurrency=1 test/session-options.test.mjs",
     "test:provider-auth": "npm run build && node --test test/provider-auth.test.mjs",
     "prepack": "npm run build",
-    "test:service": "npm run build && node --test test/service.test.mjs",
+    "test:service": "npm run build && node --test test/service.test.mjs test/application-services.test.mjs",
     "test:team-types": "npm run build && node --test --test-concurrency=1 test/team-types.test.mjs",
     "test:observability": "npm run build && node --test test/observability.test.mjs test/evaluation-export.test.mjs",
     "test:run-record": "npm run build && node --test test/run-record-engine.test.mjs test/scorers.test.mjs test/file-checks-shared.test.mjs test/scorers-engine.test.mjs test/dataset-engine.test.mjs test/evals-engine.test.mjs",
