@@ -1,7 +1,9 @@
 import { createInstance } from "i18next";
 import { describe, expect, it } from "vitest";
 import en from "./locales/en.json";
+import es from "./locales/es.json";
 import zh from "./locales/zh.json";
+import { intlLocale, langFromTag } from "./i18n";
 
 interface LocaleTree {
   [key: string]: string | LocaleTree;
@@ -59,6 +61,7 @@ function placeholders(value: string) {
 
 const flatEn = flatten(en);
 const flatZh = flatten(zh);
+const flatEs = flatten(es);
 
 describe("locale contracts", () => {
   it("keeps English and Chinese key sets in parity", () => {
@@ -96,5 +99,76 @@ describe("locale contracts", () => {
       const rendered = instance.t(key, values[key] ?? {});
       expect(rendered, key).not.toMatch(/{{\s*[\w.]+(?:\s*,[^}]*)?\s*}}/);
     }
+  });
+});
+
+describe("Spanish locale contracts", () => {
+  it("keeps English and Spanish key sets in parity", () => {
+    // Spanish adds a `*_many` plural category (e.g. 1 000 000) that English lacks.
+    const missingInEs = Object.keys(flatEn).filter((key) => !(key in flatEs));
+    const missingInEn = Object.keys(flatEs).filter((key) => !key.endsWith("_many") && !(key in flatEn));
+    expect(missingInEs, "keys missing from es.json").toEqual([]);
+    expect(missingInEn, "keys missing from en.json").toEqual([]);
+  });
+
+  it("keeps interpolation placeholders aligned between English and Spanish", () => {
+    for (const key of Object.keys(flatEn)) {
+      expect(placeholders(flatEs[key]), key).toEqual(placeholders(flatEn[key]));
+    }
+  });
+
+  it("fully interpolates important Spanish runtime strings", async () => {
+    const instance = createInstance();
+    await instance.init({
+      resources: { es: { translation: es } },
+      lng: "es",
+      fallbackLng: false,
+      interpolation: { escapeValue: false },
+    });
+
+    for (const key of IMPORTANT_KEYS) {
+      expect(flatEs[key], `missing Spanish key: ${key}`).toBeTypeOf("string");
+      const rendered = instance.t(key, values[key] ?? {});
+      expect(rendered, key).not.toMatch(/{{\s*[\w.]+(?:\s*,[^}]*)?\s*}}/);
+    }
+  });
+
+  it("picks the Spanish plural form for one, other and many", async () => {
+    const instance = createInstance();
+    await instance.init({
+      resources: { es: { translation: es } },
+      lng: "es",
+      fallbackLng: false,
+      interpolation: { escapeValue: false },
+    });
+
+    expect(instance.t("proposal.tasks", { count: 1 })).toBe("1 tarea");
+    expect(instance.t("proposal.tasks", { count: 3 })).toBe("3 tareas");
+    expect(instance.t("proposal.tasks", { count: 1000000 })).toBe("1000000 tareas");
+  });
+
+  it("keeps the approval scopes distinct", () => {
+    // "Allow once" vs "Allow for this session" grant different things; the wording must not collapse.
+    expect(flatEs["approval.allow_once"]).toBe("Permitir una vez");
+    expect(flatEs["approval.btn.always_allow"]).toBe("Permitir durante esta sesión");
+    expect(flatEs["approval.btn.this_run"]).toBe("Permitir para esta solicitud");
+  });
+});
+
+describe("language detection", () => {
+  it("maps system locale tags to supported UI languages", () => {
+    expect(langFromTag("es-CL")).toBe("es");
+    expect(langFromTag("es-419")).toBe("es");
+    expect(langFromTag("es")).toBe("es");
+    expect(langFromTag("zh-CN")).toBe("zh");
+    expect(langFromTag("en-US")).toBe("en");
+    expect(langFromTag("fr-FR")).toBe("en");
+    expect(langFromTag("")).toBe("en");
+  });
+
+  it("formats numbers and dates with the matching Intl locale", () => {
+    expect(intlLocale("es")).toBe("es");
+    expect(intlLocale("zh")).toBe("zh-CN");
+    expect(intlLocale("en")).toBe("en-US");
   });
 });
