@@ -19,6 +19,7 @@ from coworker.web import (
 from coworker.web.providers import (
     _PROVIDERS,
     BraveProvider,
+    ContextProvider,
     DuckDuckGoProvider,
     ExaProvider,
     FirecrawlProvider,
@@ -423,8 +424,40 @@ def test_web_search_rest_lists_providers_in_registry_order(tmp_path, monkeypatch
         "has_key": False, "key_source": None, "key_env": "", "supports_fetch": False,
     }
     assert by["tavily"]["key_mode"] == "required" and by["tavily"]["supports_fetch"] is True
-    assert {n for n, p in by.items() if p["supports_fetch"]} == {"exa", "firecrawl", "tavily"}
+    assert {n for n, p in by.items() if p["supports_fetch"]} == {"context", "exa", "firecrawl", "tavily"}
     assert by["you"]["key_mode"] == "optional" and by["you"]["key_url"]
+
+
+def test_context_maps_search_response(monkeypatch):
+    import httpx
+
+    captured = {}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        captured.update(url=url, headers=headers, json=json, timeout=timeout)
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={
+                "results": [
+                    {
+                        "title": "Context Docs",
+                        "url": "https://docs.context.dev/search/web",
+                        "description": "Web search API",
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    results = ContextProvider("ctxt-key").search("web search", max_results=3)
+    assert captured["url"] == "https://api.context.dev/v1/search"
+    assert captured["headers"] == {"Authorization": "Bearer ctxt-key"}
+    assert captured["json"] == {"query": "web search", "index": {"id": "web"}, "limit": 3}
+    assert len(results) == 1
+    assert results[0].title == "Context Docs"
+    assert results[0].url == "https://docs.context.dev/search/web"
+    assert results[0].snippet == "Web search API"
 
 
 def test_web_search_rest_key_from_environment(tmp_path, monkeypatch):
