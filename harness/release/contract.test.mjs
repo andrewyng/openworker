@@ -16,7 +16,11 @@ test('release versions and publishable Rust dependency closure agree',()=>{
   for(const line of cargo.split('\n').filter(l=>l.includes('{')&&l.includes('path =')))assert.ok(line.includes(`version = "=${manifest.version}"`),line);
   assert.ok(existsSync(join(root,pkg.directory,'LICENSE')));
  }
- for(const folder of ['typescript-sdk','desktop-starters','../workerbots','../workerbots/packaging/npm'])assert.equal(JSON.parse(readFileSync(join(root,folder,'package.json'))).version,manifest.version);
+ for(const folder of ['typescript-sdk','desktop-starters'])assert.equal(JSON.parse(readFileSync(join(root,folder,'package.json'))).version,manifest.version);
+ const cli=JSON.parse(readFileSync(join(root,'../workerbots/package.json')));
+ const wrapper=JSON.parse(readFileSync(join(root,'../workerbots/packaging/npm/package.json')));
+ assert.equal(wrapper.version,cli.version);
+ assert.equal(wrapper.dependencies[cli.name],cli.version);
  // Skill compatibility is pinned/tested by its standalone package tests. Its
  // published consumer SDK may differ from this native-release source manifest.
  assert.ok(readFileSync(join(root,'typescript-sdk/src/version.ts'),'utf8').includes(JSON.stringify(manifest.version)));
@@ -75,7 +79,8 @@ test('standalone Agent Teams uses the published SDK pin without changing coordin
     const source = { version: '0.1.0-beta.7', targets: [{ platform: 'linux', arch: 'arm64' }] };
     fixture('harness/release/manifest.json', source);
     fixture('LICENSE', '');
-    fixture('workerbots/package.json', {version:source.version, bin:{}, files:[], dependencies:{}});
+    const cliVersion = '0.1.0-beta.8';
+    fixture('workerbots/package.json', {version:cliVersion, bin:{}, files:[], dependencies:{}});
     fixture('workerbots/dist/native-acp-agent.bundle.mjs', '');
     fixture('workerbots/packaging/cli-release.json', pins);
     const script = join(dir, 'harness/release/prepare-agent-teams.mjs');
@@ -93,8 +98,11 @@ test('standalone Agent Teams uses the published SDK pin without changing coordin
     assert.equal(cli.version, pins.version);
     assert.equal(cli.dependencies['@openworkerai/harness-sdk'], pins.sdkVersion);
     assert.equal(cli.optionalDependencies['@openworkerai/harness-openshell-runtime-linux-arm64'], pins.sdkVersion);
+    await assert.rejects(stage('wrong-coordinated-sdk'), /Build the coordinated CLI/);
+    fixture(sdk, { name: '@openworkerai/harness-sdk', version: source.version });
     const coordinated = await stage('coordinated');
-    assert.equal(coordinated.version, source.version);
+    assert.equal(coordinated.version, cliVersion);
+    assert.equal(coordinated.optionalDependencies['@openworkerai/harness-openshell-runtime-linux-arm64'], source.version);
     assert.equal(coordinated.dependencies['@openworkerai/harness-sdk'], source.version);
   } finally {
     rmSync(dir, { recursive: true, force: true });

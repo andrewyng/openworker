@@ -88,11 +88,25 @@ pinned to `sdkVersion`. The smoke test installs the platform runtime from npm.
 
 ### Coordinated release with the SDK
 
+The release manifest sets the SDK and native runtime versions. The CLI uses
+`workerbots/package.json` for its own version. The compatibility wrapper must
+match the CLI. Keep `workerbots/packaging/cli-release.json` in sync when the
+same pair should also be buildable through the standalone path.
+
+For SDK beta.10 and Teams CLI beta.11, qualify the archives from the same
+clean commit on all six targets. Check the SHA256SUMS and the SDK version in
+the CLI tarball. After approval, publish the matching native packages and
+OpenShell companions first, then the TypeScript SDK, then the CLI. Use the
+explicit `--tag beta` on every npm publication. Verify that `latest` is
+unchanged for each package. Smoke-test the packaged CLI against the published
+SDK before publishing the CLI. The starter, compatibility wrapper and builder
+skill are also staged for tests and have separate publication decisions.
+
 After building `workerbots`, prepare and test the CLI tarball on its own:
 
 ```sh
 node harness/release/prepare-agent-teams.mjs /absolute/new-cli-candidate
-node harness/release/smoke-bots.mjs /absolute/new-cli-candidate/openworkerai-agent-teams-cli-0.1.0-beta.7.tgz
+node harness/release/smoke-bots.mjs /absolute/new-cli-candidate/openworkerai-agent-teams-cli-0.1.0-beta.11.tgz
 ```
 
 This builds the npm tarball from the compiled CLI and pins the exact SDK version

@@ -82,7 +82,7 @@ export interface RunFilter {
   sample?:{rule:string;share:number};
 }
 /** What `observability.health()` answers. Counts are since the engine started. */
-export interface HealthReport {
+export interface HealthReport extends Record<string, unknown> {
   scope:string;
   /** The journal: how long sessions are kept, and what retention deleted. */
   journal:{session_retention_days?:number|null;retention?:Record<string,unknown>}&Record<string,unknown>;

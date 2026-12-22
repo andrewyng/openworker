@@ -468,7 +468,16 @@ export class Engine {
     }
     if (this.options.resumeLocalAppTools && this.harness.capabilities.local_application_tool_revisions === true) {
       const definition = cliAgentDefinition(this, choice, !!entry.gitTeam, false, entry.leadMemoryScope);
-      await this.harness.createAgent({...definition,name:entry.agent}).ready();
+      try {
+        await this.harness.createAgent({ ...definition, name: entry.agent }).ready();
+      } catch (error) {
+        const conflict = error instanceof HarnessError ? error.context : undefined;
+        if (conflict?.reason !== "agent_definition_conflict" || conflict.agentId !== entry.agent) throw error;
+        throw new UsageError(
+          "This version can’t resume the saved Board because the Lead definition changed. " +
+          "Your Board is still saved. Start fresh in a new project folder or set OW_HOME to a new profile directory.",
+        );
+      }
     }
     const session = await this.harness.resume({ session_id: entry.id, agent: entry.agent });
     if (this.options.openshellSettings && !entry.openshell) {

@@ -138,6 +138,10 @@ const harness = await Harness.start({
 });
 ```
 
+Omit `memory` to inherit the host setting. With no host setting or memory
+scope, memory is off by default. Explicit `memory: false` disables inherited
+memory. Session settings take precedence over agent settings.
+
 Set `memory: true` for built-in memory, `false` to disable it or
 `memory: { provider: "project-notes", providerOptions: { project: "docs" } }`
 for a [registered Rust provider](../harness-sdk/README.md#memory-providers-and-conversation-sinks).
@@ -226,7 +230,8 @@ See the [Skill guide](../../skills/README.md) and runnable
 | Accept images, PDFs and text files | [Attachments](../../docs/harness/guides/attachments.md) |
 | Isolate tools and inspect content | [OpenShell](../../docs/harness/guides/openshell.md) · [Guardrails](../../docs/harness/guides/guardrails.md) |
 | Inspect turns and export traces | [Observability](../../docs/harness/guides/observability.md) |
-| Test what the agent does: checks, test cases, comparing prompts or models, live quality | [Evaluations](../../docs/harness/guides/evals.md) · `harness.evals`, or `npx openworker-eval` for CI |
+| Test what the agent does: checks, test cases, comparing prompts or models, live quality | [Evaluations](../../docs/harness/guides/evals.md) · `harness.evals` |
+| Detect or mask PII and search the web | [Application services](../../docs/harness/guides/application-services.md) · `harness.services` |
 | Run a shared service | [Deployment options](../../docs/harness/guides/deployment.md) |
 
 ## Integration contract

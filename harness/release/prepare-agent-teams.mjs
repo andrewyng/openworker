@@ -13,20 +13,19 @@ const source = join(repo, 'workerbots');
 export async function stageAgentTeams(directory, { standalone = false } = {}) {
   const manifest = JSON.parse(await readFile(join(here, 'manifest.json'), 'utf8'));
   const pkg = JSON.parse(await readFile(join(source, 'package.json'), 'utf8'));
-  if (pkg.version !== manifest.version) throw Error('Agent Teams CLI release version mismatch');
-  // Full SDK builds still use the shared source manifest and compatibility wrapper.
-  let sdkVersion = manifest.version;
-  if (standalone) {
-    const pins = JSON.parse(await readFile(join(source, 'packaging/cli-release.json'), 'utf8'));
-    const exactBeta = /^\d+\.\d+\.\d+-beta\.\d+$/;
-    if (!exactBeta.test(pins.version) || !exactBeta.test(pins.sdkVersion))
-      throw Error('Standalone CLI and SDK versions must be exact beta versions');
-    const sdk = JSON.parse(await readFile(join(source, 'node_modules/@openworkerai/harness-sdk/package.json'), 'utf8'));
-    if (sdk.name !== '@openworkerai/harness-sdk' || sdk.version !== pins.sdkVersion)
-      throw Error(`Build the standalone CLI with @openworkerai/harness-sdk@${pins.sdkVersion} before packing`);
-    pkg.version = pins.version;
-    sdkVersion = pins.sdkVersion;
-  }
+  // The CLI and SDK advance independently. A CLI-only build can pin a
+  // published SDK instead of the one from the workspace.
+  const pins = standalone
+    ? JSON.parse(await readFile(join(source, 'packaging/cli-release.json'), 'utf8'))
+    : { version: pkg.version, sdkVersion: manifest.version };
+  const exactBeta = /^\d+\.\d+\.\d+-beta\.\d+$/;
+  if (!exactBeta.test(pins.version) || !exactBeta.test(pins.sdkVersion))
+    throw Error('CLI and SDK versions must be exact beta versions');
+  const { sdkVersion } = pins;
+  const sdk = JSON.parse(await readFile(join(source, 'node_modules/@openworkerai/harness-sdk/package.json'), 'utf8'));
+  if (sdk.name !== '@openworkerai/harness-sdk' || sdk.version !== sdkVersion)
+    throw Error(`Build the ${standalone ? 'standalone' : 'coordinated'} CLI with @openworkerai/harness-sdk@${sdkVersion} before packing`);
+  pkg.version = pins.version;
   for (const file of new Set([...Object.values(pkg.bin), 'dist/native-acp-agent.bundle.mjs'])) {
     await access(join(source, file)).catch(() => {
       throw Error(`Missing ${file}. Run npm --prefix workerbots run build first.`);
