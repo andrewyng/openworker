@@ -408,8 +408,8 @@ export interface RunResult {
   limitReached?: LimitReached;
   interruptions: Interruption[];
   submissionId: string | null;
-  /** The engine's ID of the turn this run was; pass it to `observability` reads. Null from an engine that does not report it. */
-  turnId: string | null;
+  /** The engine's turn ID for observability reads. Null if unreported, absent on older results. */
+  turnId?: string | null;
   failure?: string;
   providerError?: ProviderDiagnostic;
   cursor: number;
