@@ -4,7 +4,7 @@ use them (GPT-5.6 rolls out per-organization; quota/credits can run out on any m
 """
 
 from coworker.config import Config
-from coworker.providers.errors import friendly_model_error
+from coworker.providers.errors import fallback_reason, friendly_model_error
 from coworker.providers.matrix import MATRIX, models_for_provider
 from coworker.providers.registry import get_descriptor
 
@@ -187,3 +187,18 @@ def test_unrelated_401_passes_through_raw():
         )
         is None
     )
+
+
+# -- per-model fallback classification -------------------------------------------------
+def test_fallback_reason_covers_the_five_eligible_failures():
+    assert fallback_reason("gpt-5.6-sol", RuntimeError("Error code: 429 - overloaded_error")) == "busy"
+    assert fallback_reason("gpt-5.6-sol", RuntimeError("insufficient_quota: you exceeded your current quota")) == "quota"
+    assert fallback_reason("gemini:gemini-2.5-flash", RuntimeError("This model models/gemini-2.5-flash is no longer available to new users")) == "withdrawn"
+    assert fallback_reason("gpt-5.6-sol", RuntimeError('{"error": {"code": "model_not_found"}}')) == "no_access"
+    assert fallback_reason("gemini:antigravity-preview-latest", RuntimeError("Function calling is not enabled for models/antigravity-preview-latest")) == "no_tools"
+
+
+def test_fallback_reason_rejects_auth_overflow_and_unknown():
+    assert fallback_reason("qwen:qwen3-max", RuntimeError("Error code: 401 - InvalidApiKey")) is None
+    assert fallback_reason("gpt-5.6-sol", RuntimeError("connection reset by peer")) is None
+    assert fallback_reason("gpt-5.6-sol", RuntimeError("context length exceeded")) is None  # overflow is compaction's job, never a fallback
