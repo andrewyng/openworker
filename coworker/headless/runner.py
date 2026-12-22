@@ -350,6 +350,36 @@ def is_transient_provider_error(payload: dict[str, Any]) -> bool:
     return any(p in text for p in _TRANSIENT_ERROR_TEXT)
 
 
+# A provider that rejects the model's tool call as unreadable is not having an outage: the
+# same context reproduces the same broken call, so the generic nudge above taught the model
+# nothing and the run ended with no work done (#1070, Ollama + gemma4). Quote the error,
+# ask for the call again at once, and stop after a few tries.
+TOOL_CALL_PARSE_RETRIES = 3
+_TOOL_CALL_PARSE_ERROR_TEXT = (
+    "invalid arguments in call to tool",
+    "repair failed to produce valid json",
+)
+
+
+def tool_call_parse_error(payload: dict[str, Any]) -> Optional[str]:
+    """The provider's own wording when an ERROR payload says the model's tool-call arguments
+    could not be parsed; None for any other error."""
+    for key in ("raw", "error"):
+        text = str(payload.get(key) or "")
+        if any(p in text.lower() for p in _TOOL_CALL_PARSE_ERROR_TEXT):
+            return text
+    return None
+
+
+def tool_call_parse_nudge(error: str) -> str:
+    return (
+        "Your last tool call could not be read, so it was not run. "
+        f"Error: {error[:500]}\n"
+        "Write the tool call again. Its arguments must be well-formed JSON that matches "
+        "the tool's schema."
+    )
+
+
 def provider_retry_delays() -> tuple[int, ...]:
     """OPENWORKER_RUN_RETRY_DELAYS="30,60,120" overrides the schedule (tests use "0")."""
     raw = os.environ.get(RETRY_DELAYS_ENV)
@@ -1149,6 +1179,7 @@ def _run(args: argparse.Namespace) -> int:
         stop["loop"], stop["event"] = asyncio.get_running_loop(), asyncio.Event()
         delays = provider_retry_delays()
         retries = 0
+        parse_retries = 0
         message: Any = prompt
         while True:
             last_type = None
@@ -1165,10 +1196,39 @@ def _run(args: argparse.Namespace) -> int:
                     _progress(ev.data)
                 if ev.type == EventType.ITERATION_END:
                     flush_provisional("in_progress")
+            parse_error = (
+                tool_call_parse_error(last_data) if last_type == EventType.ERROR else None
+            )
+            if parse_error is not None and parse_retries < TOOL_CALL_PARSE_RETRIES:
+                parse_retries += 1
+                rec = {
+                    "ts": time.time(),
+                    "type": "provider_retry",
+                    "data": {
+                        "attempt": parse_retries,
+                        "of": TOOL_CALL_PARSE_RETRIES,
+                        "delay_seconds": 0,
+                        "error": parse_error,
+                        "error_type": "ToolCallParseError",
+                    },
+                }
+                events.append(rec)
+                events_fh.write(json.dumps(rec, default=str) + "\n")
+                events_fh.flush()
+                print(
+                    "openworker run: the model's tool call could not be parsed; asking again "
+                    f"({parse_retries}/{TOOL_CALL_PARSE_RETRIES})",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                flush_provisional("in_progress")
+                message = tool_call_parse_nudge(parse_error)
+                continue
             # A transient provider failure ended the turn: wait, then re-enter the same
             # conversation with a nudge (the engine keeps every message so far).
             if (
                 last_type == EventType.ERROR
+                and parse_error is None
                 and retries < len(delays)
                 and is_transient_provider_error(last_data)
             ):
