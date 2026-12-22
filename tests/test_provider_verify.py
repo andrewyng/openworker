@@ -19,6 +19,7 @@ from coworker.providers import detect_provider, verify_provider_key
         ("sk-or-v1-abc", "openrouter"),
         ("AIzaSyAbc123", "gemini"),
         ("nvapi-abc123", "nvidia"),
+        ("sk-tr-v1-abc", "trustedrouter"),
         ("sk-proj-abc", "openai"),
         ("sk_live_abc", "openai"),
         ("", None),
@@ -115,6 +116,12 @@ def test_verify_novita_uses_openai_compatible_endpoint(monkeypatch):
     assert cap["headers"]["Authorization"] == "Bearer sk-nov"
 
 
+def test_verify_trustedrouter_uses_attested_api(monkeypatch):
+    cap: dict = {}
+    _patch_get(monkeypatch, status=200, capture=cap)
+    assert verify_provider_key("trustedrouter", api_key="sk-tr-v1-test") == {"ok": True}
+    assert cap["url"] == "https://api.trustedrouter.com/v1/models"
+    assert cap["headers"]["Authorization"] == "Bearer sk-tr-v1-test"
 @pytest.mark.parametrize("name", ["kimi", "groq", "minimax"])
 def test_verify_a_vendors_default_endpoint_skips_the_completions_route_probe(monkeypatch, name):
     """Moonshot, Groq and MiniMax answer 404 to a GET on /chat/completions while serving
