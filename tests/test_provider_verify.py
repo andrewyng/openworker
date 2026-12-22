@@ -107,6 +107,24 @@ def test_verify_orcarouter_endpoint(monkeypatch):
     assert cap["headers"]["Authorization"] == "Bearer sk-orca-x"
 
 
+def test_verify_morse_endpoint(monkeypatch):
+    cap: dict = {}
+    _patch_get(monkeypatch, status=200, capture=cap)
+    assert verify_provider_key("morse", api_key="sk-morse-x") == {"ok": True}
+    # OpenAI-compatible branch: prefilled vendor endpoint, bearer key. Morse's /v1/models
+    # is public without a key but answers 401 to a wrong one, so this probe is enough.
+    assert cap["url"] == "https://inference.trymorse.ai/v1/models"
+    assert cap["headers"]["Authorization"] == "Bearer sk-morse-x"
+
+
+def test_verify_morse_bad_key_is_invalid(monkeypatch):
+    _patch_get(monkeypatch, status=401)
+    assert verify_provider_key("morse", api_key="sk-wrong") == {
+        "ok": False,
+        "error": "Invalid API key.",
+    }
+
+
 def test_verify_novita_uses_openai_compatible_endpoint(monkeypatch):
     cap: dict = {}
     _patch_get(monkeypatch, status=200, capture=cap)
