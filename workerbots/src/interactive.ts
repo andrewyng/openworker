@@ -75,6 +75,9 @@ export interface InteractiveOptions {
 /** The question a turn failed with, in words a person can act on. */
 export function failureText(result: TurnResult): string {
   const p = result.providerError as { category?: string; httpStatus?: number; code?: string } | undefined;
+  // The engine sets this code when a request that carried a tool's screenshot is refused as a bad request.
+  if (p?.code === "request_with_tool_image_rejected")
+    return `the model or its provider did not accept the screenshot${p.httpStatus ? ` (HTTP ${p.httpStatus})` : ""}. Choose a model that takes images as input, then ask again`;
   const parts = [result.failure, p?.category, p?.httpStatus ? `HTTP ${p.httpStatus}` : undefined, p?.code].filter(Boolean);
   return parts.length ? parts.join(", ") : "no reason was given";
 }

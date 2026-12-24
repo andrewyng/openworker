@@ -33,6 +33,9 @@ test("diagnostics expose only safe structured values",()=>{
   }
   assert.deepEqual(providerDiagnostic({category:"authentication",retryable:false,http_status:401,request_id:"req_fixture",api:"anthropic",message:"SECRET",body:"SECRET"}),
     {category:"authentication",retryable:false,httpStatus:401,requestId:"req_fixture",api:"anthropic"});
+  // The engine marks a refused request that carried a tool's screenshot; an app needs the code to say so.
+  assert.equal(providerDiagnostic({category:"configuration",retryable:false,http_status:404,api:"chat-completions",code:"request_with_tool_image_rejected"}).code,"request_with_tool_image_rejected");
+  assert.equal(providerDiagnostic({category:"configuration",retryable:false,code:"text from the provider"}).code,undefined);
   assert.equal(providerDiagnostic({category:"arbitrary secret",retryable:true}),undefined);
   assert.equal(providerDiagnostic({category:"transport",retryable:true,request_id:"sk-secret"}).requestId,undefined);
 });
