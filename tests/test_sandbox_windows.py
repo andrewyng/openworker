@@ -290,9 +290,9 @@ def test_full_mode_blocks_the_network_except_the_proxy(tmp_path):
         refused = ws.executor.run("curl.exe -sS --ssl-revoke-best-effort -m 30 -o NUL -w '%{http_code}' https://example.com")
         assert "403" in refused["output"], refused["output"]
         # loopback: the proxy's port range and nothing else (the WFP filters from setup)
-        from coworker.sandbox import netproxy
+        from coworker.sandbox.providers import windows_setup
 
-        assert provider._proxy is not None and provider._proxy.port in netproxy.WINDOWS_PORTS
+        assert provider._proxy is not None and provider._proxy.port in windows_setup.proxy_ports()
         assert ws.client.call("net.probe", {"host": "127.0.0.1", "port": provider._proxy.port}, timeout=15)["ok"]
         other = ws.client.call("net.probe", {"host": "127.0.0.1", "port": 22}, timeout=15)  # sshd listens on the VM
         assert not other["ok"], other

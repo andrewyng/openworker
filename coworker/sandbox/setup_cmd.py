@@ -491,9 +491,7 @@ def windows_rows(print_fn: Callable[[str], None]) -> None:
 def windows_setup_command(*, confirm: Callable[[str], bool], print_fn: Callable[[str], None]) -> int:
     from .providers import windows_setup
 
-    from . import netproxy
-
-    ports = netproxy.WINDOWS_PORTS
+    ports = windows_setup.choose_proxy_ports()
     print_fn(
         "The full Windows sandbox runs agents' commands as a hidden local account. Setup asks for administrator rights once and:\n"
         f"  - creates two accounts with random passwords nobody sees, hidden from the sign-in screen, with remote and network\n"
