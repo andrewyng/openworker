@@ -4786,6 +4786,13 @@ class SessionManager:
             "nvidia/nemotron-3-ultra-550b-a55b",
         ],
         "atlascloud": ["zai-org/glm-5.2"],
+        "anubisrouter": [
+            "anthropic/claude-sonnet-5.5",
+            "anthropic/claude-haiku-5.5",
+            "openai/gpt-6.2-sol",
+            "google/gemini-4-argon",
+            "deepseek/deepseek-v4.1-flash",
+        ],
         "upstage": ["solar-pro4", "solar-mini4"],
         "sarvam": ["sarvam-105b"],
         # Verified 2026-10-26 (sources in providers/matrix.py).

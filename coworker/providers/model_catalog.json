@@ -569,6 +569,20 @@
         }
       }
     },
+    "anubisrouter": {
+      "note": "Anubis Router's live /models listing was not checked, so the window is null and the capability flags are the catalog defaults. Only the recommended model is curated in the matrix; the provider's other model ids are offered as suggestions in SessionManager.COMPAT_MODELS.",
+      "models": {
+        "anthropic/claude-sonnet-5.5": {
+          "label": "Claude Sonnet 5.5 · via Anubis Router",
+          "tools": true,
+          "vision": false,
+          "pdf": false,
+          "parallel_tool_calls": true,
+          "context": null,
+          "note": "Window and router-side capability flags not verified against the live API; the values shown are catalog defaults."
+        }
+      }
+    },
     "novita": {
       "note": "api.novita.ai/openai/v1/models (keyless, read 2026-10-25): context_size 1,048,576, features lists function-calling.",
       "models": {

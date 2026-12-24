@@ -60,6 +60,7 @@ export const KEY_HELP: Record<string, { url: string; label: string; labelKey?: s
   xai: { url: "https://console.x.ai", label: "console.x.ai" },
   sambanova: { url: "https://cloud.sambanova.ai/apis", label: "cloud.sambanova.ai" },
   atlascloud: { url: "https://www.atlascloud.ai/console/api-keys", label: "atlascloud.ai" },
+  anubisrouter: { url: "https://anubisrouter.com/console/keys", label: "anubisrouter.com" },
   groq: { url: "https://console.groq.com/keys", label: "console.groq.com" },
   upstage: { url: "https://console.upstage.ai/api-keys", label: "console.upstage.ai" },
   sarvam: { url: "https://indus.sarvam.ai/key-management", label: "indus.sarvam.ai" },
