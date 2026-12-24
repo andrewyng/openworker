@@ -22,8 +22,10 @@ from typing import Optional, Sequence
 from . import network_profiles
 
 # On Windows the proxy listens inside a FIXED range, because the closed sandbox account's
-# loopback filters (windows_wfp.py) are written once at setup and name this range: every
+# loopback filters (windows_wfp.py) are written once at setup and name the range: every
 # other local port is closed to that account. Elsewhere the kernel gives any free port.
+# This is the range setup takes unless it is in use; windows_setup.proxy_ports() is the
+# one it recorded.
 WINDOWS_PORTS = range(47800, 47900)
 
 _IDLE_SECONDS = 300.0
@@ -193,21 +195,28 @@ def _blocked_entry(target: str) -> str:
 
 
 def _listen() -> socket.socket:
-    """A socket bound on loopback: any free port, or on Windows the first free port of
-    WINDOWS_PORTS (no SO_REUSEADDR there: on Windows it would let two proxies share one)."""
+    """A socket bound on loopback: any free port, or on Windows the first free port of the
+    range setup recorded (no SO_REUSEADDR there: on Windows it would let two proxies share one)."""
     if sys.platform != "win32":
         server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server.bind(("127.0.0.1", 0))  # this machine only
         return server
-    for port in WINDOWS_PORTS:
+    from .providers import windows_setup
+
+    ports = windows_setup.proxy_ports()
+    for port in ports:
         server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             server.bind(("127.0.0.1", port))
             return server
         except OSError:
             server.close()
-    raise OSError(f"no free port for the sandbox proxy in {WINDOWS_PORTS.start}-{WINDOWS_PORTS.stop - 1}")
+    raise OSError(
+        f"no free port for the sandbox proxy in {ports.start}-{ports.stop - 1}. WSL2 with mirrored networking can hold these ports"
+        " without Windows listing them (compare with `cat /proc/sys/net/ipv4/ip_local_port_range` in WSL);"
+        f" run `{windows_setup.SETUP_COMMAND}` again to move the proxy to other ports"
+    )
 
 
 _lock = threading.Lock()

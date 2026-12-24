@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,9 @@ LEGACY_RULES = (
     # the first two-account build's rule had a comma in its name; the scripts remove it by wildcard
 )
 SETUP_VERSION = 2
+# Where setup looks for free proxy ports, in order. They are far apart because WSL2 with
+# mirrored networking holds one long block of ports on the host (4096 in the case we saw).
+PORT_RANGES = (netproxy.WINDOWS_PORTS, range(37800, 37900), range(27800, 27900))
 
 # The elevated script. `$UserSid` is the account that may read the passwords (the person
 # running setup); the rest comes from the constants above. `$WfpExe $WfpArg` runs
@@ -221,6 +225,44 @@ def filters_recorded() -> bool:
     return bool((recorded.get("wfp") or {}).get("filters"))
 
 
+def _recorded_ports() -> Optional[range]:
+    try:
+        low, high = (int(port) for port in (state() or {})["wfp"]["ports"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return range(low, high + 1) or None
+
+
+def proxy_ports() -> range:
+    """The local ports the closed account's filters leave open, as setup recorded them; the
+    proxy has to listen on one of these."""
+    return _recorded_ports() or netproxy.WINDOWS_PORTS
+
+
+def _free_ports(ports: range) -> int:
+    """How many of these ports can be bound. Asking Windows is not enough: ports that WSL2
+    holds are in no list, only the bind fails."""
+    free = 0
+    for port in ports:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+                free += 1
+            except OSError:
+                pass
+    return free
+
+
+def choose_proxy_ports() -> range:
+    """The range the next setup writes into the filters. The recorded one stays while a new
+    proxy can start there, because running sandboxes have theirs in it and new filters would
+    cut them off. Otherwise the first of PORT_RANGES that is at least half free."""
+    recorded = _recorded_ports()
+    if recorded and _free_ports(recorded):
+        return recorded
+    return next((ports for ports in PORT_RANGES if _free_ports(ports) * 2 >= len(ports)), proxy_ports())
+
+
 def reap_private_folders() -> list[str]:
     """Remove the private folders of sandboxes whose daemon is gone: a server killed hard
     never ran destroy(), and its `owr-*` folder under SANDBOXES stayed behind. A folder
@@ -341,11 +383,12 @@ def _wfp_arguments() -> list[str]:
     return ["-WfpExe", exe, "-WfpArg", arg]
 
 
-def run_setup() -> tuple[bool, str]:
-    """Create the accounts and everything around them. Returns (ok, what the script said)."""
+def run_setup(ports: Optional[range] = None) -> tuple[bool, str]:
+    """Create the accounts and everything around them, with `ports` for the proxy when the
+    caller already showed them. Returns (ok, what the script said)."""
     from .. import winsec
 
-    ports = netproxy.WINDOWS_PORTS
+    ports = ports or choose_proxy_ports()
     arguments = [
         "-UserSid", winsec.current_user_sid(), "-Root", str(ROOT), "-Rule", FIREWALL_RULE, "-Version", str(SETUP_VERSION),
         "-OpenAccount", ACCOUNTS[OPEN], "-ClosedAccount", ACCOUNTS[CLOSED],

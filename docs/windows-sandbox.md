@@ -94,7 +94,9 @@ One elevated PowerShell script, one prompt. It:
    account;
 3. writes four Windows Filtering Platform filters for the closed account: on loopback it may
    reach ports 47800–47899, where OpenWorker's proxy listens, and nothing else. Windows
-   Firewall does not look at loopback traffic; these filters do;
+   Firewall does not look at loopback traffic; these filters do. When those ports are in
+   use (WSL2 with mirrored networking can hold them), setup takes 37800–37899 or
+   27800–27899 instead. Running setup again keeps the range while a port in it is free;
 4. stores the passwords in `C:\ProgramData\OpenWorker\sandbox\account.cred`, readable by
    you, administrators and the system only;
 5. makes `C:\ProgramData\OpenWorker\sandbox\sandboxes`, where each session gets a private
