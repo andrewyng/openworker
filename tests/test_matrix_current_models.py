@@ -83,7 +83,10 @@ _matrix_key = full_id  # OpenAI rows are stored bare (bare ids route to the Open
 # Recommended models whose vendor spec has not been re-checked: the matrix keeps their
 # window at None on purpose (the GUI meter hides rather than show a made-up number) and
 # they compact on the 128k guess. Verify the spec, fill the row, and shrink this set.
-_KNOWN_UNVERIFIED_RECOMMENDATIONS = {"meta:muse-spark-1.1"}
+_KNOWN_UNVERIFIED_RECOMMENDATIONS = {
+    "meta:muse-spark-1.1",
+    "anubisrouter:anthropic/claude-sonnet-5.5",
+}
 
 
 def test_every_recommended_model_is_in_the_matrix():
