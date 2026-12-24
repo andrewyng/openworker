@@ -225,19 +225,23 @@ def filters_recorded() -> bool:
     return bool((recorded.get("wfp") or {}).get("filters"))
 
 
-def proxy_ports() -> range:
-    """The local ports the closed account's filters leave open, as setup recorded them; the
-    proxy has to listen on one of these."""
+def _recorded_ports() -> Optional[range]:
     try:
         low, high = (int(port) for port in (state() or {})["wfp"]["ports"])
     except (KeyError, TypeError, ValueError):
-        return netproxy.WINDOWS_PORTS
-    return range(low, high + 1) or netproxy.WINDOWS_PORTS
+        return None
+    return range(low, high + 1) or None
 
 
-def _mostly_free(ports: range) -> bool:
-    """At least half of these ports can be bound. Asking Windows is not enough: ports that
-    WSL2 holds are in no list, only the bind fails."""
+def proxy_ports() -> range:
+    """The local ports the closed account's filters leave open, as setup recorded them; the
+    proxy has to listen on one of these."""
+    return _recorded_ports() or netproxy.WINDOWS_PORTS
+
+
+def _free_ports(ports: range) -> int:
+    """How many of these ports can be bound. Asking Windows is not enough: ports that WSL2
+    holds are in no list, only the bind fails."""
     free = 0
     for port in ports:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
@@ -246,14 +250,17 @@ def _mostly_free(ports: range) -> bool:
                 free += 1
             except OSError:
                 pass
-    return free * 2 >= len(ports)
+    return free
 
 
 def choose_proxy_ports() -> range:
-    """The range the next setup writes into the filters: the recorded one while it is
-    usable, because running sandboxes have their proxies there, then PORT_RANGES."""
-    recorded = proxy_ports()
-    return next((ports for ports in (recorded, *PORT_RANGES) if _mostly_free(ports)), recorded)
+    """The range the next setup writes into the filters. The recorded one stays while a new
+    proxy can start there, because running sandboxes have theirs in it and new filters would
+    cut them off. Otherwise the first of PORT_RANGES that is at least half free."""
+    recorded = _recorded_ports()
+    if recorded and _free_ports(recorded):
+        return recorded
+    return next((ports for ports in PORT_RANGES if _free_ports(ports) * 2 >= len(ports)), proxy_ports())
 
 
 def reap_private_folders() -> list[str]:
@@ -376,11 +383,12 @@ def _wfp_arguments() -> list[str]:
     return ["-WfpExe", exe, "-WfpArg", arg]
 
 
-def run_setup() -> tuple[bool, str]:
-    """Create the accounts and everything around them. Returns (ok, what the script said)."""
+def run_setup(ports: Optional[range] = None) -> tuple[bool, str]:
+    """Create the accounts and everything around them, with `ports` for the proxy when the
+    caller already showed them. Returns (ok, what the script said)."""
     from .. import winsec
 
-    ports = choose_proxy_ports()
+    ports = ports or choose_proxy_ports()
     arguments = [
         "-UserSid", winsec.current_user_sid(), "-Root", str(ROOT), "-Rule", FIREWALL_RULE, "-Version", str(SETUP_VERSION),
         "-OpenAccount", ACCOUNTS[OPEN], "-ClosedAccount", ACCOUNTS[CLOSED],

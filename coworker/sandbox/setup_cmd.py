@@ -503,7 +503,7 @@ def windows_setup_command(*, confirm: Callable[[str], bool], print_fn: Callable[
     )
     if not confirm("Run the setup now (one administrator prompt)?"):
         return 1
-    ok, said = windows_setup.run_setup()
+    ok, said = windows_setup.run_setup(ports)
     if not ok:
         print_fn(f"setup failed; see above for what it managed to do: {said}")
         return 1
