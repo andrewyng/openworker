@@ -492,7 +492,11 @@ impl State {
                     "This session permits observation only",
                 ));
             }
-            let obs=lease.observation.as_ref().filter(|o|o.id==id && o.at.elapsed()<Duration::from_secs(30)).ok_or_else(||error("stale_observation","Observe again: the observation is old, consumed or belongs to another session"))?;
+            let obs = lease
+                .observation
+                .as_ref()
+                .filter(|o| o.id == id && o.at.elapsed() < Duration::from_secs(30))
+                .ok_or_else(|| error("stale_observation", STALE_OBSERVATION))?;
             Ok((lease.generation.clone(), Some(obs.clone())))
         } else {
             Ok((lease.generation.clone(), None))
@@ -627,6 +631,11 @@ impl Computer {
 /// How long a call waits for the person's answer about a program.
 #[cfg_attr(not(windows), allow(dead_code))]
 const ANSWER_WAIT: Duration = Duration::from_secs(45);
+/// Said when an input names a screenshot that was already used for an input,
+/// is older than 30 seconds or is not this session's. Live runs showed models
+/// reusing one screenshot for a click and then for typing; the wording says
+/// what to do next so that they do not repeat the click.
+const STALE_OBSERVATION: &str = "This observation was already used for an input or is older than 30 seconds. One observation allows one input action. Observe again, then send this same action again with the new observation_id.";
 pub fn register(registry: &mut ToolRegistry) -> anyhow::Result<()> {
     registry.register(Computer::default())
 }
@@ -1123,7 +1132,12 @@ mod tests {
         };
         assert_eq!(s.prepare("s", &a).err().unwrap().code, "input_disabled");
         s.lease.as_mut().unwrap().control = true;
-        assert_eq!(s.prepare("s", &a).err().unwrap().code, "stale_observation");
+        let stale = s.prepare("s", &a).err().unwrap();
+        assert_eq!(stale.code, "stale_observation");
+        // A model that reuses one screenshot for a click and then for typing
+        // must be told what to do next, or it repeats the click and loops.
+        assert!(stale.message.contains("one input action"));
+        assert!(stale.message.contains("same action again"));
         s.lease.as_mut().unwrap().observation = Some(Observation {
             id: "fake".into(),
             at: Instant::now(),
