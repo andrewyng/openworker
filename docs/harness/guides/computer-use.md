@@ -1,7 +1,7 @@
 # Let an agent see and use the screen
 
 With computer use, an agent takes a screenshot of the primary display and, if
-you allow it, clicks and types in the window that is in front. Use it for
+you allow it, clicks and types on that display, in any program. Use it for
 desktop programs that have no API and no command line.
 
 It is off by default. Nothing happens until all three of these are true:
@@ -43,8 +43,11 @@ const session = await agent.newSession();
 await session.computerUse.enable({ input: false, minutes: 5 });
 
 const status = await session.computerUse.status();
-// { enabled: true, input: false, secondsLeft: 297 }
-// { enabled: false, input: false, offReason: 'task_finished' }
+// { enabled: true, input: false, forSession: false, secondsLeft: 297 }
+// { enabled: false, input: false, forSession: false, offReason: 'task_finished' }
+
+// Keep access for later turns of this session too, for up to an hour.
+await session.computerUse.enable({ input: true, minutes: 60, forSession: true });
 
 await session.computerUse.disable();
 ```
@@ -58,7 +61,9 @@ use std::time::Duration;
 let screen = session.computer_use();
 screen.enable(ComputerAccess::view()).await?;                      // look only, 5 minutes
 screen.enable(ComputerAccess::control().duration(Duration::from_secs(600))).await?;
-let status = screen.status().await?;                              // enabled, input, seconds_left, off_reason
+// Keep access for later turns of this session too, for up to an hour.
+screen.enable(ComputerAccess::control().for_session().duration(Duration::from_secs(3600))).await?;
+let status = screen.status().await?;                // enabled, input, for_session, seconds_left, off_reason
 screen.disable().await?;
 ```
 
@@ -66,17 +71,54 @@ screen.disable().await?;
 seconds. Without one, access lasts five minutes. Calling `enable` again on the
 same session replaces the grant, for example to add or remove input.
 
+A grant is for one turn unless you ask for the session:
+
+| Grant | Ends when |
+|---|---|
+| For one turn (default) | The first turn that uses the screen finishes |
+| For the session (`forSession: true`, `.for_session()`) | The time runs out, or any event in "When access ends" except a finished turn |
+
+## One question, not one per action
+
+While a session holds a grant, the engine does not raise its usual approval
+question for each `computer.use` call. The person answered once, in your
+application, and that answer covers every screenshot, click and key press until
+the grant ends. This holds in every approval mode. Without a grant, a call is
+refused, and the model is told that only the person can switch access on.
+
 ## Ask the person first
 
 Your application decides when to call `enable`, so the question to the person
-is yours to ask. Say these things in it:
+is yours to ask. Because nothing asks again afterwards, the question has to say
+plainly what the person is agreeing to. Ask two things: what kind of access,
+and for how long. Recommended wording:
 
-- Screenshots of the whole primary display go to the model provider.
-- Whether the agent may only look, or may also click and type.
-- How long access lasts, and that Ctrl+Alt+Escape stops it at once.
+```text
+The agent "desk" wants to use your computer.
 
-Ask separately for looking and for input. Do not call `enable` from a tool, a
-hook or anything the model can trigger.
+  ( ) View only
+      It takes pictures of your main screen and sends them to the
+      model provider. Anything visible is included, such as email
+      or chats. It cannot click or type.
+
+  ( ) Control
+      It takes pictures of your main screen and sends them to the
+      model provider. It can also:
+      - click and type anywhere you can
+      - open and use any program on this computer, including the
+        Start menu, your browser, your files and a terminal
+      - paste whatever you last copied
+      What it does is done as you, and some of it cannot be undone.
+      Text on the screen, such as a web page or an email, can
+      mislead it. It will not ask you before each click or keystroke.
+
+Press Ctrl+Alt+Escape to stop it at any time.
+
+[ Allow for this turn ]  [ Allow for this session ]  [ Deny ]
+```
+
+For "this session", also say how long the grant lasts. Do not call `enable`
+from a tool, a hook or anything the model can trigger.
 
 ## When access ends
 
@@ -84,13 +126,21 @@ hook or anything the model can trigger.
 |---|---|
 | Your application called `disable`, cancelled the turn or closed the session | `stopped` |
 | The time ran out | `expired` |
-| A turn that used the screen finished | `task_finished` |
-| A turn failed | `task_failed` |
+| A turn that used the screen finished (grant for one turn) | `task_finished` |
+| A turn failed (grant for one turn) | `task_failed` |
 | The person pressed Ctrl+Alt+Escape | `emergency_stop` |
+| The screen was locked | `screen_locked` |
+| The computer slept | `computer_slept` |
 | The engine stopped or restarted | `not_enabled` |
 
-A turn that only answers in text does not use up the grant. A turn that took a
-screenshot or sent input does: grant access again for the next task.
+Each ending is written to the session journal as a `tool_control_updated`
+event with its reason, beside the record of what your application granted. An
+ending your application did not ask for is written the next time the engine
+handles a turn, a control request or a close for any session.
+
+A turn that only answers in text does not use up a grant for one turn. A turn
+that took a screenshot or sent input does: grant access again for the next
+task, or grant it for the session.
 
 One session holds the screen at a time. A second session gets a `busy` error
 until the first one ends its access.
@@ -102,8 +152,15 @@ again to see the result.
 
 - Each click, text entry, scroll or key press needs the newest screenshot, taken
   less than 30 seconds earlier.
-- Input goes only to the window that was in front when the screenshot was taken.
-  If another window comes to the front, the action is refused.
+- A click may land anywhere on the display: another window, the taskbar, the
+  Start menu, the desktop. Typing and key presses go to the window in front.
+- If a different window came to the front since the screenshot, the action is
+  refused, because the model would be acting on an old picture.
+- Input into the application that controls the agent is refused (error
+  `controlling_app`). That is the engine's own process and the processes that
+  started it, such as your application or the terminal it runs in, but not the
+  Windows desktop itself. An agent therefore cannot answer a question your
+  application asks the person.
 - Before each action there is a three-second countdown.
 - Text entry is limited to 256 characters of plain text, and key presses to
   navigation keys and a few editing shortcuts.
@@ -129,8 +186,13 @@ Both SDKs report these as their own error type (`ComputerUseError`):
   none is sent after access ends.
 - Text on the screen can contain instructions written by someone else, for
   example on a web page. Treat what the model does after reading the screen as
-  untrusted. Keep approvals on for agents that have input access, and do not give
-  such an agent tools that can do damage without a person's approval.
+  untrusted. With input access, a misled model can open programs and run
+  commands in a terminal as the person, outside any sandbox and outside the
+  approval rules of the other tools. Grant input only for tasks that need it,
+  for as short a time as the task needs.
+- Ctrl+V pastes whatever the person copied last, and the next screenshot shows
+  it to the model provider. Tell the person to clear the clipboard if it holds
+  something secret.
 - The tool refuses to act while a modifier key or a mouse button is held, so it
   does not interfere with a person who is typing.
 - Input is sent as the user who runs the engine. Windows does not let it reach

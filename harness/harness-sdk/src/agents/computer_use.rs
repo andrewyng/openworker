@@ -16,6 +16,9 @@ pub struct ComputerAccess {
     pub input: bool,
     /// Whole seconds, from one minute to one day.
     pub duration: Duration,
+    /// `false`: access ends with the first turn that uses it. `true`: it stays
+    /// for later turns of this session too, until `duration` runs out.
+    pub for_session: bool,
 }
 impl ComputerAccess {
     /// Look only, for five minutes.
@@ -23,6 +26,7 @@ impl ComputerAccess {
         Self {
             input: false,
             duration: Duration::from_secs(DEFAULT_SECONDS),
+            for_session: false,
         }
     }
     /// Look, click and type, for five minutes.
@@ -30,7 +34,14 @@ impl ComputerAccess {
         Self {
             input: true,
             duration: Duration::from_secs(DEFAULT_SECONDS),
+            for_session: false,
         }
+    }
+    /// Keep access for later turns of this session, not only the next one that
+    /// uses it. Set a `duration` long enough for the session.
+    pub fn for_session(mut self) -> Self {
+        self.for_session = true;
+        self
     }
     pub fn duration(mut self, duration: Duration) -> Self {
         self.duration = duration;
@@ -43,10 +54,13 @@ pub struct ComputerStatus {
     pub enabled: bool,
     /// Whether clicking and typing are allowed. Always `false` when not enabled.
     pub input: bool,
+    /// Whether access stays for later turns of this session. `false` when not enabled.
+    pub for_session: bool,
     /// Time left on the grant. `None` when not enabled.
     pub seconds_left: Option<u64>,
     /// Why access is off: `not_enabled`, `stopped`, `expired`, `task_finished`,
-    /// `task_failed` or `emergency_stop`. `None` when enabled.
+    /// `task_failed`, `emergency_stop`, `screen_locked` or `computer_slept`.
+    /// `None` when enabled.
     pub off_reason: Option<String>,
 }
 
@@ -118,6 +132,7 @@ fn enable_request(access: ComputerAccess) -> Result<Value, ComputerUseError> {
         "share_with_model": true,
         "allow_input": access.input,
         "duration_seconds": seconds,
+        "scope": if access.for_session { "session" } else { "turn" },
     }))
 }
 
@@ -128,6 +143,7 @@ fn status(value: &Value) -> Result<ComputerStatus, ComputerUseError> {
         Ok(ComputerStatus {
             enabled,
             input: value["control"].as_bool().ok_or_else(invalid)?,
+            for_session: value["consent"] == "session",
             seconds_left: Some(value["remaining_seconds"].as_u64().ok_or_else(invalid)?),
             off_reason: None,
         })
@@ -135,6 +151,7 @@ fn status(value: &Value) -> Result<ComputerStatus, ComputerUseError> {
         Ok(ComputerStatus {
             enabled,
             input: false,
+            for_session: false,
             seconds_left: None,
             off_reason: Some(value["reason"].as_str().unwrap_or("not_enabled").to_owned()),
         })
@@ -213,11 +230,11 @@ mod tests {
     fn a_grant_is_explicit_and_bounded() {
         assert_eq!(
             enable_request(ComputerAccess::view()).unwrap(),
-            json!({"action":"enable","share_with_model":true,"allow_input":false,"duration_seconds":300})
+            json!({"action":"enable","share_with_model":true,"allow_input":false,"duration_seconds":300,"scope":"turn"})
         );
         assert_eq!(
             enable_request(ComputerAccess::control().duration(Duration::from_secs(60))).unwrap(),
-            json!({"action":"enable","share_with_model":true,"allow_input":true,"duration_seconds":60})
+            json!({"action":"enable","share_with_model":true,"allow_input":true,"duration_seconds":60,"scope":"turn"})
         );
         for duration in [
             Duration::from_secs(0),
@@ -240,6 +257,7 @@ mod tests {
             ComputerStatus {
                 enabled: true,
                 input: true,
+                for_session: false,
                 seconds_left: Some(42),
                 off_reason: None
             }
@@ -249,9 +267,29 @@ mod tests {
             ComputerStatus {
                 enabled: false,
                 input: false,
+                for_session: false,
                 seconds_left: None,
                 off_reason: Some("emergency_stop".into())
             }
+        );
+        // Access kept for the session is reported, and asked for by name.
+        assert!(
+            status(
+                &json!({"enabled":true,"control":false,"consent":"session","remaining_seconds":9})
+            )
+            .unwrap()
+            .for_session
+        );
+        assert!(
+            !status(
+                &json!({"enabled":true,"control":false,"consent":"turn","remaining_seconds":9})
+            )
+            .unwrap()
+            .for_session
+        );
+        assert_eq!(
+            enable_request(ComputerAccess::view().for_session()).unwrap()["scope"],
+            "session"
         );
         // `disable` answers without a reason.
         assert_eq!(

@@ -9,16 +9,20 @@ export type ComputerAccess = {
   input: boolean;
   /** One minute to one day, as a whole number of seconds. Five minutes when omitted. */
   minutes?: number;
+  /** `true`: access stays for later turns of this session, until `minutes` run out. Otherwise it ends with the first turn that uses it. */
+  forSession?: boolean;
 };
 
 export type ComputerStatus = {
   enabled: boolean;
   /** Whether clicking and typing are allowed. Always `false` when not enabled. */
   input: boolean;
+  /** Whether access stays for later turns of this session. Always `false` when not enabled. */
+  forSession: boolean;
   /** Time left on the grant. Absent when not enabled. */
   secondsLeft?: number;
   /** Why access is off. Absent when enabled. */
-  offReason?: "not_enabled" | "stopped" | "expired" | "task_finished" | "task_failed" | "emergency_stop" | (string & {});
+  offReason?: "not_enabled" | "stopped" | "expired" | "task_finished" | "task_failed" | "emergency_stop" | "screen_locked" | "computer_slept" | (string & {});
 };
 
 export type ComputerUseErrorReason =
@@ -55,9 +59,9 @@ const REFUSALS: Record<string, ComputerUseErrorReason> = {
 function parseStatus(value: unknown): ComputerStatus {
   const v = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
   if (v.enabled === true && typeof v.control === "boolean" && Number.isSafeInteger(v.remaining_seconds) && (v.remaining_seconds as number) >= 0)
-    return { enabled: true, input: v.control, secondsLeft: v.remaining_seconds as number };
+    return { enabled: true, input: v.control, forSession: v.consent === "session", secondsLeft: v.remaining_seconds as number };
   if (v.enabled === false)
-    return { enabled: false, input: false, offReason: typeof v.reason === "string" ? v.reason : "not_enabled" };
+    return { enabled: false, input: false, forSession: false, offReason: typeof v.reason === "string" ? v.reason : "not_enabled" };
   throw new HarnessError("Protocol", "Invalid computer-use status");
 }
 
@@ -95,13 +99,15 @@ export class SessionComputerUse {
   async enable(access: ComputerAccess): Promise<ComputerStatus> {
     if (typeof access !== "object" || access === null || typeof access.input !== "boolean")
       throw new HarnessError("InvalidInput", "Say whether input is allowed: { input: true } or { input: false }");
-    const unknown = Object.keys(access).filter((key) => key !== "input" && key !== "minutes");
-    if (unknown.length > 0) throw new HarnessError("InvalidInput", "Screen access takes only input and minutes");
+    const unknown = Object.keys(access).filter((key) => key !== "input" && key !== "minutes" && key !== "forSession");
+    if (unknown.length > 0) throw new HarnessError("InvalidInput", "Screen access takes only input, minutes and forSession");
+    if (access.forSession !== undefined && typeof access.forSession !== "boolean")
+      throw new HarnessError("InvalidInput", "forSession is true or false");
     const minutes = access.minutes === undefined ? DEFAULT_MINUTES : access.minutes;
     const seconds = typeof minutes === "number" ? minutes * 60 : NaN;
     if (!Number.isSafeInteger(seconds) || seconds < 60 || seconds > 86400)
       throw new HarnessError("InvalidInput", "Screen access lasts from 1 minute to 1440 minutes, as a whole number of seconds");
-    return parseStatus(await this.control({ action: "enable", share_with_model: true, allow_input: access.input, duration_seconds: seconds }));
+    return parseStatus(await this.control({ action: "enable", share_with_model: true, allow_input: access.input, duration_seconds: seconds, scope: access.forSession ? "session" : "turn" }));
   }
 
   async status(): Promise<ComputerStatus> {

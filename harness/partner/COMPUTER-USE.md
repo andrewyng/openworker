@@ -68,9 +68,13 @@ Each provider attempt gets fresh model-safe tool access facts, including whether
 screen access/input is enabled and how long remains. These override stale access
 errors in conversation history but do not authorize actions; normal approval and
 execution-time capability checks still apply. Status also reports an off reason
-(expired, task_finished, task_failed, stopped, emergency_stop, or not_enabled).
-Only the most recent ended lease's reason is retained in memory, not a durable
-history. Apps should show that reason and actual structured tool errors. A generic
+(expired, task_finished, task_failed, stopped, emergency_stop, screen_locked,
+computer_slept, or not_enabled). The watcher that handles the stop shortcut also
+ends the lease when the Windows session is locked or when a gap of more than ten
+seconds between two of its looks shows the machine slept. Only the most recent
+ended lease's reason is retained in memory; each ending is also returned once
+through `ended_records`, which the engine writes to that session's journal as a
+`tool_control_updated` event with source `tool`. Apps should show that reason and actual structured tool errors. A generic
 control-update journal event still omits arbitrary private control payloads.
 
 ## Observe → act → verify

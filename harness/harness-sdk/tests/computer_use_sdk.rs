@@ -80,6 +80,7 @@ async fn grant_read_change_and_end(managed: bool) {
         ComputerStatus {
             enabled: false,
             input: false,
+            for_session: false,
             seconds_left: None,
             off_reason: Some("not_enabled".into())
         }
@@ -119,6 +120,10 @@ async fn grant_read_change_and_end(managed: bool) {
         .unwrap();
     assert!(control.enabled && control.input, "{control:?}");
     assert!(control.seconds_left.unwrap() <= 60);
+    assert!(
+        !control.for_session,
+        "access is for one turn unless asked otherwise"
+    );
 
     // A grant outside the limits is refused before anything is sent, and the
     // access already granted stays as it was.
@@ -143,9 +148,39 @@ async fn grant_read_change_and_end(managed: bool) {
     // Now the other conversation may hold it.
     assert!(other.enable(ComputerAccess::view()).await.unwrap().enabled);
 
-    // Closing a session ends its access.
+    // Closing a session ends its access. The next grant is kept for the session.
+    let closed = second.id().to_owned();
     second.close().await.unwrap();
-    assert!(screen.enable(ComputerAccess::view()).await.unwrap().enabled);
+    // The engine ended that access itself, so it wrote the ending to the journal.
+    let journal = h
+        .client()
+        .request(
+            "event/read",
+            serde_json::json!({"session_id":closed,"after":0}),
+        )
+        .await
+        .unwrap();
+    let changes: Vec<_> = journal["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["type"] == "tool_control_updated")
+        .map(|e| e["data"].clone())
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            serde_json::json!({"tool":"computer.use","source":"trusted_app","change":{"action":"disable"}}),
+            serde_json::json!({"tool":"computer.use","source":"trusted_app","change":{"action":"enable","input":false,"duration_seconds":300,"scope":"turn","enabled":true}}),
+            serde_json::json!({"tool":"computer.use","source":"tool","change":{"action":"ended","reason":"stopped"}})
+        ]
+    );
+    let kept = screen
+        .enable(ComputerAccess::view().for_session())
+        .await
+        .unwrap();
+    assert!(kept.enabled && kept.for_session && !kept.input, "{kept:?}");
+    assert!(screen.status().await.unwrap().for_session);
 
     // The session journal keeps what was granted and ended, for audit. Reading
     // the status and refused grants leave no record.
@@ -168,7 +203,7 @@ async fn grant_read_change_and_end(managed: bool) {
             e["data"]["change"].clone()
         })
         .collect();
-    let granted = |input: bool, seconds: u64| serde_json::json!({"action":"enable","input":input,"duration_seconds":seconds,"enabled":true});
+    let granted = |input: bool, seconds: u64| serde_json::json!({"action":"enable","input":input,"duration_seconds":seconds,"scope":"turn","enabled":true});
     let ended = serde_json::json!({"action":"disable"});
     assert_eq!(
         changes,
@@ -177,7 +212,7 @@ async fn grant_read_change_and_end(managed: bool) {
             granted(true, 60),
             ended.clone(),
             ended,
-            granted(false, 300)
+            serde_json::json!({"action":"enable","input":false,"duration_seconds":300,"scope":"session","enabled":true})
         ]
     );
     h.shutdown().await.unwrap();

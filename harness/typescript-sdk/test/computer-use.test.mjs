@@ -32,15 +32,15 @@ const reason = (expected) => (error) => error instanceof ComputerUseError && err
 
 test("enable sends an explicit, bounded grant", async () => {
   const { screen, sent } = calls();
-  assert.deepEqual(await screen.enable({ input: false }), { enabled: true, input: false, secondsLeft: 300 });
-  assert.deepEqual(await screen.enable({ input: true, minutes: 1 }), { enabled: true, input: true, secondsLeft: 60 });
-  assert.deepEqual(await screen.enable({ input: false, minutes: 1440 }), { enabled: true, input: false, secondsLeft: 86400 });
-  assert.deepEqual(await screen.enable({ input: false, minutes: 1.5 }), { enabled: true, input: false, secondsLeft: 90 });
+  assert.deepEqual(await screen.enable({ input: false }), { enabled: true, input: false, forSession: false, secondsLeft: 300 });
+  assert.deepEqual(await screen.enable({ input: true, minutes: 1 }), { enabled: true, input: true, forSession: false, secondsLeft: 60 });
+  assert.deepEqual(await screen.enable({ input: false, minutes: 1440 }), { enabled: true, input: false, forSession: false, secondsLeft: 86400 });
+  assert.deepEqual(await screen.enable({ input: false, minutes: 1.5 }), { enabled: true, input: false, forSession: false, secondsLeft: 90 });
   assert.deepEqual(sent.map((m) => m.request), [
-    { action: "enable", share_with_model: true, allow_input: false, duration_seconds: 300 },
-    { action: "enable", share_with_model: true, allow_input: true, duration_seconds: 60 },
-    { action: "enable", share_with_model: true, allow_input: false, duration_seconds: 86400 },
-    { action: "enable", share_with_model: true, allow_input: false, duration_seconds: 90 },
+    { action: "enable", share_with_model: true, allow_input: false, duration_seconds: 300, scope: "turn" },
+    { action: "enable", share_with_model: true, allow_input: true, duration_seconds: 60, scope: "turn" },
+    { action: "enable", share_with_model: true, allow_input: false, duration_seconds: 86400, scope: "turn" },
+    { action: "enable", share_with_model: true, allow_input: false, duration_seconds: 90, scope: "turn" },
   ]);
   assert.ok(sent.every((m) => m.tool === "computer.use"));
 });
@@ -61,17 +61,23 @@ test("status and disable are typed", async () => {
   const { screen, sent } = calls(present, (request) => request.action === "status"
     ? { enabled: true, control: true, remaining_seconds: 42, scope: "primary_display", stop_shortcut: "Ctrl+Alt+Escape" }
     : { enabled: false });
-  assert.deepEqual(await screen.status(), { enabled: true, input: true, secondsLeft: 42 });
+  assert.deepEqual(await screen.status(), { enabled: true, input: true, forSession: false, secondsLeft: 42 });
+  // Access kept for the session is asked for by name and reported back.
+  const kept = calls(present, (request) => ({ enabled: true, control: false, consent: request.scope, remaining_seconds: 60 }));
+  assert.equal((await kept.screen.enable({ input: false, forSession: true })).forSession, true);
+  assert.equal((await kept.screen.enable({ input: false, forSession: false })).forSession, false);
+  assert.deepEqual(kept.sent.map((m) => m.request.scope), ["session", "turn"]);
+  await assert.rejects(kept.screen.enable({ input: false, forSession: "yes" }), { code: "InvalidInput" });
   assert.equal(await screen.disable(), undefined);
   assert.deepEqual(sent, [
     { tool: "computer.use", request: { action: "status" } },
     { tool: "computer.use", request: { action: "disable" } },
   ]);
   for (const [answer, expected] of [
-    [{ enabled: false, reason: "emergency_stop" }, { enabled: false, input: false, offReason: "emergency_stop" }],
-    [{ enabled: false }, { enabled: false, input: false, offReason: "not_enabled" }],
+    [{ enabled: false, reason: "emergency_stop" }, { enabled: false, input: false, forSession: false, offReason: "emergency_stop" }],
+    [{ enabled: false }, { enabled: false, input: false, forSession: false, offReason: "not_enabled" }],
     // An ended grant never reports input, whatever else the answer holds.
-    [{ enabled: false, control: true, remaining_seconds: 9 }, { enabled: false, input: false, offReason: "not_enabled" }],
+    [{ enabled: false, control: true, remaining_seconds: 9 }, { enabled: false, input: false, forSession: false, offReason: "not_enabled" }],
   ]) assert.deepEqual(await calls(present, () => answer).screen.status(), expected);
   for (const broken of [null, undefined, {}, "enabled", { enabled: "yes" }, { enabled: true }, { enabled: true, control: true }, { enabled: true, control: "yes", remaining_seconds: 5 }, { enabled: true, control: true, remaining_seconds: -1 }, { enabled: true, control: true, remaining_seconds: 1.5 }])
     await assert.rejects(calls(present, () => broken).screen.status(), { code: "Protocol" }, JSON.stringify(broken));
@@ -129,7 +135,7 @@ test("the standard engine grants, reads, changes and ends access", { skip: !host
   const first = await session(withTool);
   const second = await session(withTool);
   const screen = first.computerUse;
-  assert.deepEqual(await screen.status(), { enabled: false, input: false, offReason: "not_enabled" });
+  assert.deepEqual(await screen.status(), { enabled: false, input: false, forSession: false, offReason: "not_enabled" });
 
   const view = await screen.enable({ input: false });
   assert.equal(view.enabled, true);
@@ -150,7 +156,7 @@ test("the standard engine grants, reads, changes and ends access", { skip: !host
 
   await screen.disable();
   await screen.disable();
-  assert.deepEqual(await screen.status(), { enabled: false, input: false, offReason: "stopped" });
+  assert.deepEqual(await screen.status(), { enabled: false, input: false, forSession: false, offReason: "stopped" });
   assert.equal((await second.computerUse.enable({ input: false })).enabled, true);
 });
 
@@ -173,9 +179,13 @@ test("the example grants, ends and reports access without a model", { skip: !hos
   child.stderr.on("data", (chunk) => { output += chunk; });
   const code = await new Promise((resolve) => child.on("exit", resolve));
   assert.equal(code, 0, output);
-  assert.match(output, /granted: \{ enabled: true, input: false, secondsLeft: \d+ \}/);
-  assert.match(output, /now: \{ enabled: false, input: false, offReason: 'stopped' \}/);
+  assert.match(output, /granted: \{\s+enabled: true,\s+input: false,\s+forSession: false,\s+secondsLeft: \d+\s+\}/);
+  assert.match(output, /now: \{\s+enabled: false,\s+input: false,\s+forSession: false,\s+offReason: 'stopped'\s+\}/);
 });
+
+/** The words of a tool result. Before OPE-479 a screenshot result is a list of parts, not a string. */
+const words = (message) => typeof message.content === "string" ? message.content
+  : message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
 
 test("a screenshot reaches the model, input stays off, and access ends with the turn",
   { skip: !host || !windows || !process.env.OW_TS_COMPUTER_FIXTURE, timeout: 180000 }, async (t) => {
@@ -187,7 +197,7 @@ test("a screenshot reaches the model, input stays off, and access ends with the 
       const body = JSON.parse(raw);
       requests.push(body);
       const name = body.tools?.map((tool) => tool.function?.name).find((n) => n?.includes("computer")) ?? "computer__use";
-      const results = body.messages.filter((m) => m.role === "tool").map((m) => String(m.content));
+      const results = body.messages.filter((m) => m.role === "tool").map(words);
       const assistantTurns = body.messages.filter((m) => m.role === "assistant").length;
       const step = requests.length > 3 ? undefined
         : assistantTurns === 0 ? { action: "observe" }
@@ -236,13 +246,13 @@ test("a screenshot reaches the model, input stays off, and access ends with the 
     if (process.env.OW_TS_TOOL_IMAGE_ROLE) assert.deepEqual(images(requests[1]), [process.env.OW_TS_TOOL_IMAGE_ROLE]);
     const observed = requests[1].messages.find((m) => Array.isArray(m.content) && m.content.some((part) => part.type === "image_url"));
     assert.match(observed.content.find((part) => part.type === "image_url").image_url.url, /^data:image\/jpeg;base64,\/9j\//);
-    const results = requests[2].messages.filter((m) => m.role === "tool").map((m) => String(m.content));
+    const results = requests[2].messages.filter((m) => m.role === "tool").map(words);
     assert.match(results[0], /obs_[0-9a-f]{32}/);
     // View only: the typing was refused and nothing reached the window.
     assert.match(results[1], /input_disabled/);
     assert.deepEqual(await ask("read"), { text: "" });
 
-    assert.deepEqual(await desk.computerUse.status(), { enabled: false, input: false, offReason: "task_finished" });
+    assert.deepEqual(await desk.computerUse.status(), { enabled: false, input: false, forSession: false, offReason: "task_finished" });
     const later = await (await desk.send("Say hello.")).result();
     assert.equal(later.status, "completed");
     assert.deepEqual(images(requests.at(-1)), [], "a screenshot was sent after access ended");

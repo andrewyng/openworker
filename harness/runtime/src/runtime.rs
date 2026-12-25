@@ -675,6 +675,17 @@ impl Runtime {
         self.publish(e);
         Ok(())
     }
+    /// Access a tool ended itself (a deadline, a stop key, a finished turn) goes
+    /// in that session's journal, beside what the app granted. A session that
+    /// can no longer be written to is skipped: the ending already happened.
+    fn record_tool_endings(&self) {
+        for (tool, sid, change) in self.bundle.registry.ended_records() {
+            if change.to_string().len() <= 1000 {
+                let record = json!({"tool":tool,"source":"tool","change":change});
+                let _ = self.progress(&sid, "tool_control_updated", record);
+            }
+        }
+    }
     fn reject_unexecuted(
         &self,
         sid: &str,
@@ -2620,6 +2631,8 @@ impl Runtime {
                     }
                     self.progress(&sid, "tool_control_updated", record)?;
                 }
+                // An app that reads the status learns of an ending; so does the journal.
+                self.record_tool_endings();
                 if result.to_string().len() > 16000 {
                     bail!("Control response too large");
                 }
@@ -2628,6 +2641,7 @@ impl Runtime {
             "turn/cancel" => self.cancel_turn(&sid, text(&p, "turn_id", 80)?, None).await,
             "session/close" => {
                 self.bundle.registry.revoke(&sid);
+                self.record_tool_endings();
                 self.images.lock().unwrap().clear(&sid);
                 let s = self.store.lock().unwrap().get(&sid)?;
                 if s.turn.as_ref().is_some_and(|t| !terminal(&t.status)) {
@@ -2786,6 +2800,7 @@ impl Runtime {
                     rt.bundle
                         .registry
                         .turn_finished(&sid, t.status == "completed");
+                    rt.record_tool_endings();
                 }
                 let _ = rt.finish_job(&sid, &token).await;
             })
@@ -4063,6 +4078,25 @@ impl Runtime {
             hard_denial = Some(e.to_string());
             i.response = Some("deny".into());
             i.origin = Some("hard_policy".into());
+        } else if !needs_fresh_approval
+            && binding.is_some_and(|b| {
+                // Only the engine's own tools: a remote tool cannot claim consent.
+                self.bundle
+                    .tools
+                    .servers
+                    .get(&b.server)
+                    .is_some_and(|server| server.program == "$NATIVE")
+                    && self
+                        .bundle
+                        .registry
+                        .native(&b.tool)
+                        .is_some_and(|t| t.implementation.consent_covers_calls(sid))
+            })
+        {
+            // The user already answered once, through the app, for this turn or
+            // session. Asking again for every call would not add consent.
+            i.response = Some("once".into());
+            i.origin = Some("tool_consent".into());
         } else if !needs_fresh_approval
             && s.permissions.mode != Mode::Bypass
             && self.local_policy_allows(sid, alias, &args)
@@ -5480,6 +5514,7 @@ impl Runtime {
             bail!("Turn not current in session");
         }
         self.bundle.registry.revoke(sid);
+        self.record_tool_endings();
         self.images.lock().unwrap().clear(sid);
         if terminal(&t.status) {
             if let Some(c) = control {
@@ -5983,6 +6018,7 @@ impl Runtime {
             // Embedded hosts remain alive after shutdown. Revoke unused transient
             // capabilities too, not just those consumed by an active turn.
             self.bundle.registry.revoke(&s.id);
+            self.record_tool_endings();
             self.images.lock().unwrap().clear(&s.id);
             if s.sandbox.is_some()
                 // Recovery may have no in-memory MCP client, but still owns

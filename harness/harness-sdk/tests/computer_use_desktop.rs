@@ -268,7 +268,9 @@ async fn a_real_desktop_is_observed_clicked_typed_and_stopped() {
                 .memory(false)
                 .planning(false)
                 .scheduling(false)
-                .approvals(Approvals::Never)
+                // Every tool call waits for a person. Nobody answers in this test, so
+                // it completes only because the grant below stands in for the answer.
+                .approvals(Approvals::Always)
                 .default_model(Model::new("Fixture", "fixture")),
         )
         .await
