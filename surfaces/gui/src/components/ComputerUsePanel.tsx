@@ -7,6 +7,7 @@
 // state and passes on what the person chose. The helper refuses clicks and typing into
 // this window, so an agent that controls the screen cannot press these buttons.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
   answerComputerUseApp,
@@ -18,10 +19,19 @@ import {
   type ComputerUseStatus,
 } from "../api";
 import { shortPersonaName } from "../personaScope";
+import { Icon } from "./Icon";
 
 // Minutes and seconds, so the person sees it counting down.
 export const timeLeft = (seconds: number): string =>
   seconds >= 60 ? `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, "0")}s` : `${Math.max(0, seconds)}s`;
+
+// The chip in the top bar is small and always there: whole minutes are enough until the
+// last one, so it does not tick every second for an hour.
+export const chipTime = (seconds: number): string =>
+  seconds >= 60 ? `${Math.floor(seconds / 60)} min` : `${Math.max(0, seconds)}s`;
+
+/** The place in the conversation's top bar (`.main-topbar`) where the chip is drawn. */
+export const CHIP_SLOT = "computer-use-slot";
 
 const ENDINGS = ["stopped", "expired", "task_finished", "task_failed", "emergency_stop", "screen_locked", "computer_slept"];
 
@@ -117,6 +127,26 @@ export function ComputerUsePanel({
     }
   };
 
+  // The chip in the top bar: whether its details are open, and where the bar is.
+  const [open, setOpen] = useState(false);
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const chipRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const found = document.getElementById(CHIP_SLOT);
+    if (found !== slot) setSlot(found);
+  });
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: MouseEvent | KeyboardEvent) => {
+      if (event instanceof KeyboardEvent ? event.key === "Escape" : !chipRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", close);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", close);
+    };
+  }, [open]);
   if (!status || !status.available) return null;
   const access = status.access;
   const request = access?.app_request ?? null;
@@ -152,8 +182,70 @@ export function ComputerUsePanel({
       </span>
     ) : null;
 
+  // Who holds the screen: a small chip in the top bar, which covers nothing and is in the
+  // same place on every page. The sentence it stands for opens on a click. Pages without
+  // the top bar (Settings, the Inbox) get the chip in the window's top right corner.
+  const waiting = !!access && access.input && (!!request || access.paused);
+  const chip = access && (
+    <div
+      ref={chipRef}
+      className={
+        "pointer-events-auto relative flex items-center gap-1 rounded-full border border-lineStrong px-1 py-0.5 text-meta " +
+        (waiting ? "bg-panel text-muted" : "bg-warnSoft text-warnInk")
+      }
+      data-testid="computer-use-status"
+      data-input={access.input ? "control" : "view"}
+      onMouseDown={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <button
+        className="flex items-center gap-1.5 rounded-full px-2 py-0.5 whitespace-nowrap"
+        onClick={() => setOpen((was) => !was)}
+        aria-expanded={open}
+        title={t("computeruse.chip_details")}
+        data-testid="computer-use-chip"
+      >
+        <Icon name="monitor" size={13} />
+        <span>
+          {t(access.input ? "computeruse.chip_control" : "computeruse.chip_view")}
+          {" · "}
+          {waiting ? t("computeruse.chip_paused") : chipTime(access.seconds_left)}
+        </span>
+      </button>
+      <button
+        className="text-meta px-2.5 py-0.5 rounded-full border border-lineStrong bg-panel text-ink disabled:opacity-40"
+        disabled={busy}
+        onClick={() => send(stopComputerUse)}
+        data-testid="computer-use-stop"
+      >
+        {t("computeruse.stop")}
+      </button>
+      {open && (
+        <div
+          className="absolute right-0 top-full mt-2 w-[300px] max-w-[80vw] rounded-lg border border-lineStrong bg-panel text-ink shadow-xl px-3 py-2 text-meta leading-relaxed text-left whitespace-normal z-50"
+          data-testid="computer-use-details"
+        >
+          <div>{words(access.input ? "computeruse.status_control" : "computeruse.status_view", access)}</div>
+          <div className="text-muted">
+            {t(access.scope === "session" ? "computeruse.scope_session" : "computeruse.scope_turn")}
+            {" · "}
+            <span data-testid="computer-use-left">{t("computeruse.left", { time: timeLeft(access.seconds_left) })}</span>
+          </div>
+          {access.input && request && <div className="text-muted">{t("computeruse.asks_app", { name: request.name })}</div>}
+          {access.input && !request && access.paused && <div className="text-muted">{t("computeruse.paused")}</div>}
+          <div className="text-muted">{t("computeruse.stops_with", { shortcut: status.stop_shortcut })}</div>
+          {elsewhere(access) && <div className="text-muted">{elsewhere(access)}</div>}
+        </div>
+      )}
+    </div>
+  );
+
   return (
-    // Below the 48px top bar (`.main-topbar`), so the conversation's title stays readable.
+    <>
+    {chip && (slot ? createPortal(chip, slot) : (
+      <div className="fixed top-2.5 right-4 z-50 flex pointer-events-none" data-testid="computer-use-chip-corner">{chip}</div>
+    ))}
+    {/* Below the 48px top bar (`.main-topbar`), so the conversation's title stays readable. */}
     <div
       className="fixed inset-x-0 top-14 z-50 flex flex-col items-center gap-2 pointer-events-none"
       data-testid="computer-use-panel"
@@ -263,35 +355,6 @@ export function ComputerUsePanel({
         </div>
       )}
 
-      {access && (
-        <div
-          className="pointer-events-auto flex items-center gap-3 rounded-full border border-lineStrong bg-warnSoft text-warnInk px-4 py-1.5 text-meta shadow"
-          data-testid="computer-use-status"
-          data-input={access.input ? "control" : "view"}
-        >
-          <span>
-            {words(access.input ? "computeruse.status_control" : "computeruse.status_view", access)}
-            {" · "}
-            {t(access.scope === "session" ? "computeruse.scope_session" : "computeruse.scope_turn")}
-            {access.input && request ? ` · ${t("computeruse.asks_app", { name: request.name })}` : ""}
-            {access.input && !request && access.paused ? ` · ${t("computeruse.paused")}` : ""}
-            {" · "}
-            <span data-testid="computer-use-left">{t("computeruse.left", { time: timeLeft(access.seconds_left) })}</span>
-            {" · "}
-            {t("computeruse.stops_with", { shortcut: status.stop_shortcut })}
-            {elsewhere(access) && <>{" · "}{elsewhere(access)}</>}
-          </span>
-          <button
-            className="text-meta px-2.5 py-0.5 rounded-full border border-lineStrong bg-panel text-ink disabled:opacity-40"
-            disabled={busy}
-            onClick={() => send(stopComputerUse)}
-            data-testid="computer-use-stop"
-          >
-            {t("computeruse.stop")}
-          </button>
-        </div>
-      )}
-
       {ended && (
         <div
           className="pointer-events-auto flex items-center gap-3 rounded-full border border-line bg-panel text-muted px-4 py-1.5 text-meta shadow"
@@ -312,5 +375,6 @@ export function ComputerUsePanel({
         </div>
       )}
     </div>
+    </>
   );
 }

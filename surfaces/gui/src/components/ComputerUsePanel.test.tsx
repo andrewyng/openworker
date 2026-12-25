@@ -50,6 +50,9 @@ const show = async (status: ComputerUseStatus, hold = false) => {
   return view;
 };
 
+// The lines of the opened chip, joined with "|".
+const details = () => Array.from(screen.getByTestId("computer-use-details").children).map((line) => line.textContent).join("|");
+
 describe("ComputerUsePanel", () => {
   it("shows nothing when computer use is not offered or nothing is happening", async () => {
     await show({ ...base, available: false, reason: "Computer use is available on Windows only." });
@@ -127,12 +130,37 @@ describe("ComputerUsePanel", () => {
 
   it("shows who holds the screen, what for, the time left and the stop key", async () => {
     await show(access());
+    // A small chip: what was given and the minutes left. The sentence opens on a click.
     const strip = screen.getByTestId("computer-use-status");
-    expect(strip.textContent).toContain('The agent "Coworker" can control your screen · this session · 4 min 12s left · Ctrl+Alt+Escape stops');
+    expect(screen.getByTestId("computer-use-chip").textContent).toBe("Screen: control · 4 min");
     expect(strip.getAttribute("data-input")).toBe("control");
+    expect(screen.queryByTestId("computer-use-details")).toBeNull();
+    fireEvent.click(screen.getByTestId("computer-use-chip"));
+    expect(details()).toContain('The agent "Coworker" can control your screen|this session · 4 min 12s left|Ctrl+Alt+Escape stops');
+    // A click elsewhere closes it.
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByTestId("computer-use-details")).toBeNull();
     cleanup();
     await show(access({ input: false, scope: "turn", seconds_left: 9, agent: "" }));
-    expect(screen.getByTestId("computer-use-status").textContent).toContain("An agent can view your screen · this turn · 9s left");
+    expect(screen.getByTestId("computer-use-chip").textContent).toBe("Screen: view · 9s");
+    fireEvent.click(screen.getByTestId("computer-use-chip"));
+    expect(details()).toContain("An agent can view your screen|this turn · 9s left|Ctrl+Alt+Escape stops");
+  });
+
+  it("draws the chip in the top bar when there is one, and in the corner when there is not", async () => {
+    const bar = document.createElement("div");
+    bar.id = "computer-use-slot";
+    document.body.appendChild(bar);
+    try {
+      await show(access());
+      await waitFor(() => expect(bar.querySelector('[data-testid="computer-use-status"]')).toBeTruthy());
+      expect(screen.queryByTestId("computer-use-chip-corner")).toBeNull();
+    } finally {
+      cleanup();
+      bar.remove();
+    }
+    await show(access());
+    expect(screen.getByTestId("computer-use-chip-corner")).toBeTruthy();
   });
 
   it("names the default agent as the picker does, and a persona by its own name in quotes", async () => {
@@ -142,7 +170,8 @@ describe("ComputerUsePanel", () => {
     cleanup();
     await show(access({ agent: "Windows Security", agent_id: "p-1", app_request: { app: "c:\\x.exe", name: "x.exe" } }));
     expect(screen.getByTestId("computer-use-app").textContent).toContain('The agent "Windows Security" wants to click and type in x.exe');
-    expect(screen.getByTestId("computer-use-status").textContent).toContain('The agent "Windows Security" can control your screen');
+    fireEvent.click(screen.getByTestId("computer-use-chip"));
+    expect(details()).toContain('The agent "Windows Security" can control your screen');
   });
 
   it("names the conversation, with a way to open it, when it is not the one on screen", async () => {
@@ -165,12 +194,15 @@ describe("ComputerUsePanel", () => {
     api.getComputerUse.mockResolvedValue({ ...access(), access: { ...access().access!, session_title: "", session_agent: "cowork" } });
     render(<ComputerUsePanel sessionId="s2" onOpenSession={onOpen} />);
     await act(async () => undefined);
-    expect(screen.getByTestId("computer-use-status").textContent).toContain("Ctrl+Alt+Escape stops · In the conversation “untitled” · Open");
+    fireEvent.click(screen.getByTestId("computer-use-chip"));
+    expect(details()).toContain("Ctrl+Alt+Escape stops|In the conversation “untitled” · Open");
   });
 
   it("says when input is paused for an answer", async () => {
     await show(access({ paused: true }));
-    expect(screen.getByTestId("computer-use-status").textContent).toContain("paused for your answer");
+    expect(screen.getByTestId("computer-use-chip").textContent).toBe("Screen: control · paused");
+    fireEvent.click(screen.getByTestId("computer-use-chip"));
+    expect(details()).toContain("paused for your answer");
   });
 
   it("asks about a program by name and path, and passes the answer on", async () => {
@@ -179,7 +211,8 @@ describe("ComputerUsePanel", () => {
     await show(access({ paused: true, app_request: request }));
     expect(screen.getByTestId("computer-use-app").textContent).toContain('The agent "Coworker" wants to click and type in notepad.exe');
     expect(screen.getByTestId("computer-use-app-path").textContent).toBe("c:\\windows\\notepad.exe");
-    expect(screen.getByTestId("computer-use-status").textContent).toContain("asks to use notepad.exe");
+    fireEvent.click(screen.getByTestId("computer-use-chip"));
+    expect(details()).toContain("asks to use notepad.exe");
     fireEvent.click(screen.getByTestId("computer-use-app-always"));
     await waitFor(() => expect(api.answerComputerUseApp).toHaveBeenCalledWith("c:\\windows\\notepad.exe", "always"));
     await waitFor(() => expect(screen.queryByTestId("computer-use-app")).toBeNull());
@@ -235,6 +268,7 @@ describe("ComputerUsePanel", () => {
     api.getComputerUse.mockResolvedValue(access({ seconds_left: 61 }));
     render(<ComputerUsePanel />);
     await act(async () => undefined);
+    fireEvent.click(screen.getByTestId("computer-use-chip"));
     expect(screen.getByTestId("computer-use-left").textContent).toBe("1 min 01s left");
     api.getComputerUse.mockResolvedValue(access({ seconds_left: 59 }));
     await act(async () => { vi.advanceTimersByTime(1000); });

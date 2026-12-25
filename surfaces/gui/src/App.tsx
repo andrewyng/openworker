@@ -2419,6 +2419,8 @@ export function App() {
           {/* Right: session-settings icon (§23) + panel toggle. Model/mode/persona chrome is
               gone — the facts live in the subtitle, the controls in the composer (§22). */}
           <div className="main-topbar-side main-topbar-actions" onPointerDown={beginWindowDrag}>
+            {/* Where the computer-use chip is drawn (ComputerUsePanel, CHIP_SLOT). */}
+            <div id="computer-use-slot" className="flex items-center" />
             {railHidden && artifactCount > 0 && (
               <button
                 className="topbar-artifacts-btn"
