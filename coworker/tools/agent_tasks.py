@@ -491,7 +491,8 @@ def agent_task_tools(
             parent = registry.parent
             assert parent is not None
             child_registry = parent.registry.clone(
-                exclude={"spawn_agent", "agent_task_output", "agent_send", "agent_task_cancel", "explore"}
+                # computer_use: only the conversation's own agent may ask for the screen (OPE-486).
+                exclude={"spawn_agent", "agent_task_output", "agent_send", "agent_task_cancel", "explore", "computer_use"}
             )
             child = TurnEngine(
                 provider=child_provider,

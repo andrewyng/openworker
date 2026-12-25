@@ -100,6 +100,10 @@ PERSISTENT_AUTHORITY_TOOLS = {
 # The agent's way to ask for a site its commands cannot reach (OPE-219). It changes what the
 # sandbox lets out, so only a person answers it, and full access cannot grant it.
 NETWORK_ACCESS_TOOL = "request_network_access"
+# Computer use (OPE-486). The call itself always runs, because it cannot act without
+# screen access, and screen access is given only by a person in the desktop window
+# (`coworker/computer_use.py`). No mode, allowlist or reviewer takes part in that.
+COMPUTER_USE_TOOL = "computer_use"
 NETWORK_ACCESS_MAX_HOSTS = 5
 
 
@@ -830,6 +834,7 @@ class PermissionEngine:
             is_consequential(risk)
             or tool_name in PERSISTENT_AUTHORITY_TOOLS
             or tool_name == NETWORK_ACCESS_TOOL
+            or tool_name == COMPUTER_USE_TOOL
         )
 
         # SELF-PROTECTION FLOOR — runs before mode, allowlists and every auto-approve path,
@@ -850,6 +855,13 @@ class PermissionEngine:
             return Decision(
                 False, f"{self.mode.value} mode is read-only", needs_user=False
             )
+
+        # Computer use: nothing here approves or asks. The tool refuses every action
+        # until the person gave screen access in the desktop window, and it asks them
+        # there itself. Returned before the bypass modes and the reviewer on purpose, so
+        # neither can stand in for that person; the read-only modes above still deny it.
+        if tool_name == COMPUTER_USE_TOOL:
+            return Decision(True, "screen access is given by the person in the desktop app")
 
         # The dangerous mode clears every floor below that would otherwise reach a person.
         # Each clearance keeps its own reason so the record says which floor was crossed.

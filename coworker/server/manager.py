@@ -92,6 +92,7 @@ from ..mcp import (
 )
 from ..memory import MemorySettingsStore, MemoryStore, Scope, SQLiteMemoryStore
 from ..permissions import Mode
+from ..computer_use import TOOL_NAME as _COMPUTER_USE_TOOL
 from ..agents import list_agents as _list_agents
 from ..providers import (
     ProviderClient,
@@ -565,6 +566,16 @@ class SessionManager:
         # bindings), the Unattended toggle, and self-wake records.
         self.inbox = InboxStore(base / "inbox.json")
         self.inbox.on_change = self._inbox_item_changed
+        # Computer use (OPE-486): one for the whole server, because there is one desktop.
+        from ..computer_use import ComputerUse
+
+        self.computer_use = ComputerUse(
+            state_dir=base,
+            enabled=self.computer_use_enabled,
+            questions_open=self._questions_open,
+            notify=self._computer_use_changed,
+            record=self._audit_computer_use,
+        )
         self.inbox_routing = InboxRouting(base / "inbox_routing.json")
         self.unattended = UnattendedRegistry(base / "unattended.json")
         self.wakes = WakeStore(base / "wakes.json")
@@ -1032,6 +1043,7 @@ class SessionManager:
                 # The Code coworker's feature worktrees (2026-11-07): policy-driven, so
                 # the model never runs `git worktree` by hand.
                 *(self._worktree_tools(session_id) if ag.name == "code" else []),
+                *self._computer_use_tools(session_id, ag, record),
             ]
             or None,
             secrets=self.secrets,
@@ -1088,6 +1100,10 @@ class SessionManager:
         engine.delegated_approval = lambda args: self.worker_review_context(session_id, args)
         engine.reviewer_context = lambda: self.approval_context(session_id)
         engine.reviewer_owner_history = lambda: self.approval_owner_history(session_id, engine)
+        if engine.registry.get(_COMPUTER_USE_TOOL) is not None:
+            # The screenshot is attached per request from memory; a stopped turn ends access.
+            engine.tool_image_provider = lambda: self.computer_use.image_for(session_id)
+            engine._interrupt_hooks.append(lambda: self.computer_use.revoke(session_id))
         # An automation run rebuilt here (manual "Run now" over WS, durable resume) still
         # carries its task's standing allowances — the rules live on the task record.
         owning_task = self.task_store.task_for_run_session(session_id)
@@ -6168,6 +6184,7 @@ class SessionManager:
             "nav_layout": self._nav_layout(),
             "sessions_peek": self.sessions_peek(),
             "context_bar": self.context_bar(),
+            "computer_use": self.computer_use_enabled(),
             # #611: collapse/hide the live thinking stream while a turn runs (OFF by default so
             # existing users keep seeing it; the finalized reasoning still shows after the turn).
             "hide_reasoning_running": self.hide_reasoning_running(),
@@ -6241,6 +6258,89 @@ class SessionManager:
             return {"ok": False, "error": "sessions_peek must be a number"}
         self._save_prefs()
         return {"ok": True, "sessions_peek": self.sessions_peek()}
+
+    # -- Computer use (OPE-486) --------------------------------------------------------
+    def computer_use_enabled(self) -> bool:
+        """The Settings switch. Off by default; it only makes the tool available, and
+        every use still needs the person's answer in the window."""
+        return bool(self._prefs.get("computer_use", False))
+
+    def set_computer_use(self, enabled: Any) -> dict[str, Any]:
+        enabled = bool(enabled)
+        reason = self.computer_use.unavailable()
+        if enabled and reason:
+            return {"ok": False, "error": reason, "computer_use": self.computer_use.status()}
+        before = self.computer_use_enabled()
+        self._prefs["computer_use"] = enabled
+        self._save_prefs()
+        if not enabled:
+            self.computer_use.stop()
+        if before != enabled:
+            # The tool list is fixed when an engine is built: rebuild on the next turn.
+            for session_id in list(self._engines):
+                self._refresh_session_tools(session_id)
+            try:
+                self.audit_store.append({
+                    "session_id": "", "tool": _COMPUTER_USE_TOOL, "arguments": {},
+                    "stage": "computer_use_changed", "status": "raised" if enabled else "lowered",
+                    "reason": f"computer use switched {'on' if enabled else 'off'} in Settings",
+                })
+            except Exception:  # noqa: BLE001
+                pass
+        return {"ok": True, "computer_use": self.computer_use.status()}
+
+    def _computer_use_tools(self, session_id: str, ag: Any, record: Any) -> list[Any]:
+        """The tool for a conversation's own agent. Team workers do not get it in this
+        version, and a subagent never does (see `agent_task_tools`)."""
+        if not self.computer_use.offered():
+            return []
+        if ((record.team if record else {}) or {}).get("role") == "worker":
+            return []
+
+        def attended() -> bool:
+            # A person is at the window with this conversation open, and it is not set
+            # to run without them.
+            from ..unattended import normalize_attendance
+
+            return (
+                self.has_session_clients(session_id)
+                and normalize_attendance(self.unattended.attendance(session_id)) == "attended"
+            )
+
+        def cancelled() -> bool:
+            engine = self._engines.get(session_id)
+            return engine is None or engine._cancel.is_set()
+
+        return [
+            self.computer_use.tool_for(
+                session_id, agent=getattr(ag, "title", "") or ag.name, attended=attended, cancelled=cancelled
+            )
+        ]
+
+    def _questions_open(self) -> bool:
+        """Whether a question waits for the person in a conversation that is running now.
+        While one does, no agent may click or type. Items left in the Inbox by a
+        conversation that is not running do not count: they would pause everyone for good."""
+        return any(item.session_id in self._running_sessions for item in self.inbox.pending())
+
+    def _computer_use_changed(self) -> None:
+        if self._loop is None:
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(self.broadcast_event({"type": "computer_use"}), self._loop)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _audit_computer_use(self, session_id: str, change: dict[str, Any]) -> None:
+        """What was given or ended, never screen content."""
+        try:
+            self.audit_store.append({
+                "session_id": session_id, "tool": _COMPUTER_USE_TOOL, "arguments": change,
+                "stage": "computer_use", "status": str(change.get("action") or ""),
+                "reason": str(change.get("reason") or ""), "actor": self.session_actor(session_id),
+            })
+        except Exception:  # noqa: BLE001
+            pass
 
     def context_bar(self) -> bool:
         """Whether the composer shows the context-window fill bar. OFF by default (owner
@@ -8247,6 +8347,8 @@ class SessionManager:
         # queued check on a closed store first; the start-up checks stop between sessions.
         self._obs_closing.set()
         self._scope_pool.shutdown(wait=False, cancel_futures=True)
+        # The helper program holds the screen access: it goes first.
+        await asyncio.to_thread(self.computer_use.close)
         # Sandboxes first: each holds a container or a sandboxed process that nobody else
         # would remove once this server is gone.
         await asyncio.to_thread(self._close_all_sandboxes)
@@ -9018,6 +9120,8 @@ class SessionManager:
 
     def mark_idle(self, session_id: str) -> None:
         self._running_sessions.discard(session_id)
+        # Screen access given for one turn ends with the turn that used it (OPE-486).
+        self.computer_use.turn_finished(session_id)
         if session_id in self.wakes.stopped_sessions:
             self.wakes.cancel_sleep(session_id, "the user stopped the session")
         if session_id in self._stale_engines:
@@ -10669,6 +10773,7 @@ class SessionManager:
     def delete_session(self, session_id: str) -> dict[str, Any]:
         if session_id.startswith("__"):
             return {"ok": False, "error": "internal sessions cannot be deleted here"}
+        self.computer_use.revoke(session_id)
         engine = self._drop_engine(session_id)
         if engine is not None:
             try:

@@ -1029,6 +1029,50 @@ def create_app(manager: SessionManager) -> FastAPI:
     def session_remove_site(session_id: str, host: str) -> dict[str, Any]:
         return manager.remove_session_site(session_id, host)
 
+    # Computer use (OPE-486). These are what the desktop window calls after the person
+    # chose; nothing else gives screen access. The status covers the whole server:
+    # there is one desktop, and one conversation at a time holds it.
+    @app.get("/v1/computer-use")
+    def computer_use_status() -> dict[str, Any]:
+        return manager.computer_use.status()
+
+    @app.post("/v1/computer-use/consent")
+    def computer_use_consent(body: dict) -> dict[str, Any]:
+        body = body or {}
+        answer = manager.computer_use.answer_consent(
+            str(body.get("id", "")),
+            allow=body.get("allow") is True,
+            input=body.get("input") is True,
+            scope=str(body.get("scope") or "turn"),
+        )
+        return {**answer, "computer_use": manager.computer_use.status()}
+
+    @app.post("/v1/computer-use/app")
+    def computer_use_app(body: dict) -> dict[str, Any]:
+        body = body or {}
+        answer = manager.computer_use.answer_app(str(body.get("app", "")), str(body.get("answer", "")))
+        return {**answer, "computer_use": manager.computer_use.status()}
+
+    @app.post("/v1/computer-use/app/forget")
+    def computer_use_forget_app(body: dict) -> dict[str, Any]:
+        return manager.computer_use.forget_app(str((body or {}).get("app", "")))
+
+    @app.post("/v1/computer-use/stop")
+    def computer_use_stop() -> dict[str, Any]:
+        return {**manager.computer_use.stop(), "computer_use": manager.computer_use.status()}
+
+    @app.post("/v1/computer-use/hold")
+    def computer_use_hold(body: dict) -> dict[str, Any]:
+        body = body or {}
+        token = str(body.get("token", ""))
+        if body.get("release") is True:
+            return manager.computer_use.release(token)
+        return manager.computer_use.hold(token)
+
+    @app.post("/v1/settings/computer-use")
+    def settings_set_computer_use(body: dict) -> dict[str, Any]:
+        return manager.set_computer_use((body or {}).get("computer_use", False))
+
     @app.get("/v1/sessions/{session_id}/artifacts")
     def session_artifacts(session_id: str) -> dict[str, Any]:
         return {"artifacts": manager.list_artifacts(session_id)}

@@ -109,6 +109,8 @@ def is_external_read(tool_name: str, arguments: dict[str, Any], metadata: Any = 
         return True  # web_fetch, web_search, browser_open_url, enrichment lookups
     if tool_name.startswith("browser_") or tool_name in _DOWNLOAD_TOOLS:
         return True
+    if tool_name == "computer_use":
+        return True  # whatever is on the screen: a web page, an email, a document
     if getattr(metadata, "category", "") == "mcp" or tool_name.startswith("mcp__"):
         return True
     try:
