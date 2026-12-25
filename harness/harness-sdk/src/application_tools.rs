@@ -20,6 +20,42 @@ pub struct Tool {
     schema: Value,
     version: String,
     handler: Option<Handler>,
+    lease: Option<LeaseHandler>,
+}
+type LeaseHandler =
+    Arc<dyn Fn(LeaseEvent) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+
+/// What the engine tells the application about a tool whose access is granted
+/// somewhere the engine cannot see, such as a screen on the user's machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LeaseEvent {
+    /// The engine is about to send the stored image to the model. Answer whether
+    /// sharing is still on. No answer within two seconds counts as "no".
+    ImageCheck { session_id: String },
+    /// A turn ended. Access given for one turn ends where it was granted.
+    TurnFinished { session_id: String, completed: bool },
+    /// A turn was cancelled or the session closed. End the access.
+    Revoked { session_id: String },
+}
+/// Access as the application last saw it, reported with `Harness::report_tool_access`.
+#[derive(Clone, Debug, Default)]
+pub struct ToolAccess {
+    /// Counts up with every report for this session. The engine ignores a report
+    /// that is not newer than the one it holds.
+    pub number: u64,
+    pub enabled: bool,
+    /// The engine ends the access by its own clock after this long.
+    pub remaining_seconds: u64,
+    /// Short facts for the model: is access on, how long is left. No screen content.
+    pub status: Option<Value>,
+    /// The person agreed once to every call, so the engine asks for no approval per call.
+    pub consent_covers_calls: bool,
+    /// The access is as it was (a pause, for example): an image the model has not
+    /// seen yet may still be sent. Otherwise the engine drops the image it holds.
+    pub keeps_images: bool,
+    /// What was granted or how it ended, for the session journal: a few short
+    /// words and numbers, never screen content.
+    pub record: Option<Value>,
 }
 impl Tool {
     pub fn new(name: impl Into<String>) -> Self {
@@ -29,6 +65,7 @@ impl Tool {
             schema: json!({"type":"object","properties":{},"additionalProperties":false}),
             version: "1".into(),
             handler: None,
+            lease: None,
         }
     }
     pub fn description(mut self, text: impl Into<String>) -> Self {
@@ -52,6 +89,19 @@ impl Tool {
             let work = handler(args, context);
             Box::pin(async move { work.await.map(ToolImageResult::without_image) })
         }));
+        self
+    }
+    /// Marks the tool as one whose access is granted outside the engine, and
+    /// answers the engine's questions about it. The engine then sends this tool's
+    /// images to the model only while the application reports access as on, and
+    /// asks once more just before each send. The returned value is used for
+    /// `LeaseEvent::ImageCheck` only.
+    pub fn lease<F, Fut>(mut self, handler: F) -> Self
+    where
+        F: Fn(LeaseEvent) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = bool> + Send + 'static,
+    {
+        self.lease = Some(Arc::new(move |event| Box::pin(handler(event))));
         self
     }
     /// A handler whose result can carry one image for the model to look at, for
@@ -141,6 +191,7 @@ impl ToolContext {
 pub(crate) struct ApplicationTools {
     owner: String,
     handlers: Mutex<BTreeMap<String, (openworker_tools::ToolDescriptor, Handler)>>,
+    leases: Mutex<BTreeMap<String, LeaseHandler>>,
     running: Mutex<BTreeMap<String, CancellationToken>>,
     stop: CancellationToken,
     registration: tokio::sync::Mutex<()>,
@@ -158,6 +209,7 @@ impl ApplicationTools {
         let state = Arc::new(Self {
             owner: openworker_runtime::id("app"),
             handlers: Default::default(),
+            leases: Default::default(),
             running: Default::default(),
             stop: CancellationToken::new(),
             registration: Default::default(),
@@ -208,7 +260,16 @@ impl ApplicationTools {
         }
         let _registration = self.registration.lock().await;
         let mut values = vec![];
+        let mut leases = vec![];
         for tool in tools {
+            if let Some(lease) = tool.lease {
+                if client.info()["capabilities"]["application_tool_leases"] != true {
+                    return Err(Error::Setup(
+                        "Runtime does not support leased application tools; update the bundled harness".into(),
+                    ));
+                }
+                leases.push((format!("{namespace}.{}", tool.name), lease));
+            }
             let descriptor = openworker_tools::ToolDescriptor {
                 qualified_name: format!("{namespace}.{}", tool.name),
                 description: tool.description,
@@ -231,8 +292,12 @@ impl ApplicationTools {
                 }
             }
         }
-        let request =
+        let mut request =
             json!({"owner":self.owner,"tools":values.iter().map(|(d,_)|d).collect::<Vec<_>>()});
+        if !leases.is_empty() {
+            request["leased"] = json!(leases.iter().map(|(name, _)| name).collect::<Vec<_>>());
+            self.leases.lock().unwrap().extend(leases);
+        }
         {
             let mut handlers = self.handlers.lock().unwrap();
             for (descriptor, handler) in values {
@@ -246,13 +311,77 @@ impl ApplicationTools {
             if matches!(error, Error::Remote(_) | Error::InvalidInput(_)) {
                 let mut handlers = self.handlers.lock().unwrap();
                 for descriptor in request["tools"].as_array().unwrap() {
-                    handlers.remove(descriptor["qualified_name"].as_str().unwrap());
+                    let name = descriptor["qualified_name"].as_str().unwrap();
+                    handlers.remove(name);
+                    self.leases.lock().unwrap().remove(name);
                 }
             }
             return Err(error);
         }
         client.inner.registrations.lock().unwrap().push(request);
         Ok(())
+    }
+    /// Tells the engine what access one session of a leased tool has now.
+    pub async fn report_access(
+        &self,
+        client: &HarnessClient,
+        tool: &str,
+        session_id: &str,
+        access: ToolAccess,
+    ) -> Result<()> {
+        if !self.leases.lock().unwrap().contains_key(tool) {
+            return Err(Error::InvalidInput(
+                "Not a leased application tool on this handle".into(),
+            ));
+        }
+        let mut report = json!({"owner":self.owner,"tool":tool,"session_id":session_id,
+            "number":access.number,"enabled":access.enabled,"remaining_seconds":access.remaining_seconds,
+            "consent_covers_calls":access.consent_covers_calls,"keeps_images":access.keeps_images});
+        if let Some(status) = access.status {
+            report["status"] = status;
+        }
+        if let Some(record) = access.record {
+            report["record"] = record;
+        }
+        client.callback_message("application/lease", report).await
+    }
+    fn lease_event(self: &Arc<Self>, client: Weak<crate::Handle>, value: Value) {
+        let handler = value["tool"]
+            .as_str()
+            .and_then(|name| self.leases.lock().unwrap().get(name).cloned());
+        let (Some(handler), Some(session_id)) = (handler, value["session_id"].as_str()) else {
+            return;
+        };
+        let session_id = session_id.to_owned();
+        let event = match (value["kind"].as_str(), value["notice"].as_str()) {
+            (Some("lease_check"), _) => LeaseEvent::ImageCheck { session_id },
+            (_, Some("turn_finished")) => LeaseEvent::TurnFinished {
+                session_id,
+                completed: value["completed"] == true,
+            },
+            (_, Some("revoke")) => LeaseEvent::Revoked { session_id },
+            _ => return,
+        };
+        let owner = self.owner.clone();
+        tokio::spawn(async move {
+            use futures_util::FutureExt;
+            let check = matches!(event, LeaseEvent::ImageCheck { .. });
+            // A handler that breaks or takes too long is a "no".
+            let allowed = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                std::panic::AssertUnwindSafe(handler(event)).catch_unwind(),
+            )
+            .await
+            .is_ok_and(|answer| answer.unwrap_or(false));
+            if let (true, Some(inner)) = (check, client.upgrade()) {
+                let _ = HarnessClient { inner }
+                    .callback_message(
+                        "application/lease_check",
+                        json!({"owner":owner,"invocation_id":value["invocation_id"],"allowed":allowed}),
+                    )
+                    .await;
+            }
+        });
     }
     pub fn stop(&self) {
         self.stop.cancel();
@@ -263,6 +392,9 @@ impl ApplicationTools {
     fn accept(self: &Arc<Self>, client: Weak<crate::Handle>, value: Value) {
         if value["owner"] != self.owner {
             return;
+        }
+        if matches!(value["kind"].as_str(), Some("lease_check" | "lease_notice")) {
+            return self.lease_event(client, value);
         }
         let Some(id) = value["invocation_id"].as_str().map(str::to_owned) else {
             return;

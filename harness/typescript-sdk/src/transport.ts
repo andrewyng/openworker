@@ -86,6 +86,8 @@ export class Transport {
       ![
         "application/result",
         "application/progress",
+        "application/lease",
+        "application/lease_check",
         "provider/auth/result",
         "review/context/result",
         "safety/result",

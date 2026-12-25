@@ -1107,13 +1107,22 @@ impl Runtime {
             }
             self.publish(event);
             let request = async {
+                // Asked before the lock: a tool may have to ask the user's machine.
+                let holder = self.images.lock().unwrap().owner(sid).map(str::to_owned);
+                let allowed = match holder.as_deref().and_then(|name| self.bundle.registry.native(name)) {
+                    Some(tool) => tool.implementation.images_allowed_now(sid).await,
+                    None => false,
+                };
                 let history = {
                     let mut images = self.images.lock().unwrap();
                     if images.owner(sid).is_some_and(|name| {
-                        self.bundle
-                            .registry
-                            .native(name)
-                            .is_none_or(|t| !t.implementation.images_allowed(sid))
+                        !allowed
+                            || holder.as_deref() != Some(name)
+                            || self
+                                .bundle
+                                .registry
+                                .native(name)
+                                .is_none_or(|t| !t.implementation.images_allowed(sid))
                     }) {
                         images.clear(sid);
                     }

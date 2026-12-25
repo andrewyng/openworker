@@ -173,3 +173,147 @@ async fn an_image_the_engine_does_not_accept_fails_the_call_and_stores_nothing()
     assert_eq!(holds(&root, page.as_bytes()), Vec::<String>::new());
     assert_eq!(holds(&root, b"ephemeral_image"), Vec::<String>::new());
 }
+
+/// A tool whose access is granted on another machine. Returns whether the engine
+/// kept a note about an image, how often it asked before sending one, and the
+/// notices it sent.
+async fn leased_run(access: Option<openworker_sdk::ToolAccess>) -> (bool, usize, Vec<openworker_sdk::LeaseEvent>) {
+    use openworker_sdk::LeaseEvent;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let h = Harness::builder()
+        .state_dir(root.join("state"))
+        .executable(env!("CARGO_BIN_EXE_sdk-test-host"))
+        .session_dir(root.join("sessions"))
+        .scratch_dir(root.join("scratch"))
+        .sandbox(Sandbox::Off)
+        .scripted(true)
+        .start()
+        .await
+        .unwrap();
+    assert_eq!(
+        h.client().info()["capabilities"]["application_tool_leases"],
+        true
+    );
+    let encoded = STANDARD.encode(pixels());
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (image, seen) = (encoded.clone(), events.clone());
+    h.register_tools(
+        "app",
+        [Tool::new("screen")
+            .description("Look at the screen.")
+            .image_handler(move |_, _| {
+                let image = image.clone();
+                async move { Ok(ToolImageResult::new(json!({"seen":"a window"}), "image/png", image)) }
+            })
+            .lease(move |event| {
+                seen.lock().unwrap().push(event);
+                async { true }
+            })],
+    )
+    .await
+    .unwrap();
+    let agent = h
+        .create_agent(
+            Agent::new("worker")
+                .instructions("Use the tool.")
+                .memory(false)
+                .planning(false)
+                .scheduling(false)
+                .tool("app.screen")
+                .approvals(Approvals::Never),
+        )
+        .await
+        .unwrap();
+    let session = agent.new_session().await.unwrap();
+    // Another tool on this handle cannot be reported for.
+    assert!(h
+        .report_tool_access("app.other", session.id(), Default::default())
+        .await
+        .is_err());
+    if let Some(access) = access {
+        h.report_tool_access("app.screen", session.id(), access)
+            .await
+            .unwrap();
+    }
+    let look = json!({"name":"app__screen","arguments":{}});
+    let result = session
+        .send(format!("TEST_RESOURCE_GRANTS {}", json!([look.clone(), look])))
+        .await
+        .unwrap()
+        .result()
+        .await
+        .unwrap();
+    assert_eq!(result.status, RunStatus::Completed);
+    let id = session.id().to_string();
+    // The notice about the finished turn arrives after the result.
+    for _ in 0..100 {
+        if events.lock().unwrap().iter().any(|e| matches!(e, LeaseEvent::TurnFinished { .. })) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    h.shutdown().await.unwrap();
+    assert_eq!(holds(&root, encoded[..200].as_bytes()), Vec::<String>::new());
+    let events = events.lock().unwrap().clone();
+    assert!(events.iter().all(|event| match event {
+        LeaseEvent::ImageCheck { session_id }
+        | LeaseEvent::TurnFinished { session_id, .. }
+        | LeaseEvent::Revoked { session_id } => *session_id == id,
+    }));
+    let checks = events
+        .iter()
+        .filter(|e| matches!(e, LeaseEvent::ImageCheck { .. }))
+        .count();
+    let notices = events
+        .into_iter()
+        .filter(|e| !matches!(e, LeaseEvent::ImageCheck { .. }))
+        .collect();
+    (!holds(&root, b"ephemeral_image").is_empty(), checks, notices)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leased_tool_with_no_access_reported_has_its_image_dropped_unasked() {
+    let (noted, checks, notices) = leased_run(None).await;
+    assert!(!noted, "an image was kept without access");
+    assert_eq!(checks, 0);
+    assert!(notices.contains(&openworker_sdk::LeaseEvent::TurnFinished {
+        session_id: match &notices[0] {
+            openworker_sdk::LeaseEvent::TurnFinished { session_id, .. } => session_id.clone(),
+            other => panic!("unexpected {other:?}"),
+        },
+        completed: true
+    }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leased_tool_with_access_is_asked_before_each_send_of_its_image() {
+    let access = openworker_sdk::ToolAccess {
+        number: 1,
+        enabled: true,
+        remaining_seconds: 120,
+        status: Some(json!({"enabled":true,"control":false})),
+        consent_covers_calls: true,
+        ..Default::default()
+    };
+    let (noted, checks, notices) = leased_run(Some(access)).await;
+    assert!(noted, "the image was not kept while access was on");
+    // One image after each of the two looks, each asked about before it was sent.
+    assert!(checks >= 2, "asked {checks} times");
+    assert!(matches!(
+        notices.as_slice(),
+        [openworker_sdk::LeaseEvent::TurnFinished { completed: true, .. }]
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leased_tool_whose_access_ended_has_its_image_dropped() {
+    let access = openworker_sdk::ToolAccess {
+        number: 1,
+        enabled: false,
+        ..Default::default()
+    };
+    let (noted, checks, _) = leased_run(Some(access)).await;
+    assert!(!noted);
+    assert_eq!(checks, 0);
+}

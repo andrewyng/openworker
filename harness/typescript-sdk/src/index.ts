@@ -49,6 +49,8 @@ import {
   type ProviderAuth,
   type ApplicationTools,
   type ApplicationTool,
+  type LeaseEvent,
+  type ToolAccess,
   type McpServer,
   type MessageInput,
   type ControlInput,
@@ -296,7 +298,22 @@ export class Harness {
     // Install before registration can make the proxy available to an existing agent.
     for (const [name, tool] of Object.entries(registration.tools))
       this.callbacks.set(`${registration.namespace}.${name}`, tool);
-    const wire = { owner: this.callbackOwner, tools: descriptors };
+    const leased = Object.entries(registration.tools)
+      .filter(([, tool]) => typeof tool.lease === "function")
+      .map(([name]) => `${registration.namespace}.${name}`);
+    if (leased.length && this.capabilities.application_tool_leases !== true) {
+      for (const descriptor of descriptors)
+        this.callbacks.delete(descriptor.qualified_name);
+      throw new HarnessError(
+        "Setup",
+        "Update the bundled runtime to use leased application tools",
+      );
+    }
+    const wire = {
+      owner: this.callbackOwner,
+      tools: descriptors,
+      ...(leased.length ? { leased } : {}),
+    };
     try {
       await this.request("application/register", wire);
     } catch (error) {
@@ -310,9 +327,81 @@ export class Harness {
     }
     this.transport.rememberApplicationRegistration(wire);
   }
+  /**
+   * Reports what access one session of a leased tool has now. `tool` is the
+   * name with its namespace, such as `app.computer_use`. Report every change,
+   * with a higher `number` each time.
+   */
+  async reportToolAccess(
+    tool: string,
+    sessionId: string,
+    access: ToolAccess,
+  ): Promise<void> {
+    if (typeof this.callbacks.get(tool)?.lease !== "function")
+      throw new HarnessError(
+        "InvalidInput",
+        "Not a leased application tool on this handle",
+      );
+    await this.transport.callbackMessage("application/lease", {
+      owner: this.callbackOwner,
+      tool,
+      session_id: sessionId,
+      number: access.number,
+      enabled: access.enabled,
+      remaining_seconds: access.remainingSeconds,
+      consent_covers_calls: access.consentCoversCalls === true,
+      keeps_images: access.keepsImages === true,
+      ...(access.status ? { status: access.status } : {}),
+      ...(access.record ? { record: access.record } : {}),
+    });
+  }
+  private async leaseEvent(event: Record<string, unknown>): Promise<void> {
+    const tool = this.callbacks.get(String(event.tool));
+    const sessionId = event.session_id;
+    if (typeof tool?.lease !== "function" || typeof sessionId !== "string")
+      return;
+    const check = event.kind === "lease_check";
+    const told: LeaseEvent | undefined = check
+      ? { kind: "imageCheck", sessionId }
+      : event.notice === "turn_finished"
+        ? { kind: "turnFinished", sessionId, completed: event.completed === true }
+        : event.notice === "revoke"
+          ? { kind: "revoked", sessionId }
+          : undefined;
+    if (!told) return;
+    // A handler that throws or takes too long is a "no".
+    let allowed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      allowed =
+        (await Promise.race([
+          Promise.resolve().then(() => tool.lease!(told)),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), 2000);
+          }),
+        ])) === true;
+    } catch {
+      allowed = false;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (check && typeof event.invocation_id === "string")
+      await this.transport
+        .callbackMessage("application/lease_check", {
+          owner: this.callbackOwner,
+          invocation_id: event.invocation_id,
+          allowed,
+        })
+        .catch(() => {});
+  }
   private async applicationEvent(
     event: Record<string, unknown>,
   ): Promise<void> {
+    if (
+      event.owner === this.callbackOwner &&
+      (event.kind === "lease_check" || event.kind === "lease_notice")
+    )
+      return this.leaseEvent(event);
     if (
       event.owner !== this.callbackOwner ||
       typeof event.invocation_id !== "string"

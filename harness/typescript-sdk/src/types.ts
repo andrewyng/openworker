@@ -96,6 +96,36 @@ export interface ApplicationTool {
     arguments_: Record<string, Json>,
     context: ToolContext,
   ): Promise<Json | ToolImageResult> | Json | ToolImageResult;
+  /**
+   * Marks the tool as one whose access is granted outside the engine, such as a
+   * screen on the user's machine, and answers the engine's questions about it.
+   * The engine then sends this tool's images to the model only while the
+   * application reports access as on (`reportToolAccess`), and asks once more
+   * just before each send. Return whether sharing is still on for an
+   * `imageCheck`; no answer within two seconds counts as "no".
+   */
+  lease?(event: LeaseEvent): Promise<boolean | void> | boolean | void;
+}
+/** What the engine tells the application about a leased tool. */
+export type LeaseEvent =
+  | { kind: "imageCheck"; sessionId: string }
+  | { kind: "turnFinished"; sessionId: string; completed: boolean }
+  | { kind: "revoked"; sessionId: string };
+/** Access as the application last saw it. */
+export interface ToolAccess {
+  /** Counts up with every report for this session. An older report is ignored. */
+  number: number;
+  enabled: boolean;
+  /** The engine ends the access by its own clock after this long. */
+  remainingSeconds: number;
+  /** Short facts for the model: is access on, how long is left. No screen content. */
+  status?: Record<string, Json>;
+  /** The person agreed once to every call, so the engine asks for no approval per call. */
+  consentCoversCalls?: boolean;
+  /** The access is as it was (a pause): an image the model has not seen may still be sent. */
+  keepsImages?: boolean;
+  /** What was granted or how it ended, for the session journal: a few short words and numbers. */
+  record?: Record<string, string | number | boolean>;
 }
 const toolImageResult: unique symbol = Symbol.for("openworker.toolImageResult");
 /** Explicit image output. Pixels are ephemeral model context, not journal data. */

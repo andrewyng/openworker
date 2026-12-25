@@ -160,6 +160,16 @@ pub trait Tool: Send + Sync {
     fn images_allowed(&self, _session_id: &str) -> bool {
         true
     }
+    /// The same question, asked just before a stored image is sent to a model,
+    /// for a tool whose consent lives somewhere else (on the user's machine, for
+    /// an engine on a server) and that has to ask there. Must answer within a
+    /// few seconds, and "no" when it cannot find out.
+    fn images_allowed_now<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        Box::pin(async move { self.images_allowed(session_id) })
+    }
 }
 
 #[cfg(test)]

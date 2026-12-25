@@ -56,6 +56,8 @@ impl CallbackTransport {
             method,
             "application/result"
                 | "application/progress"
+                | "application/lease"
+                | "application/lease_check"
                 | "provider/auth/result"
                 | "safety/result"
         ) {
@@ -79,12 +81,17 @@ impl CallbackTransport {
                         .map_err(|_| Error::Remote("Provider callback rejected".into()))?;
                     return Ok(());
                 }
-                host.upgrade()
-                    .ok_or(Error::Closed)?
-                    .callbacks
-                    .respond(params, method == "application/progress")
-                    .await
-                    .map_err(|_| Error::Remote("Callback control rejected".into()))?;
+                let host = host.upgrade().ok_or(Error::Closed)?;
+                match method {
+                    "application/lease" => host.callbacks.lease(&params),
+                    "application/lease_check" => host.callbacks.checked(&params),
+                    _ => {
+                        host.callbacks
+                            .respond(params, method == "application/progress")
+                            .await
+                    }
+                }
+                .map_err(|_| Error::Remote("Callback control rejected".into()))?;
                 Ok(())
             }
             Self::Stdio(input) => {
