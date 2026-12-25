@@ -610,8 +610,8 @@ class ComputerUse:
         if attended is not None and not attended():
             return _refused(
                 "nobody_to_ask",
-                "Screen access can be given only by a person at the OpenWorker window, and this "
-                "conversation has none open. Do not retry.",
+                "Screen access can be given only by a person at the OpenWorker window, and no "
+                "window is open, or this conversation runs without a person. Do not retry.",
             )
         with self._lock:
             if self._consent is not None:

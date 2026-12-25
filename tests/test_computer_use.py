@@ -699,6 +699,29 @@ def test_a_turn_looks_at_the_screen_after_the_person_agrees(tmp_path):
         manager.computer_use.close()
 
 
+def test_the_question_is_asked_when_another_conversation_is_on_screen(tmp_path):
+    # Seen in the desktop app: the person asked, then opened another conversation. The
+    # question is shown for the whole app, so an open window is enough.
+    turns = [*_calls({"action": "observe"}), AssistantTurn(text="first", finish_reason="stop"),
+             *_calls({"action": "observe"}), AssistantTurn(text="second", finish_reason="stop")]
+    client, manager, model = _server(tmp_path, turns)
+    manager.has_session_clients = lambda _session: False  # this conversation is not on screen
+    try:
+        with client.websocket_connect("/ws/session/s1") as ws:
+            ws.receive_json()
+            _turn(ws)  # no window is listening for app events: nobody can be asked
+            refused = next(m for m in model.requests[1]["messages"] if m["role"] == "tool")
+            assert json.loads(refused["content"])["error"] == "nobody_to_ask"
+            with client.websocket_connect("/ws/events"):
+                answering = _answer_when_asked(client, {"allow": True, "input": False, "scope": "turn"})
+                _turn(ws, "look again")
+                answering.join(10)
+            results = [json.loads(m["content"]) for m in model.requests[3]["messages"] if m["role"] == "tool"]
+            assert results[-1]["observation_id"].startswith("obs_")
+    finally:
+        manager.computer_use.close()
+
+
 def test_a_model_without_vision_gets_words_instead_of_the_picture(tmp_path):
     turns = [*_calls({"action": "observe"}), AssistantTurn(text="ok", finish_reason="stop")]
     client, manager, model = _server(tmp_path, turns, vision=False)

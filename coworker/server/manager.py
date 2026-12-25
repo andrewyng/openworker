@@ -6311,12 +6311,13 @@ class SessionManager:
             return []
 
         def attended() -> bool:
-            # A person is at the window with this conversation open, and it is not set
-            # to run without them.
+            # A desktop window is open, and this conversation is not set to run without a
+            # person. The question is shown for the whole app, so the conversation itself
+            # need not be the one on screen: the person may have switched to another.
             from ..unattended import normalize_attendance
 
             return (
-                self.has_session_clients(session_id)
+                (bool(self._event_clients) or self.has_session_clients(session_id))
                 and normalize_attendance(self.unattended.attendance(session_id)) == "attended"
             )
 
