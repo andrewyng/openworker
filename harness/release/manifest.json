@@ -27,6 +27,10 @@
       "directory": "tools-sdk"
     },
     {
+      "name": "openworker-computer-tools",
+      "directory": "computer-tools"
+    },
+    {
       "name": "openworker-runtime",
       "directory": "runtime"
     },

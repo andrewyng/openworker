@@ -17,7 +17,8 @@ test('workspace members exist and legacy apps are not release dependencies',()=>
   for(const app of ['pr-review','personal-assistant','lantern-runtime','luma-runtime']) assert.equal(existsSync(join(root,'harness/examples',app)),false,app);
   assert.ok(members.includes('examples/notification-tools'));
   assert.ok(members.includes('examples/device-tools'));
-  assert.ok(members.includes('examples/computer-tools'));
+  assert.ok(members.includes('computer-tools'));
+  assert.equal(existsSync(join(root,'harness/examples/computer-tools')),false);
   const fixture=readFileSync(join(root,'harness/runtime/src/compaction.rs'),'utf8');
   assert.ok(fixture.includes('contracts/compaction.json'));
 });
@@ -42,4 +43,25 @@ test('public quickstart is self-contained and states host execution boundaries',
   assert.equal(existsSync(join(root,'docs/harness/evidence')),false);
   const top=readdirSync(join(root,'docs/harness'));
   assert.deepEqual(top.sort(),['assets','guides']);
+});
+test('only the local engine and the custom-host example register the computer-use tool',()=>{
+  const uses=files(join(root,'harness')).filter(p=>p.endsWith('.rs')||p.endsWith('Cargo.toml'))
+    .filter(p=>!relative(join(root,'harness'),p).startsWith('computer-tools'))
+    .filter(p=>/openworker[-_]computer[-_]tools|computer_use::register/.test(readFileSync(p,'utf8')))
+    .map(p=>relative(join(root,'harness'),p).replaceAll('\\','/')).sort();
+  assert.deepEqual(uses,[
+    'examples/native-tools-runtime/Cargo.toml',
+    'examples/native-tools-runtime/src/main.rs',
+    'harness-sdk/Cargo.toml',
+    'harness-sdk/src/lib.rs',
+    'harness-sdk/src/main.rs',
+    'harness-sdk/tests/computer_use.rs',
+  ]);
+  // The standard binary registers it only for the engine an application starts locally.
+  const main=readFileSync(join(root,'harness/harness-sdk/src/main.rs'),'utf8');
+  assert.ok(main.includes('Some("harness-stdio")'));
+  assert.equal(main.match(/computer_use::register/g).length,1);
+  // No product name leaks into text the model reads.
+  const tool=readFileSync(join(root,'harness/computer-tools/src/lib.rs'),'utf8');
+  assert.equal(/Luma/.test(tool),false);
 });

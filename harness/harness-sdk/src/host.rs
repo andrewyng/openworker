@@ -1433,6 +1433,20 @@ impl Host {
                 c.insert("application_callbacks".into(), json!(true));
                 c.insert("application_tool_images".into(), json!(true));
                 c.insert("application_tool_failures".into(), json!(true));
+                // Present only when this engine holds the tool. A null
+                // platform means it is registered but cannot act here.
+                if self
+                    .tools
+                    .read()
+                    .unwrap()
+                    .native(crate::computer_use::TOOL)
+                    .is_some()
+                {
+                    c.insert(
+                        "computer_use".into(),
+                        json!({"tool":crate::computer_use::TOOL,"platform":crate::computer_use::PLATFORM}),
+                    );
+                }
                 c.insert("provider_access_tokens".into(), json!(true));
                 c.insert(
                     "guardrails".into(),

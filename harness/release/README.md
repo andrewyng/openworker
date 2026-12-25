@@ -133,7 +133,7 @@ Cargo rewrites path+version dependencies into registry dependencies. For example
 ```sh
 cargo package --manifest-path harness/Cargo.toml --no-verify \
   -p openworker-artifacts -p openworker-compliance -p openworker-guardrails \
-  -p openworker-telemetry -p openworker-tools -p openworker-runtime \
+  -p openworker-telemetry -p openworker-tools -p openworker-computer-tools -p openworker-runtime \
   -p openworker-security-adapters -p openworker-store-postgres -p openworker-observability -p openworker-sdk
 node harness/release/check-examples.mjs /absolute/new-examples
 python3 harness/release/verify-crates.py \

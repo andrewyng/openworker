@@ -21,7 +21,7 @@ fn main() {
         let main = CreateWindowExW(
             WS_EX_TOPMOST,
             wide("STATIC").as_ptr(),
-            wide("Luma harmless computer-use fixture").as_ptr(),
+            wide("Harmless computer-use test window").as_ptr(),
             WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
             0,
             0,
@@ -36,7 +36,7 @@ fn main() {
         let label = CreateWindowExW(
             0,
             wide("STATIC").as_ptr(),
-            wide("LUMA TEST WINDOW — synthetic content only. The verification word is BLUEBERRY.")
+            wide("TEST WINDOW — synthetic content only. The verification word is BLUEBERRY.")
                 .as_ptr(),
             WS_CHILD | WS_VISIBLE,
             40,

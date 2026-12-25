@@ -2273,6 +2273,11 @@ impl Runtime {
                 info["capabilities"]["compliance"] = json!(cfg!(feature = "compliance"));
                 info["capabilities"]["native_tools_sdk"] = json!(true);
                 info["capabilities"]["durable_plans"] = json!(true);
+                // Present only when this engine holds the tool. A null platform
+                // means it is registered but cannot act on this system.
+                if self.bundle.registry.native("computer.use").is_some() {
+                    info["capabilities"]["computer_use"] = json!({"tool":"computer.use","platform":if cfg!(windows) { Some("windows") } else { None }});
+                }
                 info["capabilities"]["session_compaction"] = json!(true);
                 info["capabilities"]["agent_teams"] =
                     json!(self.store.lock().unwrap().supports_agent_teams());

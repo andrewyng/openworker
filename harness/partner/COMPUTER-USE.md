@@ -1,15 +1,25 @@
-# Optional Windows computer-use tool
+# Windows computer-use tool
 
-The optional `computer-tools` crate registers `computer.use`. The custom native
-tool host links it; the default SDK host does not acquire desktop access. There is no JavaScript
+The `openworker-computer-tools` crate registers `computer.use`. The standard
+`openworker-harness` binary registers it for the engine an application starts on
+the same machine (`harness-stdio`). Registration grants nothing: the tool refuses
+every action until the application grants a lease after the user agreed. Server
+engines, and the binary's sandbox and checkout modes, do not register it. The
+engine reports `capabilities.computer_use` as `{"tool":"computer.use","platform":"windows"}`
+when it holds the tool; `platform` is `null` where the tool cannot act, and the
+key is absent when the tool is not registered. There is no JavaScript
 REPL, Python dependency, video recorder or general shell API. GUI input can still
 operate powerful applications: this is **not a sandbox**, process allowlist or
 comprehensive detector of consequential actions. Use an isolated test desktop.
 
 ## App integration
 
+Nothing is needed for an application that uses the standard binary. An
+application that embeds the engine, or builds its own host, registers the tool on
+the registry it passes in:
+
 ```rust,ignore
-computer_tools::register(&mut registry)?;
+openworker_sdk::computer_use::register(&mut registry)?;
 ```
 
 Add `computer.use` to the coworker's version-3 `tools.json`. Its model alias is
@@ -107,8 +117,9 @@ sessions. The image owner can revoke forwarding with `images_allowed`; it is
 checked before **each provider attempt**, including retries.
 
 The journal, replay, UI snapshots and compaction see only image metadata. At
-request time, the current image is substituted into Responses function output
-as `input_text` + `input_image` blocks. Old/missing/restarted images become explicit
+request time, the current image is substituted into the function output as
+`input_text` + `input_image` blocks, and each provider API converts that to its
+own form. Old/missing/restarted images become explicit
 unavailable-image notices. Images are no longer eligible after five minutes;
 cache cleanup occurs on access, app disable, cancel or terminal cleanup. Memory
 is not securely zeroized and OS paging/crash dumps are outside this retention
@@ -116,9 +127,10 @@ claim. No screenshot file or image bytes are deliberately persisted by the harne
 Model-generated descriptions and typed text **are** normal durable conversation
 data. Provider-side retention is separate; requests use the existing `store:false`.
 
-This implementation covers native image outputs. It does not yet add generic
-MCP image conversion, user image attachments, video analysis or a durable artifact
-download API. Do not send image data through `ToolOutput::json`, progress messages
+The same ephemeral image path carries one image from an application callback
+tool (see [tools](../../docs/harness/guides/tools.md)). User image attachments
+are a separate, durable feature. This implementation does not add generic MCP
+image conversion, video analysis or a durable artifact download API. Do not send image data through `ToolOutput::json`, progress messages
 or logs; those are durable paths. Native partner code shares process trust.
 
 Sources: [OpenAI function calling](https://developers.openai.com/api/docs/guides/function-calling),

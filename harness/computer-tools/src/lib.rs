@@ -1,4 +1,5 @@
-//! Optional Windows host automation. Explicit app-owned access, never a sandbox.
+//! Windows host automation behind an app-granted lease. Never a sandbox.
+//! Registering the tool grants nothing: every action needs a live lease.
 use openworker_tools::{Tool, ToolContext, ToolDescriptor, ToolError, ToolFuture, ToolRegistry};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -158,7 +159,7 @@ impl State {
         {
             self.end("expired");
         }
-        self.lease.as_mut().filter(|l|l.session==sid).ok_or_else(||error("computer_access_disabled","Enable screen access for this conversation in Luma. Do not retry without user action."))
+        self.lease.as_mut().filter(|l|l.session==sid).ok_or_else(||error("computer_access_disabled","Screen access is not enabled for this conversation. Only the user can enable it in the app. Do not retry without user action."))
     }
     fn status(&mut self, sid: &str) -> Value {
         match self.active(sid) {
