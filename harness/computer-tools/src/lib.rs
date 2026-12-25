@@ -38,7 +38,36 @@ pub(crate) enum Action {
     },
 }
 impl Action {
-    fn parse(v: Value) -> Result<Self, ToolError> {
+    /// Every field the tool's schema has besides `action`.
+    const FIELDS: &[&str] = &[
+        "observation_id",
+        "x",
+        "y",
+        "text",
+        "direction",
+        "amount",
+        "keys",
+    ];
+    /// The fields one action reads.
+    fn fields(action: &str) -> &'static [&'static str] {
+        match action {
+            "click" => &["observation_id", "x", "y"],
+            "type" => &["observation_id", "text"],
+            "scroll" => &["observation_id", "direction", "amount"],
+            "keypress" => &["observation_id", "keys"],
+            _ => &[],
+        }
+    }
+    fn parse(mut v: Value) -> Result<Self, ToolError> {
+        // Some models, or an application that marks every property as
+        // required, fill in every field of the schema on every call, for
+        // example a look that also carries `x: 0` and `text: ""`. The fields
+        // an action does not read are dropped; a field the schema does not
+        // have is still refused below.
+        let used = Self::fields(v["action"].as_str().unwrap_or_default());
+        if let Some(object) = v.as_object_mut() {
+            object.retain(|key, _| !Self::FIELDS.contains(&key.as_str()) || used.contains(&key.as_str()));
+        }
         if v["action"] == "observe" && v.as_object().is_none_or(|o| o.len() != 1) {
             return Err(error(
                 "invalid_arguments",
@@ -1107,6 +1136,27 @@ mod tests {
         ] {
             assert!(Action::parse(args).is_err());
         }
+    }
+    #[test]
+    fn fields_an_action_does_not_read_are_ignored() {
+        // Seen live: a model that fills in every field of the schema on a plain look.
+        let id = "obs_00000000000000000000000000000000";
+        let all = |action: &str| json!({"action":action,"observation_id":id,"x":10,"y":20,"text":"hi","direction":"down","amount":1,"keys":["ENTER"]});
+        assert!(matches!(
+            Action::parse(json!({"action":"observe","observation_id":"","x":0,"y":0,"text":"","direction":"down","amount":1,"keys":["ENTER"]})),
+            Ok(Action::Observe)
+        ));
+        assert!(matches!(Action::parse(all("click")), Ok(Action::Click { x: 10, y: 20, .. })));
+        assert!(matches!(Action::parse(all("type")), Ok(Action::Type { text, .. }) if text == "hi"));
+        assert!(matches!(Action::parse(all("scroll")), Ok(Action::Scroll { amount: 1, .. })));
+        assert!(matches!(Action::parse(all("keypress")), Ok(Action::Keypress { keys, .. }) if keys == ["ENTER"]));
+        // A click with an empty text and a key list is still a click.
+        assert!(Action::parse(json!({"action":"click","observation_id":id,"x":1,"y":1,"text":"","keys":["ENTER"]})).is_ok());
+        // The fields an action does read are still checked, and a field the schema does not have is still refused.
+        assert!(Action::parse(json!({"action":"type","observation_id":id,"text":"","x":0,"y":0})).is_err());
+        assert!(Action::parse(json!({"action":"click","observation_id":"","x":1,"y":1,"text":""})).is_err());
+        assert!(Action::parse(json!({"action":"click","observation_id":id,"x":1,"y":1,"command":"x"})).is_err());
+        assert!(Action::parse(json!({"action":"click","observation_id":id,"x":1,"text":"hi"})).is_err());
     }
     #[test]
     fn model_cannot_enable_or_mint_observations() {
