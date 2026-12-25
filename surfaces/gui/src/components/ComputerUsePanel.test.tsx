@@ -62,7 +62,7 @@ describe("ComputerUsePanel", () => {
   it("asks to view, with no way to give control that was not asked for", async () => {
     api.answerComputerUseConsent.mockResolvedValue({ ok: true, computer_use: access({ input: false, scope: "turn" }) });
     await show(consent(false));
-    expect(screen.getByTestId("computer-use-consent").textContent).toContain("Coworker wants to view your computer");
+    expect(screen.getByTestId("computer-use-consent").textContent).toContain('The agent "Coworker" wants to view your computer');
     expect(screen.getByTestId("computer-use-consent").textContent).toContain("sends them to the model provider");
     expect(screen.getByTestId("computer-use-consent").textContent).toContain("Press Ctrl+Alt+Escape to stop it at any time.");
     expect(screen.queryByTestId("computer-use-control")).toBeNull();
@@ -76,7 +76,7 @@ describe("ComputerUsePanel", () => {
     api.answerComputerUseConsent.mockResolvedValue({ ok: true, computer_use: access() });
     await show(consent(true));
     const box = screen.getByTestId("computer-use-consent");
-    expect(box.textContent).toContain("Coworker wants to control your computer");
+    expect(box.textContent).toContain('The agent "Coworker" wants to control your computer');
     expect(box.textContent).toContain("It cannot use a terminal, the Run box, a code editor with a terminal, or this OpenWorker window.");
     expect(box.textContent).toContain("some of it cannot be undone");
     expect((screen.getByTestId("computer-use-view") as HTMLInputElement).checked).toBe(true);
@@ -106,7 +106,7 @@ describe("ComputerUsePanel", () => {
     fireEvent.click(screen.getByTestId("computer-use-control"));
     api.getComputerUse.mockResolvedValue({ ...base, consent: { id: "q2", session_id: "s2", agent: "Code", input: true } });
     await act(async () => onEvent({ type: "computer_use" }));
-    await waitFor(() => expect(screen.getByTestId("computer-use-consent").textContent).toContain("Code wants"));
+    await waitFor(() => expect(screen.getByTestId("computer-use-consent").textContent).toContain('The agent "Code" wants'));
     expect((screen.getByTestId("computer-use-view") as HTMLInputElement).checked).toBe(true);
     view.unmount();
   });
@@ -114,11 +114,21 @@ describe("ComputerUsePanel", () => {
   it("shows who holds the screen, what for, the time left and the stop key", async () => {
     await show(access());
     const strip = screen.getByTestId("computer-use-status");
-    expect(strip.textContent).toContain("Coworker can control your screen · this session · 4 min 12s left · Ctrl+Alt+Escape stops");
+    expect(strip.textContent).toContain('The agent "Coworker" can control your screen · this session · 4 min 12s left · Ctrl+Alt+Escape stops');
     expect(strip.getAttribute("data-input")).toBe("control");
     cleanup();
     await show(access({ input: false, scope: "turn", seconds_left: 9, agent: "" }));
-    expect(screen.getByTestId("computer-use-status").textContent).toContain("The agent can view your screen · this turn · 9s left");
+    expect(screen.getByTestId("computer-use-status").textContent).toContain("An agent can view your screen · this turn · 9s left");
+  });
+
+  it("names the default agent as the picker does, and a persona by its own name in quotes", async () => {
+    // The server's title for the default agent is "Cowork"; on screen it is "Coworker".
+    await show({ ...base, consent: { id: "q1", session_id: "s1", agent: "Cowork", agent_id: "cowork", input: true } });
+    expect(screen.getByTestId("computer-use-consent").textContent).toContain('The agent "Coworker" wants to control your computer');
+    cleanup();
+    await show(access({ agent: "Windows Security", agent_id: "p-1", app_request: { app: "c:\\x.exe", name: "x.exe" } }));
+    expect(screen.getByTestId("computer-use-app").textContent).toContain('The agent "Windows Security" wants to click and type in x.exe');
+    expect(screen.getByTestId("computer-use-status").textContent).toContain('The agent "Windows Security" can control your screen');
   });
 
   it("says when input is paused for an answer", async () => {
@@ -130,7 +140,7 @@ describe("ComputerUsePanel", () => {
     const request = { app: "c:\\windows\\notepad.exe", name: "notepad.exe" };
     api.answerComputerUseApp.mockResolvedValue({ ok: true, computer_use: access() });
     await show(access({ paused: true, app_request: request }));
-    expect(screen.getByTestId("computer-use-app").textContent).toContain("Coworker wants to click and type in notepad.exe");
+    expect(screen.getByTestId("computer-use-app").textContent).toContain('The agent "Coworker" wants to click and type in notepad.exe');
     expect(screen.getByTestId("computer-use-app-path").textContent).toBe("c:\\windows\\notepad.exe");
     expect(screen.getByTestId("computer-use-status").textContent).toContain("asks to use notepad.exe");
     fireEvent.click(screen.getByTestId("computer-use-app-always"));

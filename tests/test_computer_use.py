@@ -134,9 +134,9 @@ def test_status_never_starts_the_helper(desk):
 
 
 def test_a_call_raises_the_question_and_waits_for_the_person(desk, tmp_path):
-    thread, box = desk.call_in_thread("s1", {"action": "observe"}, agent="Coworker")
+    thread, box = desk.call_in_thread("s1", {"action": "observe"}, agent="Cowork", agent_id="cowork")
     consent = desk.wait_for(lambda status: status["consent"])
-    assert consent["session_id"] == "s1" and consent["agent"] == "Coworker" and consent["input"] is False
+    assert consent["session_id"] == "s1" and consent["agent"] == "Cowork" and consent["agent_id"] == "cowork" and consent["input"] is False
     assert thread.is_alive() and "result" not in box  # nothing happens before the answer
     assert desk.service.status()["access"] is None
 
@@ -146,6 +146,7 @@ def test_a_call_raises_the_question_and_waits_for_the_person(desk, tmp_path):
     assert result["observation_id"].startswith("obs_") and result["screenshot"].startswith("shot_")
     access = desk.service.status()["access"]
     assert access["session_id"] == "s1" and access["input"] is False and access["scope"] == "turn"
+    assert access["agent"] == "Cowork" and access["agent_id"] == "cowork"
     assert 0 < access["seconds_left"] <= cu.TURN_SECONDS
     assert desk.service.status()["consent"] is None
     enable = [change for _, change in desk.changes if change.get("action") == "enable"]

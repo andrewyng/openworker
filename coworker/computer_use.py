@@ -325,6 +325,7 @@ class ComputerUse:
         self._denied: set[tuple[str, bool]] = set()
         self._holder: Optional[str] = None
         self._agents: dict[str, str] = {}
+        self._agent_ids: dict[str, str] = {}
         self._ended: Optional[dict[str, str]] = None
         self._images: dict[str, dict[str, Any]] = {}
         self._holds: dict[str, float] = {}
@@ -418,6 +419,7 @@ class ComputerUse:
         session_id: str,
         *,
         agent: str = "",
+        agent_id: str = "",
         attended: Optional[Callable[[], bool]] = None,
         cancelled: Optional[Callable[[], bool]] = None,
     ) -> object:
@@ -439,7 +441,7 @@ class ComputerUse:
                 "text": text, "direction": direction, "amount": amount, "keys": keys,
             }
             arguments = {name: value for name, value in given.items() if value is not None}
-            return service.call(session_id, arguments, agent=agent, attended=attended, cancelled=cancelled)
+            return service.call(session_id, arguments, agent=agent, agent_id=agent_id, attended=attended, cancelled=cancelled)
 
         computer_use.__name__ = TOOL_NAME
         computer_use.__coworker_schema__ = self._schema()  # type: ignore[attr-defined]
@@ -501,6 +503,7 @@ class ComputerUse:
         arguments: dict[str, Any],
         *,
         agent: str = "",
+        agent_id: str = "",
         attended: Optional[Callable[[], bool]] = None,
         cancelled: Optional[Callable[[], bool]] = None,
     ) -> dict[str, Any]:
@@ -519,6 +522,8 @@ class ComputerUse:
         wants_input = arguments.get("action") != "observe"
         if agent:
             self._agents[session_id] = agent
+        if agent_id:
+            self._agent_ids[session_id] = agent_id
         cancel = threading.Event()
         stop_watching = threading.Event()
         if cancelled is not None:
@@ -755,6 +760,7 @@ class ComputerUse:
                 self._ended = {"session_id": session_id, "reason": "stopped"}
         self._images.pop(session_id, None)
         self._agents.pop(session_id, None)
+        self._agent_ids.pop(session_id, None)
         if self._helper is not None and self._helper.running():
             try:
                 self._helper.request("revoke", {"session": session_id})
@@ -797,6 +803,7 @@ class ComputerUse:
             request, holder = self._consent, self._holder
             if request is not None and not request["answered"].is_set():
                 out["consent"] = {key: request[key] for key in ("id", "session_id", "agent", "input")}
+                out["consent"]["agent_id"] = self._agent_ids.get(request["session_id"], "")
         if holder and self._helper is not None and self._helper.running():
             paused = self.sync_pause()
             try:
@@ -808,6 +815,7 @@ class ComputerUse:
                 out["access"] = {
                     "session_id": holder,
                     "agent": self._agents.get(holder, ""),
+                    "agent_id": self._agent_ids.get(holder, ""),
                     "input": bool(status.get("control")),
                     "scope": "session" if status.get("consent") == "session" else "turn",
                     "seconds_left": int(status.get("remaining_seconds") or 0),

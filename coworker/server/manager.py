@@ -6313,7 +6313,7 @@ class SessionManager:
 
         return [
             self.computer_use.tool_for(
-                session_id, agent=getattr(ag, "title", "") or ag.name, attended=attended, cancelled=cancelled
+                session_id, agent=getattr(ag, "title", "") or ag.name, agent_id=ag.name, attended=attended, cancelled=cancelled
             )
         ]
 

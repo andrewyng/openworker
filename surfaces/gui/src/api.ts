@@ -5012,11 +5012,12 @@ export interface ComputerUseStatus {
   enabled: boolean;
   stop_shortcut: string;
   /** The question waiting for the person, raised by an agent's call. */
-  consent: { id: string; session_id: string; agent: string; input: boolean } | null;
+  consent: { id: string; session_id: string; agent: string; agent_id?: string; input: boolean } | null;
   /** The conversation that holds the screen now. */
   access: {
     session_id: string;
     agent: string;
+    agent_id?: string;
     input: boolean;
     scope: "turn" | "session";
     seconds_left: number;

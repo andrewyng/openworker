@@ -17,6 +17,7 @@ import {
   stopComputerUse,
   type ComputerUseStatus,
 } from "../api";
+import { shortPersonaName } from "../personaScope";
 
 // Minutes and seconds, so the person sees it counting down.
 export const timeLeft = (seconds: number): string =>
@@ -107,7 +108,12 @@ export function ComputerUsePanel({ hold = false }: { hold?: boolean }) {
   const endedKey = ended ? `${ended.session_id}:${ended.reason}` : "";
   if (!consent && !access && (!ended || dismissed === endedKey)) return null;
 
-  const name = (agent: string) => agent || t("computeruse.fallback_agent");
+  // The name the picker shows for this agent ("Coworker" for the default one), so the
+  // question names something the person has seen. The texts put "The agent" in front and
+  // the name in quotes: a persona can be called anything, and it must not read as Windows.
+  const name = (who: { agent: string; agent_id?: string }) => shortPersonaName(who.agent, who.agent_id);
+  const words = (key: string, who: { agent: string; agent_id?: string }, more: Record<string, string> = {}) =>
+    name(who) ? t(key, { agent: name(who), ...more }) : t(`${key}_unnamed`, more);
 
   return (
     <div
@@ -117,7 +123,7 @@ export function ComputerUsePanel({ hold = false }: { hold?: boolean }) {
       {consent && (
         <div className={BOX} role="dialog" aria-label={t("computeruse.settings_title")} data-testid="computer-use-consent">
           <div className="text-ui font-medium text-ink">
-            {t(consent.input ? "computeruse.consent_title_control" : "computeruse.consent_title_view", { agent: name(consent.agent) })}
+            {words(consent.input ? "computeruse.consent_title_control" : "computeruse.consent_title_view", consent)}
           </div>
           <p className="text-meta text-muted mt-2 leading-relaxed">{t("computeruse.consent_shared")}</p>
           <label className="flex items-start gap-2 mt-3">
@@ -185,7 +191,7 @@ export function ComputerUsePanel({ hold = false }: { hold?: boolean }) {
       {access && request && (
         <div className={BOX} role="dialog" aria-label={t("computeruse.settings_title")} data-testid="computer-use-app">
           <div className="text-ui font-medium text-ink">
-            {t("computeruse.app_title", { agent: name(access.agent), name: request.name })}
+            {words("computeruse.app_title", access, { name: request.name })}
           </div>
           <div className="text-meta text-faint mt-1 break-all" data-testid="computer-use-app-path">{request.app}</div>
           <p className="text-meta text-muted mt-2">{t("computeruse.app_wait")}</p>
@@ -225,7 +231,7 @@ export function ComputerUsePanel({ hold = false }: { hold?: boolean }) {
           data-input={access.input ? "control" : "view"}
         >
           <span>
-            {t(access.input ? "computeruse.status_control" : "computeruse.status_view", { agent: name(access.agent) })}
+            {words(access.input ? "computeruse.status_control" : "computeruse.status_view", access)}
             {" · "}
             {t(access.scope === "session" ? "computeruse.scope_session" : "computeruse.scope_turn")}
             {access.input && request ? ` · ${t("computeruse.asks_app", { name: request.name })}` : ""}
