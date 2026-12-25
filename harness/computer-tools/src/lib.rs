@@ -1155,7 +1155,9 @@ mod tests {
         assert_eq!(facts["enabled"], true);
         // The app's own status keeps the countdown; the model's facts do not.
         assert!(facts.get("remaining_seconds").is_none());
-        assert!(tool.control("s", json!({"action":"status"})).unwrap()["remaining_seconds"].is_u64());
+        assert!(
+            tool.control("s", json!({"action":"status"})).unwrap()["remaining_seconds"].is_u64()
+        );
     }
     #[test]
     fn fields_an_action_does_not_read_are_ignored() {

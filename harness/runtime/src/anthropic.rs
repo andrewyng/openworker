@@ -152,7 +152,8 @@ pub(crate) fn drop_mismatched_thinking(body: &mut Value) {
     };
     for message in messages.iter_mut() {
         if let Some(blocks) = message["content"].as_array_mut() {
-            blocks.retain(|b| !matches!(b["type"].as_str(), Some("thinking" | "redacted_thinking")));
+            blocks
+                .retain(|b| !matches!(b["type"].as_str(), Some("thinking" | "redacted_thinking")));
         }
     }
     messages.retain(|m| m["content"].as_array().is_none_or(|b| !b.is_empty()));
@@ -653,12 +654,16 @@ mod prefix_mismatch_tests {
     #[test]
     fn only_the_documented_sentence_marks_a_prefix_mismatch() {
         assert_eq!(
-            error_code(&json!({"type":"invalid_request_error","message":"messages.3.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block."})),
+            error_code(
+                &json!({"type":"invalid_request_error","message":"messages.3.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block."})
+            ),
             Some(THINKING_PREFIX_MISMATCH)
         );
         // A signature that does not verify is a different error and keeps its code.
         assert_eq!(
-            error_code(&json!({"type":"invalid_request_error","message":"Invalid `signature` in `thinking` block."})),
+            error_code(
+                &json!({"type":"invalid_request_error","message":"Invalid `signature` in `thinking` block."})
+            ),
             Some("invalid_request_error")
         );
         assert_eq!(error_code(&Value::Null), None);
@@ -676,7 +681,10 @@ mod prefix_mismatch_tests {
         // Thinking not set: these models think adaptively by default.
         let mut body = json!({"messages":messages});
         drop_mismatched_thinking(&mut body);
-        assert_eq!(body["thinking"], json!({"type":"adaptive","block_binding":binding}));
+        assert_eq!(
+            body["thinking"],
+            json!({"type":"adaptive","block_binding":binding})
+        );
         assert_eq!(body["messages"], messages);
         let mut body = json!({"messages":messages,"thinking":{"type":"adaptive"}});
         drop_mismatched_thinking(&mut body);
@@ -684,7 +692,10 @@ mod prefix_mismatch_tests {
         assert_eq!(body["messages"], messages);
         // The setting is refused for a fixed budget or with thinking off, so
         // every thinking block is left out and the mode is not touched.
-        for mode in [json!({"type":"enabled","budget_tokens":2048}), json!({"type":"disabled"})] {
+        for mode in [
+            json!({"type":"enabled","budget_tokens":2048}),
+            json!({"type":"disabled"}),
+        ] {
             let mut body = json!({"messages":messages,"thinking":mode});
             drop_mismatched_thinking(&mut body);
             assert_eq!(body["thinking"], mode);
