@@ -123,8 +123,9 @@ export function ComputerUsePanel({ hold = false }: { hold?: boolean }) {
     name(who) ? t(key, { agent: name(who), ...more }) : t(`${key}_unnamed`, more);
 
   return (
+    // Below the 48px top bar (`.main-topbar`), so the conversation's title stays readable.
     <div
-      className="fixed inset-x-0 top-3 z-50 flex flex-col items-center gap-2 pointer-events-none"
+      className="fixed inset-x-0 top-14 z-50 flex flex-col items-center gap-2 pointer-events-none"
       data-testid="computer-use-panel"
     >
       {consent && (
