@@ -141,6 +141,81 @@ _FALLBACK_MODEL = "claude-opus-4-8"
 _CACHE_DIAGNOSTICS_BETA = "cache-diagnosis-2026-04-07"
 
 
+# Preserved thinking (the Claude 5 family): each thinking block is tied to `system`,
+# `tools` and every message before it. A request whose earlier content changed after the
+# block was made is rejected with HTTP 400 naming this one sentence (the only part of
+# the message the provider documents as stable). Things that change earlier content
+# here: the per-turn context block, which rides on the newest user message and so
+# leaves the earlier one on every new turn, and compaction.
+_PREFIX_MISMATCH = "the block is bound to a different conversation"
+# Beta header + `thinking.block_binding.prefix_mismatch_behavior: "drop_block"`: the API
+# leaves the thinking that no longer matches out of what the model reads, and the
+# request succeeds. It acts on the one request that carries it, so it is sent on every
+# later request of a conversation that was rejected once.
+_BINDING_BETA = "thinking-binding-controls-2026-08-01"
+_THINKING_BLOCKS = ("thinking", "redacted_thinking")
+
+
+def _is_prefix_mismatch(exc: BaseException) -> bool:
+    return _PREFIX_MISMATCH in str(exc).lower()
+
+
+def _conversation_key(messages: list[dict[str, Any]]) -> Optional[str]:
+    """What identifies a conversation to this provider, which is shared by every
+    conversation and is given no id: the oldest thinking block it sends back. None when
+    the request carries no thinking, and then there is nothing to drop either."""
+    import hashlib
+
+    for message in messages or []:
+        content = message.get("content")
+        if message.get("role") != "assistant" or not isinstance(content, list):
+            continue
+        for block in content:
+            if isinstance(block, dict) and block.get("type") in _THINKING_BLOCKS:
+                mark = str(block.get("signature") or block.get("data") or "")
+                if mark:
+                    return hashlib.sha1(mark.encode("utf-8")).hexdigest()
+    return None
+
+
+def _wants_block_binding(kwargs: dict[str, Any]) -> bool:
+    thinking = kwargs.get("thinking")
+    return isinstance(thinking, dict) and "block_binding" in thinking
+
+
+def _drop_mismatched_thinking(model: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """`kwargs` for a conversation whose thinking no longer matches what precedes it.
+
+    Adaptive thinking (set, or unset on a model that thinks adaptively by default): ask
+    the API to drop the blocks that fail. A fixed budget or thinking switched off, where
+    that setting is refused: leave every thinking block out instead. The stored history
+    is not touched either way."""
+    thinking = kwargs.get("thinking")
+    kind = thinking.get("type") if isinstance(thinking, dict) else None
+    if not _uses_budget_thinking(model) and kind in (None, "adaptive"):
+        return {
+            **kwargs,
+            "thinking": {
+                **(thinking or {"type": "adaptive"}),
+                "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+            },
+        }
+    messages = []
+    for message in kwargs.get("messages") or []:
+        content = message.get("content")
+        if message.get("role") == "assistant" and isinstance(content, list):
+            kept = [
+                b
+                for b in content
+                if not (isinstance(b, dict) and b.get("type") in _THINKING_BLOCKS)
+            ]
+            if not kept:
+                continue  # a reply that was thinking only
+            message = {**message, "content": kept}
+        messages.append(message)
+    return {**kwargs, "messages": messages}
+
+
 def _outbound_fingerprints(kwargs: dict[str, Any]) -> dict[str, Any]:
     """Diagnostic only: a short hash per outbound message (plus system and tools), so two
     consecutive requests can be diffed offline to find the first message that changed."""
@@ -507,6 +582,10 @@ class AnthropicProvider(ProviderClient):
         # Models whose endpoint rejected `output_config.effort` this run (OPE-176): the
         # parameter is not sent to them again; the record says so.
         self._effort_rejected: set[str] = set()
+        # Conversations (see _conversation_key) whose thinking was rejected once as no
+        # longer matching: every later request of theirs drops it. In memory only, so
+        # after a restart such a conversation is rejected and resent once more.
+        self._thinking_dropped: set[str] = set()
 
     def _ensure_client(self) -> Any:
         if self._client is None:
@@ -605,17 +684,20 @@ class AnthropicProvider(ProviderClient):
         # so verdicts fell back to asking a human). get_final_message() returns the
         # same Message shape create() would.
         def _final(kw: dict[str, Any]) -> Any:
+            betas: list[str] = []
+            extra: dict[str, Any] = {}
             if _needs_refusal_fallback(model):
-                with client.beta.messages.stream(
-                    **kw,
-                    betas=[_FALLBACK_BETA],
-                    fallbacks=[{"model": _FALLBACK_MODEL}],
-                ) as stream:
+                betas.append(_FALLBACK_BETA)
+                extra["fallbacks"] = [{"model": _FALLBACK_MODEL}]
+            if _wants_block_binding(kw):
+                betas.append(_BINDING_BETA)
+            if betas:
+                with client.beta.messages.stream(**kw, betas=betas, **extra) as stream:
                     return stream.get_final_message()
             with client.messages.stream(**kw) as stream:
                 return stream.get_final_message()
 
-        response, kwargs, fallback_note = self._call_with_effort_fallback(
+        response, kwargs, fallback_note = self._call_keeping_thinking_valid(
             model, kwargs, _final
         )
 
@@ -698,6 +780,33 @@ class AnthropicProvider(ProviderClient):
                 )
             raise
 
+    def _call_keeping_thinking_valid(self, model: str, kwargs: dict[str, Any], fn: Any):
+        """`_call_with_effort_fallback`, plus the recovery for thinking that no longer
+        matches the conversation before it (see _PREFIX_MISMATCH): the request is sent
+        once more with that thinking dropped, and the conversation keeps doing so. Any
+        other error, and the same error a second time, propagates unchanged."""
+        key = _conversation_key(kwargs.get("messages") or [])
+        if key is None:
+            return self._call_with_effort_fallback(model, kwargs, fn)
+        if key in self._thinking_dropped:
+            return self._call_with_effort_fallback(
+                model, _drop_mismatched_thinking(model, kwargs), fn
+            )
+        try:
+            return self._call_with_effort_fallback(model, kwargs, fn)
+        except Exception as exc:
+            if not _is_prefix_mismatch(exc):
+                raise
+            logger.warning(
+                "Anthropic rejected earlier thinking as no longer matching the "
+                "conversation; resending with it dropped (%s)",
+                exc,
+            )
+            self._thinking_dropped.add(key)
+            return self._call_with_effort_fallback(
+                model, _drop_mismatched_thinking(model, kwargs), fn
+            )
+
     def stream(
         self,
         *,
@@ -716,29 +825,23 @@ class AnthropicProvider(ProviderClient):
         outbound_hashes = _outbound_fingerprints(kwargs) if diagnosing else None
 
         def _open(kw: dict[str, Any]) -> Any:
+            betas: list[str] = []
+            extra: dict[str, Any] = {}
             if _needs_refusal_fallback(model):
-                extra: dict[str, Any] = {}
-                betas = [_FALLBACK_BETA]
-                if diagnosing:
-                    betas.append(_CACHE_DIAGNOSTICS_BETA)
-                    extra["diagnostics"] = {
-                        "previous_message_id": self._last_message_id
-                    }
-                return client.beta.messages.create(
-                    **kw,
-                    betas=betas,
-                    fallbacks=[{"model": _FALLBACK_MODEL}],
-                    **extra,
-                )
+                betas.append(_FALLBACK_BETA)
+                extra["fallbacks"] = [{"model": _FALLBACK_MODEL}]
             if diagnosing:
-                return client.beta.messages.create(
-                    **kw,
-                    betas=[_CACHE_DIAGNOSTICS_BETA],
-                    diagnostics={"previous_message_id": self._last_message_id},
-                )
+                betas.append(_CACHE_DIAGNOSTICS_BETA)
+                extra["diagnostics"] = {"previous_message_id": self._last_message_id}
+            if _wants_block_binding(kw):
+                betas.append(_BINDING_BETA)
+            if betas:
+                return client.beta.messages.create(**kw, betas=betas, **extra)
             return client.messages.create(**kw)
 
-        events, kwargs, fallback_note = self._call_with_effort_fallback(model, kwargs, _open)
+        events, kwargs, fallback_note = self._call_keeping_thinking_valid(
+            model, kwargs, _open
+        )
 
         text_parts: list[str] = []
         tool_accum: dict[int, dict[str, str]] = {}
