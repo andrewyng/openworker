@@ -8,7 +8,7 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 type Handler = Arc<
-    dyn Fn(Value, ToolContext) -> Pin<Box<dyn Future<Output = anyhow::Result<Value>> + Send>>
+    dyn Fn(Value, ToolContext) -> Pin<Box<dyn Future<Output = anyhow::Result<ToolImageResult>> + Send>>
         + Send
         + Sync,
 >;
@@ -49,9 +49,45 @@ impl Tool {
         Fut: Future<Output = anyhow::Result<Value>> + Send + 'static,
     {
         self.handler = Some(Arc::new(move |args, context| {
+            let work = handler(args, context);
+            Box::pin(async move { work.await.map(ToolImageResult::without_image) })
+        }));
+        self
+    }
+    /// A handler whose result can carry one image for the model to look at, for
+    /// example a screenshot. Use `handler` for a tool that never returns one.
+    pub fn image_handler<F, Fut>(mut self, handler: F) -> Self
+    where
+        F: Fn(Value, ToolContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<ToolImageResult>> + Send + 'static,
+    {
+        self.handler = Some(Arc::new(move |args, context| {
             Box::pin(handler(args, context))
         }));
         self
+    }
+}
+/// A tool result with one image. The engine shows the image to the model with the
+/// next request and keeps only the latest one, for a short time, in memory. The
+/// image is never written to the session journal, a trace or an event. `data` is
+/// kept like any other tool result, so do not put the image in it.
+#[derive(Clone, Debug)]
+pub struct ToolImageResult {
+    data: Value,
+    image: Option<(String, String)>,
+}
+impl ToolImageResult {
+    /// `mime_type` is `image/png` or `image/jpeg`. `base64` is the encoded image,
+    /// at most 768,000 characters.
+    pub fn new(data: Value, mime_type: impl Into<String>, base64: impl Into<String>) -> Self {
+        Self {
+            data,
+            image: Some((mime_type.into(), base64.into())),
+        }
+    }
+    /// For a call that produced no image this time.
+    pub fn without_image(data: Value) -> Self {
+        Self { data, image: None }
     }
 }
 /// Return this from a tool handler when the tool ran and could not do what was asked, and
@@ -293,7 +329,13 @@ impl ApplicationTools {
                     _ => None,
                 };
                 match (result, declared) {
-                    (Some(Ok(output)), _) => response["output"] = output,
+                    (Some(Ok(output)), _) => {
+                        response["output"] = output.data;
+                        if let Some((mime_type, base64)) = output.image {
+                            response["images"] =
+                                json!([{"mime_type":mime_type,"base64":base64}]);
+                        }
+                    }
                     (_, Some(failure)) => {
                         response["error"] = json!({"kind":"failed","message":failure.message()})
                     }

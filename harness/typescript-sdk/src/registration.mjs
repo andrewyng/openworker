@@ -86,6 +86,17 @@ export async function registerAgent(service, definition) {
     }
     signal.throwIfAborted();
     const output = await handler.execute(request.arguments, ctx);
+    // A ToolImageResult from the SDK. The image travels beside the output, so the
+    // server can pass it to the model without storing it.
+    if (output?.[Symbol.for('openworker.toolImageResult')] === true) {
+      if (!service.capabilities.features.toolImages) throw Error('Update the server to use tool images');
+      return {
+        ok: true,
+        guardMs,
+        output: output.data ?? null,
+        images: [{ mime_type: output.image.mimeType, base64: output.image.base64 }],
+      };
+    }
     return { ok: true, guardMs, output: output ?? null };
   }
   async function dispatch({ id, request, expires }) {

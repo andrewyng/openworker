@@ -22,7 +22,7 @@ mod callbacks;
 mod provider_callbacks;
 mod review_callbacks;
 mod safety_callbacks;
-pub use application_tools::{Tool, ToolContext, ToolFailure};
+pub use application_tools::{Tool, ToolContext, ToolFailure, ToolImageResult};
 pub use conversation::{AutoRecall, ConversationSinkConfig, MemoryConfig};
 pub use openworker_runtime::inference_options::{InferenceOptions, ModelTimeouts};
 pub use openworker_runtime::safety as guardrails;

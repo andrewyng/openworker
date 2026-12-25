@@ -97,8 +97,11 @@ export interface ApplicationTool {
     context: ToolContext,
   ): Promise<Json | ToolImageResult> | Json | ToolImageResult;
 }
+const toolImageResult: unique symbol = Symbol.for("openworker.toolImageResult");
 /** Explicit image output. Pixels are ephemeral model context, not journal data. */
 export class ToolImageResult {
+  /** Lets code that cannot import this class recognise a result that carries an image. */
+  readonly [toolImageResult] = true;
   constructor(
     public readonly data: Json,
     public readonly image: {

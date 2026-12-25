@@ -12,6 +12,7 @@ export interface Tool {
   description: string;
   inputSchema: Arguments & { type: 'object' };
   version?: string;
+  /** Return the SDK's `ToolImageResult` to show the model one image, for example a screenshot. */
   execute(args: Arguments, context: ToolContext): Awaitable<unknown>;
   guard?: {
     name: string;

@@ -1,12 +1,16 @@
 // Per-pin leases. A callback is handed out at most once. Losing a response fails
 // the run instead of retrying a possibly irreversible application operation.
 use super::*;
-use openworker_sdk::{agents::Harness, Tool};
+use openworker_sdk::{agents::Harness, Tool, ToolImageResult};
 use std::{collections::HashMap, sync::Mutex};
 use tokio::sync::{mpsc, oneshot};
 type Reply = Result<Json<Value>, StatusCode>;
 const LEASE: i64 = 15_000;
 const STALE: StatusCode = StatusCode::CONFLICT;
+/// A tool result without its image: the size every request body had before images.
+const RESULT_BYTES: usize = 160_000;
+/// Room for one image the engine accepts (768,000 base64 characters) and the result.
+const RESULT_WITH_IMAGE_BYTES: usize = 1_000_000;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -227,7 +231,10 @@ pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/v1/registrations", post(register))
         .route("/v1/callbacks/poll", post(poll))
-        .route("/v1/callbacks/result", post(answer))
+        .route(
+            "/v1/callbacks/result",
+            post(answer).layer(DefaultBodyLimit::max(RESULT_WITH_IMAGE_BYTES)),
+        )
         .route("/v1/callbacks/close", post(close))
 }
 async fn register(State(s): State<Shared>, Json(body): Json<Register>) -> Reply {
@@ -319,6 +326,12 @@ async fn poll(State(s): State<Shared>, Json(owner): Json<Owner>) -> Reply {
     ))
 }
 async fn answer(State(s): State<Shared>, Json(r): Json<ResponseBody>) -> Reply {
+    // Only the image may use the larger body. Everything else keeps the old limit,
+    // because the rest of a result is stored with the run.
+    let image = r.result.get("images").map_or(0, |i| i.to_string().len());
+    if r.result.to_string().len().saturating_sub(image) > RESULT_BYTES {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
     s.connections.with(&r.owner, |l| {
         l.pending
             .remove(&r.call)
@@ -367,7 +380,7 @@ pub async fn install(h: &Harness, s: &Shared, d: &Definition, sid: &str, rid: &s
             spec.name.clone(),
             spec.guard.clone(),
         );
-        tools.push(Tool::new(&spec.name).description(&spec.description).version(&spec.version).input_schema(spec.input_schema.clone()).handler(move|args,ctx|{
+        tools.push(Tool::new(&spec.name).description(&spec.description).version(&spec.version).input_schema(spec.input_schema.clone()).image_handler(move|args,ctx|{
             let (s,sid,rid,owner,name,guard)=(service.clone(),sid.clone(),rid.clone(),owner.clone(),name.clone(),guard.clone());
             async move {
                 let start=now();
@@ -404,7 +417,14 @@ pub async fn install(h: &Harness, s: &Shared, d: &Definition, sid: &str, rid: &s
                 }).await?;
                 let result=result?;
                 if blocked{return Err(openworker_sdk::ToolFailure::new(result["reason"].as_str().unwrap_or("Blocked by application guardrail")).into());}
-                Ok(result["output"].clone())
+                // An image goes to the engine beside the output, never inside it:
+                // the engine keeps it in memory for the model and stores nothing.
+                let output=result["output"].clone();
+                Ok(match (result["images"][0]["mime_type"].as_str(),result["images"][0]["base64"].as_str()) {
+                    (Some(mime_type),Some(base64)) if result["images"].as_array().is_some_and(|i|i.len()==1) => ToolImageResult::new(output,mime_type,base64),
+                    _ if result.get("images").is_some_and(|i|!i.is_null()) => bail!("Invalid tool image"),
+                    _ => ToolImageResult::without_image(output),
+                })
             }
         }));
     }
