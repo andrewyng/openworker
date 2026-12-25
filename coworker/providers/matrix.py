@@ -380,16 +380,17 @@ MATRIX: dict[str, ModelEntry] = {
         "DeepSeek V4 Pro · via OrcaRouter", _AGENTIC, 1_048_576
     ),
     # MartLLM: the same vendor namespaces, one key for all of them. Ids, windows and tool
-    # support from api.martllm.com/v1/models (keyless, read 2026-11-10: `context_length`
-    # 1,000,000 for both; both list `tools`; Sonnet 5 declares image input, PDFs
-    # unverified over the compat surface).
-    "martllm:anthropic/claude-sonnet-5": ModelEntry(
-        "Claude Sonnet 5 · via MartLLM",
+    # support from api.martllm.com/v1/models (keyless, read 2026-12-26: `context_length`
+    # 1,048,576 for V4.1 Flash and 1,000,000 for the other two; all three list `tools`;
+    # V4.1 Flash declares image input, PDFs unverified over the compat surface).
+    "martllm:deepseek/deepseek-v4.1-flash": ModelEntry(
+        "DeepSeek V4.1 Flash · via MartLLM",
         ModelCapabilities(
             tools=True, vision=True, parallel_tool_calls=True, streaming=True
         ),
-        1_000_000,
+        1_048_576,
     ),
+    "martllm:z-ai/glm-5.3": ModelEntry("GLM-5.3 · via MartLLM", _AGENTIC, 1_000_000),
     "martllm:deepseek/deepseek-v4-pro": ModelEntry(
         "DeepSeek V4 Pro · via MartLLM", _AGENTIC, 1_000_000
     ),

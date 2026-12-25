@@ -974,7 +974,7 @@ DESCRIPTORS: list[ProviderDescriptor] = [
         "martllm",
         "MartLLM",
         base_url="https://api.martllm.com/v1",
-        recommended_model="anthropic/claude-sonnet-5",
+        recommended_model="deepseek/deepseek-v4.1-flash",
         env_key="MARTLLM_API_KEY",
     ),
     ProviderDescriptor(

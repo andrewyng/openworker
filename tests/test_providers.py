@@ -518,7 +518,8 @@ def test_matrix_answers_capabilities_for_reseller_ids():
         "openrouter:meta-llama/llama-4-maverick",
         "nebius:zai-org/GLM-5.2",
         "orcarouter:anthropic/claude-sonnet-5",
-        "martllm:anthropic/claude-sonnet-5",
+        "martllm:deepseek/deepseek-v4.1-flash",
+        "martllm:z-ai/glm-5.3",
         "martllm:deepseek/deepseek-v4-pro",
         # NIM ids are `vendor/model`, so NVIDIA's own models repeat the word in the
         # routed id. Deliberate: the `z-ai/` and `deepseek-ai/` rows in matrix.py don't.
