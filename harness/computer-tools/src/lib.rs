@@ -451,6 +451,10 @@ impl State {
             Ok(l) => {
                 let mut status = json!({"enabled":true,"control":l.control,"consent":if l.keep {"session"} else {"turn"},"remaining_seconds":l.expires.saturating_duration_since(Instant::now()).as_secs(),"scope":"primary_display","stop_shortcut":"Ctrl+Alt+Escape","paused":held || l.request.is_some()});
                 if for_model {
+                    // These facts are part of the model's instructions. A
+                    // countdown would change them on every call, and a model
+                    // with preserved thinking then loses its earlier thinking.
+                    status.as_object_mut().unwrap().remove("remaining_seconds");
                     status["allowed_apps"] =
                         json!(l.apps.iter().map(|a| file_name(a)).collect::<Vec<_>>());
                     if let Some((_, name)) = &l.request {
@@ -1138,6 +1142,20 @@ mod tests {
         ] {
             assert!(Action::parse(args).is_err());
         }
+    }
+    #[test]
+    fn the_facts_given_to_the_model_do_not_change_from_call_to_call() {
+        let tool = Computer::default();
+        tool.control(
+            "s",
+            json!({"action":"enable","share_with_model":true,"allow_input":false}),
+        )
+        .unwrap();
+        let facts = tool.model_context("s").unwrap();
+        assert_eq!(facts["enabled"], true);
+        // The app's own status keeps the countdown; the model's facts do not.
+        assert!(facts.get("remaining_seconds").is_none());
+        assert!(tool.control("s", json!({"action":"status"})).unwrap()["remaining_seconds"].is_u64());
     }
     #[test]
     fn fields_an_action_does_not_read_are_ignored() {

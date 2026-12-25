@@ -754,10 +754,48 @@ impl Model {
                 }
             }
             options.extend(&mut body)?;
+            // Earlier thinking stops matching when the engine drops a used
+            // tool image or the access facts change. Once the provider has
+            // said so for a session, every later request lets it drop those
+            // blocks; the first rejection is answered by sending again once.
+            let session = self.observation.as_ref().map(|c| c.session.as_str());
+            let dropping = session.is_some_and(crate::anthropic::drops_thinking);
+            if dropping {
+                crate::anthropic::drop_mismatched_thinking(&mut body);
+            }
+            let mut again = (!dropping).then(|| body.clone());
             let adapter = prepare(&mut body)?;
-            crate::anthropic::request_with_adapter(&client, &request_url, key, body, tx, adapter)
-                .await
-                .map_err(provider_error)?;
+            let sent = crate::anthropic::request_with_adapter(
+                &client,
+                &request_url,
+                key,
+                body,
+                tx.clone(),
+                adapter,
+            )
+            .await;
+            match (sent, again.take()) {
+                (Err(e), Some(mut body))
+                    if e.code == Some(crate::anthropic::THINKING_PREFIX_MISMATCH) =>
+                {
+                    if let Some(session) = session {
+                        crate::anthropic::drop_thinking_from_now(session);
+                    }
+                    crate::anthropic::drop_mismatched_thinking(&mut body);
+                    let adapter = prepare(&mut body)?;
+                    crate::anthropic::request_with_adapter(
+                        &client,
+                        &request_url,
+                        key,
+                        body,
+                        tx,
+                        adapter,
+                    )
+                    .await
+                    .map_err(provider_error)?;
+                }
+                (sent, _) => sent.map_err(provider_error)?,
+            }
             return Ok(());
         }
         if history.iter().any(|v| v.get("provider").is_some()) {

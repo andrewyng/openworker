@@ -96,6 +96,68 @@ fn content(value: &Value) -> Result<Vec<Value>, Error> {
         .collect()
 }
 
+/// Set on the 400 a model with preserved thinking returns when a thinking
+/// block we sent back no longer matches what came before it.
+pub const THINKING_PREFIX_MISMATCH: &str = "thinking_block_prefix_mismatch";
+const BINDING_CONTROLS: &str = "thinking-binding-controls-2026-08-01";
+
+/// Models with preserved thinking tie each thinking block to the `system`,
+/// `tools` and messages before it. The engine changes that content on purpose:
+/// a tool's image is dropped from an earlier result once it is used, and access
+/// facts in the instructions change when a person grants or ends access. The
+/// provider then rejects the request. The error is recognised by this one
+/// sentence, as the provider documents; no other text is read.
+fn error_code(error: &Value) -> Option<&'static str> {
+    if error["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("The block is bound to a different conversation"))
+    {
+        return Some(THINKING_PREFIX_MISMATCH);
+    }
+    crate::provider::upstream_code(error)
+}
+
+/// Sessions whose history holds thinking the provider no longer accepts. Kept
+/// in memory: after a restart the first rejection puts the session back.
+fn dropping() -> &'static std::sync::Mutex<BTreeSet<String>> {
+    static SESSIONS: std::sync::OnceLock<std::sync::Mutex<BTreeSet<String>>> =
+        std::sync::OnceLock::new();
+    SESSIONS.get_or_init(Default::default)
+}
+pub(crate) fn drops_thinking(session: &str) -> bool {
+    dropping().lock().unwrap().contains(session)
+}
+pub(crate) fn drop_thinking_from_now(session: &str) {
+    let mut sessions = dropping().lock().unwrap();
+    // Bounded: a long-lived engine forgets and relearns from one rejection.
+    if sessions.len() >= 4096 {
+        sessions.clear();
+    }
+    sessions.insert(session.to_owned());
+}
+
+/// Make a request pass although earlier thinking no longer matches. With
+/// adaptive thinking (the default on these models) the provider drops only the
+/// blocks that fail and keeps the rest. The setting is refused for any other
+/// thinking mode, so there every thinking block is left out instead.
+pub(crate) fn drop_mismatched_thinking(body: &mut Value) {
+    let mode = body["thinking"]["type"].as_str().map(str::to_owned);
+    if matches!(mode.as_deref(), None | Some("adaptive")) {
+        body["thinking"]["type"] = json!("adaptive");
+        body["thinking"]["block_binding"] = json!({"prefix_mismatch_behavior":"drop_block"});
+        return;
+    }
+    let Some(messages) = body["messages"].as_array_mut() else {
+        return;
+    };
+    for message in messages.iter_mut() {
+        if let Some(blocks) = message["content"].as_array_mut() {
+            blocks.retain(|b| !matches!(b["type"].as_str(), Some("thinking" | "redacted_thinking")));
+        }
+    }
+    messages.retain(|m| m["content"].as_array().is_none_or(|b| !b.is_empty()));
+}
+
 pub fn body(
     model: &str,
     instructions: &str,
@@ -475,10 +537,14 @@ pub(crate) async fn request_with_adapter(
     tx: mpsc::Sender<Progress>,
     mut adapter: Option<Box<dyn crate::provider_adapters::Attempt>>,
 ) -> Result<(), Error> {
-    let response = client
+    let mut request = client
         .post(url)
         .header("x-api-key", key)
-        .header("anthropic-version", "2023-06-01")
+        .header("anthropic-version", "2023-06-01");
+    if body["thinking"]["block_binding"].is_object() {
+        request = request.header("anthropic-beta", BINDING_CONTROLS);
+    }
+    let response = request
         .json(&body)
         .send()
         .await
@@ -512,7 +578,7 @@ pub(crate) async fn request_with_adapter(
             http_status: Some(status),
             request_id,
             api: Some(crate::model_api::Api::Anthropic),
-            code: crate::provider::upstream_code(&error["error"]),
+            code: error_code(&error["error"]),
             kind: classify(status, &error["error"]),
             retry_after,
         });
@@ -578,4 +644,66 @@ pub(crate) async fn request_with_adapter(
     }
     progress.emit(Progress::Complete(completion), true).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod prefix_mismatch_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_documented_sentence_marks_a_prefix_mismatch() {
+        assert_eq!(
+            error_code(&json!({"type":"invalid_request_error","message":"messages.3.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block."})),
+            Some(THINKING_PREFIX_MISMATCH)
+        );
+        // A signature that does not verify is a different error and keeps its code.
+        assert_eq!(
+            error_code(&json!({"type":"invalid_request_error","message":"Invalid `signature` in `thinking` block."})),
+            Some("invalid_request_error")
+        );
+        assert_eq!(error_code(&Value::Null), None);
+    }
+
+    #[test]
+    fn the_provider_drops_blocks_only_with_adaptive_thinking() {
+        let messages = json!([
+            {"role":"user","content":[{"type":"text","text":"hi"}]},
+            {"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"s"},{"type":"text","text":"hello"}]},
+            {"role":"assistant","content":[{"type":"redacted_thinking","data":"d"}]},
+            {"role":"user","content":[{"type":"text","text":"more"}]}
+        ]);
+        let binding = json!({"prefix_mismatch_behavior":"drop_block"});
+        // Thinking not set: these models think adaptively by default.
+        let mut body = json!({"messages":messages});
+        drop_mismatched_thinking(&mut body);
+        assert_eq!(body["thinking"], json!({"type":"adaptive","block_binding":binding}));
+        assert_eq!(body["messages"], messages);
+        let mut body = json!({"messages":messages,"thinking":{"type":"adaptive"}});
+        drop_mismatched_thinking(&mut body);
+        assert_eq!(body["thinking"]["block_binding"], binding);
+        assert_eq!(body["messages"], messages);
+        // The setting is refused for a fixed budget or with thinking off, so
+        // every thinking block is left out and the mode is not touched.
+        for mode in [json!({"type":"enabled","budget_tokens":2048}), json!({"type":"disabled"})] {
+            let mut body = json!({"messages":messages,"thinking":mode});
+            drop_mismatched_thinking(&mut body);
+            assert_eq!(body["thinking"], mode);
+            assert_eq!(
+                body["messages"],
+                json!([
+                    {"role":"user","content":[{"type":"text","text":"hi"}]},
+                    {"role":"assistant","content":[{"type":"text","text":"hello"}]},
+                    {"role":"user","content":[{"type":"text","text":"more"}]}
+                ])
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_is_remembered_after_its_first_rejection() {
+        assert!(!drops_thinking("prefix-session"));
+        drop_thinking_from_now("prefix-session");
+        assert!(drops_thinking("prefix-session"));
+        assert!(!drops_thinking("another-session"));
+    }
 }
