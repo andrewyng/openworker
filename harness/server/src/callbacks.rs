@@ -1,7 +1,7 @@
 // Per-pin leases. A callback is handed out at most once. Losing a response fails
 // the run instead of retrying a possibly irreversible application operation.
 use super::*;
-use openworker_sdk::{agents::Harness, Tool, ToolImageResult};
+use openworker_sdk::{agents::Harness, LeaseEvent, Tool, ToolAccess, ToolImageResult};
 use std::{collections::HashMap, sync::Mutex};
 use tokio::sync::{mpsc, oneshot};
 type Reply = Result<Json<Value>, StatusCode>;
@@ -27,6 +27,64 @@ pub struct Descriptor {
     input_schema: Value,
     version: String,
     guard: Option<Guard>,
+    /// Access to this tool is granted where the server cannot see it, such as a
+    /// screen on the user's machine. Its image is sent only while the application
+    /// reports the access as on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    leased: bool,
+}
+/// Access to a leased tool as the application last reported it for one session.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Access {
+    number: u64,
+    enabled: bool,
+    #[serde(default)]
+    remaining_seconds: u64,
+    #[serde(default)]
+    status: Option<Value>,
+    #[serde(default)]
+    consent_covers_calls: bool,
+    #[serde(default)]
+    keeps_images: bool,
+    #[serde(default)]
+    record: Option<Value>,
+}
+impl Access {
+    /// What the engine is told. A kept report handed to the engine of a later run
+    /// has lost the time that passed, and is never written to the journal twice.
+    fn report(&self, elapsed: i64, kept: bool) -> ToolAccess {
+        let left = self
+            .remaining_seconds
+            .saturating_sub((elapsed.max(0) / 1000) as u64);
+        let enabled = self.enabled && left > 0;
+        ToolAccess {
+            number: self.number,
+            enabled,
+            remaining_seconds: if enabled { left } else { 0 },
+            status: (enabled || !kept).then(|| self.status.clone()).flatten(),
+            consent_covers_calls: enabled && self.consent_covers_calls,
+            keeps_images: !kept && self.keeps_images,
+            record: if kept { None } else { self.record.clone() },
+        }
+    }
+}
+struct Kept {
+    at: i64,
+    access: Access,
+}
+/// The engine of the run a session has now. The server starts one per run.
+struct Live {
+    pin: String,
+    harness: Harness,
+    session: String,
+}
+/// Held while a run can receive access reports. Dropped before its engine stops.
+pub struct Attached(Shared, String);
+impl Drop for Attached {
+    fn drop(&mut self) {
+        self.0.connections.live.lock().unwrap().remove(&self.1);
+    }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -155,10 +213,15 @@ struct Lease {
     sender: mpsc::Sender<Call>,
     receiver: Arc<tokio::sync::Mutex<mpsc::Receiver<Call>>>,
     pending: HashMap<String, oneshot::Sender<Value>>,
+    leased: Vec<String>,
+    // Gone with the connection: after a restart or a reconnect every access is off
+    // until the application reports it again.
+    access: HashMap<(String, String), Kept>,
 }
 #[derive(Default)]
 pub struct Connections {
     leases: Mutex<HashMap<String, Lease>>,
+    live: Mutex<HashMap<String, Live>>,
     registering: tokio::sync::Mutex<()>,
 }
 impl Connections {
@@ -196,18 +259,21 @@ impl Connections {
         Ok(digest(&self.owner(pin)?.key))
     }
     async fn call(&self, owner: &Owner, body: Value) -> Result<Value> {
+        self.call_within(owner, body, 45_000).await
+    }
+    async fn call_within(&self, owner: &Owner, body: Value, ms: u64) -> Result<Value> {
         let (answer, rx) = oneshot::channel();
         self.with(owner, |l| {
             l.sender
                 .try_send(Call {
                     body,
-                    expires: now() + 45000,
+                    expires: now() + ms as i64,
                     answer,
                 })
                 .map_err(|_| STALE)
         })
         .map_err(|_| anyhow::anyhow!("Application unavailable"))?;
-        let result = tokio::time::timeout(Duration::from_secs(45), rx)
+        let result = tokio::time::timeout(Duration::from_millis(ms), rx)
             .await
             .context("Callback timed out")?
             .context("Callback disconnected")?;
@@ -227,6 +293,14 @@ struct ResponseBody {
     call: String,
     result: Value,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AccessBody {
+    owner: Owner,
+    tool: String,
+    session_id: String,
+    access: Access,
+}
 pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/v1/registrations", post(register))
@@ -235,6 +309,7 @@ pub fn routes() -> Router<Shared> {
             "/v1/callbacks/result",
             post(answer).layer(DefaultBodyLimit::max(RESULT_WITH_IMAGE_BYTES)),
         )
+        .route("/v1/callbacks/access", post(access))
         .route("/v1/callbacks/close", post(close))
 }
 async fn register(State(s): State<Shared>, Json(body): Json<Register>) -> Reply {
@@ -252,6 +327,8 @@ async fn register(State(s): State<Shared>, Json(body): Json<Register>) -> Reply 
         .map(|t| t.name.clone())
         .collect();
     validate(&d).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let leased = d.registration.tools.iter().filter(|t| t.leased);
+    let leased = leased.map(|t| t.name.clone()).collect();
     let _lock = s.connections.registering.lock().await;
     let service = s.clone();
     let pin = s
@@ -288,6 +365,8 @@ async fn register(State(s): State<Shared>, Json(body): Json<Register>) -> Reply 
             sender,
             receiver: Arc::new(tokio::sync::Mutex::new(rx)),
             pending: HashMap::new(),
+            leased,
+            access: HashMap::new(),
         },
     );
     Ok(Json(json!({"pin":pin,"key":key})))
@@ -341,6 +420,165 @@ async fn answer(State(s): State<Shared>, Json(r): Json<ResponseBody>) -> Reply {
     })?;
     Ok(Json(json!({})))
 }
+// The application says what access one session of a leased tool has now. The
+// person gives and ends that access on their own machine; the server only hears
+// about it. Accepted: from the connection that registered the tool, for a session
+// of its own agent, and newer than the report already held.
+async fn access(State(s): State<Shared>, Json(b): Json<AccessBody>) -> Reply {
+    let size = |v: &Option<Value>| v.as_ref().map_or(0, |v| v.to_string().len());
+    if size(&b.access.status) > 2000 || size(&b.access.record) > 1000 {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let (sid, pin) = (b.session_id.clone(), b.owner.pin.clone());
+    let own = s
+        .db(move |c| {
+            Ok(c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE sid=? AND agent=?)",
+                params![sid, pin],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !own {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let accepted = s.connections.with(&b.owner, |l| {
+        if !l.leased.contains(&b.tool) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let key = (b.tool.clone(), b.session_id.clone());
+        if l.access
+            .get(&key)
+            .is_some_and(|k| k.access.number >= b.access.number)
+        {
+            return Ok(false);
+        }
+        if l.access.len() >= 256 && !l.access.contains_key(&key) {
+            let time = now();
+            l.access.retain(|_, k| {
+                k.access.enabled && (time - k.at) / 1000 < k.access.remaining_seconds as i64
+            });
+            if l.access.len() >= 256 {
+                return Err(StatusCode::TOO_MANY_REQUESTS);
+            }
+        }
+        l.access.insert(
+            key,
+            Kept {
+                at: now(),
+                access: b.access.clone(),
+            },
+        );
+        Ok(true)
+    })?;
+    if accepted {
+        let live = s
+            .connections
+            .live
+            .lock()
+            .unwrap()
+            .get(&b.session_id)
+            .filter(|l| l.pin == b.owner.pin)
+            .map(|l| (l.harness.clone(), l.session.clone()));
+        if let Some((h, session)) = live {
+            let _ = h
+                .report_tool_access(
+                    &format!("app.{}", b.tool),
+                    &session,
+                    b.access.report(0, false),
+                )
+                .await;
+        }
+    }
+    Ok(Json(json!({"accepted":accepted})))
+}
+/// Called once the run's engine session exists and before the turn is sent: the
+/// engine starts with every access off, so it is told what is still held.
+pub async fn attach(
+    h: &Harness,
+    s: &Shared,
+    d: &Definition,
+    sid: &str,
+    session: &str,
+) -> Option<Attached> {
+    let leased = d.registration.tools.iter().filter(|t| t.leased);
+    let leased = leased.map(|t| t.name.clone()).collect::<Vec<_>>();
+    if leased.is_empty() {
+        return None;
+    }
+    let pin = d.name();
+    s.connections.live.lock().unwrap().insert(
+        sid.to_owned(),
+        Live {
+            pin: pin.clone(),
+            harness: h.clone(),
+            session: session.to_owned(),
+        },
+    );
+    let attached = Attached(s.clone(), sid.to_owned());
+    let kept = {
+        let map = s.connections.leases.lock().unwrap();
+        let time = now();
+        map.get(&pin)
+            .filter(|l| time - l.seen < LEASE)
+            .map(|l| {
+                leased
+                    .iter()
+                    .filter_map(|tool| {
+                        let k = l.access.get(&(tool.clone(), sid.to_owned()))?;
+                        Some((tool.clone(), k.access.report(time - k.at, true)))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    for (tool, access) in kept {
+        let _ = h
+            .report_tool_access(&format!("app.{tool}"), session, access)
+            .await;
+    }
+    Some(attached)
+}
+// What the engine tells a leased tool goes on to the application. `live` was read
+// when the engine spoke, not later: the engine ends every access as it stops, and
+// the server stops its engine after each run, which is not the person ending it.
+async fn told(
+    s: Shared,
+    owner: Owner,
+    tool: String,
+    sid: String,
+    event: LeaseEvent,
+    live: bool,
+) -> bool {
+    let notice = match event {
+        // The engine waits two seconds, and no answer is a "no".
+        LeaseEvent::ImageCheck { .. } => {
+            let ask = json!({"kind":"lease_check","tool":tool,"sessionId":sid});
+            let answer = s.connections.call_within(&owner, ask, 2000).await;
+            return answer.is_ok_and(|r| r["allowed"] == true);
+        }
+        LeaseEvent::TurnFinished { completed, .. } => {
+            json!({"kind":"lease_notice","notice":"turnFinished","completed":completed,"tool":tool,"sessionId":sid})
+        }
+        LeaseEvent::Revoked { .. } => {
+            if !live {
+                return true;
+            }
+            let _ = s.connections.with(&owner, |l| {
+                if let Some(k) = l.access.get_mut(&(tool.clone(), sid.clone())) {
+                    k.access.enabled = false;
+                }
+                Ok(())
+            });
+            json!({"kind":"lease_notice","notice":"revoked","tool":tool,"sessionId":sid})
+        }
+    };
+    tokio::spawn(async move {
+        let _ = s.connections.call_within(&owner, notice, 10_000).await;
+    });
+    true
+}
 async fn close(State(s): State<Shared>, Json(owner): Json<Owner>) -> Reply {
     let mut map = s.connections.leases.lock().unwrap();
     if map.get(&owner.pin).is_some_and(|l| l.key == owner.key) {
@@ -372,6 +610,14 @@ pub async fn install(h: &Harness, s: &Shared, d: &Definition, sid: &str, rid: &s
     let owner = owner_for(s, &d.name(), rid).await?;
     let mut tools = Vec::new();
     for spec in &d.registration.tools {
+        let lease = spec.leased.then(|| {
+            let (s, owner, tool, sid) =
+                (s.clone(), owner.clone(), spec.name.clone(), sid.to_owned());
+            move |event: LeaseEvent| {
+                let live = s.connections.live.lock().unwrap().contains_key(&sid);
+                told(s.clone(), owner.clone(), tool.clone(), sid.clone(), event, live)
+            }
+        });
         let (service, sid, rid, owner, name, guard) = (
             s.clone(),
             sid.to_owned(),
@@ -380,7 +626,7 @@ pub async fn install(h: &Harness, s: &Shared, d: &Definition, sid: &str, rid: &s
             spec.name.clone(),
             spec.guard.clone(),
         );
-        tools.push(Tool::new(&spec.name).description(&spec.description).version(&spec.version).input_schema(spec.input_schema.clone()).image_handler(move|args,ctx|{
+        let tool = Tool::new(&spec.name).description(&spec.description).version(&spec.version).input_schema(spec.input_schema.clone()).image_handler(move|args,ctx|{
             let (s,sid,rid,owner,name,guard)=(service.clone(),sid.clone(),rid.clone(),owner.clone(),name.clone(),guard.clone());
             async move {
                 let start=now();
@@ -426,7 +672,11 @@ pub async fn install(h: &Harness, s: &Shared, d: &Definition, sid: &str, rid: &s
                     _ => ToolImageResult::without_image(output),
                 })
             }
-        }));
+        });
+        tools.push(match lease {
+            Some(lease) => tool.lease(lease),
+            None => tool,
+        });
     }
     if !tools.is_empty() {
         h.register_tools("app", tools).await?;

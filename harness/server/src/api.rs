@@ -77,7 +77,7 @@ async fn auth(State(s): State<Shared>, req: Request<Body>, next: Next) -> Respon
 }
 async fn capabilities_v1(State(s): State<Shared>) -> Reply {
     #[cfg(not(feature = "combined-preview"))]
-    let profile = json!({"features":{"standalone":true,"agentVariations":true,"sessionTags":true,"applicationCallbacks":true,"toolImages":true,"toolApprovals":true,"questions":true,"workflow":true,"applicationServices":true}});
+    let profile = json!({"features":{"standalone":true,"agentVariations":true,"sessionTags":true,"applicationCallbacks":true,"toolImages":true,"toolLeases":true,"toolApprovals":true,"questions":true,"workflow":true,"applicationServices":true}});
     #[cfg(feature = "combined-preview")]
     let profile = {
         let agent = s

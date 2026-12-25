@@ -21,16 +21,19 @@ export async function registerAgent(service, definition) {
   const callbacks = new Map();
   const descriptors = Object.entries(tools).map(([name, spec]) => {
     if (spec.requireDecision && !toolApprovals) throw Error('Workspace tools require tool approvals');
-    const { execute, description, inputSchema, version = '1', guard } = spec;
+    const { execute, description, inputSchema, version = '1', guard, lease } = spec;
     if (typeof execute !== 'function' || (guard && typeof guard.check !== 'function'))
       throw Error('Expected a tool handler and a callable guard if supplied');
-    callbacks.set(name, { execute, check: guard?.check });
+    if (lease !== undefined && typeof lease !== 'function') throw Error('Expected a callable lease');
+    if (lease && !service.capabilities.features.toolLeases) throw Error('Update the server to use leased tools');
+    callbacks.set(name, { execute, check: guard?.check, lease });
     return {
       name,
       description,
       inputSchema,
       version,
       guard: guard && { name: guard.name, method: guard.method ?? 'Code', description: guard.description },
+      ...(lease && { leased: true }),
     };
   });
   const evaluations = Object.entries(checks);
@@ -69,6 +72,18 @@ export async function registerAgent(service, definition) {
       return { ok: true, scores };
     }
     const handler = callbacks.get(request.tool);
+    // What the server passes on about a leased tool. Sharing is still on only if
+    // the handler says exactly true; a handler that throws fails the call, which
+    // the server reads as "no".
+    if (request.kind === 'lease_check' && handler?.lease)
+      return { ok: true, allowed: (await handler.lease({ kind: 'imageCheck', sessionId: request.sessionId })) === true };
+    if (request.kind === 'lease_notice' && handler?.lease) {
+      const { sessionId } = request;
+      if (request.notice === 'turnFinished')
+        await handler.lease({ kind: 'turnFinished', sessionId, completed: request.completed === true });
+      else if (request.notice === 'revoked') await handler.lease({ kind: 'revoked', sessionId });
+      return { ok: true };
+    }
     if (request.kind !== 'tool' || !handler) throw Error('Unknown tool');
     const ctx = { sessionId: request.sessionId, turnId: request.turnId, callId: request.callId, signal };
     let guardMs;
@@ -123,6 +138,19 @@ export async function registerAgent(service, definition) {
       if (task.id && !signal.aborted) void dispatch(task).catch(() => close().catch(() => {}));
     }
   }
+  // Says what access one session of a leased tool has now. Resolves to false
+  // when the server already holds a report that is as new.
+  async function reportToolAccess(tool, sessionId, access) {
+    if (!callbacks.get(tool)?.lease) throw Error('Not a leased tool of this registration');
+    const { number, enabled, remainingSeconds = 0, status, consentCoversCalls, keepsImages, record } = access;
+    const reply = await post('access', {
+      owner,
+      tool,
+      sessionId,
+      access: { number, enabled, remainingSeconds, status, consentCoversCalls, keepsImages, record },
+    });
+    return reply.accepted === true;
+  }
   const done = listen().catch(async (error) => {
     if (!signal.aborted) {
       await close().catch(() => {});
@@ -133,7 +161,7 @@ export async function registerAgent(service, definition) {
   done.catch(() => {});
   try {
     const agent = await service.agent(owner.pin);
-    return { agent, close, done, signal };
+    return { agent, close, done, signal, reportToolAccess };
   } catch (error) {
     await close().catch(() => {});
     throw error;

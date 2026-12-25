@@ -363,13 +363,19 @@ impl ApplicationTools {
             _ => return,
         };
         let owner = self.owner.clone();
+        let check = matches!(event, LeaseEvent::ImageCheck { .. });
+        // The handler is called here, in the order the engine spoke; only its
+        // answer is awaited elsewhere. So a handler can tell what came first.
+        let Ok(answer) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(event)))
+        else {
+            return;
+        };
         tokio::spawn(async move {
             use futures_util::FutureExt;
-            let check = matches!(event, LeaseEvent::ImageCheck { .. });
             // A handler that breaks or takes too long is a "no".
             let allowed = tokio::time::timeout(
                 std::time::Duration::from_secs(2),
-                std::panic::AssertUnwindSafe(handler(event)).catch_unwind(),
+                std::panic::AssertUnwindSafe(answer).catch_unwind(),
             )
             .await
             .is_ok_and(|answer| answer.unwrap_or(false));
