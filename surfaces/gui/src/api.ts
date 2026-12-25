@@ -4998,3 +4998,72 @@ export async function findStepByCall(sessionId: string, callId: string): Promise
   }
   return null;
 }
+
+// ---- Computer use (OPE-486) -------------------------------------------------------
+// Screen access belongs to this computer, so these always go to the local server, never
+// to a joined or cloud machine. Only these calls give or end access: the server takes
+// no such answer from a model, a reviewer, an automation or a chat channel.
+
+export interface ComputerUseStatus {
+  /** Offered here: Windows, the desktop app, the helper program present. */
+  available: boolean;
+  reason: string | null;
+  /** The Settings switch. */
+  enabled: boolean;
+  stop_shortcut: string;
+  /** The question waiting for the person, raised by an agent's call. */
+  consent: { id: string; session_id: string; agent: string; input: boolean } | null;
+  /** The conversation that holds the screen now. */
+  access: {
+    session_id: string;
+    agent: string;
+    input: boolean;
+    scope: "turn" | "session";
+    seconds_left: number;
+    paused: boolean;
+    app_request: { app: string; name: string } | null;
+  } | null;
+  ended: { session_id: string; reason: string } | null;
+  /** Programs the person allowed for good (full paths). */
+  apps: string[];
+}
+
+type ComputerUseAnswer = { ok: boolean; error?: string; computer_use?: ComputerUseStatus };
+
+const computerUsePost = async (path: string, body: unknown): Promise<ComputerUseAnswer> => {
+  const res = await fetch(`${httpBase()}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return res.json();
+};
+
+export async function getComputerUse(): Promise<ComputerUseStatus> {
+  const res = await fetch(`${httpBase()}/v1/computer-use`);
+  return res.json();
+}
+
+export const answerComputerUseConsent = (
+  id: string,
+  answer: { allow: false } | { allow: true; input: boolean; scope: "turn" | "session" },
+): Promise<ComputerUseAnswer> => computerUsePost("/v1/computer-use/consent", { id, ...answer });
+
+export const answerComputerUseApp = (
+  app: string,
+  answer: "session" | "always" | "deny",
+): Promise<ComputerUseAnswer> => computerUsePost("/v1/computer-use/app", { app, answer });
+
+export const stopComputerUse = (): Promise<ComputerUseAnswer> => computerUsePost("/v1/computer-use/stop", {});
+
+/** Pause every agent's clicks and typing while this window shows something only the
+ *  person should act on. Renewed while it stays open; `release` ends it at once. */
+export const holdComputerUse = (token: string, release = false): Promise<{ ok: boolean; paused?: boolean }> =>
+  computerUsePost("/v1/computer-use/hold", { token, release });
+
+export const setComputerUse = (enabled: boolean): Promise<ComputerUseAnswer> =>
+  computerUsePost("/v1/settings/computer-use", { computer_use: enabled });
+
+/** Take a program off the always-allowed list. The path goes in the body, not the address. */
+export const forgetComputerUseApp = (app: string): Promise<{ ok: boolean; apps?: string[] }> =>
+  computerUsePost("/v1/computer-use/app/forget", { app }) as Promise<{ ok: boolean; apps?: string[] }>;

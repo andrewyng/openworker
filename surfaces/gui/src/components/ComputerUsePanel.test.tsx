@@ -1,0 +1,216 @@
+// Computer use in the desktop window (OPE-486): the question, the program question,
+// the status with time left, Stop, and the pause while Settings is open.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ComputerUseStatus } from "../api";
+
+const api = vi.hoisted(() => ({
+  getComputerUse: vi.fn(),
+  answerComputerUseConsent: vi.fn(),
+  answerComputerUseApp: vi.fn(),
+  stopComputerUse: vi.fn(),
+  holdComputerUse: vi.fn(),
+  connectEvents: vi.fn(),
+}));
+vi.mock("../api", () => api);
+
+import { ComputerUsePanel, timeLeft } from "./ComputerUsePanel";
+
+const base: ComputerUseStatus = {
+  available: true, reason: null, enabled: true, stop_shortcut: "Ctrl+Alt+Escape",
+  consent: null, access: null, ended: null, apps: [],
+};
+const consent = (input: boolean): ComputerUseStatus => ({
+  ...base, consent: { id: "q1", session_id: "s1", agent: "Coworker", input },
+});
+const access = (over: Partial<NonNullable<ComputerUseStatus["access"]>> = {}): ComputerUseStatus => ({
+  ...base,
+  access: { session_id: "s1", agent: "Coworker", input: true, scope: "session", seconds_left: 252, paused: false, app_request: null, ...over },
+});
+
+let onEvent: (msg: { type: string }) => void = () => undefined;
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+beforeEach(() => {
+  Object.values(api).forEach((mock) => mock.mockReset());
+  api.connectEvents.mockImplementation((handler: typeof onEvent) => {
+    onEvent = handler;
+    return () => undefined;
+  });
+  api.holdComputerUse.mockResolvedValue({ ok: true, paused: true });
+});
+
+const show = async (status: ComputerUseStatus, hold = false) => {
+  api.getComputerUse.mockResolvedValue(status);
+  const view = render(<ComputerUsePanel hold={hold} />);
+  await act(async () => undefined);
+  return view;
+};
+
+describe("ComputerUsePanel", () => {
+  it("shows nothing when computer use is not offered or nothing is happening", async () => {
+    await show({ ...base, available: false, reason: "Computer use is available on Windows only." });
+    expect(screen.queryByTestId("computer-use-panel")).toBeNull();
+    cleanup();
+    await show(base);
+    expect(screen.queryByTestId("computer-use-panel")).toBeNull();
+  });
+
+  it("asks to view, with no way to give control that was not asked for", async () => {
+    api.answerComputerUseConsent.mockResolvedValue({ ok: true, computer_use: access({ input: false, scope: "turn" }) });
+    await show(consent(false));
+    expect(screen.getByTestId("computer-use-consent").textContent).toContain("Coworker wants to view your computer");
+    expect(screen.getByTestId("computer-use-consent").textContent).toContain("sends them to the model provider");
+    expect(screen.getByTestId("computer-use-consent").textContent).toContain("Press Ctrl+Alt+Escape to stop it at any time.");
+    expect(screen.queryByTestId("computer-use-control")).toBeNull();
+    fireEvent.click(screen.getByTestId("computer-use-allow-turn"));
+    await waitFor(() => expect(screen.getByTestId("computer-use-status")).toBeTruthy());
+    expect(api.answerComputerUseConsent).toHaveBeenCalledWith("q1", { allow: true, input: false, scope: "turn" });
+    expect(screen.getByTestId("computer-use-status").getAttribute("data-input")).toBe("view");
+  });
+
+  it("starts a control question on view only, and gives control only when chosen", async () => {
+    api.answerComputerUseConsent.mockResolvedValue({ ok: true, computer_use: access() });
+    await show(consent(true));
+    const box = screen.getByTestId("computer-use-consent");
+    expect(box.textContent).toContain("Coworker wants to control your computer");
+    expect(box.textContent).toContain("It cannot use a terminal, the Run box, a code editor with a terminal, or this OpenWorker window.");
+    expect(box.textContent).toContain("some of it cannot be undone");
+    expect((screen.getByTestId("computer-use-view") as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByTestId("computer-use-control"));
+    fireEvent.click(screen.getByTestId("computer-use-allow-session"));
+    await waitFor(() => expect(api.answerComputerUseConsent).toHaveBeenCalled());
+    expect(api.answerComputerUseConsent).toHaveBeenCalledWith("q1", { allow: true, input: true, scope: "session" });
+  });
+
+  it("gives view only when the person leaves the choice as it is", async () => {
+    api.answerComputerUseConsent.mockResolvedValue({ ok: true, computer_use: base });
+    await show(consent(true));
+    fireEvent.click(screen.getByTestId("computer-use-allow-turn"));
+    await waitFor(() => expect(api.answerComputerUseConsent).toHaveBeenCalledWith("q1", { allow: true, input: false, scope: "turn" }));
+  });
+
+  it("denies", async () => {
+    api.answerComputerUseConsent.mockResolvedValue({ ok: true, computer_use: base });
+    await show(consent(true));
+    fireEvent.click(screen.getByTestId("computer-use-deny"));
+    await waitFor(() => expect(api.answerComputerUseConsent).toHaveBeenCalledWith("q1", { allow: false }));
+    await waitFor(() => expect(screen.queryByTestId("computer-use-consent")).toBeNull());
+  });
+
+  it("a second question does not inherit the earlier choice of control", async () => {
+    const view = await show(consent(true));
+    fireEvent.click(screen.getByTestId("computer-use-control"));
+    api.getComputerUse.mockResolvedValue({ ...base, consent: { id: "q2", session_id: "s2", agent: "Code", input: true } });
+    await act(async () => onEvent({ type: "computer_use" }));
+    await waitFor(() => expect(screen.getByTestId("computer-use-consent").textContent).toContain("Code wants"));
+    expect((screen.getByTestId("computer-use-view") as HTMLInputElement).checked).toBe(true);
+    view.unmount();
+  });
+
+  it("shows who holds the screen, what for, the time left and the stop key", async () => {
+    await show(access());
+    const strip = screen.getByTestId("computer-use-status");
+    expect(strip.textContent).toContain("Coworker can control your screen · this session · 4 min 12s left · Ctrl+Alt+Escape stops");
+    expect(strip.getAttribute("data-input")).toBe("control");
+    cleanup();
+    await show(access({ input: false, scope: "turn", seconds_left: 9, agent: "" }));
+    expect(screen.getByTestId("computer-use-status").textContent).toContain("The agent can view your screen · this turn · 9s left");
+  });
+
+  it("says when input is paused for an answer", async () => {
+    await show(access({ paused: true }));
+    expect(screen.getByTestId("computer-use-status").textContent).toContain("paused for your answer");
+  });
+
+  it("asks about a program by name and path, and passes the answer on", async () => {
+    const request = { app: "c:\\windows\\notepad.exe", name: "notepad.exe" };
+    api.answerComputerUseApp.mockResolvedValue({ ok: true, computer_use: access() });
+    await show(access({ paused: true, app_request: request }));
+    expect(screen.getByTestId("computer-use-app").textContent).toContain("Coworker wants to click and type in notepad.exe");
+    expect(screen.getByTestId("computer-use-app-path").textContent).toBe("c:\\windows\\notepad.exe");
+    expect(screen.getByTestId("computer-use-status").textContent).toContain("asks to use notepad.exe");
+    fireEvent.click(screen.getByTestId("computer-use-app-always"));
+    await waitFor(() => expect(api.answerComputerUseApp).toHaveBeenCalledWith("c:\\windows\\notepad.exe", "always"));
+    await waitFor(() => expect(screen.queryByTestId("computer-use-app")).toBeNull());
+  });
+
+  it.each([["computer-use-app-session", "session"], ["computer-use-app-deny", "deny"]])("program answer %s", async (button, answer) => {
+    api.answerComputerUseApp.mockResolvedValue({ ok: true, computer_use: access() });
+    await show(access({ app_request: { app: "c:\\x.exe", name: "x.exe" } }));
+    fireEvent.click(screen.getByTestId(button));
+    await waitFor(() => expect(api.answerComputerUseApp).toHaveBeenCalledWith("c:\\x.exe", answer));
+  });
+
+  it("Stop ends access and then says why it is off", async () => {
+    api.stopComputerUse.mockResolvedValue({ ok: true, computer_use: { ...base, ended: { session_id: "s1", reason: "stopped" } } });
+    await show(access());
+    fireEvent.click(screen.getByTestId("computer-use-stop"));
+    await waitFor(() => expect(screen.getByTestId("computer-use-ended").textContent).toContain("Screen access is off (stopped)"));
+    expect(screen.queryByTestId("computer-use-status")).toBeNull();
+    fireEvent.click(screen.getByTestId("computer-use-dismiss"));
+    expect(screen.queryByTestId("computer-use-panel")).toBeNull();
+  });
+
+  it.each([
+    ["emergency_stop", "stopped with Ctrl+Alt+Escape"], ["expired", "time ran out"], ["screen_locked", "the screen was locked"],
+    ["task_finished", "the turn that used it finished"], ["something_new", "Screen access is off"],
+  ])("ending %s is explained", async (reason, words) => {
+    await show({ ...base, ended: { session_id: "s1", reason } });
+    expect(screen.getByTestId("computer-use-ended").textContent).toContain(words);
+  });
+
+  it("shows a refusal from the server", async () => {
+    api.answerComputerUseConsent.mockResolvedValue({ ok: false, error: "That question is no longer open.", computer_use: consent(false) });
+    await show(consent(false));
+    fireEvent.click(screen.getByTestId("computer-use-allow-turn"));
+    await waitFor(() => expect(screen.getByTestId("computer-use-error").textContent).toContain("That question is no longer open."));
+  });
+
+  it("looks again when the server says something changed, and every second while live", async () => {
+    vi.useFakeTimers();
+    api.getComputerUse.mockResolvedValue(access({ seconds_left: 61 }));
+    render(<ComputerUsePanel />);
+    await act(async () => undefined);
+    expect(screen.getByTestId("computer-use-left").textContent).toBe("1 min 01s left");
+    api.getComputerUse.mockResolvedValue(access({ seconds_left: 59 }));
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(screen.getByTestId("computer-use-left").textContent).toBe("59s left");
+    api.getComputerUse.mockResolvedValue(consent(false));
+    await act(async () => onEvent({ type: "computer_use" }));
+    expect(screen.getByTestId("computer-use-consent")).toBeTruthy();
+    const before = api.getComputerUse.mock.calls.length;
+    await act(async () => onEvent({ type: "automation_run_started" }));
+    expect(api.getComputerUse.mock.calls.length).toBe(before);
+  });
+
+  it("pauses every agent while Settings is open, renews it, and ends it on leaving", async () => {
+    vi.useFakeTimers();
+    api.getComputerUse.mockResolvedValue(base);
+    const view = render(<ComputerUsePanel hold />);
+    await act(async () => undefined);
+    expect(api.holdComputerUse).toHaveBeenCalledTimes(1);
+    const token = api.holdComputerUse.mock.calls[0][0];
+    expect(api.holdComputerUse.mock.calls[0].length).toBe(1);
+    await act(async () => { vi.advanceTimersByTime(5000); });
+    expect(api.holdComputerUse.mock.calls.filter((call) => call[0] === token && !call[1]).length).toBeGreaterThanOrEqual(2);
+    view.rerender(<ComputerUsePanel hold={false} />);
+    await act(async () => undefined);
+    expect(api.holdComputerUse).toHaveBeenLastCalledWith(token, true);
+  });
+
+  it("does not pause anything where computer use is off", async () => {
+    await show({ ...base, enabled: false }, true);
+    expect(api.holdComputerUse).not.toHaveBeenCalled();
+  });
+
+  it("formats the time left", () => {
+    expect(timeLeft(3599)).toBe("59 min 59s");
+    expect(timeLeft(60)).toBe("1 min 00s");
+    expect(timeLeft(5)).toBe("5s");
+    expect(timeLeft(-3)).toBe("0s");
+  });
+});

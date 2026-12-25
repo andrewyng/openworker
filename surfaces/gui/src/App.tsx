@@ -93,6 +93,7 @@ import { SessionSetupRow } from "./components/SessionSetupRow";
 import { SandboxChip, type SessionSandbox } from "./components/SandboxChip";
 import { SendFolderDialog } from "./components/SendFolderDialog";
 import { Onboarding } from "./components/Onboarding";
+import { ComputerUsePanel } from "./components/ComputerUsePanel";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { reconcileResolvedGates, retireFinishedGate } from "./gateReconciliation";
 import { ScheduledView } from "./components/ScheduledView";
@@ -2152,6 +2153,9 @@ export function App() {
       )}
       {/* Desktop-only auto-update prompt (15s after boot, then every 30 min; inert in browser). */}
       <UpdateBanner />
+      {/* Computer use (OPE-486): the question, the status and Stop, for the whole app.
+          Settings and the Inbox pause every agent's clicks and typing while open. */}
+      <ComputerUsePanel hold={surface === "settings" || surface === "inbox"} />
       {/* UX-026: automation-start toast — quiet panel, neutral dot/drain, accent only
           on the action (rev 2); auto-dismisses with the 5s drain bar. */}
       {runToast && (

@@ -31,6 +31,10 @@ import {
   type ShadowSummary,
   setCompactionSettings,
   setContextBar,
+  getComputerUse,
+  setComputerUse,
+  forgetComputerUseApp,
+  type ComputerUseStatus,
   setHideReasoningRunning,
   setOnboarded,
   setPdfSettings,
@@ -1077,6 +1081,8 @@ function AppearanceSection() {
 
       <ContextBarCard />
 
+      <ComputerUseCard />
+
       <AutoApproveCard />
 
       <FilesCard />
@@ -1447,6 +1453,74 @@ function CompactionCard({ machine }: { machine?: Machine | null }) {
 // #611: the same card also holds "hide thinking while I work" — a persisted, user-global
 // checkbox that collapses the live reasoning stream to a quiet indicator while a turn
 // runs. The finalized reasoning still appears after the turn, so nothing is lost.
+// Computer use (OPE-486): the switch that lets agents ask for the screen at all, and the
+// programs the person allowed for good. Switching it on gives nothing by itself: every
+// use is still asked for in this window.
+function ComputerUseCard() {
+  const { t } = useTranslation();
+  const [status, setStatus] = useState<ComputerUseStatus | null>(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    getComputerUse().then(setStatus).catch(() => setStatus(null));
+  }, []);
+
+  if (!status) return null;
+  const save = async (next: boolean) => {
+    setError("");
+    const answer = await setComputerUse(next);
+    if (!answer.ok) setError(answer.error || "");
+    if (answer.computer_use) setStatus(answer.computer_use);
+  };
+  const forget = async (app: string) => {
+    const answer = await forgetComputerUseApp(app);
+    if (answer.apps) setStatus({ ...status, apps: answer.apps });
+  };
+
+  return (
+    <div className={CARD + " p-4 mb-4"} data-testid="computer-use-card">
+      <div className={FIELD_LABEL}>{t("computeruse.settings_title")}</div>
+      <label className="flex items-start gap-3 py-2">
+        <input
+          type="checkbox"
+          className="mt-0.5"
+          data-testid="computer-use-toggle"
+          checked={status.enabled && status.available}
+          disabled={!status.available}
+          onChange={(e) => save(e.target.checked)}
+        />
+        <span>
+          <span className="block text-ui text-ink">{t("computeruse.settings_toggle")}</span>
+          <span className="block text-meta text-muted">{t("computeruse.settings_desc")}</span>
+          {!status.available && status.reason && (
+            <span className="block text-meta text-warnInk mt-1" data-testid="computer-use-unavailable">{status.reason}</span>
+          )}
+          {error && <span className="block text-meta text-danger mt-1">{error}</span>}
+        </span>
+      </label>
+      {status.available && (
+        <div className="mt-2">
+          <div className="text-meta text-muted">{t("computeruse.settings_apps")}</div>
+          {status.apps.length === 0 ? (
+            <div className="text-meta text-faint mt-1">{t("computeruse.settings_no_apps")}</div>
+          ) : (
+            <ul className="mt-1">
+              {status.apps.map((app) => (
+                <li key={app} className="flex items-center justify-between gap-3 py-1 text-meta text-ink">
+                  <span className="break-all">{app}</span>
+                  <button className="text-meta text-faint shrink-0" onClick={() => forget(app)} data-testid="computer-use-forget">
+                    {t("computeruse.settings_remove")}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ContextBarCard() {
   const { t } = useTranslation();
   const [shown, setShown] = useState<boolean | null>(null);
