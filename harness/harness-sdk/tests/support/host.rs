@@ -15,8 +15,13 @@ fn main() {
         println!("not a protocol frame");
         return;
     }
-    openworker_sdk::cli::main_with_integrations(
-        tool::registry(),
-        integrations::registry().unwrap(),
-    );
+    #[allow(unused_mut)]
+    let mut tools = tool::registry();
+    // The same rule as the standard engine: only an engine started beside its
+    // application can see that application's desktop.
+    #[cfg(feature = "computer-use")]
+    if args.get(1).map(String::as_str) == Some("harness-stdio") {
+        openworker_sdk::computer_use::register(&mut tools).expect("Computer-use tool registration");
+    }
+    openworker_sdk::cli::main_with_integrations(tools, integrations::registry().unwrap());
 }

@@ -9,9 +9,8 @@ use std::{
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    System::{
-        Console::GetConsoleWindow, Diagnostics::ToolHelp::*, RemoteDesktop::*, Threading::*,
-    },
+    Security::*,
+    System::{Console::GetConsoleWindow, Diagnostics::ToolHelp::*, RemoteDesktop::*, Threading::*},
     UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
@@ -92,6 +91,163 @@ fn refuse_controller(window: HWND) -> Result<(), ToolError> {
     Ok(())
 }
 
+fn class_of(window: HWND) -> String {
+    let mut buffer = [0u16; 128];
+    let length = unsafe { GetClassNameW(window, buffer.as_mut_ptr(), buffer.len() as i32) };
+    String::from_utf16_lossy(&buffer[..length.max(0) as usize])
+}
+/// The full path of a running program, or None when Windows will not say.
+fn program_of(pid: u32) -> Option<String> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut buffer = [0u16; 1024];
+        let mut length = buffer.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut length) != 0;
+        CloseHandle(process);
+        ok.then(|| String::from_utf16_lossy(&buffer[..length as usize]))
+    }
+}
+/// How far Windows trusts a process: medium for an ordinary program, high for
+/// one that runs as administrator. `Err(true)` when Windows refuses to say
+/// because the process is out of this one's reach, `Err(false)` otherwise.
+fn trust_level(process: HANDLE) -> Result<u32, bool> {
+    unsafe {
+        let mut token = null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+            return Err(GetLastError() == ERROR_ACCESS_DENIED);
+        }
+        // A label is a small header and one identifier; 128 bytes hold any.
+        let mut buffer = [0u64; 16];
+        let mut length = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            buffer.as_mut_ptr().cast(),
+            size_of::<[u64; 16]>() as u32,
+            &mut length,
+        ) != 0;
+        CloseHandle(token);
+        if !ok {
+            return Err(false);
+        }
+        let sid = (*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let parts = *GetSidSubAuthorityCount(sid);
+        if parts == 0 {
+            return Err(false);
+        }
+        Ok(*GetSidSubAuthority(sid, parts as u32 - 1))
+    }
+}
+/// True when the program runs with more rights than this engine, which is what
+/// "as administrator" means when the engine itself does not. Windows drops
+/// input sent to such a window and reports that it was sent.
+fn runs_above_us(pid: u32) -> bool {
+    static OURS: OnceLock<Option<u32>> = OnceLock::new();
+    let Some(ours) = *OURS.get_or_init(|| trust_level(unsafe { GetCurrentProcess() }).ok()) else {
+        return false;
+    };
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return false;
+        }
+        let theirs = trust_level(process);
+        CloseHandle(process);
+        match theirs {
+            Ok(theirs) => theirs > ours,
+            Err(out_of_reach) => out_of_reach,
+        }
+    }
+}
+/// What the windows inside a top-level window say about it.
+struct Inside {
+    owner: u32,
+    /// A window inside it that another program owns: a Store app inside its frame.
+    guest: u32,
+    combo: bool,
+}
+unsafe extern "system" fn look_inside(window: HWND, inside: LPARAM) -> windows_sys::core::BOOL {
+    let inside = &mut *(inside as *mut Inside);
+    let pid = window_process(window);
+    if inside.guest == 0 && pid != 0 && pid != inside.owner {
+        inside.guest = pid;
+    }
+    if class_of(window).eq_ignore_ascii_case("ComboBox") {
+        inside.combo = true;
+    }
+    1
+}
+/// The window an input would reach: which program owns it, and what kind it is.
+pub(crate) fn target(window: HWND) -> Target {
+    let unknown = || Target {
+        id: String::new(),
+        name: String::new(),
+        kind: Kind::App,
+    };
+    let root = unsafe { GetAncestor(window, GA_ROOT) };
+    let root = if root.is_null() { window } else { root };
+    let mut pid = window_process(root);
+    let mut inside = Inside {
+        owner: pid,
+        guest: 0,
+        combo: false,
+    };
+    unsafe {
+        EnumChildWindows(
+            root,
+            Some(look_inside),
+            &mut inside as *mut Inside as LPARAM,
+        )
+    };
+    let Some(mut path) = program_of(pid) else {
+        return unknown();
+    };
+    // Every Store app sits inside a frame that one Windows program owns. The app
+    // is the program that owns the window inside the frame. A frame with nothing
+    // inside is no app the person could allow.
+    if file_name(&path).eq_ignore_ascii_case("ApplicationFrameHost.exe") {
+        pid = inside.guest;
+        match program_of(pid) {
+            Some(guest) if pid != 0 => path = guest,
+            _ => return unknown(),
+        }
+    }
+    // Where Windows keeps Store apps. Read from this process's own settings,
+    // which an agent cannot change.
+    let mut stores: Vec<String> = ["ProgramW6432", "ProgramFiles"]
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .filter(|folder| !folder.is_empty())
+        .map(|folder| {
+            format!(
+                "{}\\windowsapps",
+                folder.to_lowercase().trim_end_matches('\\')
+            )
+        })
+        .collect();
+    stores.dedup();
+    let id = stable_id(&path.to_lowercase(), &stores);
+    let system = std::env::var("SystemRoot")
+        .ok()
+        .filter(|folder| !folder.is_empty())
+        .is_some_and(|folder| {
+            id.starts_with(&format!(
+                "{}\\",
+                folder.to_lowercase().trim_end_matches('\\')
+            ))
+        });
+    let shell = pid == window_process(unsafe { GetShellWindow() });
+    let name = file_name(&path).to_string();
+    let kind = if runs_above_us(pid) {
+        Kind::Elevated
+    } else {
+        window_kind(file_name(&id), &class_of(root), system, shell, inside.combo)
+    };
+    Target { kind, id, name }
+}
 /// True while this Windows session is locked. False when Windows will not say.
 pub(crate) fn session_locked() -> bool {
     unsafe {
@@ -110,7 +266,8 @@ pub(crate) fn session_locked() -> bool {
         }
         let locked = bytes as usize >= size_of::<WTSINFOEXW>() && {
             let info = buffer.cast::<WTSINFOEXW>().read_unaligned();
-            info.Level == 1 && info.Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK as i32
+            info.Level == 1
+                && info.Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK as i32
         };
         WTSFreeMemory(buffer.cast());
         locked
@@ -126,15 +283,18 @@ pub fn emergency_stop(state: Weak<Mutex<State>>) {
         // locked and when the machine slept: the person is no longer watching.
         const ID: i32 = 1;
         let mut registered = false;
-        let (mut looked, mut clock, mut looks) = (Instant::now(), std::time::SystemTime::now(), 0u32);
+        let (mut looked, mut clock, mut looks) =
+            (Instant::now(), std::time::SystemTime::now(), 0u32);
         loop {
             std::thread::sleep(Duration::from_millis(25));
             let Some(state) = state.upgrade() else { break };
             // Either clock may stand still through sleep; a gap on one is enough.
-            let gap = looked
-                .elapsed()
-                .max(clock.elapsed().unwrap_or_default());
-            (looked, clock, looks) = (Instant::now(), std::time::SystemTime::now(), looks.wrapping_add(1));
+            let gap = looked.elapsed().max(clock.elapsed().unwrap_or_default());
+            (looked, clock, looks) = (
+                Instant::now(),
+                std::time::SystemTime::now(),
+                looks.wrapping_add(1),
+            );
             let held = state.lock().unwrap().expire();
             if held && slept(gap) {
                 state.lock().unwrap().end("computer_slept");
@@ -384,7 +544,8 @@ fn key_events(k: &str, up: bool) -> INPUT {
         if up { KEYEVENTF_KEYUP } else { 0 } | if extended { KEYEVENTF_EXTENDEDKEY } else { 0 },
     )
 }
-fn inputs(action: &Action, o: &Observation) -> Result<Vec<INPUT>, ToolError> {
+/// The input events for an action, and the window they would reach.
+fn inputs(action: &Action, o: &Observation) -> Result<(Vec<INPUT>, HWND), ToolError> {
     // Never reset the user's held keys. Refuse instead of accidentally producing
     // a modified shortcut or interfering with manual input.
     for k in [
@@ -398,6 +559,7 @@ fn inputs(action: &Action, o: &Observation) -> Result<Vec<INPUT>, ToolError> {
         }
     }
     let mut inputs = vec![];
+    let window;
     match action {
         Action::Click { x, y, .. } => {
             if *x >= o.image_width || *y >= o.image_height {
@@ -409,8 +571,10 @@ fn inputs(action: &Action, o: &Observation) -> Result<Vec<INPUT>, ToolError> {
             let px = (*x as u64 * o.width as u64 / o.image_width as u64) as i32;
             let py = (*y as u64 * o.height as u64 / o.image_height as u64) as i32;
             // The click may land on any window, the taskbar or the desktop, so the
-            // agent can switch programs. Only the controlling app is off limits.
-            refuse_controller(unsafe { WindowFromPoint(POINT { x: px, y: py }) })?;
+            // agent can switch programs. The controlling app is off limits here;
+            // which other programs are open to it is decided with the lease.
+            window = unsafe { WindowFromPoint(POINT { x: px, y: py }) };
+            refuse_controller(window)?;
             inputs.push(mouse(
                 (px as i64 * 65535 / (o.width - 1) as i64) as i32,
                 (py as i64 * 65535 / (o.height - 1) as i64) as i32,
@@ -421,14 +585,16 @@ fn inputs(action: &Action, o: &Observation) -> Result<Vec<INPUT>, ToolError> {
             inputs.push(mouse(0, 0, 0, MOUSEEVENTF_LEFTUP));
         }
         Action::Type { text, .. } => {
-            refuse_controller(o.foreground as HWND)?;
+            window = o.foreground as HWND;
+            refuse_controller(window)?;
             for c in text.encode_utf16() {
                 inputs.push(keyboard(0, c, KEYEVENTF_UNICODE));
                 inputs.push(keyboard(0, c, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
             }
         }
         Action::Keypress { keys, .. } => {
-            refuse_controller(o.foreground as HWND)?;
+            window = o.foreground as HWND;
+            refuse_controller(window)?;
             for k in keys {
                 inputs.push(key_events(k, false));
             }
@@ -447,13 +613,14 @@ fn inputs(action: &Action, o: &Observation) -> Result<Vec<INPUT>, ToolError> {
                     "The pointer position is unknown; click where you want to scroll, then observe again",
                 ));
             }
-            refuse_controller(unsafe { WindowFromPoint(p) })?;
+            window = unsafe { WindowFromPoint(p) };
+            refuse_controller(window)?;
             let delta = *amount as i32 * 120 * if direction == "up" { 1 } else { -1 };
             inputs.push(mouse(0, 0, delta as u32, MOUSEEVENTF_WHEEL));
         }
         Action::Observe => unreachable!(),
     }
-    Ok(inputs)
+    Ok((inputs, window))
 }
 pub fn execute(
     state: Arc<Mutex<State>>,
@@ -502,7 +669,8 @@ pub fn execute(
         })
     } else {
         let obs = observation.unwrap();
-        let events = inputs(&action, &obs)?;
+        let (events, window) = inputs(&action, &obs)?;
+        let target = target(window);
         let mut state = state.lock().unwrap();
         let lease = state.active(&ctx.session_id)?;
         if lease.generation != generation || ctx.cancellation.is_cancelled() {
@@ -522,6 +690,9 @@ pub fn execute(
                 "Foreground or display changed; focus the intended app and observe again",
             ));
         }
+        // Last, so a stale or misdirected action never puts a question to the person.
+        state.admit(&ctx.session_id, &target)?;
+        let lease = state.active(&ctx.session_id)?;
         lease.observation = None; // consume BEFORE injection; never replay uncertain effects
         let sent = unsafe {
             SendInput(

@@ -1,6 +1,8 @@
-//! Manual acceptance on a real Windows desktop. Ignored by default: it covers the
-//! primary display with a harmless test window for about a minute and sends real
-//! mouse and keyboard input to it. No model is called: a stand-in on localhost
+//! Manual acceptance on a real Windows desktop, written as an application built
+//! with this SDK would be. Ignored by default: it covers the primary display with
+//! a harmless test window for about two minutes and sends real mouse and keyboard
+//! input to it. It allows and denies the test window as a person would, pauses
+//! input while a question waits, and leaves one question unanswered. No model is called: a stand-in on localhost
 //! plays the model and records what the engine sent it.
 //!
 //! Build the test window first, then run this test alone:
@@ -12,6 +14,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use openworker_sdk::{agents::*, Approvals, Credentials, Model, ModelProvider, RestartPolicy};
 use serde_json::{json, Value};
 use std::{
+    collections::VecDeque,
     io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Child, ChildStdin, Command, Stdio},
@@ -146,15 +149,32 @@ fn observation(result: &str) -> (String, u64, u64) {
     (id, side("width", 1280), side("height", 720))
 }
 
-/// A stand-in model speaking the Responses format. It asks for: observe, click
-/// the middle of the screen, observe, type, observe, then answers in text.
-/// Every later request gets a text answer.
-async fn stand_in_model() -> (String, Arc<Mutex<Vec<Seen>>>, tokio::task::JoinHandle<()>) {
+/// What the stand-in model does on its next request.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Observe,
+    /// Click the middle of the newest screenshot.
+    Click,
+    Type(&'static str),
+    Say(&'static str),
+}
+type Script = Arc<Mutex<VecDeque<Step>>>;
+
+/// A stand-in model speaking the Responses format. Each request takes the next
+/// step of the script; with none left it answers in text.
+async fn stand_in_model() -> (
+    String,
+    Arc<Mutex<Vec<Seen>>>,
+    Script,
+    tokio::task::JoinHandle<()>,
+) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::<Seen>::new()));
     let log = seen.clone();
+    let script = Script::default();
+    let steps = script.clone();
     let server = tokio::spawn(async move {
         for step in 0usize.. {
             let (mut socket, _) = listener.accept().await.unwrap();
@@ -201,18 +221,19 @@ async fn stand_in_model() -> (String, Arc<Mutex<Vec<Seen>>>, tokio::task::JoinHa
                 .to_owned();
             let call = |arguments: Value| json!([{"type":"function_call","call_id":format!("call-{step}"),"name":tool,"arguments":arguments.to_string()}]);
             let text = |words: &str| json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":words}]}]);
-            let output = match step {
-                0 | 2 | 4 => call(json!({"action":"observe"})),
-                1 => {
+            let next = steps.lock().unwrap().pop_front();
+            let output = match next {
+                Some(Step::Observe) => call(json!({"action":"observe"})),
+                Some(Step::Click) => {
                     let (id, width, height) = observation(result.as_deref().unwrap_or(""));
                     call(json!({"action":"click","observation_id":id,"x":width/2,"y":height/2}))
                 }
-                3 => {
+                Some(Step::Type(words)) => {
                     let (id, _, _) = observation(result.as_deref().unwrap_or(""));
-                    call(json!({"action":"type","observation_id":id,"text":TYPED}))
+                    call(json!({"action":"type","observation_id":id,"text":words}))
                 }
-                5 => text("Typed the sentence."),
-                _ => text("Hello."),
+                Some(Step::Say(words)) => text(words),
+                None => text("Hello."),
             };
             log.lock().unwrap().push(Seen {
                 result,
@@ -226,11 +247,56 @@ async fn stand_in_model() -> (String, Arc<Mutex<Vec<Seen>>>, tokio::task::JoinHa
             socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).await.unwrap();
         }
     });
-    (url, seen, server)
+    (url, seen, script, server)
+}
+
+/// One turn of the stand-in model. Returns what the engine sent it in that turn.
+async fn turn(
+    session: &Session,
+    seen: &Arc<Mutex<Vec<Seen>>>,
+    script: &Script,
+    steps: &[Step],
+) -> Vec<Seen> {
+    let from = seen.lock().unwrap().len();
+    *script.lock().unwrap() = steps.iter().copied().collect();
+    let run = session
+        .send("Use the window.")
+        .await
+        .unwrap()
+        .result()
+        .await
+        .unwrap();
+    assert!(
+        matches!(run.status, RunStatus::Completed),
+        "{:?}",
+        run.status
+    );
+    assert!(
+        script.lock().unwrap().is_empty(),
+        "the turn ended before the script did"
+    );
+    seen.lock().unwrap()[from..].to_vec()
+}
+
+/// The application's side of the question: waits until the agent asks to use a
+/// program, as an application would before showing it to the person.
+async fn asked(screen: &ComputerUse) -> ComputerAppRequest {
+    for _ in 0..200 {
+        let status = screen.status().await.unwrap();
+        if let Some(request) = status.app_request {
+            assert!(
+                status.paused,
+                "input is not paused while the question waits"
+            );
+            return request;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the agent never asked to use a program");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "covers the primary display and sends real input for about a minute; run by hand"]
+#[ignore = "covers the primary display and sends real input for about two minutes; run by hand"]
 async fn a_real_desktop_is_observed_clicked_typed_and_stopped() {
     let program = PathBuf::from(env!("CARGO_BIN_EXE_openworker-harness"));
     let fixture = program.parent().unwrap().join("examples/fixture.exe");
@@ -239,7 +305,7 @@ async fn a_real_desktop_is_observed_clicked_typed_and_stopped() {
     let out = std::env::var_os("OPENWORKER_DESKTOP_TEST_OUT").map(PathBuf::from);
 
     // The engine exactly as the TypeScript SDK and the Agent Teams CLI start it.
-    let (url, seen, model) = stand_in_model().await;
+    let (url, seen, script, model) = stand_in_model().await;
     let h = Harness::builder()
         .state_dir(root.join("state"))
         .executable(&program)
@@ -278,34 +344,76 @@ async fn a_real_desktop_is_observed_clicked_typed_and_stopped() {
     let session = agent.new_session().await.unwrap();
     let screen = session.computer_use();
     let grant = ComputerAccess::control().duration(Duration::from_secs(120));
+    let result = |seen: &Seen| seen.result.clone().unwrap_or_default();
 
     let mut window = Window::open(fixture);
     window.bring_to_front();
     assert_eq!(window.ask("read")["text"], "");
 
-    // 1. Observe, click, type: one turn, input allowed.
+    // 1. The first click on a program asks the person. Nothing reaches the window
+    //    until they allow it, and the agent has to look again before it acts.
     let granted = screen.enable(grant).await.unwrap();
-    assert!(granted.enabled && granted.input, "{granted:?}");
-    assert!((110..=120).contains(&granted.seconds_left.unwrap()));
-    let run = session
-        .send("Type the sentence into the window.")
-        .await
-        .unwrap()
-        .result()
-        .await
-        .unwrap();
     assert!(
-        matches!(run.status, RunStatus::Completed),
-        "{:?}",
-        run.status
+        granted.enabled && granted.input && granted.apps.is_empty(),
+        "{granted:?}"
     );
-    let steps = seen.lock().unwrap().clone();
-    assert_eq!(steps.len(), 6, "model requests in the first turn");
+    assert!((110..=120).contains(&granted.seconds_left.unwrap()));
+    let person = {
+        let screen = session.computer_use();
+        tokio::spawn(async move {
+            let request = asked(&screen).await;
+            screen.answer_app(&request.app, true).await.unwrap();
+            request
+        })
+    };
+    let steps = turn(
+        &session,
+        &seen,
+        &script,
+        &[
+            Step::Observe,
+            Step::Click,
+            Step::Observe,
+            Step::Click,
+            Step::Observe,
+            Step::Type(TYPED),
+            Step::Observe,
+            Step::Say("Typed the sentence."),
+        ],
+    )
+    .await;
+    let request = person.await.unwrap();
+    eprintln!("asked for: {request:?}");
+    assert!(
+        request.name.eq_ignore_ascii_case("fixture.exe"),
+        "{request:?}"
+    );
+    assert!(
+        request.app.ends_with("\\examples\\fixture.exe")
+            && request.app == request.app.to_lowercase(),
+        "{request:?}"
+    );
+    assert_eq!(steps.len(), 8, "model requests in the first turn");
     assert!(
         !steps[0].any_image,
         "no screenshot before the first observe"
     );
-    for (index, name) in [(1, "before"), (3, "after-click"), (5, "after-typing")] {
+    let allowed = result(&steps[2]);
+    assert!(
+        allowed.contains("app_allowed") && allowed.contains("\"input_dispatched\":false"),
+        "{allowed}"
+    );
+    // The path stays with the application: the model is given the file name only.
+    assert!(
+        !allowed.to_lowercase().contains("\\examples\\"),
+        "{allowed}"
+    );
+    for (index, name) in [
+        (1, "before"),
+        (3, "after-allow"),
+        (5, "after-click"),
+        (7, "after-typing"),
+    ] {
         let image = steps[index]
             .image
             .as_ref()
@@ -321,11 +429,11 @@ async fn a_real_desktop_is_observed_clicked_typed_and_stopped() {
             std::fs::write(out.join(format!("{name}.jpg")), jpeg).unwrap();
         }
     }
-    for index in [2, 4] {
-        let result = steps[index].result.as_deref().unwrap_or("");
+    for index in [4, 6] {
+        let sent = result(&steps[index]);
         assert!(
-            result.contains("input_dispatched"),
-            "request {index}: {result}"
+            sent.contains("\"input_dispatched\":true"),
+            "request {index}: {sent}"
         );
     }
     assert_eq!(window.ask("read")["text"], TYPED, "the window's own text");
@@ -333,24 +441,159 @@ async fn a_real_desktop_is_observed_clicked_typed_and_stopped() {
     // 2. Access that was used ends with the turn, and the stored screenshot is
     //    not sent again once it has ended.
     let off = screen.status().await.unwrap();
-    assert!(!off.enabled && !off.input, "{off:?}");
+    assert!(!off.enabled && !off.input && off.apps.is_empty(), "{off:?}");
     assert_eq!(off.off_reason.as_deref(), Some("task_finished"));
-    let run = session
-        .send("Say hello.")
-        .await
-        .unwrap()
-        .result()
-        .await
-        .unwrap();
+    let later = turn(&session, &seen, &script, &[Step::Say("Hello.")]).await;
     assert!(
-        matches!(run.status, RunStatus::Completed),
-        "{:?}",
-        run.status
+        !later[0].any_image,
+        "a screenshot was sent after access ended"
     );
-    let later = seen.lock().unwrap()[6].clone();
-    assert!(!later.any_image, "a screenshot was sent after access ended");
 
-    // 3. Ctrl+Alt+Escape ends access at once.
+    // 3. A new grant knows nothing of the old answer. This time the person says
+    //    no: nothing is typed, and the agent is not asked about it again.
+    window.bring_to_front();
+    assert!(screen.enable(grant).await.unwrap().apps.is_empty());
+    let person = {
+        let screen = session.computer_use();
+        tokio::spawn(async move {
+            let request = asked(&screen).await;
+            screen.answer_app(&request.app, false).await.unwrap();
+        })
+    };
+    let steps = turn(
+        &session,
+        &seen,
+        &script,
+        &[
+            Step::Observe,
+            Step::Type("denied"),
+            Step::Observe,
+            Step::Type("denied"),
+            Step::Say("Refused."),
+        ],
+    )
+    .await;
+    person.await.unwrap();
+    for index in [2, 4] {
+        let refused = result(&steps[index]);
+        assert!(
+            refused.contains("app_denied") && !refused.contains("\"input_dispatched\":true"),
+            "request {index}: {refused}"
+        );
+    }
+    assert_eq!(
+        window.ask("read")["text"],
+        TYPED,
+        "a denied program was typed into"
+    );
+
+    // 4. A program the person allowed earlier comes with the grant: no question.
+    //    While the application asks the person something else, input is refused.
+    let apps = [request.app.clone()];
+    window.bring_to_front();
+    let with = screen.enable_with_apps(grant, &apps).await.unwrap();
+    assert_eq!(with.apps, apps);
+    screen.pause().await.unwrap();
+    let steps = turn(
+        &session,
+        &seen,
+        &script,
+        &[Step::Observe, Step::Type(" no"), Step::Say("Waiting.")],
+    )
+    .await;
+    assert!(
+        steps[1].image.is_some(),
+        "looking is still allowed while paused"
+    );
+    let paused = result(&steps[2]);
+    assert!(paused.contains("waiting_for_person"), "{paused}");
+    assert_eq!(
+        window.ask("read")["text"],
+        TYPED,
+        "typed while a question was waiting"
+    );
+    screen.resume().await.unwrap();
+    window.bring_to_front();
+    assert!(!screen.enable_with_apps(grant, &apps).await.unwrap().paused);
+    let steps = turn(
+        &session,
+        &seen,
+        &script,
+        &[
+            Step::Observe,
+            Step::Type(" again"),
+            Step::Observe,
+            Step::Say("Done."),
+        ],
+    )
+    .await;
+    assert!(
+        result(&steps[2]).contains("\"input_dispatched\":true"),
+        "{}",
+        result(&steps[2])
+    );
+    assert!(screen.status().await.unwrap().app_request.is_none());
+    assert_eq!(window.ask("read")["text"], format!("{TYPED} again"));
+
+    // 5. A question nobody answers: the call gives up after 45 seconds, the turn
+    //    ends, and the question stays open with the access. A late yes counts.
+    window.bring_to_front();
+    assert!(screen.enable(grant).await.unwrap().enabled);
+    let began = std::time::Instant::now();
+    let steps = turn(
+        &session,
+        &seen,
+        &script,
+        &[
+            Step::Observe,
+            Step::Type("?"),
+            Step::Say("Nobody answered."),
+        ],
+    )
+    .await;
+    let waited = began.elapsed();
+    assert!(
+        waited >= Duration::from_secs(40) && waited < Duration::from_secs(70),
+        "{waited:?}"
+    );
+    assert!(
+        result(&steps[2]).contains("app_not_approved"),
+        "{}",
+        result(&steps[2])
+    );
+    let open = screen.status().await.unwrap();
+    assert!(open.enabled && open.paused, "{open:?}");
+    let late = open
+        .app_request
+        .expect("the question was dropped with the turn");
+    assert_eq!(late.app, request.app);
+    assert_eq!(window.ask("read")["text"], format!("{TYPED} again"));
+    screen.answer_app(&late.app, true).await.unwrap();
+    let answered = screen.status().await.unwrap();
+    assert!(
+        answered.enabled && !answered.paused && answered.apps == apps,
+        "{answered:?}"
+    );
+    window.bring_to_front();
+    let steps = turn(
+        &session,
+        &seen,
+        &script,
+        &[Step::Observe, Step::Type("!"), Step::Say("Done.")],
+    )
+    .await;
+    assert!(
+        result(&steps[2]).contains("\"input_dispatched\":true"),
+        "{}",
+        result(&steps[2])
+    );
+    assert_eq!(window.ask("read")["text"], format!("{TYPED} again!"));
+    assert_eq!(
+        screen.status().await.unwrap().off_reason.as_deref(),
+        Some("task_finished")
+    );
+
+    // 6. Ctrl+Alt+Escape ends access at once.
     window.bring_to_front();
     assert!(screen.enable(grant).await.unwrap().enabled);
     assert_eq!(window.ask("stop")["stop_shortcut_sent"], true);

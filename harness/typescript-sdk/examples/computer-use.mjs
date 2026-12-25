@@ -3,7 +3,8 @@
 //   OPENWORKER_BIN=<openworker-harness> OPENWORKER_MODEL=<a model that accepts images> \
 //   OPENAI_API_KEY=... node examples/computer-use.mjs "What is on my screen?"
 //
-// Add --control to let the agent click and type as well.
+// Add --control to let the agent click and type as well. It then asks before it
+// uses each program, and never uses a terminal or a code editor.
 // OW_EXAMPLE_SCRIPTED=1 runs without a model or a key: it grants, reads and ends
 // access and never looks at the screen.
 import { mkdir } from "node:fs/promises";
@@ -71,8 +72,28 @@ try {
     await session.computerUse.disable();
   } else {
     const run = await session.send(task);
-    for await (const event of run.events()) if (event.summary?.text) console.log(`[${event.summary.type}] ${event.summary.text}`);
-    console.log((await run.result()).finalOutput ?? "");
+    // The first time the agent wants to click or type in a program, it waits for
+    // the person. The answer belongs to the application, never to the model.
+    // An application that asks the person anything else while the agent has
+    // control calls pause() before the question and resume() after it.
+    let asking = false;
+    const watch = input ? setInterval(async () => {
+      if (asking) return;
+      const request = (await session.computerUse.status().catch(() => undefined))?.appRequest;
+      if (!request) return;
+      asking = true;
+      const terminal = createInterface({ input: process.stdin, output: process.stdout });
+      const answer = await terminal.question(`The agent wants to click and type in ${request.name} (${request.app}). Allow? (yes/no) `);
+      terminal.close();
+      await session.computerUse.answerApp(request.app, answer.trim().toLowerCase() === "yes").catch(() => {});
+      asking = false;
+    }, 1000) : undefined;
+    try {
+      for await (const event of run.events()) if (event.summary?.text) console.log(`[${event.summary.type}] ${event.summary.text}`);
+      console.log((await run.result()).finalOutput ?? "");
+    } finally {
+      clearInterval(watch);
+    }
   }
   // Access that was used ends with the task; grant it again for the next one.
   console.log("now:", await session.computerUse.status());

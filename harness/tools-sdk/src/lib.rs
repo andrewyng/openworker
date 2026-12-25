@@ -119,6 +119,13 @@ pub trait Tool: Send + Sync {
     /// What an accepted control change granted or ended, kept in the session
     /// journal for audit. Fixed, bounded facts only: never screen content, user
     /// text or anything else private. The engine drops a record over 1000 bytes.
+    /// Whether an image this tool returned, and that the model has not been
+    /// sent yet, stays valid after this control request. The engine drops it
+    /// otherwise, so nothing captured under an earlier grant outlives a change
+    /// to it. Return true only for requests that leave the grant as it was.
+    fn control_keeps_images(&self, _request: &Value) -> bool {
+        false
+    }
     fn control_record(&self, _request: &Value, _result: &Value) -> Option<Value> {
         None
     }

@@ -32,10 +32,10 @@ const reason = (expected) => (error) => error instanceof ComputerUseError && err
 
 test("enable sends an explicit, bounded grant", async () => {
   const { screen, sent } = calls();
-  assert.deepEqual(await screen.enable({ input: false }), { enabled: true, input: false, forSession: false, secondsLeft: 300 });
-  assert.deepEqual(await screen.enable({ input: true, minutes: 1 }), { enabled: true, input: true, forSession: false, secondsLeft: 60 });
-  assert.deepEqual(await screen.enable({ input: false, minutes: 1440 }), { enabled: true, input: false, forSession: false, secondsLeft: 86400 });
-  assert.deepEqual(await screen.enable({ input: false, minutes: 1.5 }), { enabled: true, input: false, forSession: false, secondsLeft: 90 });
+  assert.deepEqual(await screen.enable({ input: false }), { enabled: true, input: false, forSession: false, secondsLeft: 300, paused: false, apps: [] });
+  assert.deepEqual(await screen.enable({ input: true, minutes: 1 }), { enabled: true, input: true, forSession: false, secondsLeft: 60, paused: false, apps: [] });
+  assert.deepEqual(await screen.enable({ input: false, minutes: 1440 }), { enabled: true, input: false, forSession: false, secondsLeft: 86400, paused: false, apps: [] });
+  assert.deepEqual(await screen.enable({ input: false, minutes: 1.5 }), { enabled: true, input: false, forSession: false, secondsLeft: 90, paused: false, apps: [] });
   assert.deepEqual(sent.map((m) => m.request), [
     { action: "enable", share_with_model: true, allow_input: false, duration_seconds: 300, scope: "turn" },
     { action: "enable", share_with_model: true, allow_input: true, duration_seconds: 60, scope: "turn" },
@@ -61,7 +61,7 @@ test("status and disable are typed", async () => {
   const { screen, sent } = calls(present, (request) => request.action === "status"
     ? { enabled: true, control: true, remaining_seconds: 42, scope: "primary_display", stop_shortcut: "Ctrl+Alt+Escape" }
     : { enabled: false });
-  assert.deepEqual(await screen.status(), { enabled: true, input: true, forSession: false, secondsLeft: 42 });
+  assert.deepEqual(await screen.status(), { enabled: true, input: true, forSession: false, secondsLeft: 42, paused: false, apps: [] });
   // Access kept for the session is asked for by name and reported back.
   const kept = calls(present, (request) => ({ enabled: true, control: false, consent: request.scope, remaining_seconds: 60 }));
   assert.equal((await kept.screen.enable({ input: false, forSession: true })).forSession, true);
@@ -74,13 +74,43 @@ test("status and disable are typed", async () => {
     { tool: "computer.use", request: { action: "disable" } },
   ]);
   for (const [answer, expected] of [
-    [{ enabled: false, reason: "emergency_stop" }, { enabled: false, input: false, forSession: false, offReason: "emergency_stop" }],
-    [{ enabled: false }, { enabled: false, input: false, forSession: false, offReason: "not_enabled" }],
+    [{ enabled: false, reason: "emergency_stop" }, { enabled: false, input: false, forSession: false, paused: false, apps: [], offReason: "emergency_stop" }],
+    [{ enabled: false }, { enabled: false, input: false, forSession: false, paused: false, apps: [], offReason: "not_enabled" }],
     // An ended grant never reports input, whatever else the answer holds.
-    [{ enabled: false, control: true, remaining_seconds: 9 }, { enabled: false, input: false, forSession: false, offReason: "not_enabled" }],
+    [{ enabled: false, control: true, remaining_seconds: 9 }, { enabled: false, input: false, forSession: false, paused: false, apps: [], offReason: "not_enabled" }],
   ]) assert.deepEqual(await calls(present, () => answer).screen.status(), expected);
   for (const broken of [null, undefined, {}, "enabled", { enabled: "yes" }, { enabled: true }, { enabled: true, control: true }, { enabled: true, control: "yes", remaining_seconds: 5 }, { enabled: true, control: true, remaining_seconds: -1 }, { enabled: true, control: true, remaining_seconds: 1.5 }])
     await assert.rejects(calls(present, () => broken).screen.status(), { code: "Protocol" }, JSON.stringify(broken));
+});
+
+test("allowed apps, the app question and its answer, pause and resume are typed", async () => {
+  const path = "c:\\\\users\\\\priya\\\\tool.exe";
+  const { screen, sent } = calls(present, (request) => request.action === "hold" ? { paused: true } : request.action === "release" ? { paused: false }
+    : { enabled: true, control: true, remaining_seconds: 60, paused: request.action === "status", apps: request.apps ?? [path],
+      ...(request.action === "status" ? { app_request: { app: path, name: "tool.exe" } } : {}) });
+  assert.deepEqual((await screen.enable({ input: true, apps: [path] })).apps, [path]);
+  assert.deepEqual(await screen.status(), { enabled: true, input: true, forSession: false, secondsLeft: 60, paused: true, apps: [path], appRequest: { app: path, name: "tool.exe" } });
+  const answered = await screen.answerApp(path, true);
+  assert.equal(answered.paused, false);
+  assert.equal(answered.appRequest, undefined);
+  assert.equal(await screen.pause(), undefined);
+  assert.equal(await screen.resume(), undefined);
+  assert.deepEqual(sent.map((m) => m.request), [
+    { action: "enable", share_with_model: true, allow_input: true, duration_seconds: 300, scope: "turn", apps: [path] },
+    { action: "status" },
+    { action: "answer_app", app: path, allow: true },
+    { action: "hold" },
+    { action: "release" },
+  ]);
+  // Nothing unclear is sent, and a status with a broken question drops the question.
+  const before = sent.length;
+  for (const apps of ["tool.exe", [1], [""], Array(257).fill("a"), ["a".repeat(1025)]])
+    await assert.rejects(screen.enable({ input: true, apps }), { code: "InvalidInput" }, JSON.stringify(apps).slice(0, 40));
+  for (const [app, allow] of [[undefined, true], ["", true], [path, "yes"], [path, undefined], [7, false]])
+    await assert.rejects(screen.answerApp(app, allow), { code: "InvalidInput" });
+  assert.equal(sent.length, before);
+  const broken = calls(present, () => ({ enabled: true, control: true, remaining_seconds: 5, paused: "yes", apps: [path, 3, null], app_request: { app: path } }));
+  assert.deepEqual(await broken.screen.status(), { enabled: true, input: true, forSession: false, secondsLeft: 5, paused: false, apps: [path] });
 });
 
 test("a harness without the tool, or on another system, is never asked", async () => {
@@ -135,7 +165,7 @@ test("the standard engine grants, reads, changes and ends access", { skip: !host
   const first = await session(withTool);
   const second = await session(withTool);
   const screen = first.computerUse;
-  assert.deepEqual(await screen.status(), { enabled: false, input: false, forSession: false, offReason: "not_enabled" });
+  assert.deepEqual(await screen.status(), { enabled: false, input: false, forSession: false, paused: false, apps: [], offReason: "not_enabled" });
 
   const view = await screen.enable({ input: false });
   assert.equal(view.enabled, true);
@@ -156,7 +186,7 @@ test("the standard engine grants, reads, changes and ends access", { skip: !host
 
   await screen.disable();
   await screen.disable();
-  assert.deepEqual(await screen.status(), { enabled: false, input: false, forSession: false, offReason: "stopped" });
+  assert.deepEqual(await screen.status(), { enabled: false, input: false, forSession: false, paused: false, apps: [], offReason: "stopped" });
   assert.equal((await second.computerUse.enable({ input: false })).enabled, true);
 });
 
@@ -179,8 +209,8 @@ test("the example grants, ends and reports access without a model", { skip: !hos
   child.stderr.on("data", (chunk) => { output += chunk; });
   const code = await new Promise((resolve) => child.on("exit", resolve));
   assert.equal(code, 0, output);
-  assert.match(output, /granted: \{\s+enabled: true,\s+input: false,\s+forSession: false,\s+secondsLeft: \d+\s+\}/);
-  assert.match(output, /now: \{\s+enabled: false,\s+input: false,\s+forSession: false,\s+offReason: 'stopped'\s+\}/);
+  assert.match(output, /granted: \{\s+enabled: true,\s+input: false,\s+forSession: false,\s+secondsLeft: \d+,\s+paused: false,\s+apps: \[\]\s+\}/);
+  assert.match(output, /now: \{\s+enabled: false,\s+input: false,\s+forSession: false,\s+paused: false,\s+apps: \[\],\s+offReason: 'stopped'\s+\}/);
 });
 
 /** The words of a tool result. Before OPE-479 a screenshot result is a list of parts, not a string. */
@@ -189,8 +219,10 @@ const words = (message) => typeof message.content === "string" ? message.content
 
 test("a screenshot reaches the model, input stays off, and access ends with the turn",
   { skip: !host || !windows || !process.env.OW_TS_COMPUTER_FIXTURE, timeout: 180000 }, async (t) => {
-    // The stand-in model: observe, then try to type, then answer in text.
+    // The stand-in model: observe, then try to type, then answer in text. A later
+    // turn hands it its steps, each given the tool results so far.
     const requests = [];
+    let script = [];
     const server = createServer(async (req, res) => {
       let raw = "";
       for await (const chunk of req) raw += chunk;
@@ -199,7 +231,8 @@ test("a screenshot reaches the model, input stays off, and access ends with the 
       const name = body.tools?.map((tool) => tool.function?.name).find((n) => n?.includes("computer")) ?? "computer__use";
       const results = body.messages.filter((m) => m.role === "tool").map(words);
       const assistantTurns = body.messages.filter((m) => m.role === "assistant").length;
-      const step = requests.length > 3 ? undefined
+      const step = script.length ? script.shift()(results)
+        : requests.length > 3 ? undefined
         : assistantTurns === 0 ? { action: "observe" }
         : assistantTurns === 1 ? { action: "type", observation_id: /obs_[0-9a-f]{32}/.exec(results.at(-1))?.[0] ?? "obs_" + "0".repeat(32), text: "must not arrive" }
         : undefined;
@@ -252,8 +285,52 @@ test("a screenshot reaches the model, input stays off, and access ends with the 
     assert.match(results[1], /input_disabled/);
     assert.deepEqual(await ask("read"), { text: "" });
 
-    assert.deepEqual(await desk.computerUse.status(), { enabled: false, input: false, forSession: false, offReason: "task_finished" });
+    assert.deepEqual(await desk.computerUse.status(), { enabled: false, input: false, forSession: false, paused: false, apps: [], offReason: "task_finished" });
     const later = await (await desk.send("Say hello.")).result();
     assert.equal(later.status, "completed");
     assert.deepEqual(images(requests.at(-1)), [], "a screenshot was sent after access ended");
+
+    // Control. The first typing waits for the person; the application answers
+    // for them, and the agent has to look again before anything is typed.
+    const observe = () => ({ action: "observe" });
+    const type = (text) => (results) => ({ action: "type", observation_id: /obs_[0-9a-f]{32}/.exec(results.findLast((r) => /obs_/.test(r)))?.[0], text });
+    const lastResult = () => requests.at(-1).messages.filter((m) => m.role === "tool").map(words).at(-1);
+    assert.equal((await ask("focus")).focused, true);
+    script = [observe, type("typed from TypeScript"), observe, type("typed from TypeScript")];
+    assert.deepEqual((await desk.computerUse.enable({ input: true, minutes: 2 })).apps, []);
+    const turn = desk.send("Type into the window.");
+    let request;
+    for (let n = 0; n < 150 && !request; n++) {
+      const now = await desk.computerUse.status();
+      request = now.appRequest;
+      if (request) assert.equal(now.paused, true);
+      else await delay(100);
+    }
+    assert.match(request?.name ?? "", /^fixture\.exe$/i);
+    assert.equal(request.app, request.app.toLowerCase());
+    assert.deepEqual(await ask("read"), { text: "" });
+    await desk.computerUse.answerApp(request.app, true);
+    assert.equal((await (await turn).result()).status, "completed");
+    assert.equal(script.length, 0);
+    assert.match(lastResult(), /"input_dispatched":true/);
+    assert.deepEqual(await ask("read"), { text: "typed from TypeScript" });
+
+    // A program allowed earlier comes with the grant, and input stops while the
+    // application has a question of its own on the screen.
+    assert.equal((await ask("focus")).focused, true);
+    assert.deepEqual((await desk.computerUse.enable({ input: true, minutes: 2, apps: [request.app] })).apps, [request.app]);
+    await desk.computerUse.pause();
+    assert.equal((await desk.computerUse.status()).paused, true);
+    script = [observe, type(" must wait")];
+    assert.equal((await (await desk.send("Type more.")).result()).status, "completed");
+    assert.match(lastResult(), /waiting_for_person/);
+    assert.deepEqual(await ask("read"), { text: "typed from TypeScript" });
+    await desk.computerUse.resume();
+    assert.equal((await ask("focus")).focused, true);
+    await desk.computerUse.enable({ input: true, minutes: 2, apps: [request.app] });
+    script = [observe, type(" twice")];
+    assert.equal((await (await desk.send("Type more.")).result()).status, "completed");
+    assert.match(lastResult(), /"input_dispatched":true/);
+    assert.equal((await desk.computerUse.status()).appRequest, undefined);
+    assert.deepEqual(await ask("read"), { text: "typed from TypeScript twice" });
   });

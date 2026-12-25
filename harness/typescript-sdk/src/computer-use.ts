@@ -11,6 +11,16 @@ export type ComputerAccess = {
   minutes?: number;
   /** `true`: access stays for later turns of this session, until `minutes` run out. Otherwise it ends with the first turn that uses it. */
   forSession?: boolean;
+  /** Programs the person allowed before, as `ComputerAppRequest.app` gave them. Every other program is asked for the first time the model clicks or types in it. */
+  apps?: string[];
+};
+
+/** The model aimed at a program the person has not allowed. Ask them, then call `answerApp`. */
+export type ComputerAppRequest = {
+  /** The program's full path. Pass it back to `answerApp`, and keep it to allow the program again later. It can hold the person's name: do not send it elsewhere. */
+  app: string;
+  /** The program's file name, to show the person. */
+  name: string;
 };
 
 export type ComputerStatus = {
@@ -19,6 +29,12 @@ export type ComputerStatus = {
   input: boolean;
   /** Whether access stays for later turns of this session. Always `false` when not enabled. */
   forSession: boolean;
+  /** Clicking and typing are refused right now, because a question waits for the person. Always `false` when not enabled. */
+  paused: boolean;
+  /** Programs the model may click and type in. Terminals and code editors are refused even when listed. Empty when not enabled. */
+  apps: string[];
+  /** The program the person is being asked about. Input stays paused until `answerApp`. */
+  appRequest?: ComputerAppRequest;
   /** Time left on the grant. Absent when not enabled. */
   secondsLeft?: number;
   /** Why access is off. Absent when enabled. */
@@ -58,10 +74,18 @@ const REFUSALS: Record<string, ComputerUseErrorReason> = {
 
 function parseStatus(value: unknown): ComputerStatus {
   const v = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
-  if (v.enabled === true && typeof v.control === "boolean" && Number.isSafeInteger(v.remaining_seconds) && (v.remaining_seconds as number) >= 0)
-    return { enabled: true, input: v.control, forSession: v.consent === "session", secondsLeft: v.remaining_seconds as number };
+  if (v.enabled === true && typeof v.control === "boolean" && Number.isSafeInteger(v.remaining_seconds) && (v.remaining_seconds as number) >= 0) {
+    const asked = v.app_request as { app?: unknown; name?: unknown } | undefined;
+    return {
+      enabled: true, input: v.control, forSession: v.consent === "session", secondsLeft: v.remaining_seconds as number,
+      paused: v.paused === true,
+      apps: Array.isArray(v.apps) ? v.apps.filter((app): app is string => typeof app === "string") : [],
+      ...(typeof asked === "object" && asked !== null && typeof asked.app === "string" && typeof asked.name === "string"
+        ? { appRequest: { app: asked.app, name: asked.name } } : {}),
+    };
+  }
   if (v.enabled === false)
-    return { enabled: false, input: false, forSession: false, offReason: typeof v.reason === "string" ? v.reason : "not_enabled" };
+    return { enabled: false, input: false, forSession: false, paused: false, apps: [], offReason: typeof v.reason === "string" ? v.reason : "not_enabled" };
   throw new HarnessError("Protocol", "Invalid computer-use status");
 }
 
@@ -99,15 +123,43 @@ export class SessionComputerUse {
   async enable(access: ComputerAccess): Promise<ComputerStatus> {
     if (typeof access !== "object" || access === null || typeof access.input !== "boolean")
       throw new HarnessError("InvalidInput", "Say whether input is allowed: { input: true } or { input: false }");
-    const unknown = Object.keys(access).filter((key) => key !== "input" && key !== "minutes" && key !== "forSession");
-    if (unknown.length > 0) throw new HarnessError("InvalidInput", "Screen access takes only input, minutes and forSession");
+    const unknown = Object.keys(access).filter((key) => key !== "input" && key !== "minutes" && key !== "forSession" && key !== "apps");
+    if (unknown.length > 0) throw new HarnessError("InvalidInput", "Screen access takes only input, minutes, forSession and apps");
+    if (access.apps !== undefined && (!Array.isArray(access.apps) || access.apps.length > 256 || access.apps.some((app) => typeof app !== "string" || app.length === 0 || app.length > 1024)))
+      throw new HarnessError("InvalidInput", "apps is a list of at most 256 program paths");
     if (access.forSession !== undefined && typeof access.forSession !== "boolean")
       throw new HarnessError("InvalidInput", "forSession is true or false");
     const minutes = access.minutes === undefined ? DEFAULT_MINUTES : access.minutes;
     const seconds = typeof minutes === "number" ? minutes * 60 : NaN;
     if (!Number.isSafeInteger(seconds) || seconds < 60 || seconds > 86400)
       throw new HarnessError("InvalidInput", "Screen access lasts from 1 minute to 1440 minutes, as a whole number of seconds");
-    return parseStatus(await this.control({ action: "enable", share_with_model: true, allow_input: access.input, duration_seconds: seconds, scope: access.forSession ? "session" : "turn" }));
+    return parseStatus(await this.control({ action: "enable", share_with_model: true, allow_input: access.input, duration_seconds: seconds, scope: access.forSession ? "session" : "turn", ...(access.apps ? { apps: access.apps } : {}) }));
+  }
+
+  /**
+   * Pass on the person's answer for the program in `status().appRequest`. Call it
+   * only after a person answered: the model must not be able to reach this call.
+   * A refused program is not asked for again while this access lasts.
+   */
+  async answerApp(app: string, allow: boolean): Promise<ComputerStatus> {
+    if (typeof app !== "string" || app.length === 0 || typeof allow !== "boolean")
+      throw new HarnessError("InvalidInput", "Say which program and whether it is allowed: answerApp(app, true) or answerApp(app, false)");
+    return parseStatus(await this.control({ action: "answer_app", app, allow }));
+  }
+
+  /**
+   * Call before the application asks the person anything the model must not answer
+   * for them, such as an approval, and `resume` once they answered. In between,
+   * clicking and typing are refused for every session of this harness. Each
+   * `pause` needs its own `resume`.
+   */
+  async pause(): Promise<void> {
+    await this.control({ action: "hold" });
+  }
+
+  /** The question from one `pause` is answered. Harmless when nothing is paused. */
+  async resume(): Promise<void> {
+    await this.control({ action: "release" });
   }
 
   async status(): Promise<ComputerStatus> {

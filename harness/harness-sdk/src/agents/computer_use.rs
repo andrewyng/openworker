@@ -49,7 +49,19 @@ impl ComputerAccess {
     }
 }
 
+/// The model aimed at a program the person has not allowed. Ask them, then
+/// call [`ComputerUse::answer_app`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComputerAppRequest {
+    /// The program's full path. Pass it back to `answer_app`, and keep it to
+    /// allow the program again later. It can hold the person's name: do not
+    /// send it elsewhere.
+    pub app: String,
+    /// The program's file name, to show the person.
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ComputerStatus {
     pub enabled: bool,
     /// Whether clicking and typing are allowed. Always `false` when not enabled.
@@ -62,6 +74,15 @@ pub struct ComputerStatus {
     /// `task_failed`, `emergency_stop`, `screen_locked` or `computer_slept`.
     /// `None` when enabled.
     pub off_reason: Option<String>,
+    /// Clicking and typing are refused right now, because a question waits for
+    /// the person. `false` when not enabled.
+    pub paused: bool,
+    /// Programs the model may click and type in. Terminals and code editors are
+    /// refused even when listed. Empty when not enabled.
+    pub apps: Vec<String>,
+    /// The program the person is being asked about. Input stays paused until
+    /// `answer_app`.
+    pub app_request: Option<ComputerAppRequest>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +141,16 @@ fn availability(info: &Value) -> Result<(), ComputerUseError> {
     Ok(())
 }
 
+fn apps_request(mut request: Value, apps: &[String]) -> Result<Value, ComputerUseError> {
+    if apps.len() > 256 || apps.iter().any(|app| app.is_empty() || app.len() > 1024) {
+        return Err(ComputerUseError::Other(Error::InvalidInput(
+            "apps is a list of at most 256 program paths".into(),
+        )));
+    }
+    request["apps"] = json!(apps);
+    Ok(request)
+}
+
 fn enable_request(access: ComputerAccess) -> Result<Value, ComputerUseError> {
     let seconds = access.duration.as_secs();
     if access.duration.subsec_nanos() != 0 || !(60..=86400).contains(&seconds) {
@@ -146,6 +177,25 @@ fn status(value: &Value) -> Result<ComputerStatus, ComputerUseError> {
             for_session: value["consent"] == "session",
             seconds_left: Some(value["remaining_seconds"].as_u64().ok_or_else(invalid)?),
             off_reason: None,
+            paused: value["paused"] == true,
+            apps: value["apps"]
+                .as_array()
+                .map(|apps| {
+                    apps.iter()
+                        .filter_map(|app| app.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            app_request: match (
+                value["app_request"]["app"].as_str(),
+                value["app_request"]["name"].as_str(),
+            ) {
+                (Some(app), Some(name)) => Some(ComputerAppRequest {
+                    app: app.into(),
+                    name: name.into(),
+                }),
+                _ => None,
+            },
         })
     } else {
         Ok(ComputerStatus {
@@ -154,6 +204,7 @@ fn status(value: &Value) -> Result<ComputerStatus, ComputerUseError> {
             for_session: false,
             seconds_left: None,
             off_reason: Some(value["reason"].as_str().unwrap_or("not_enabled").to_owned()),
+            ..ComputerStatus::default()
         })
     }
 }
@@ -185,8 +236,45 @@ impl ComputerUse {
         let request = enable_request(access)?;
         status(&self.control(request).await?)
     }
+    /// As [`enable`](Self::enable), with the programs the person allowed
+    /// before, as [`ComputerAppRequest::app`] gave them. Every other program is
+    /// asked for the first time the model clicks or types in it.
+    pub async fn enable_with_apps(
+        &self,
+        access: ComputerAccess,
+        apps: &[String],
+    ) -> Result<ComputerStatus, ComputerUseError> {
+        let request = apps_request(enable_request(access)?, apps)?;
+        status(&self.control(request).await?)
+    }
     pub async fn status(&self) -> Result<ComputerStatus, ComputerUseError> {
         status(&self.control(json!({"action":"status"})).await?)
+    }
+    /// Pass on the person's answer for the program in
+    /// [`ComputerStatus::app_request`]. Call it only after a person answered:
+    /// the model must not be able to reach this call. A refused program is not
+    /// asked for again while this access lasts.
+    pub async fn answer_app(
+        &self,
+        app: &str,
+        allow: bool,
+    ) -> Result<ComputerStatus, ComputerUseError> {
+        status(
+            &self
+                .control(json!({"action":"answer_app","app":app,"allow":allow}))
+                .await?,
+        )
+    }
+    /// Call before the application asks the person anything the model must not
+    /// answer for them, such as an approval, and [`resume`](Self::resume) once
+    /// they answered. In between, clicking and typing are refused for every
+    /// session of this engine. Each `pause` needs its own `resume`.
+    pub async fn pause(&self) -> Result<(), ComputerUseError> {
+        self.control(json!({"action":"hold"})).await.map(|_| ())
+    }
+    /// The question from one `pause` is answered. Harmless when nothing is paused.
+    pub async fn resume(&self) -> Result<(), ComputerUseError> {
+        self.control(json!({"action":"release"})).await.map(|_| ())
     }
     /// End screen access now. Harmless when it is already off. Input that was
     /// already sent cannot be undone.
@@ -259,7 +347,8 @@ mod tests {
                 input: true,
                 for_session: false,
                 seconds_left: Some(42),
-                off_reason: None
+                off_reason: None,
+                ..ComputerStatus::default()
             }
         );
         assert_eq!(
@@ -269,7 +358,8 @@ mod tests {
                 input: false,
                 for_session: false,
                 seconds_left: None,
-                off_reason: Some("emergency_stop".into())
+                off_reason: Some("emergency_stop".into()),
+                ..ComputerStatus::default()
             }
         );
         // Access kept for the session is reported, and asked for by name.
@@ -291,6 +381,39 @@ mod tests {
             enable_request(ComputerAccess::view().for_session()).unwrap()["scope"],
             "session"
         );
+        // Allowed programs, the question for one more, and the pause it causes.
+        let asked = status(&json!({"enabled":true,"control":true,"remaining_seconds":9,"paused":true,
+            "apps":["c:\\a\\tool.exe",3],"app_request":{"app":"c:\\b\\other.exe","name":"other.exe"}}))
+        .unwrap();
+        assert!(asked.paused);
+        assert_eq!(asked.apps, ["c:\\a\\tool.exe"]);
+        assert_eq!(
+            asked.app_request,
+            Some(ComputerAppRequest {
+                app: "c:\\b\\other.exe".into(),
+                name: "other.exe".into()
+            })
+        );
+        let plain = status(
+            &json!({"enabled":true,"control":true,"remaining_seconds":9,"app_request":{"app":"x"}}),
+        )
+        .unwrap();
+        assert!(!plain.paused && plain.apps.is_empty() && plain.app_request.is_none());
+        assert_eq!(
+            apps_request(
+                enable_request(ComputerAccess::control()).unwrap(),
+                &["c:\\a\\tool.exe".to_string()]
+            )
+            .unwrap()["apps"],
+            json!(["c:\\a\\tool.exe"])
+        );
+        for apps in [
+            vec![String::new()],
+            vec!["a".repeat(1025)],
+            vec!["a".to_string(); 257],
+        ] {
+            assert!(apps_request(json!({}), &apps).is_err());
+        }
         // `disable` answers without a reason.
         assert_eq!(
             status(&json!({"enabled":false}))

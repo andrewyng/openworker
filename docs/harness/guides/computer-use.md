@@ -86,6 +86,77 @@ application, and that answer covers every screenshot, click and key press until
 the grant ends. This holds in every approval mode. Without a grant, a call is
 refused, and the model is told that only the person can switch access on.
 
+With control, there is one more question for each program, described next.
+
+## Each program is allowed by the person
+
+A grant of control lets the agent click and type in the Start menu, the taskbar
+and the desktop. The first time it tries to click or type in any other program,
+the engine holds the action and your application asks the person.
+
+1. The agent's call waits, for up to 45 seconds.
+2. `status()` shows `appRequest` (Rust: `app_request`): the program's full path
+   in `app` and its file name in `name`. `paused` is true.
+3. Your application asks the person and calls `answerApp(app, allow)` (Rust:
+   `answer_app`).
+4. After a yes, nothing has been clicked or typed yet. The agent is told to
+   take a new screenshot and repeat the action. After a no, the agent is told
+   not to try that program again under this grant.
+
+If nobody answers in 45 seconds, the call is refused and the question stays
+open. A grant for one turn is kept past the end of that turn while the question
+is open, so a late answer still counts.
+
+```ts
+const screen = session.computerUse;
+const status = await screen.status();
+if (status.appRequest) {
+  const yes = await askThePerson(`Let the agent use ${status.appRequest.name}?`);
+  await screen.answerApp(status.appRequest.app, yes);
+}
+```
+
+```rust
+let screen = session.computer_use();
+if let Some(request) = screen.status().await?.app_request {
+    let yes = ask_the_person(&request.name).await;
+    screen.answer_app(&request.app, yes).await?;
+}
+```
+
+An answer lasts as long as the grant. To let the person say "always", keep the
+`app` value yourself and pass it with the next grant: `enable({ input: true,
+apps: [...] })`, or `enable_with_apps(access, &apps)` in Rust. The engine keeps
+no list between grants. The path can contain the person's user name, so do not
+send it anywhere else. The model is given file names only.
+
+Terminals, the Run box and code editors that contain a terminal are refused
+outright and the person is never asked about them. Typing there would be the
+same as running shell commands, which have their own tool and approvals. An
+editor the engine does not know is asked about by name, like any other program.
+
+## Pause while you ask the person anything
+
+While an agent has control, it must not be able to answer a question that is
+meant for the person. Before your application shows any question (a tool
+approval, a confirmation, the consent question for another agent), call
+`pause()`. Call `resume()` when the person has answered. Between the two, every
+click and key press from every agent on this engine is refused; screenshots are
+still allowed. The engine does not do this for you, because it cannot see your
+application's questions.
+
+```ts
+await session.computerUse.pause();
+try {
+  answer = await askThePerson(question);
+} finally {
+  await session.computerUse.resume();
+}
+```
+
+A pause belongs to the session that asked for it and ends if that session is
+closed. A question about a program pauses input by itself.
+
 ## Ask the person first
 
 Your application decides when to call `enable`, so the question to the person
@@ -104,13 +175,17 @@ The agent "desk" wants to use your computer.
   ( ) Control
       It takes pictures of your main screen and sends them to the
       model provider. It can also:
-      - click and type anywhere you can
-      - open and use any program on this computer, including the
-        Start menu, your browser, your files and a terminal
+      - click and type in the Start menu, the taskbar and the desktop
+      - click and type in each program you allow: you are asked
+        once for every program, the first time it wants to use it
       - paste whatever you last copied
+      It cannot use a terminal, the Run box or a code editor with a
+      terminal. It cannot click or type while a question is waiting
+      for your answer.
       What it does is done as you, and some of it cannot be undone.
       Text on the screen, such as a web page or an email, can
-      mislead it. It will not ask you before each click or keystroke.
+      mislead it. Inside a program you allowed, it will not ask
+      before each click or keystroke.
 
 Press Ctrl+Alt+Escape to stop it at any time.
 
@@ -152,8 +227,9 @@ again to see the result.
 
 - Each click, text entry, scroll or key press needs the newest screenshot, taken
   less than 30 seconds earlier.
-- A click may land anywhere on the display: another window, the taskbar, the
-  Start menu, the desktop. Typing and key presses go to the window in front.
+- A click may land on the taskbar, the Start menu, the desktop, or a program the
+  person allowed. Typing and key presses go to the window in front, under the
+  same rule. Anything else is held or refused (see the codes below).
 - If a different window came to the front since the screenshot, the action is
   refused, because the model would be acting on an old picture.
 - Input into the application that controls the agent is refused (error
@@ -164,6 +240,17 @@ again to see the result.
 - Before each action there is a three-second countdown.
 - Text entry is limited to 256 characters of plain text, and key presses to
   navigation keys and a few editing shortcuts.
+
+A refused action tells the model why, with one of these codes:
+
+| Code | Meaning |
+|---|---|
+| `app_not_approved` | The person is being asked about this program and has not answered |
+| `app_denied` | The person said no to this program |
+| `app_unknown` | Windows would not say which program owns the window |
+| `command_window` | A terminal, the Run box or a code editor with a terminal |
+| `administrator_window` | A window of a program that runs as administrator. Windows drops input sent to it, and the person is not asked |
+| `waiting_for_person` | Input is paused while a question waits for the person |
 
 ## Errors
 
@@ -186,10 +273,15 @@ Both SDKs report these as their own error type (`ComputerUseError`):
   none is sent after access ends.
 - Text on the screen can contain instructions written by someone else, for
   example on a web page. Treat what the model does after reading the screen as
-  untrusted. With input access, a misled model can open programs and run
-  commands in a terminal as the person, outside any sandbox and outside the
-  approval rules of the other tools. Grant input only for tasks that need it,
-  for as short a time as the task needs.
+  untrusted. With input access, a misled model acts as the person inside every
+  program the person allowed, outside any sandbox and outside the approval
+  rules of the other tools. Grant input only for tasks that need it, for as
+  short a time as the task needs, and allow only the programs the task needs.
+- The rules above are guard rails on a desktop the agent shares with the
+  person, not a wall. A program the person allowed can still start other
+  things: a text editor can save a script, a file manager can open one. A
+  separate screen for the agent, or approval from another device, is the
+  stronger answer and is not built yet.
 - Ctrl+V pastes whatever the person copied last, and the next screenshot shows
   it to the model provider. Tell the person to clear the clipboard if it holds
   something secret.
@@ -203,6 +295,10 @@ Both SDKs report these as their own error type (`ComputerUseError`):
 ## Limits
 
 - Primary display only.
+- A program is known by the full path of its file. A Store app is known by its
+  package name and publisher instead of its versioned folder, so an update does
+  not ask again. The `app` value for a Store app is therefore not a folder that
+  exists on disk.
 - No drag, right-click, double-click or key combinations outside the listed ones.
 - No video and no reading of text straight from programs: the model sees pixels.
 - Lock screens and protected content cannot be captured.

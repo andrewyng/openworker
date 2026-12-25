@@ -82,7 +82,8 @@ async fn grant_read_change_and_end(managed: bool) {
             input: false,
             for_session: false,
             seconds_left: None,
-            off_reason: Some("not_enabled".into())
+            off_reason: Some("not_enabled".into()),
+            ..ComputerStatus::default()
         }
     );
 
@@ -182,8 +183,38 @@ async fn grant_read_change_and_end(managed: bool) {
     assert!(kept.enabled && kept.for_session && !kept.input, "{kept:?}");
     assert!(screen.status().await.unwrap().for_session);
 
+    // Programs the person allowed before come with the grant. A question the
+    // app asks pauses input for every conversation until each is answered.
+    let with = screen
+        .enable_with_apps(
+            ComputerAccess::control(),
+            &["C:\\Tools\\App.exe".to_string()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(with.apps, ["c:\\tools\\app.exe"]);
+    assert!(
+        with.input && !with.paused && with.app_request.is_none(),
+        "{with:?}"
+    );
+    screen.pause().await.unwrap();
+    screen.pause().await.unwrap();
+    assert!(screen.status().await.unwrap().paused);
+    screen.resume().await.unwrap();
+    assert!(
+        screen.status().await.unwrap().paused,
+        "one question still waits"
+    );
+    screen.resume().await.unwrap();
+    assert!(!screen.status().await.unwrap().paused);
+    // Nobody is being asked about a program, so there is nothing to answer.
+    assert!(matches!(
+        screen.answer_app("c:\\tools\\app.exe", true).await,
+        Err(ComputerUseError::Other(Error::InvalidInput(_)))
+    ));
+
     // The session journal keeps what was granted and ended, for audit. Reading
-    // the status and refused grants leave no record.
+    // the status and refused requests leave no record.
     let journal = h
         .client()
         .request(
@@ -212,7 +243,12 @@ async fn grant_read_change_and_end(managed: bool) {
             granted(true, 60),
             ended.clone(),
             ended,
-            serde_json::json!({"action":"enable","input":false,"duration_seconds":300,"scope":"session","enabled":true})
+            serde_json::json!({"action":"enable","input":false,"duration_seconds":300,"scope":"session","enabled":true}),
+            serde_json::json!({"action":"enable","input":true,"duration_seconds":300,"scope":"turn","enabled":true,"apps":1}),
+            serde_json::json!({"action":"hold"}),
+            serde_json::json!({"action":"hold"}),
+            serde_json::json!({"action":"release"}),
+            serde_json::json!({"action":"release"})
         ]
     );
     h.shutdown().await.unwrap();

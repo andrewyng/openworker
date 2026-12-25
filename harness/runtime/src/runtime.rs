@@ -2617,7 +2617,9 @@ impl Runtime {
                 // Control requests contain no pixels. Clearing the image on every
                 // mutation prevents old captures surviving a revoked/replaced lease.
                 if p["request"]["action"] != "status" {
-                    self.images.lock().unwrap().clear(&sid);
+                    if !tool.implementation.control_keeps_images(&request) {
+                        self.images.lock().unwrap().clear(&sid);
+                    }
                     // Do not journal arbitrary control payloads: partner controls
                     // may contain private data. Record the bound tool identity, and
                     // only what the tool itself declares safe to keep for audit.

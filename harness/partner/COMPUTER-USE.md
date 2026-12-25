@@ -77,6 +77,52 @@ through `ended_records`, which the engine writes to that session's journal as a
 `tool_control_updated` event with source `tool`. Apps should show that reason and actual structured tool errors. A generic
 control-update journal event still omits arbitrary private control payloads.
 
+## Programs, command windows and pauses
+
+With input allowed, a click or key press is admitted by the window it would
+reach, checked last, just before it is sent:
+
+- The Start menu, search, the taskbar and the desktop are admitted.
+- A window whose program runs at a higher integrity level than the engine
+  ("as administrator") is refused (`administrator_window`) and never offered to
+  the person. Windows drops input sent to such a window and still reports it as
+  sent, so the check is made before the question, by comparing the two
+  processes' integrity levels. A process whose token cannot be read is treated
+  the same way.
+- A terminal, the Run box and a code editor with a terminal are refused
+  (`command_window`) and never offered to the person. They are recognised by
+  window class (for example `ConsoleWindowClass`,
+  `CASCADIA_HOSTING_WINDOW_CLASS`, `mintty`) or by program name; the Run box by
+  a drop-down text box inside an Explorer dialog, which holds in every language.
+- Any other program is identified by the lower-case full path of its file. A
+  Store app is the program that owns the window inside its
+  `ApplicationFrameHost.exe` frame. Inside `%ProgramFiles%\WindowsApps`, which
+  only Windows and administrators can write, the package folder
+  `name_version_architecture_resource_publisher` is shortened to
+  `name_publisher`, so the identity survives an update. A folder shaped like
+  that anywhere else is left as it is. A program the lease does not hold opens a
+  question: the call waits up to 45 seconds, `status` reports
+  `app_request {app, name}`, and one `tool_progress` event carries the same.
+
+Control requests added for this:
+
+| Request | Effect |
+|---|---|
+| `{"action":"enable", ..., "apps":[paths]}` | Up to 256 lower-case full paths the person allowed earlier. Stored by the app, never by the engine |
+| `{"action":"answer_app","app":path,"allow":bool}` | The person's answer to the open question. Refused when no such question is open |
+| `{"action":"hold"}` / `{"action":"release"}` | The app is asking the person something. While any hold is open, input from every session is refused (`waiting_for_person`); observing is allowed. A hold belongs to the session that sent it and is dropped when that session is revoked |
+
+`status` also returns `paused` and `apps`. The model's own access facts carry
+file names only (`allowed_apps`, `waiting_for_app`), never paths. The journal
+records `answer_app` with the file name and the answer, `enable` with the
+number of apps passed, and each `hold` and `release`. `hold`, `release` and
+`answer_app` leave the lease as it was, so they do not drop a screenshot the
+model has not been sent yet (`Tool::control_keeps_images`).
+
+A turn-scoped lease is kept past a completed turn while a program question is
+open. The engine does not pause input for its own approval requests: an app
+that shows them must send `hold` and `release` around each one.
+
 ## Observe → act → verify
 
 ```json
