@@ -6,7 +6,8 @@
 .DESCRIPTION
   The Windows counterpart to build_dmg.sh:
     1. PyInstaller-bundle the server into a standalone onedir folder (no venv at runtime).
-    2. Stage it at binaries\sidecar\ for Tauri's `resources` slot.
+    2. Stage it at binaries\sidecar\ for Tauri's `resources` slot, with the computer-use
+       helper program (harness\computer-tools) built and placed next to the server.
     3. `tauri build --bundles nsis,msi` -> Coworker NSIS setup .exe + .msi (resources copied in).
 
   Prerequisites (see the toolchain notes in the PR/plan):
@@ -27,7 +28,9 @@
 [CmdletBinding()]
 param(
     # Which installer bundles to produce. Both by default.
-    [string]$Bundles = "nsis,msi"
+    [string]$Bundles = "nsis,msi",
+    # Only build the computer-use helper and place it in an already staged sidecar folder.
+    [switch]$HelperOnly
 )
 $ErrorActionPreference = "Stop"
 
@@ -44,7 +47,36 @@ function Require-Cmd($name) {
 }
 
 Require-Cmd rustc
+Require-Cmd cargo
 Require-Cmd npm
+
+# The computer-use helper program (OPE-488). The server looks for it in its own folder
+# (coworker\computer_use.py, helper_path), so it ships inside the sidecar folder. Without
+# it an installed app shows computer use as not available.
+function Add-ComputerHelper($SidecarDir) {
+    $Harness = Join-Path $Platform "harness"
+    $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Harness "target" }
+    Push-Location $Harness
+    try {
+        & cargo build --release --locked -p openworker-computer-tools --bin openworker-computer-helper
+        if ($LASTEXITCODE -ne 0) { throw "building the computer-use helper failed (exit $LASTEXITCODE)" }
+    }
+    finally {
+        Pop-Location
+    }
+    $Helper = Join-Path $TargetDir "release\openworker-computer-helper.exe"
+    if (-not (Test-Path $Helper)) { throw "the computer-use helper was not built at $Helper" }
+    Copy-Item -Force $Helper (Join-Path $SidecarDir "openworker-computer-helper.exe")
+    Write-Host "    -> $(Join-Path $SidecarDir 'openworker-computer-helper.exe')"
+}
+
+if ($HelperOnly) {
+    $Staged = Join-Path $Gui "src-tauri\binaries\sidecar"
+    if (-not (Test-Path $Staged)) { throw "No staged sidecar at $Staged. Run the full build first." }
+    Add-ComputerHelper $Staged
+    return
+}
+
 if (-not (Test-Path $PyInst)) {
     throw "PyInstaller not found at $PyInst. Create the venv and install deps (see header)."
 }
@@ -80,6 +112,7 @@ if (Test-Path $Dst) { Remove-Item -Recurse -Force $Dst }
 Remove-Item -Force (Join-Path $BinDir "openworker-server-$Triple.exe") -ErrorAction SilentlyContinue
 Copy-Item -Recurse -Force $Src $Dst
 Write-Host "    -> $Dst"
+Add-ComputerHelper $Dst
 
 Write-Host "==> [3/3] tauri build (--bundles $Bundles)" -ForegroundColor Cyan
 # Auto-update artifacts (NSIS setup .exe + minisign .sig): produced only when the updater

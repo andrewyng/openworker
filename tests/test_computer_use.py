@@ -779,6 +779,20 @@ def test_a_turn_that_fails_says_so_when_its_access_ends(tmp_path):
         manager.computer_use.close()
 
 
+def test_the_installed_app_finds_the_helper_next_to_its_server(tmp_path, monkeypatch):
+    # The installer puts both programs in <install>\\sidecar (packaging/build_windows.ps1).
+    sidecar = tmp_path / "sidecar"
+    sidecar.mkdir()
+    monkeypatch.delenv(cu.HELPER_ENV, raising=False)
+    monkeypatch.setattr(cu.sys, "executable", str(sidecar / "openworker-server.exe"))
+    assert cu.helper_path() is None  # not shipped: computer use is shown as not available
+    (sidecar / cu.HELPER_FILE).write_bytes(b"")
+    assert cu.helper_path() == (sidecar / cu.HELPER_FILE).resolve()
+    # A path named by the person wins, and a wrong one is not replaced by the shipped helper.
+    monkeypatch.setenv(cu.HELPER_ENV, str(tmp_path / "missing.exe"))
+    assert cu.helper_path() is None
+
+
 def test_a_model_without_vision_gets_words_instead_of_the_picture(tmp_path):
     turns = [*_calls({"action": "observe"}), AssistantTurn(text="ok", finish_reason="stop")]
     client, manager, model = _server(tmp_path, turns, vision=False)
