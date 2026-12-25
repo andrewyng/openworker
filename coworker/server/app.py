@@ -1034,7 +1034,7 @@ def create_app(manager: SessionManager) -> FastAPI:
     # there is one desktop, and one conversation at a time holds it.
     @app.get("/v1/computer-use")
     def computer_use_status() -> dict[str, Any]:
-        return manager.computer_use.status()
+        return manager.computer_use_status()
 
     @app.post("/v1/computer-use/consent")
     def computer_use_consent(body: dict) -> dict[str, Any]:
@@ -1045,13 +1045,13 @@ def create_app(manager: SessionManager) -> FastAPI:
             input=body.get("input") is True,
             scope=str(body.get("scope") or "turn"),
         )
-        return {**answer, "computer_use": manager.computer_use.status()}
+        return {**answer, "computer_use": manager.computer_use_status()}
 
     @app.post("/v1/computer-use/app")
     def computer_use_app(body: dict) -> dict[str, Any]:
         body = body or {}
         answer = manager.computer_use.answer_app(str(body.get("app", "")), str(body.get("answer", "")))
-        return {**answer, "computer_use": manager.computer_use.status()}
+        return {**answer, "computer_use": manager.computer_use_status()}
 
     @app.post("/v1/computer-use/app/forget")
     def computer_use_forget_app(body: dict) -> dict[str, Any]:
@@ -1059,7 +1059,7 @@ def create_app(manager: SessionManager) -> FastAPI:
 
     @app.post("/v1/computer-use/stop")
     def computer_use_stop() -> dict[str, Any]:
-        return {**manager.computer_use.stop(), "computer_use": manager.computer_use.status()}
+        return {**manager.computer_use.stop(), "computer_use": manager.computer_use_status()}
 
     @app.post("/v1/computer-use/hold")
     def computer_use_hold(body: dict) -> dict[str, Any]:

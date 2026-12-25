@@ -2155,7 +2155,13 @@ export function App() {
       <UpdateBanner />
       {/* Computer use (OPE-486): the question, the status and Stop, for the whole app.
           Settings and the Inbox pause every agent's clicks and typing while open. */}
-      <ComputerUsePanel hold={surface === "settings" || surface === "inbox"} />
+      <ComputerUsePanel
+        hold={surface === "settings" || surface === "inbox"}
+        sessionId={sessionId}
+        onOpenSession={(id, ag) =>
+          selectSession(id, sessions.find((s) => s.session_id === id)?.workspace || "", ag)
+        }
+      />
       {/* UX-026: automation-start toast — quiet panel, neutral dot/drain, accent only
           on the action (rev 2); auto-dismisses with the 5s drain bar. */}
       {runToast && (

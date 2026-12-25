@@ -33,7 +33,7 @@ from ..connections import (
     SessionConnectionStore,
     effective as effective_connections,
 )
-from ..inbox import KIND_APPROVAL, VIS_INBOX, InboxStore, args_preview
+from ..inbox import KIND_APPROVAL, KIND_NOTIFICATION, VIS_INBOX, InboxStore, args_preview
 from ..inbox_routing import InboxRouting
 from ..personas import PersonaRegistry
 from ..personas.registry import set_registry as set_persona_registry
@@ -6275,7 +6275,7 @@ class SessionManager:
         enabled = bool(enabled)
         reason = self.computer_use.unavailable()
         if enabled and reason:
-            return {"ok": False, "error": reason, "computer_use": self.computer_use.status()}
+            return {"ok": False, "error": reason, "computer_use": self.computer_use_status()}
         before = self.computer_use_enabled()
         self._prefs["computer_use"] = enabled
         self._save_prefs()
@@ -6300,7 +6300,7 @@ class SessionManager:
                 })
             except Exception:  # noqa: BLE001
                 pass
-        return {"ok": True, "computer_use": self.computer_use.status()}
+        return {"ok": True, "computer_use": self.computer_use_status()}
 
     def _computer_use_tools(self, session_id: str, ag: Any, record: Any) -> list[Any]:
         """The tool for a conversation's own agent. Team workers do not get it in this
@@ -6335,7 +6335,25 @@ class SessionManager:
         """Whether a question waits for the person in a conversation that is running now.
         While one does, no agent may click or type. Items left in the Inbox by a
         conversation that is not running do not count: they would pause everyone for good."""
-        return any(item.session_id in self._running_sessions for item in self.inbox.pending())
+        return any(
+            item.session_id in self._running_sessions and item.kind != KIND_NOTIFICATION
+            for item in self.inbox.pending()
+        )
+
+    def computer_use_status(self) -> dict[str, Any]:
+        """The service's status with each conversation's title and agent, so the window
+        can say which conversation asks or holds the screen and open it."""
+        status = self.computer_use.status()
+        for key in ("consent", "access", "ended"):
+            entry = status.get(key)
+            if not entry:
+                continue
+            try:
+                entry["session_title"] = self.session_store.display_title(entry["session_id"]) or ""
+                entry["session_agent"] = self.session_store.agent_of(entry["session_id"]) or entry.get("agent_id") or ""
+            except Exception:  # noqa: BLE001
+                entry["session_title"], entry["session_agent"] = "", entry.get("agent_id") or ""
+        return status
 
     def _computer_use_changed(self) -> None:
         if self._loop is None:
@@ -6347,6 +6365,20 @@ class SessionManager:
 
     def _audit_computer_use(self, session_id: str, change: dict[str, Any]) -> None:
         """What was given or ended, never screen content."""
+        if change.get("action") == "unanswered":
+            # A note only: screen access cannot be given from the Inbox. The person opens
+            # the conversation and asks again, and the question appears while they are there.
+            try:
+                who = self.computer_use._agents.get(session_id) or "The agent"
+                what = "control your computer" if change.get("input") else "view your computer"
+                self.inbox.add_notification(
+                    session_id,
+                    f"{who} asked to {what} and got no answer",
+                    body="Screen access can only be given while you are at the OpenWorker window. "
+                    "Open the conversation and ask it to continue; the question will appear again.",
+                )
+            except Exception:  # noqa: BLE001
+                pass
         try:
             self.audit_store.append({
                 "session_id": session_id, "tool": _COMPUTER_USE_TOOL, "arguments": change,

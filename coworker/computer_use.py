@@ -633,6 +633,8 @@ class ComputerUse:
                 if cancel.is_set():
                     return _refused("cancelled", "The turn was stopped.")
                 if time.monotonic() > deadline:
+                    # Nobody answered: the app leaves a note where the person will find it.
+                    self._record(session_id, {"action": "unanswered", "input": bool(wants_input)})
                     return _refused(
                         "consent_not_answered",
                         "The person has not answered the screen-access question. Tell them you are waiting, and do not retry until they ask.",

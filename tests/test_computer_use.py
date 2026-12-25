@@ -618,14 +618,14 @@ def _calls(*actions):
     ]
 
 
-def _server(tmp_path, turns, *, on=True, vision=True, desktop_app=True):
+def _server(tmp_path, turns, *, on=True, vision=True, desktop_app=True, consent_wait=5.0):
     model = Model(turns, vision)
     manager = SessionManager(workspace=tmp_path, provider=model)
     manager.computer_use.close()
     manager.computer_use = ComputerUse(
         state_dir=tmp_path, enabled=manager.computer_use_enabled, questions_open=manager._questions_open,
         notify=manager._computer_use_changed, record=manager._audit_computer_use,
-        helper=FAKE, desktop_app=desktop_app, consent_wait=5.0,
+        helper=FAKE, desktop_app=desktop_app, consent_wait=consent_wait,
     )
     client = TestClient(create_app(manager))
     if on:
@@ -719,6 +719,39 @@ def test_the_question_is_asked_when_another_conversation_is_on_screen(tmp_path):
             results = [json.loads(m["content"]) for m in model.requests[3]["messages"] if m["role"] == "tool"]
             assert results[-1]["observation_id"].startswith("obs_")
     finally:
+        manager.computer_use.close()
+
+
+def test_an_unanswered_question_leaves_a_note_in_the_inbox_and_names_its_conversation(tmp_path):
+    turns = [*_calls({"action": "click", "observation_id": "obs_" + "0" * 32, "x": 1, "y": 1}), AssistantTurn(text="waiting", finish_reason="stop")]
+    client, manager, model = _server(tmp_path, turns, consent_wait=0.6)
+    try:
+        with client.websocket_connect("/ws/session/s1") as ws:
+            ws.receive_json()
+            ws.send_json({"type": "user_message", "text": "type for me"})
+            deadline = time.monotonic() + 10
+            while not client.get("/v1/computer-use").json()["consent"]:
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            asked = client.get("/v1/computer-use").json()["consent"]
+            # The window can say which conversation asks, and open it.
+            assert asked["session_id"] == "s1" and "session_title" in asked and asked["session_agent"]
+            while ws.receive_json()["type"] != "turn_done":
+                pass
+        result = next(m for m in model.requests[1]["messages"] if m["role"] == "tool")
+        assert json.loads(result["content"])["error"] == "consent_not_answered"
+        notes = [item for item in manager.inbox.pending("s1") if item.kind == "notification"]
+        assert len(notes) == 1 and "asked to control your computer and got no answer" in notes[0].title
+        assert "Open the conversation" in notes[0].body
+        # A note is not a question: it never pauses an agent's clicks and typing.
+        manager._running_sessions.add("s1")
+        assert manager._questions_open() is False
+        manager.inbox.add("s1", "approval", "a real question")
+        assert manager._questions_open() is True
+        # Nothing was given.
+        assert client.get("/v1/computer-use").json()["access"] is None
+    finally:
+        manager._running_sessions.discard("s1")
         manager.computer_use.close()
 
 

@@ -5012,7 +5012,7 @@ export interface ComputerUseStatus {
   enabled: boolean;
   stop_shortcut: string;
   /** The question waiting for the person, raised by an agent's call. */
-  consent: { id: string; session_id: string; agent: string; agent_id?: string; input: boolean } | null;
+  consent: { id: string; session_id: string; agent: string; agent_id?: string; input: boolean; session_title?: string; session_agent?: string } | null;
   /** The conversation that holds the screen now. */
   access: {
     session_id: string;
@@ -5023,6 +5023,8 @@ export interface ComputerUseStatus {
     seconds_left: number;
     paused: boolean;
     app_request: { app: string; name: string } | null;
+    session_title?: string;
+    session_agent?: string;
   } | null;
   ended: { session_id: string; reason: string } | null;
   /** Programs the person allowed for good (full paths). */

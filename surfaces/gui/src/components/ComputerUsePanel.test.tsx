@@ -131,6 +131,29 @@ describe("ComputerUsePanel", () => {
     expect(screen.getByTestId("computer-use-status").textContent).toContain('The agent "Windows Security" can control your screen');
   });
 
+  it("names the conversation, with a way to open it, when it is not the one on screen", async () => {
+    const asked = { ...base, consent: { id: "q1", session_id: "s1", agent: "Cowork", agent_id: "cowork", input: true, session_title: "Identifying Open Windows", session_agent: "cowork" } };
+    const onOpen = vi.fn();
+    api.getComputerUse.mockResolvedValue(asked);
+    const view = render(<ComputerUsePanel sessionId="s2" onOpenSession={onOpen} />);
+    await act(async () => undefined);
+    expect(screen.getByTestId("computer-use-where").textContent).toBe("In the conversation “Identifying Open Windows” · Open");
+    fireEvent.click(screen.getByTestId("computer-use-open"));
+    expect(onOpen).toHaveBeenCalledWith("s1", "cowork");
+    // The conversation on screen is the one asking: nothing to add.
+    view.rerender(<ComputerUsePanel sessionId="s1" onOpenSession={onOpen} />);
+    expect(screen.queryByTestId("computer-use-where")).toBeNull();
+    // Settings is open: no conversation is on screen, so it is named again.
+    view.rerender(<ComputerUsePanel sessionId="s1" onOpenSession={onOpen} hold />);
+    expect(screen.getByTestId("computer-use-where")).toBeTruthy();
+    view.unmount();
+
+    api.getComputerUse.mockResolvedValue({ ...access(), access: { ...access().access!, session_title: "", session_agent: "cowork" } });
+    render(<ComputerUsePanel sessionId="s2" onOpenSession={onOpen} />);
+    await act(async () => undefined);
+    expect(screen.getByTestId("computer-use-status").textContent).toContain("Ctrl+Alt+Escape stops · In the conversation “untitled” · Open");
+  });
+
   it("says when input is paused for an answer", async () => {
     await show(access({ paused: true }));
     expect(screen.getByTestId("computer-use-status").textContent).toContain("paused for your answer");

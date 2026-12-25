@@ -29,7 +29,16 @@ const BOX = "pointer-events-auto w-[440px] max-w-[92vw] rounded-xl2 border borde
 const BTN = "text-ui px-3 py-1.5 rounded-lg border border-lineStrong bg-panel disabled:opacity-40";
 const BTN_ACCENT = "text-ui px-3 py-1.5 rounded-lg border border-accent text-accent font-medium disabled:opacity-40";
 
-export function ComputerUsePanel({ hold = false }: { hold?: boolean }) {
+export function ComputerUsePanel({
+  hold = false,
+  sessionId = "",
+  onOpenSession,
+}: {
+  hold?: boolean;
+  /** The conversation on screen: the panel says so when another one asks or holds the screen. */
+  sessionId?: string;
+  onOpenSession?: (sessionId: string, agent: string) => void;
+}) {
   const { t } = useTranslation();
   const [status, setStatus] = useState<ComputerUseStatus | null>(null);
   const [control, setControl] = useState(false);
@@ -122,6 +131,27 @@ export function ComputerUsePanel({ hold = false }: { hold?: boolean }) {
   const words = (key: string, who: { agent: string; agent_id?: string }, more: Record<string, string> = {}) =>
     name(who) ? t(key, { agent: name(who), ...more }) : t(`${key}_unnamed`, more);
 
+  // The question and the strip are for the whole app, so they can belong to a conversation
+  // that is not the one on screen: name it, with a way to open it.
+  const elsewhere = (who: { session_id: string; session_title?: string; session_agent?: string; agent_id?: string }) =>
+    who.session_id !== sessionId || hold ? (
+      <span className="text-meta" data-testid="computer-use-where">
+        {t("computeruse.asked_in", { title: who.session_title || t("computeruse.untitled") })}
+        {onOpenSession && (
+          <>
+            {" · "}
+            <button
+              className="underline"
+              onClick={() => onOpenSession(who.session_id, who.session_agent || who.agent_id || "")}
+              data-testid="computer-use-open"
+            >
+              {t("computeruse.open")}
+            </button>
+          </>
+        )}
+      </span>
+    ) : null;
+
   return (
     // Below the 48px top bar (`.main-topbar`), so the conversation's title stays readable.
     <div
@@ -133,6 +163,7 @@ export function ComputerUsePanel({ hold = false }: { hold?: boolean }) {
           <div className="text-ui font-medium text-ink">
             {words(consent.input ? "computeruse.consent_title_control" : "computeruse.consent_title_view", consent)}
           </div>
+          {elsewhere(consent) && <div className="text-muted mt-1">{elsewhere(consent)}</div>}
           <p className="text-meta text-muted mt-2 leading-relaxed">{t("computeruse.consent_shared")}</p>
           <label className="flex items-start gap-2 mt-3">
             <input
@@ -202,6 +233,7 @@ export function ComputerUsePanel({ hold = false }: { hold?: boolean }) {
             {words("computeruse.app_title", access, { name: request.name })}
           </div>
           <div className="text-meta text-faint mt-1 break-all" data-testid="computer-use-app-path">{request.app}</div>
+          {elsewhere(access) && <div className="text-muted mt-1">{elsewhere(access)}</div>}
           <p className="text-meta text-muted mt-2">{t("computeruse.app_wait")}</p>
           <div className="flex flex-wrap gap-2 mt-3">
             <button
@@ -248,6 +280,7 @@ export function ComputerUsePanel({ hold = false }: { hold?: boolean }) {
             <span data-testid="computer-use-left">{t("computeruse.left", { time: timeLeft(access.seconds_left) })}</span>
             {" · "}
             {t("computeruse.stops_with", { shortcut: status.stop_shortcut })}
+            {elsewhere(access) && <>{" · "}{elsewhere(access)}</>}
           </span>
           <button
             className="text-meta px-2.5 py-0.5 rounded-full border border-lineStrong bg-panel text-ink disabled:opacity-40"
