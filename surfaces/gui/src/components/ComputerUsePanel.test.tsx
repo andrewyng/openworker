@@ -59,28 +59,42 @@ describe("ComputerUsePanel", () => {
     expect(screen.queryByTestId("computer-use-panel")).toBeNull();
   });
 
-  it("asks to view, with no way to give control that was not asked for", async () => {
+  it("asks to view; left as it is, the answer gives view only", async () => {
     api.answerComputerUseConsent.mockResolvedValue({ ok: true, computer_use: access({ input: false, scope: "turn" }) });
     await show(consent(false));
-    expect(screen.getByTestId("computer-use-consent").textContent).toContain('The agent "Coworker" wants to view your computer');
-    expect(screen.getByTestId("computer-use-consent").textContent).toContain("sends them to the model provider");
-    expect(screen.getByTestId("computer-use-consent").textContent).toContain("Press Ctrl+Alt+Escape to stop it at any time.");
-    expect(screen.queryByTestId("computer-use-control")).toBeNull();
+    const box = screen.getByTestId("computer-use-consent");
+    expect(box.textContent).toContain('The agent "Coworker" wants to view your computer');
+    expect(box.textContent).toContain("sends them to the model provider");
+    expect(box.textContent).toContain("Press Ctrl+Alt+Escape to stop it at any time.");
+    // Looking is always part of it; clicking and typing is offered, unticked.
+    expect((screen.getByTestId("computer-use-view") as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByTestId("computer-use-view") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByTestId("computer-use-control") as HTMLInputElement).checked).toBe(false);
+    expect(box.textContent).toContain("If the task needs a click, you are asked once more.");
     fireEvent.click(screen.getByTestId("computer-use-allow-turn"));
     await waitFor(() => expect(screen.getByTestId("computer-use-status")).toBeTruthy());
     expect(api.answerComputerUseConsent).toHaveBeenCalledWith("q1", { allow: true, input: false, scope: "turn" });
     expect(screen.getByTestId("computer-use-status").getAttribute("data-input")).toBe("view");
   });
 
-  it("starts a control question on view only, and gives control only when chosen", async () => {
+  it("gives control on a question a look raised, so a task is asked about once", async () => {
+    api.answerComputerUseConsent.mockResolvedValue({ ok: true, computer_use: access() });
+    await show(consent(false));
+    fireEvent.click(screen.getByTestId("computer-use-control"));
+    fireEvent.click(screen.getByTestId("computer-use-allow-session"));
+    await waitFor(() => expect(api.answerComputerUseConsent).toHaveBeenCalledWith("q1", { allow: true, input: true, scope: "session" }));
+  });
+
+  it("a control question starts unticked, shows the limits once ticked, and gives control only then", async () => {
     api.answerComputerUseConsent.mockResolvedValue({ ok: true, computer_use: access() });
     await show(consent(true));
     const box = screen.getByTestId("computer-use-consent");
     expect(box.textContent).toContain('The agent "Coworker" wants to control your computer');
+    expect((screen.getByTestId("computer-use-control") as HTMLInputElement).checked).toBe(false);
+    expect(box.textContent).not.toContain("some of it cannot be undone");
+    fireEvent.click(screen.getByTestId("computer-use-control"));
     expect(box.textContent).toContain("It cannot use a terminal, the Run box, a code editor with a terminal, or this OpenWorker window.");
     expect(box.textContent).toContain("some of it cannot be undone");
-    expect((screen.getByTestId("computer-use-view") as HTMLInputElement).checked).toBe(true);
-    fireEvent.click(screen.getByTestId("computer-use-control"));
     fireEvent.click(screen.getByTestId("computer-use-allow-session"));
     await waitFor(() => expect(api.answerComputerUseConsent).toHaveBeenCalled());
     expect(api.answerComputerUseConsent).toHaveBeenCalledWith("q1", { allow: true, input: true, scope: "session" });
@@ -107,7 +121,7 @@ describe("ComputerUsePanel", () => {
     api.getComputerUse.mockResolvedValue({ ...base, consent: { id: "q2", session_id: "s2", agent: "Code", input: true } });
     await act(async () => onEvent({ type: "computer_use" }));
     await waitFor(() => expect(screen.getByTestId("computer-use-consent").textContent).toContain('The agent "Code" wants'));
-    expect((screen.getByTestId("computer-use-view") as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByTestId("computer-use-control") as HTMLInputElement).checked).toBe(false);
     view.unmount();
   });
 

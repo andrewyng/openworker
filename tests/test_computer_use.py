@@ -207,10 +207,14 @@ def test_the_person_may_give_less_than_was_asked(desk, tmp_path):
     assert _sent(tmp_path) == []
 
 
-def test_an_answer_cannot_give_more_than_was_asked(desk):
-    _, _, consent = desk.grant("s1", {"action": "observe"}, input=True)
-    assert consent["input"] is False
-    assert desk.service.status()["access"]["input"] is False
+def test_the_person_may_give_control_on_a_question_a_look_raised(desk):
+    # A task starts with a look. The person who knows it will type gives control once,
+    # and the first click raises no second question.
+    _, _, consent = desk.grant("s1", {"action": "observe"}, input=True, scope="session")
+    assert consent["input"] is False  # what the agent's call needed
+    assert desk.service.status()["access"]["input"] is True
+    result = desk.service.call("s1", {"action": "click", "observation_id": "obs_" + "0" * 32, "x": 1, "y": 1})
+    assert result["error"] == "stale_observation" and desk.service.status()["consent"] is None
 
 
 def test_view_access_asks_again_before_the_first_click(desk):

@@ -666,8 +666,10 @@ class ComputerUse:
                 request["answered"].set()
                 self._record(session_id, {"action": "consent", "allow": False, "input": request["input"]})
                 return {"ok": True}
-            # The person may give less than was asked for, never more.
-            control = bool(input) and bool(request["input"])
+            # The person chooses: view only, or view with clicking and typing. They may give
+            # less than the agent's call needed, and they may give control on a question a
+            # look raised, so one answer covers a task that goes on to click and type.
+            control = bool(input)
             try:
                 # A wider grant for the same conversation keeps the programs already allowed.
                 kept = self._control(session_id, {"action": "status"}).get("apps") or []

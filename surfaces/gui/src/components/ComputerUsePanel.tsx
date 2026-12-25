@@ -165,38 +165,37 @@ export function ComputerUsePanel({
           </div>
           {elsewhere(consent) && <div className="text-muted mt-1">{elsewhere(consent)}</div>}
           <p className="text-meta text-muted mt-2 leading-relaxed">{t("computeruse.consent_shared")}</p>
+          {/* One question for both: looking is always part of it, clicking and typing only
+              when the person ticks it. Unticked at first, whatever the agent's call needed. */}
           <label className="flex items-start gap-2 mt-3">
-            <input
-              type="radio"
-              name="computer-use-kind"
-              className="mt-1"
-              checked={!control}
-              onChange={() => setControl(false)}
-              data-testid="computer-use-view"
-            />
+            <input type="checkbox" className="mt-1" checked disabled readOnly data-testid="computer-use-view" />
             <span>
               <span className="block text-ui text-ink">{t("computeruse.view_label")}</span>
               <span className="block text-meta text-muted">{t("computeruse.view_desc")}</span>
             </span>
           </label>
-          {consent.input && (
-            <label className="flex items-start gap-2 mt-2">
-              <input
-                type="radio"
-                name="computer-use-kind"
-                className="mt-1"
-                checked={control}
-                onChange={() => setControl(true)}
-                data-testid="computer-use-control"
-              />
-              <span>
-                <span className="block text-ui text-ink">{t("computeruse.control_label")}</span>
-                <span className="block text-meta text-muted leading-relaxed">{t("computeruse.control_desc")}</span>
-                <span className="block text-meta text-muted leading-relaxed mt-1">{t("computeruse.control_limits")}</span>
-                <span className="block text-meta text-warnInk leading-relaxed mt-1">{t("computeruse.control_warning")}</span>
-              </span>
-            </label>
-          )}
+          <label className="flex items-start gap-2 mt-2">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={control}
+              onChange={(e) => setControl(e.target.checked)}
+              data-testid="computer-use-control"
+            />
+            <span>
+              <span className="block text-ui text-ink">{t("computeruse.control_label")}</span>
+              <span className="block text-meta text-muted leading-relaxed">{t("computeruse.control_desc")}</span>
+              {control && (
+                <>
+                  <span className="block text-meta text-muted leading-relaxed mt-1">{t("computeruse.control_limits")}</span>
+                  <span className="block text-meta text-warnInk leading-relaxed mt-1">{t("computeruse.control_warning")}</span>
+                </>
+              )}
+              {!control && (
+                <span className="block text-meta text-faint leading-relaxed mt-1">{t("computeruse.control_later")}</span>
+              )}
+            </span>
+          </label>
           <p className="text-meta text-muted mt-3">{t("computeruse.stop_hint", { shortcut: status.stop_shortcut })}</p>
           <div className="flex flex-wrap gap-2 mt-3">
             <button
