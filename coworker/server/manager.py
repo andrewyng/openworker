@@ -569,6 +569,7 @@ class SessionManager:
         # Computer use (OPE-486): one for the whole server, because there is one desktop.
         from ..computer_use import ComputerUse
 
+        self._failed_turns: set[str] = set()
         self.computer_use = ComputerUse(
             state_dir=base,
             enabled=self.computer_use_enabled,
@@ -9164,10 +9165,17 @@ class SessionManager:
             "last_turn_at": self._last_turn_at,
         }
 
+    def note_turn_failed(self, session_id: str) -> None:
+        """The running turn hit an error. Read once by `mark_idle`, so the computer-use
+        notice says the turn failed instead of finished."""
+        self._failed_turns.add(session_id)
+
     def mark_idle(self, session_id: str) -> None:
         self._running_sessions.discard(session_id)
+        failed = session_id in self._failed_turns
+        self._failed_turns.discard(session_id)
         # Screen access given for one turn ends with the turn that used it (OPE-486).
-        self.computer_use.turn_finished(session_id)
+        self.computer_use.turn_finished(session_id, completed=not failed)
         if session_id in self.wakes.stopped_sessions:
             self.wakes.cancel_sleep(session_id, "the user stopped the session")
         if session_id in self._stale_engines:
@@ -9277,6 +9285,7 @@ class SessionManager:
                 # A background turn has no user watching to read an inline error: a dead model or
                 # tool failure would otherwise vanish. Log it and park it in the dead-letter store.
                 if event.type.value == "error":
+                    self.note_turn_failed(session_id)
                     reason = (event.data or {}).get("error", "unknown error")
                     logger.warning(
                         "background turn failed for %s: %s", session_id, reason
@@ -9287,6 +9296,7 @@ class SessionManager:
         except (
             Exception
         ) as exc:  # an unexpected raise out of the turn must not be swallowed
+            self.note_turn_failed(session_id)
             logger.warning("background turn crashed for %s: %s", session_id, exc)
             self.unrouted.record(session_id, "-", message, reason=str(exc))
             await self.broadcast_session(

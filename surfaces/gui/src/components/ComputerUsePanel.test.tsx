@@ -198,6 +198,14 @@ describe("ComputerUsePanel", () => {
     expect(details()).toContain("Ctrl+Alt+Escape stops|In the conversation “untitled” · Open");
   });
 
+  it("stops when the tray menu says so, also with nothing on screen", async () => {
+    api.stopComputerUse.mockResolvedValue({ ok: true, computer_use: { ...base, ended: { session_id: "s1", reason: "stopped" } } });
+    await show(access());
+    await act(async () => { window.dispatchEvent(new CustomEvent("coworker:stop-computer-use")); });
+    await waitFor(() => expect(api.stopComputerUse).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByTestId("computer-use-status")).toBeNull());
+  });
+
   it("says when input is paused for an answer", async () => {
     await show(access({ paused: true }));
     expect(screen.getByTestId("computer-use-chip").textContent).toBe("Screen: control · paused");

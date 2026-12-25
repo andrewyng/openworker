@@ -1456,7 +1456,7 @@ function CompactionCard({ machine }: { machine?: Machine | null }) {
 // Computer use (OPE-486): the switch that lets agents ask for the screen at all, and the
 // programs the person allowed for good. Switching it on gives nothing by itself: every
 // use is still asked for in this window.
-function ComputerUseCard() {
+export function ComputerUseCard() {
   const { t } = useTranslation();
   const [status, setStatus] = useState<ComputerUseStatus | null>(null);
   const [error, setError] = useState("");

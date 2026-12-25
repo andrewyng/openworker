@@ -3477,6 +3477,8 @@ def create_app(manager: SessionManager) -> FastAPI:
                     )
                     if event.type.value in _CHECKPOINTS:
                         manager.save(session_id, engine)
+                    if event.type.value == "error":
+                        manager.note_turn_failed(session_id)
                     if event.type.value == "turn_start":
                         # Title on the user's words the moment they land — never behind
                         # a long agentic turn (owner catch 2026-08-24).
@@ -3485,6 +3487,7 @@ def create_app(manager: SessionManager) -> FastAPI:
                 # An unexpected raise out of the turn must not vanish: the task would otherwise
                 # die silently ("Task exception was never retrieved") and the GUI would only see
                 # turn_done. Surface it as an error event like the background-turn path does.
+                manager.note_turn_failed(session_id)
                 logger.warning("ws turn crashed for %s: %s", session_id, exc)
                 await manager.broadcast_session(
                     session_id, {"type": "error", "data": {"error": str(exc)}}

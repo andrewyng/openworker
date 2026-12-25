@@ -759,6 +759,26 @@ def test_an_unanswered_question_leaves_a_note_in_the_inbox_and_names_its_convers
         manager.computer_use.close()
 
 
+def test_a_turn_that_fails_says_so_when_its_access_ends(tmp_path):
+    # The model looks, then the provider breaks: access given for the turn ends, and the
+    # notice says the turn failed, not that it finished.
+    turns = _calls({"action": "observe"})  # nothing queued after it: the next model call raises
+    client, manager, _ = _server(tmp_path, turns)
+    try:
+        with client.websocket_connect("/ws/session/s1") as ws:
+            ws.receive_json()
+            seen = _answer_when_asked(client, {"allow": True, "input": False, "scope": "turn"})
+            events = _turn(ws, "look")
+            seen.join(10)
+        assert any(event["type"] == "error" for event in events)
+        status = client.get("/v1/computer-use").json()
+        assert status["access"] is None and status["ended"]["reason"] == "task_failed"
+        # The next turn starts clean.
+        assert "s1" not in manager._failed_turns
+    finally:
+        manager.computer_use.close()
+
+
 def test_a_model_without_vision_gets_words_instead_of_the_picture(tmp_path):
     turns = [*_calls({"action": "observe"}), AssistantTurn(text="ok", finish_reason="stop")]
     client, manager, model = _server(tmp_path, turns, vision=False)

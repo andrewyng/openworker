@@ -127,6 +127,16 @@ export function ComputerUsePanel({
     }
   };
 
+  // The tray menu's "Stop computer use" (src-tauri/src/lib.rs): it works while the window
+  // is hidden, when the chip's Stop button cannot be reached.
+  useEffect(() => {
+    const stop = () => {
+      stopComputerUse().then((answer) => answer.computer_use && setStatus(answer.computer_use)).catch(() => undefined);
+    };
+    window.addEventListener("coworker:stop-computer-use", stop);
+    return () => window.removeEventListener("coworker:stop-computer-use", stop);
+  }, []);
+
   // The chip in the top bar: whether its details are open, and where the bar is.
   const [open, setOpen] = useState(false);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
