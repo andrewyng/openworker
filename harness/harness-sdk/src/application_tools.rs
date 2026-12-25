@@ -8,7 +8,10 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 type Handler = Arc<
-    dyn Fn(Value, ToolContext) -> Pin<Box<dyn Future<Output = anyhow::Result<ToolImageResult>> + Send>>
+    dyn Fn(
+            Value,
+            ToolContext,
+        ) -> Pin<Box<dyn Future<Output = anyhow::Result<ToolImageResult>> + Send>>
         + Send
         + Sync,
 >;
@@ -470,8 +473,7 @@ impl ApplicationTools {
                     (Some(Ok(output)), _) => {
                         response["output"] = output.data;
                         if let Some((mime_type, base64)) = output.image {
-                            response["images"] =
-                                json!([{"mime_type":mime_type,"base64":base64}]);
+                            response["images"] = json!([{"mime_type":mime_type,"base64":base64}]);
                         }
                     }
                     (_, Some(failure)) => {

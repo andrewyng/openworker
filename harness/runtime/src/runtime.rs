@@ -1109,7 +1109,10 @@ impl Runtime {
             let request = async {
                 // Asked before the lock: a tool may have to ask the user's machine.
                 let holder = self.images.lock().unwrap().owner(sid).map(str::to_owned);
-                let allowed = match holder.as_deref().and_then(|name| self.bundle.registry.native(name)) {
+                let allowed = match holder
+                    .as_deref()
+                    .and_then(|name| self.bundle.registry.native(name))
+                {
                     Some(tool) => tool.implementation.images_allowed_now(sid).await,
                     None => false,
                 };

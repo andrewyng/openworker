@@ -61,7 +61,11 @@ impl Bridge {
         self.leased.lock().unwrap().contains(name)
     }
     fn owned(&self, name: &str, owner: &str) -> bool {
-        self.owners.lock().unwrap().get(name).is_some_and(|o| o == owner)
+        self.owners
+            .lock()
+            .unwrap()
+            .get(name)
+            .is_some_and(|o| o == owner)
     }
     /// The application reports access for one session of one of its leased tools.
     pub fn lease(&self, value: &Value) -> Result<Value> {
@@ -81,7 +85,10 @@ impl Bridge {
             None if !live => 0,
             None => anyhow::bail!("Missing remaining_seconds"),
         };
-        let status = value.get("status").cloned().unwrap_or(json!({"enabled":live}));
+        let status = value
+            .get("status")
+            .cloned()
+            .unwrap_or(json!({"enabled":live}));
         ensure!(
             status.is_object() && status.to_string().len() <= 2000,
             "Invalid status"
@@ -105,7 +112,9 @@ impl Bridge {
         );
         let mut leases = self.leases.lock().unwrap();
         let now = Instant::now();
-        leases.retain(|_, lease| lease.live && lease.expires > now || lease.expires + Duration::from_secs(3600) > now);
+        leases.retain(|_, lease| {
+            lease.live && lease.expires > now || lease.expires + Duration::from_secs(3600) > now
+        });
         let key = (tool.to_owned(), session.to_owned());
         let old = leases.get(&key);
         if old.is_some_and(|old| old.number >= number) {
@@ -136,7 +145,9 @@ impl Bridge {
     }
     /// The application answers whether a stored image may still be sent.
     pub fn checked(&self, value: &Value) -> Result<Value> {
-        let id = value["invocation_id"].as_str().context("Missing invocation identity")?;
+        let id = value["invocation_id"]
+            .as_str()
+            .context("Missing invocation identity")?;
         let owner = value["owner"].as_str().context("Missing callback owner")?;
         let allowed = value["allowed"].as_bool().context("Missing allowed")?;
         let mut checks = self.checks.lock().unwrap();
@@ -147,7 +158,12 @@ impl Bridge {
         let _ = checks.remove(id).unwrap().1.send(allowed);
         Ok(json!({"accepted":true}))
     }
-    fn with_lease<T>(&self, tool: &str, session: &str, f: impl FnOnce(Option<&mut Lease>) -> T) -> T {
+    fn with_lease<T>(
+        &self,
+        tool: &str,
+        session: &str,
+        f: impl FnOnce(Option<&mut Lease>) -> T,
+    ) -> T {
         let mut leases = self.leases.lock().unwrap();
         let lease = leases
             .get_mut(&(tool.to_owned(), session.to_owned()))
@@ -323,9 +339,9 @@ impl Tool for Proxy {
     }
     fn images_allowed(&self, sid: &str) -> bool {
         !self.leased()
-            || self
-                .bridge
-                .with_lease(self.name(), sid, |lease| lease.is_some_and(|l| !l.stale_image))
+            || self.bridge.with_lease(self.name(), sid, |lease| {
+                lease.is_some_and(|l| !l.stale_image)
+            })
     }
     fn images_allowed_now<'a>(
         &'a self,
@@ -350,8 +366,8 @@ impl Tool for Proxy {
                 checks.insert(id.clone(), (owner.clone(), tx));
             }
             let sent = self.bridge.events.send(json!({"kind":"lease_check","owner":owner,"invocation_id":id,"tool":self.name(),"session_id":sid}));
-            let allowed = sent.is_ok()
-                && matches!(tokio::time::timeout(CHECK_WAIT, rx).await, Ok(Ok(true)));
+            let allowed =
+                sent.is_ok() && matches!(tokio::time::timeout(CHECK_WAIT, rx).await, Ok(Ok(true)));
             self.bridge.checks.lock().unwrap().remove(&id);
             if !allowed {
                 // No answer is a "no", and it stays one for this image.
@@ -391,7 +407,8 @@ impl Tool for Proxy {
     fn turn_finished(&self, sid: &str, completed: bool) {
         // Whether access for one turn ends now is decided where it was granted.
         if self.leased() {
-            self.bridge.notice(self.name(), sid, "turn_finished", Some(completed));
+            self.bridge
+                .notice(self.name(), sid, "turn_finished", Some(completed));
         }
     }
     fn ended_records(&self) -> Vec<(String, Value)> {
@@ -400,7 +417,9 @@ impl Tool for Proxy {
             .into_iter()
             .partition(|(tool, _, _)| tool == self.name());
         *records = rest;
-        mine.into_iter().map(|(_, session, record)| (session, record)).collect()
+        mine.into_iter()
+            .map(|(_, session, record)| (session, record))
+            .collect()
     }
     fn call(&self, context: ToolContext, arguments: Value) -> ToolFuture<'_> {
         Box::pin(async move {
@@ -458,15 +477,17 @@ impl Tool for Proxy {
             // An image is taken only while access is on, and a fresh one replaces
             // whatever was held from before a change.
             result.map(|mut output| {
-                let live = self.bridge.with_lease(self.name(), &session, |lease| match lease {
-                    Some(lease) => {
-                        if !output.images.is_empty() {
-                            lease.stale_image = false;
+                let live = self
+                    .bridge
+                    .with_lease(self.name(), &session, |lease| match lease {
+                        Some(lease) => {
+                            if !output.images.is_empty() {
+                                lease.stale_image = false;
+                            }
+                            true
                         }
-                        true
-                    }
-                    None => false,
-                });
+                        None => false,
+                    });
                 if !live {
                     output.images.clear();
                 }
@@ -574,7 +595,10 @@ mod lease_tests {
         foreign["owner"] = json!("app-two");
         assert!(bridge.lease(&foreign).is_err());
         assert!(bridge.lease(&json!({"owner":"app-one","tool":"app.screen","session_id":"s1","number":1,"enabled":true})).is_err());
-        assert_eq!(bridge.lease(&report(5, true, 60)).unwrap()["accepted"], true);
+        assert_eq!(
+            bridge.lease(&report(5, true, 60)).unwrap()["accepted"],
+            true
+        );
         assert!(tool.consent_covers_calls("s1"));
         assert_eq!(tool.model_context("s1").unwrap()["enabled"], true);
         // Granted, but no image was taken under this grant yet.
@@ -582,9 +606,18 @@ mod lease_tests {
         // Access is per session.
         assert!(!tool.consent_covers_calls("s2"));
         // "Ended", then a late copy of an older "granted": the older one loses.
-        assert_eq!(bridge.lease(&report(6, false, 0)).unwrap()["accepted"], true);
-        assert_eq!(bridge.lease(&report(5, true, 60)).unwrap()["accepted"], false);
-        assert_eq!(bridge.lease(&report(6, true, 60)).unwrap()["accepted"], false);
+        assert_eq!(
+            bridge.lease(&report(6, false, 0)).unwrap()["accepted"],
+            true
+        );
+        assert_eq!(
+            bridge.lease(&report(5, true, 60)).unwrap()["accepted"],
+            false
+        );
+        assert_eq!(
+            bridge.lease(&report(6, true, 60)).unwrap()["accepted"],
+            false
+        );
         assert!(!tool.consent_covers_calls("s1"));
         assert_eq!(tool.model_context("s1"), Some(json!({"enabled":false})));
     }
@@ -597,8 +630,7 @@ mod lease_tests {
         assert!(!tool.consent_covers_calls("s1"));
         // A report cannot ask for more than a day.
         bridge.lease(&report(2, true, u64::MAX)).unwrap();
-        let left = bridge
-            .with_lease("app.screen", "s1", |l| l.unwrap().expires - Instant::now());
+        let left = bridge.with_lease("app.screen", "s1", |l| l.unwrap().expires - Instant::now());
         assert!(left <= Duration::from_secs(86_400));
     }
 
@@ -635,7 +667,9 @@ mod lease_tests {
         let (other, mut events) = (bridge.clone(), bridge.events.subscribe());
         let forged = tokio::spawn(async move {
             let event = events.recv().await.unwrap();
-            other.checked(&json!({"owner":"app-two","invocation_id":event["invocation_id"],"allowed":true}))
+            other.checked(
+                &json!({"owner":"app-two","invocation_id":event["invocation_id"],"allowed":true}),
+            )
         });
         assert!(!tool.images_allowed_now("s1").await);
         assert!(forged.await.unwrap().is_err());
@@ -672,7 +706,8 @@ mod lease_tests {
         let bridge = Bridge::new();
         let tool = tool(&bridge, true);
         let mut granted = report(1, true, 60);
-        granted["record"] = json!({"action":"enable","input":false,"duration_seconds":60,"scope":"turn"});
+        granted["record"] =
+            json!({"action":"enable","input":false,"duration_seconds":60,"scope":"turn"});
         bridge.lease(&granted).unwrap();
         let mut ended = report(2, false, 0);
         ended["record"] = json!({"action":"ended","reason":"emergency_stop"});

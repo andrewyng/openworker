@@ -115,7 +115,10 @@ async fn an_app_tool_image_reaches_the_engine_and_is_never_written_to_disk() {
     );
     assert!(!holds(&root, b"a window").is_empty());
     // The pixels are nowhere: not as text, not as bytes.
-    assert_eq!(holds(&root, encoded[..200].as_bytes()), Vec::<String>::new());
+    assert_eq!(
+        holds(&root, encoded[..200].as_bytes()),
+        Vec::<String>::new()
+    );
     assert_eq!(holds(&root, &pixels()[8..120]), Vec::<String>::new());
 }
 
@@ -142,7 +145,13 @@ async fn an_image_the_engine_does_not_accept_fails_the_call_and_stores_nothing()
             .description("Look at the screen.")
             .image_handler(move |_, _| {
                 let sent = sent.clone();
-                async move { Ok(ToolImageResult::new(json!({"seen":"a page"}), "image/png", sent)) }
+                async move {
+                    Ok(ToolImageResult::new(
+                        json!({"seen":"a page"}),
+                        "image/png",
+                        sent,
+                    ))
+                }
             })],
     )
     .await
@@ -177,7 +186,9 @@ async fn an_image_the_engine_does_not_accept_fails_the_call_and_stores_nothing()
 /// A tool whose access is granted on another machine. Returns whether the engine
 /// kept a note about an image, how often it asked before sending one, and the
 /// notices it sent.
-async fn leased_run(access: Option<openworker_sdk::ToolAccess>) -> (bool, usize, Vec<openworker_sdk::LeaseEvent>) {
+async fn leased_run(
+    access: Option<openworker_sdk::ToolAccess>,
+) -> (bool, usize, Vec<openworker_sdk::LeaseEvent>) {
     use openworker_sdk::LeaseEvent;
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
@@ -204,7 +215,13 @@ async fn leased_run(access: Option<openworker_sdk::ToolAccess>) -> (bool, usize,
             .description("Look at the screen.")
             .image_handler(move |_, _| {
                 let image = image.clone();
-                async move { Ok(ToolImageResult::new(json!({"seen":"a window"}), "image/png", image)) }
+                async move {
+                    Ok(ToolImageResult::new(
+                        json!({"seen":"a window"}),
+                        "image/png",
+                        image,
+                    ))
+                }
             })
             .lease(move |event| {
                 seen.lock().unwrap().push(event);
@@ -238,7 +255,10 @@ async fn leased_run(access: Option<openworker_sdk::ToolAccess>) -> (bool, usize,
     }
     let look = json!({"name":"app__screen","arguments":{}});
     let result = session
-        .send(format!("TEST_RESOURCE_GRANTS {}", json!([look.clone(), look])))
+        .send(format!(
+            "TEST_RESOURCE_GRANTS {}",
+            json!([look.clone(), look])
+        ))
         .await
         .unwrap()
         .result()
@@ -248,13 +268,21 @@ async fn leased_run(access: Option<openworker_sdk::ToolAccess>) -> (bool, usize,
     let id = session.id().to_string();
     // The notice about the finished turn arrives after the result.
     for _ in 0..100 {
-        if events.lock().unwrap().iter().any(|e| matches!(e, LeaseEvent::TurnFinished { .. })) {
+        if events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, LeaseEvent::TurnFinished { .. }))
+        {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     h.shutdown().await.unwrap();
-    assert_eq!(holds(&root, encoded[..200].as_bytes()), Vec::<String>::new());
+    assert_eq!(
+        holds(&root, encoded[..200].as_bytes()),
+        Vec::<String>::new()
+    );
     let events = events.lock().unwrap().clone();
     assert!(events.iter().all(|event| match event {
         LeaseEvent::ImageCheck { session_id }
@@ -269,7 +297,11 @@ async fn leased_run(access: Option<openworker_sdk::ToolAccess>) -> (bool, usize,
         .into_iter()
         .filter(|e| !matches!(e, LeaseEvent::ImageCheck { .. }))
         .collect();
-    (!holds(&root, b"ephemeral_image").is_empty(), checks, notices)
+    (
+        !holds(&root, b"ephemeral_image").is_empty(),
+        checks,
+        notices,
+    )
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -302,7 +334,10 @@ async fn a_leased_tool_with_access_is_asked_before_each_send_of_its_image() {
     assert!(checks >= 2, "asked {checks} times");
     assert!(matches!(
         notices.as_slice(),
-        [openworker_sdk::LeaseEvent::TurnFinished { completed: true, .. }]
+        [openworker_sdk::LeaseEvent::TurnFinished {
+            completed: true,
+            ..
+        }]
     ));
 }
 

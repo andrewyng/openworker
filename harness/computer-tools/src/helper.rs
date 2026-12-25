@@ -116,11 +116,19 @@ pub fn serve(mut input: impl BufRead, output: impl Write + Send + 'static) -> st
             continue;
         }
         let Ok(request) = serde_json::from_slice::<Value>(&line) else {
-            reply(&out, &Value::Null, Err(invalid("Expected one JSON object per line")));
+            reply(
+                &out,
+                &Value::Null,
+                Err(invalid("Expected one JSON object per line")),
+            );
             continue;
         };
         let Ok(id) = name(&request, "id", 100) else {
-            reply(&out, &Value::Null, Err(invalid("Missing or invalid \"id\"")));
+            reply(
+                &out,
+                &Value::Null,
+                Err(invalid("Missing or invalid \"id\"")),
+            );
             continue;
         };
         let id = json!(id);
@@ -350,7 +358,11 @@ mod tests {
         assert_eq!(hello["result"]["tool"]["input_schema"]["type"], "object");
         assert_eq!(
             hello["result"]["platform"],
-            if cfg!(windows) { json!("windows") } else { Value::Null }
+            if cfg!(windows) {
+                json!("windows")
+            } else {
+                Value::Null
+            }
         );
         helper.close();
     }
@@ -358,9 +370,8 @@ mod tests {
     #[test]
     fn nothing_works_before_the_app_asks_for_access() {
         let mut helper = Helper::start();
-        let status = helper.ask(
-            json!({"id":"1","method":"control","session":"a","request":{"action":"status"}}),
-        );
+        let status = helper
+            .ask(json!({"id":"1","method":"control","session":"a","request":{"action":"status"}}));
         assert_eq!(
             status["result"]["response"],
             json!({"enabled":false,"reason":"not_enabled"})
@@ -403,9 +414,8 @@ mod tests {
         let unfinished = helper.ask(json!({"id":"3","method":"turn_finished","session":"a"}));
         assert_eq!(unfinished["error"]["code"], "invalid_request");
         // A line longer than any real request is dropped whole, not read in part.
-        helper.write(
-            &json!({"id":"4","method":"hello","padding":"x".repeat(MAX_LINE)}).to_string(),
-        );
+        helper
+            .write(&json!({"id":"4","method":"hello","padding":"x".repeat(MAX_LINE)}).to_string());
         let long = helper.read();
         assert_eq!(long["id"], Value::Null);
         assert_eq!(long["error"]["code"], "request_too_large");
@@ -433,10 +443,15 @@ mod tests {
             json!({"action":"status","extra":1}),
             json!("enable"),
         ] {
-            assert_eq!(ask(request.clone())["error"]["code"], "invalid_control", "{request}");
+            assert_eq!(
+                ask(request.clone())["error"]["code"],
+                "invalid_control",
+                "{request}"
+            );
         }
         if !cfg!(windows) {
-            let refused = ask(json!({"action":"enable","share_with_model":true,"allow_input":false}));
+            let refused =
+                ask(json!({"action":"enable","share_with_model":true,"allow_input":false}));
             assert_eq!(refused["error"]["code"], "unsupported_platform");
         }
         helper.close();
@@ -449,16 +464,23 @@ mod tests {
         let mut mine = Helper::start();
         let mut theirs = Helper::start();
         let control = |helper: &mut Helper, session: &str, action: &str| {
-            helper.ask(json!({"id":"1","method":"control","session":session,"request":{"action":action}}))
-                ["result"]
+            helper.ask(
+                json!({"id":"1","method":"control","session":session,"request":{"action":action}}),
+            )["result"]
                 .clone()
         };
         let held = control(&mut mine, "a", "hold");
         assert_eq!(held["response"], json!({"paused":true}));
         assert_eq!(held["keeps_images"], true);
         control(&mut mine, "b", "hold");
-        assert_eq!(control(&mut mine, "a", "release")["response"], json!({"paused":true}));
-        assert_eq!(control(&mut theirs, "a", "release")["response"], json!({"paused":false}));
+        assert_eq!(
+            control(&mut mine, "a", "release")["response"],
+            json!({"paused":true})
+        );
+        assert_eq!(
+            control(&mut theirs, "a", "release")["response"],
+            json!({"paused":false})
+        );
         let free = control(&mut mine, "b", "release");
         assert_eq!(free["response"], json!({"paused":false}));
         assert_eq!(free["keeps_images"], true);
@@ -476,20 +498,18 @@ mod tests {
     fn one_conversation_holds_the_screen_and_another_cannot_take_or_stop_it() {
         let mut helper = Helper::start();
         let enable = json!({"action":"enable","share_with_model":true,"allow_input":false,"duration_seconds":120,"scope":"session"});
-        let granted = helper.ask(
-            json!({"id":"1","method":"control","session":"a","request":enable}),
-        );
+        let granted =
+            helper.ask(json!({"id":"1","method":"control","session":"a","request":enable}));
         assert_eq!(granted["result"]["response"]["enabled"], true);
         assert_eq!(granted["result"]["response"]["control"], false);
         assert_eq!(
             granted["result"]["record"],
             json!({"action":"enable","input":false,"duration_seconds":120,"scope":"session","enabled":true})
         );
-        let other = helper.ask(
-            json!({"id":"2","method":"control","session":"b","request":enable}),
-        );
+        let other = helper.ask(json!({"id":"2","method":"control","session":"b","request":enable}));
         assert_eq!(other["error"]["code"], "computer_busy");
-        helper.ask(json!({"id":"3","method":"control","session":"b","request":{"action":"disable"}}));
+        helper
+            .ask(json!({"id":"3","method":"control","session":"b","request":{"action":"disable"}}));
         helper.ask(json!({"id":"4","method":"revoke","session":"b"}));
         helper.ask(json!({"id":"5","method":"turn_finished","session":"b","completed":false}));
         // Access for the session outlives a turn, even a failed one.
@@ -520,9 +540,8 @@ mod tests {
         );
         let again = helper.ask(json!({"id":"11","method":"state","session":"a"}));
         assert_eq!(again["result"]["ended"], json!([]));
-        let look = helper.ask(
-            json!({"id":"12","method":"call","session":"a","arguments":{"action":"observe"}}),
-        );
+        let look = helper
+            .ask(json!({"id":"12","method":"call","session":"a","arguments":{"action":"observe"}}));
         assert_eq!(look["error"]["code"], "computer_access_disabled");
         helper.close();
     }

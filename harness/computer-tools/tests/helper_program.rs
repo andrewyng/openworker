@@ -38,7 +38,8 @@ fn it_answers_over_its_pipes_and_stops_when_the_app_goes_away() {
     };
     let hello = ask(json!({"id":"1","method":"hello"}));
     assert_eq!(hello["result"]["tool"]["qualified_name"], "computer.use");
-    let look = ask(json!({"id":"2","method":"call","session":"a","arguments":{"action":"observe"}}));
+    let look =
+        ask(json!({"id":"2","method":"call","session":"a","arguments":{"action":"observe"}}));
     assert_eq!(look["error"]["code"], "computer_access_disabled");
     // Nothing but answers is ever printed: an app reads every line as one.
     let state = ask(json!({"id":"3","method":"state","session":"a"}));
