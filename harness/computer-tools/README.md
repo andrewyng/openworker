@@ -25,7 +25,7 @@ stops: it does not outlive the app that started it.
 | Request | Fields | Answer |
 |---|---|---|
 | `hello` | | `protocol`, the `tool` descriptor, `platform` (`"windows"` or `null`) |
-| `control` | `session`, `request` | `response` (the same as `tool/control` in a local engine) and `record` (what was granted, safe to keep for audit) |
+| `control` | `session`, `request` | `response` (the same as `tool/control` in a local engine), `record` (what was granted, safe to keep for audit) and `keeps_images` (false: the engine must drop the screenshot it holds) |
 | `call` | `session`, `turn`, `call`, `arguments` | `output`, and `images` beside it; `progress` lines while it runs |
 | `cancel` | `target` (the `id` of a call) | `{}` |
 | `turn_finished` | `session`, `completed` | `{}` |

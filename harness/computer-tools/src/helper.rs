@@ -157,8 +157,15 @@ fn answer(tool: &Computer, calls: &Calls, request: &Value) -> Result<Value, Tool
             let control = request["request"].clone();
             let response = tool.control(session, control.clone())?;
             // `record` is what the app's server may keep for audit: what was
-            // granted, never screen content.
-            Ok(json!({"record":tool.control_record(&control, &response),"response":response}))
+            // granted, never screen content. `keeps_images`: the grant is as it
+            // was (a pause, an answer about one program), so a screenshot the
+            // model has not seen yet may still be shown to it. Otherwise the
+            // engine must drop the one it holds.
+            Ok(json!({
+                "record":tool.control_record(&control, &response),
+                "keeps_images":control["action"] == "status" || tool.control_keeps_images(&control),
+                "response":response,
+            }))
         }
         Some("turn_finished") => {
             let session = name(request, "session", 200)?;
@@ -433,6 +440,33 @@ mod tests {
             assert_eq!(refused["error"]["code"], "unsupported_platform");
         }
         helper.close();
+    }
+
+    /// A pause belongs to one screen: the helper on another person's machine is
+    /// another process with its own list.
+    #[test]
+    fn a_pause_is_kept_per_helper_and_ends_only_when_everyone_released_it() {
+        let mut mine = Helper::start();
+        let mut theirs = Helper::start();
+        let control = |helper: &mut Helper, session: &str, action: &str| {
+            helper.ask(json!({"id":"1","method":"control","session":session,"request":{"action":action}}))
+                ["result"]
+                .clone()
+        };
+        let held = control(&mut mine, "a", "hold");
+        assert_eq!(held["response"], json!({"paused":true}));
+        assert_eq!(held["keeps_images"], true);
+        control(&mut mine, "b", "hold");
+        assert_eq!(control(&mut mine, "a", "release")["response"], json!({"paused":true}));
+        assert_eq!(control(&mut theirs, "a", "release")["response"], json!({"paused":false}));
+        let free = control(&mut mine, "b", "release");
+        assert_eq!(free["response"], json!({"paused":false}));
+        assert_eq!(free["keeps_images"], true);
+        assert_eq!(control(&mut mine, "a", "status")["keeps_images"], true);
+        // Ending access is a change to the grant: the engine must drop the image.
+        assert_eq!(control(&mut mine, "a", "disable")["keeps_images"], false);
+        mine.close();
+        theirs.close();
     }
 
     /// Needs a desktop session. On a locked screen the watcher ends access at
