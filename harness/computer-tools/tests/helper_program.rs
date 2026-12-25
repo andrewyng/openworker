@@ -44,7 +44,6 @@ fn it_answers_over_its_pipes_and_stops_when_the_app_goes_away() {
     // Nothing but answers is ever printed: an app reads every line as one.
     let state = ask(json!({"id":"3","method":"state","session":"a"}));
     assert_eq!(state["result"]["images_allowed"], false);
-    drop(ask);
     drop(input);
     let started = Instant::now();
     loop {

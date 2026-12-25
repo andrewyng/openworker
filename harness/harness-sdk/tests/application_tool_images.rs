@@ -116,7 +116,7 @@ async fn an_app_tool_image_reaches_the_engine_and_is_never_written_to_disk() {
     assert!(!holds(&root, b"a window").is_empty());
     // The pixels are nowhere: not as text, not as bytes.
     assert_eq!(
-        holds(&root, encoded[..200].as_bytes()),
+        holds(&root, &encoded.as_bytes()[..200]),
         Vec::<String>::new()
     );
     assert_eq!(holds(&root, &pixels()[8..120]), Vec::<String>::new());
@@ -280,7 +280,7 @@ async fn leased_run(
     }
     h.shutdown().await.unwrap();
     assert_eq!(
-        holds(&root, encoded[..200].as_bytes()),
+        holds(&root, &encoded.as_bytes()[..200]),
         Vec::<String>::new()
     );
     let events = events.lock().unwrap().clone();
