@@ -723,7 +723,7 @@ pub fn execute(
             return Err(error("input_incomplete","Windows rejected some input; effects may be partial. Do not retry automatically or elevate the runtime."));
         }
         Ok(ToolOutput::json(
-            json!({"input_dispatched":true,"events":sent,"verified":false,"note":"Input was dispatched, not proof of application success. Observe again."}),
+            json!({"input_dispatched":true,"events":sent,"verified":false,"note":"Input was dispatched, not proof of application success. This observation is now used up: observe again before the next action."}),
         ))
     }
 }
