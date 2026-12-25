@@ -9,7 +9,8 @@ export const teamPersonas = {
   researcher: "Investigate the assigned question and report findings with specific evidence and relevant file references.",
 } as const;
 
-export type WorkerPersona = { model?: string; runtime?: import("./worker-runtime.js").WorkerRuntime; role: string; instructions?: string; preset?: keyof typeof teamPersonas };
+/** `computerUse` is the operator's choice for this one agent on Add agent. Unset, the role switch decides. */
+export type WorkerPersona = { computerUse?: boolean; model?: string; runtime?: import("./worker-runtime.js").WorkerRuntime; role: string; instructions?: string; preset?: keyof typeof teamPersonas };
 export const validWorkerName = /^[a-z][a-z0-9-]{0,39}$/;
 
 export function supportsWorkerReviewer(runtime = "openworker"): boolean {
@@ -48,6 +49,8 @@ export type TeamStaffing = {
   runtimes: string[];
   localRuntimes?: readonly import("./worker-runtime.js").WorkerRuntime[];
   canAdd: boolean;
+  /** Present when workers on this engine can be given the screen. `roles` is the role switch; no list means every role. */
+  computerUse?: {roles?: string[]};
 };
 
 export function customRole(args: Record<string,Json>): CustomRole {

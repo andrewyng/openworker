@@ -43,6 +43,7 @@ import { TeamConnectors } from "./team-connectors.js";
 import { SessionTrace, journalTrace } from "./trace.js";
 import type { GitTeam, GitTeamRef } from "./git-team.js";
 import { presetWorker, type WorkerPersona } from "./team-personas.js";
+import { computerUseUnavailable, roleWithoutComputerUse } from "./computer-use.js";
 
 export type Approval = Extract<Interruption, { kind: "approval" }> & {reviewReason?:string};
 
@@ -117,6 +118,10 @@ export interface EngineOptions {
   boardWorkerName?: string;
   invitedWorkerEvidence?: boolean;
   subagents?: boolean;
+  /** The Lead lists the computer.use tool. Access still needs the person's answer to /computer-use. */
+  computerUse?: boolean;
+  /** Only agents in these roles list it. Without it, every role does. */
+  computerUseRoles?: string[];
   env: NodeJS.ProcessEnv;
   executable?: string;
   /** Only with a runtime built for tests. */
@@ -177,6 +182,9 @@ function cliAgentDefinition(engine:Engine,choice:SessionChoice,hasGitTeam:boolea
   if(options.invitedWorkerEvidence)extraTools.push("evidence.attach");
   if(options.localPreview || (options.localWorkerPaths && options.boardRoles && options.git && !options.openshell && !options.leadRuntime))
     extraTools.push("preview.start","preview.stop","team.ask_peer","preview.check");
+  // Listed for the Lead and for workers on this engine, only where it can act. Never in the
+  // local allow list: the engine lets it run only while the person's grant to that agent is active.
+  if(!engine.screenOff)extraTools.push("computer.use");
   const mailroomRole = options.workerRole ? "worker" : engine.team ? "lead" : undefined;
   return buildAgent({
     mode: choice.mode, reviewer: choice.reviewer, extraTools, mailroomRole, subagents: options.subagents,
@@ -283,8 +291,31 @@ export class Engine {
     !!options.localWorkerPaths, options.workerConcurrency, options.workerRuntimes, options.externalWorkerEnv, options.workerRoles, options.defaultWorkerModel,
     options.provisionWorker && (async (name, ref, saved, persona) => (await options.provisionWorker!(name, ref, saved, persona)).openshell), options.managedRoles, options.openshell,true, options.procedureDirectory, options.teamProtocol, ownedHarness?.capabilities.future_call_approval_mode===true, options.paths.workspace,options.specs,
     options.boardRoles && options.git && options.localWorkerPaths && !options.openshell ? new TeamConnectors(cliHome(options.env)) : undefined, this.outputLimits);
+    if (this.team) this.team.computerUseSetting = () => this.computerUseOff ? undefined
+      : { ...(options.computerUseRoles ? { roles: options.computerUseRoles } : {}) };
   }
 
+  /** Why the Lead cannot be given this screen, or `undefined` when it can. */
+  get computerUseUnavailable(): string | undefined {
+    const capability = this.ownedHarness?.capabilities.computer_use as { platform?: unknown } | undefined;
+    return computerUseUnavailable({
+      platform: process.platform, capable: typeof capability?.platform === "string",
+      openshell: !!this.options.openshell,
+      externalRuntime: !!this.options.leadRuntime || !!this.options.harnessProtocol,
+    });
+  }
+  /** Why no agent of this engine can be given the screen, or `undefined` when one can. */
+  get computerUseOff(): string | undefined {
+    return this.computerUseUnavailable ?? (this.options.computerUse ? undefined
+      : "Computer use is off for the Lead. Start owteams with --computer-use, or set \"computerUse\": true in the config file.");
+  }
+  /** Why this engine's own agent, the Lead or one worker, cannot be given the screen. */
+  get screenOff(): string | undefined {
+    const { options } = this;
+    return this.computerUseOff ?? roleWithoutComputerUse(
+      options.workerRole ? options.workerPersona?.role ?? options.boardWorkerRole ?? "worker" : "lead", options.computerUseRoles,
+      options.workerRole ? options.workerPersona?.computerUse : undefined);
+  }
   get harness(): Harness {
     if (!this.ownedHarness) throw new UsageError("This Lead session is owned by its OpenShell ACP agent.");
     return this.ownedHarness;
@@ -673,6 +704,23 @@ export class Conversation {
     if(this.supportsCodexReviewer) engine.team?.setVendorWorkerReview(this.mailroom,this.approvalMode==="auto-approve");
   }
 
+  /**
+   * Screen access for this agent's session: the Lead's, or a worker's while it works.
+   * It only carries the person's answer to /computer-use: nothing the model does
+   * reaches these calls.
+   */
+  async screen() {
+    const reason = this.engine.screenOff;
+    if (reason) throw new UsageError(reason);
+    if (!this.engine.options.workerRole) await this.ensureCreated("Computer use");
+    if (!this.session) throw new UsageError("This agent has no session to give the screen to.");
+    return this.session.computerUse;
+  }
+  /** A worker's task ended: so does any screen access it was given. */
+  async endScreen(): Promise<void> {
+    if (this.engine.screenOff || !this.session) return;
+    await this.session.computerUse.disable().catch(() => {});
+  }
   get id(): string | undefined {
     return this.session?.id ?? this.entry?.id;
   }

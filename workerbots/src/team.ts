@@ -17,6 +17,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Mailroom, type ApplicationTools, type Json, type Session, type MailroomState, type MailroomTask, type MailroomWorker, type MailroomWorkerControl, type OpenShellSandboxRef, type ToolContext } from "@openworkerai/harness-sdk";
 import { UsageError, writeJsonAtomic, type WorkerConcurrency, type WorkerRoles } from "./config.js";
+import { screenCallRefused, type ScreenStatus } from "./computer-use.js";
+
+type ScreenGrant={input:boolean;minutes:number;forSession:boolean};
+/** How long access given to an idle worker waits for its next task to start. */
+const SCREEN_WAIT_MINUTES=60;
 import type { Approval, Conversation, Engine, Question, SessionChoice, TurnHandlers } from "./engine.js";
 import { formatModel, parseModel, type ProviderSpec } from "./providers.js";
 import { boardSessionLabel } from "./render.js";
@@ -153,6 +158,81 @@ export class CliTeam {
   setVendorWorkerReview(room:Mailroom, enabled:boolean){this.vendorReview.set(room,enabled);}
   private readonly roomChoices = new Map<Mailroom, SessionChoice>();
   private readonly workerSessions=new WeakMap<Mailroom,Map<string,Session>>();
+  /** Workers on this engine that are in the middle of a task. Their screen access is live. */
+  private readonly working=new WeakMap<Mailroom,Map<string,Conversation>>();
+  /** Workers that tried to use the screen without access. A worker stops when refused, so the request outlives its task. */
+  private readonly screenAsks=new WeakMap<Mailroom,Set<string>>();
+  /**
+   * Screen access a person gave a worker, kept for a task that has not started.
+   * For one task it is used once. For the session each task uses it until its time runs out.
+   */
+  /** The programs the person allowed. Every grant of control carries them. */
+  screenApps?:()=>string[];
+  private allowedApps(){return this.screenApps ? {apps:this.screenApps()} : {};}
+  private readonly screenKept=new WeakMap<Mailroom,Map<string,{grant:ScreenGrant;until:number}>>();
+  private keptScreen(room:Mailroom,name:string){
+    const kept=this.screenKept.get(room)?.get(name);
+    if(kept && kept.until<=Date.now()){this.screenKept.get(room)!.delete(name);return undefined;}
+    return kept;
+  }
+  onScreenRequest?: () => void;
+  /** Set by the engine: the role switch, or `undefined` while no worker here can be given the screen. */
+  computerUseSetting?: () => {roles?: string[]} | undefined;
+  screenRequests(room:Mailroom):string[]{return [...(this.screenAsks.get(room) ?? [])];}
+  clearScreenRequest(room:Mailroom,name:string){if(this.screenAsks.get(room)?.delete(name))this.onScreenRequest?.();}
+  private async noteScreenRequest(room:Mailroom,name:string,active:Conversation){
+    // A refused call while it holds the screen is an ordinary failure, not a request.
+    try{if((await (await active.screen()).status()).enabled)return;}catch{return;}
+    const asks=this.screenAsks.get(room) ?? new Set<string>();
+    if(asks.has(name) || this.working.get(room)?.get(name)!==active)return;
+    asks.add(name);this.screenAsks.set(room,asks);
+    this.onScreenRequest?.();
+  }
+  /** The workers of this room that are on a task, or hold access for their next one. */
+  screenWorkers(room:Mailroom):string[]{
+    const waiting=[...(this.screenKept.get(room)?.keys() ?? [])].filter(name=>this.keptScreen(room,name));
+    return [...new Set([...(this.working.get(room)?.keys() ?? []),...waiting])];
+  }
+  /** Screen access kept for workers whose next task has not started. The Board shows it and can drop it. */
+  screenWaiting(room:Mailroom):{name:string;input:boolean;forSession:boolean;expiresAt:number}[]{
+    return [...(this.screenKept.get(room)?.keys() ?? [])].flatMap(name=>{
+      const kept=this.keptScreen(room,name);
+      return kept ? [{name,input:kept.grant.input,forSession:kept.grant.forSession,expiresAt:kept.until}] : [];
+    });
+  }
+  /** Screen access for one worker. Only the person's answer to /computer-use reaches it. */
+  async workerScreen(room:Mailroom,name:string){
+    const active=this.working.get(room)?.get(name);
+    if(!active){
+      const persona=this.persona(room,name);
+      if(!persona && !this.workers.some(worker=>worker.name===name))throw new UsageError(`There is no worker named "${name}" on this team.`);
+      if(persona?.runtime)throw new UsageError(`"${name}" runs on ${persona.runtime}. Computer use is available only for workers that run on the OpenWorker engine.`);
+    }
+    const live=active ? await active.screen() : undefined;
+    const keep=(grant:ScreenGrant)=>{
+      const kept=this.screenKept.get(room) ?? new Map<string,{grant:ScreenGrant;until:number}>();
+      kept.set(name,{grant,until:Date.now()+(grant.forSession?grant.minutes:SCREEN_WAIT_MINUTES)*60_000});
+      this.screenKept.set(room,kept);
+    };
+    return {
+      // A worker stops when the screen is refused, so access can be given before its task starts.
+      enable:async(grant:ScreenGrant)=>{
+        if(live){await live.enable({...grant,...this.allowedApps()});if(grant.forSession)keep(grant);}
+        else keep(grant);
+      },
+      // Only a worker that is working can be paused or hold a question about a program.
+      pause:async()=>{await live?.pause();},
+      resume:async()=>{await live?.resume();},
+      answerApp:async(app:string,allow:boolean)=>{await live?.answerApp(app,allow);},
+      disable:async()=>{this.screenKept.get(room)?.delete(name);await live?.disable();},
+      status:async():Promise<ScreenStatus>=>{
+        const now=live ? await live.status() : undefined;
+        if(now?.enabled)return now;
+        const kept=this.keptScreen(room,name);
+        return kept ? {enabled:false,input:kept.grant.input,forSession:kept.grant.forSession,offReason:"next_task"} : now ?? {enabled:false,input:false,offReason:"not_enabled"};
+      },
+    };
+  }
   private readonly policyUpdates=new Map<string,Promise<void>>();
   private async updatePolicy(key:string,action:()=>Promise<void>){
     const previous=this.policyUpdates.get(key);
@@ -414,6 +494,7 @@ export class CliTeam {
       routes:Object.fromEntries(Object.entries(this.workerRoles).map(([role,{runtime,model}])=>[role,{runtime,model}])), catalog:roleCatalog,presets:Object.keys(roleCatalog), tags:capabilityTags,
       runtimes:["openworker", ...this.addableRuntimes],
       ...(this.sharedLocal ? {localRuntimes: workerRuntimes} : {}),
+      ...(this.sharedLocal && this.computerUseSetting?.() ? {computerUse:this.computerUseSetting()!} : {}),
       canAdd:!!(roster && this.spawnWorker && this.gitRefs.has(room))};
   }
 
@@ -611,6 +692,14 @@ export class CliTeam {
           throw new UsageError("Enter a valid model (provider/model for OpenWorker).");
         if (mapped && model!==mapped.model) throw new UsageError("This role uses the configured model "+mapped.model+".");
         persona.model=model;
+      }
+      if (args.computerUse !== undefined) {
+        if (typeof args.computerUse !== "boolean") throw new UsageError("Choose whether this agent may be given the screen.");
+        const setting = this.sharedLocal ? this.computerUseSetting?.() : undefined;
+        if (args.computerUse && (!setting || runtime !== "openworker"))
+          throw new UsageError("Computer use is available only for workers that run on the OpenWorker engine on this computer, in a session started with it switched on.");
+        // Kept only where it differs from the role switch, so a later change to the switch still reaches this agent.
+        if (setting && args.computerUse !== (!setting.roles || setting.roles.includes(role))) persona.computerUse = args.computerUse;
       }
       if (!roster.invited?.includes(name) && Object.hasOwn(roster.names,name) && JSON.stringify(roster.names[name])===JSON.stringify(persona))
         return {name,role,reused:true};
@@ -1378,6 +1467,18 @@ export class CliTeam {
           if (control.signal.aborted) return { status: "cancelled", text: "Worker stopped." } as const;
           const active = conversation;
           const sessionId = active.id!;
+          const working=this.working.get(room) ?? new Map<string,Conversation>();
+          working.set(member.name,active);
+          this.working.set(room,working);
+          // Screen access the person gave ahead of this task starts with it.
+          const kept=this.keptScreen(room,member.name);
+          if(kept){
+            if(!kept.grant.forSession)this.screenKept.get(room)!.delete(member.name);
+            const minutes=kept.grant.forSession ? Math.max(1,Math.floor((kept.until-Date.now())/60_000)) : kept.grant.minutes;
+            // If it cannot be given now (another agent holds the screen), the worker's refused call asks again.
+            try{await (await active.screen()).enable({...kept.grant,minutes,...this.allowedApps()});this.clearScreenRequest(room,member.name);}catch{}
+            this.onScreenRequest?.();
+          }
           if (board) member.assignments.set(sessionId, { board, actor: { role: "worker", name: member.name, taskId: task.id }, workspace, ref });
           const refId=card?.assignmentRef;
           const unwatch=refId && board ? board.watchChannel(refId,(text,id)=>active.steerChannel(text,id)) : undefined;
@@ -1415,6 +1516,9 @@ export class CliTeam {
                     }
                   }
                 }
+                if (item.sessionId===sessionId && screenCallRefused(item.summary?.type==="tool_finished" ? item.summary.qualifiedName ?? item.summary.tool : undefined,
+                  item.summary?.type==="tool_finished", item.event.data as Parameters<typeof screenCallRefused>[2]))
+                  void this.noteScreenRequest(room,member.name,active);
                 for (const event of trace(item)) control.record(event);
                 const commentary = publicAssistantText(item).trim().slice(0,8192);
                 if (commentary) {
@@ -1485,6 +1589,10 @@ export class CliTeam {
               default: return { status: "failed", text: result.failure ?? "Worker turn did not complete." } as const;
             }
           } finally {
+            // Live access ends with the task. Access kept for the session starts again with the next one.
+            if(working.get(member.name)===active)working.delete(member.name);
+            await active.endScreen();
+            this.onScreenRequest?.();
             unwatch?.();
             this.previews.stop(sessionId);
             member.assignments.delete(sessionId);

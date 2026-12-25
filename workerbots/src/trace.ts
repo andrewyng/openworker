@@ -38,7 +38,12 @@ export interface LeadApprovalSettings {
   duringTurn?: boolean;
 }
 
-export type SessionViewSnapshot = MailroomSnapshot & { leadMemoryAvailable?: boolean; approvalGrants?:import("./timed-approvals.js").ApprovalGrant[]; question?:BoardQuestion;modelSettings?:import("./board-models.js").BoardModels; approvalSettings?:LeadApprovalSettings; approvals?: PendingApprovalView[]; sessionTrace: TraceSnapshot; workBoard?: WorkSnapshot };
+/** The one agent that holds the screen now, as the Board shows it. `agent` is "lead" or "worker:NAME". */
+export interface ScreenAccessView { agent: string; name: string; input: boolean; forSession: boolean; expiresAt: number }
+/** Screen access a worker was given ahead of its next task. `expiresAt` is when the offer lapses. */
+export interface ScreenWaitingView { name: string; input: boolean; forSession: boolean; expiresAt: number }
+
+export type SessionViewSnapshot = MailroomSnapshot & { leadMemoryAvailable?: boolean; screenAccess?: ScreenAccessView; screenRequests?: string[]; screenWaiting?: ScreenWaitingView[]; approvalGrants?:import("./timed-approvals.js").ApprovalGrant[]; question?:BoardQuestion;modelSettings?:import("./board-models.js").BoardModels; approvalSettings?:LeadApprovalSettings; approvals?: PendingApprovalView[]; sessionTrace: TraceSnapshot; workBoard?: WorkSnapshot };
 type TraceFile = { version: 1; cursor: number; turns: TraceTurn[] };
 
 const verdictLabel: Record<ApprovalDecision["verdict"], string> = {

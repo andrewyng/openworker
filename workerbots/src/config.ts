@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { WorkerPersona } from "./team-personas.js";
+import { computerUseRoles } from "./computer-use.js";
 
 export const APPROVAL_MODES = ["ask", "auto-approve", "bypass-approvals"] as const;
 export type ApprovalMode = (typeof APPROVAL_MODES)[number];
@@ -39,6 +40,10 @@ export interface CliConfig {
   reviewerModel?: string;
   providers?: CustomProvider[];
   workerConcurrency?: WorkerConcurrency;
+  /** The Lead and its workers may be given the screen with /computer-use. Off unless set here or with --computer-use. */
+  computerUse?: boolean;
+  /** Only these roles may be given the screen: "lead", "worker" or a role name. Without it, every role may. */
+  computerUseRoles?: string[];
 }
 
 /** Everything the CLI stores lives under this folder. */
@@ -58,6 +63,8 @@ export function loadConfig(home: string): CliConfig {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new UsageError(`${file} must contain a JSON object`);
   const config = value as CliConfig;
+  if (config.computerUse !== undefined && typeof config.computerUse !== "boolean") throw new UsageError(`${file}: computerUse must be true or false.`);
+  if (config.computerUseRoles !== undefined) config.computerUseRoles = computerUseRoles(config.computerUseRoles, `${file}: computerUseRoles`);
   if (config.leadRuntime !== undefined && !["openworker","claude","codex"].includes(config.leadRuntime)) throw new UsageError("Unknown configured Lead runtime.");
   if (config.approvalMode !== undefined && !APPROVAL_MODES.includes(config.approvalMode))
     throw new UsageError(`${file}: approvalMode must be one of ${APPROVAL_MODES.join(", ")}`);

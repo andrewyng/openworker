@@ -137,6 +137,15 @@ export function toolLine(tool: string, args: Json): string {
       return `${tool.replace("process_", "Process ")} ${str(a.process_id)}`;
     case "web_fetch":
       return `Fetch ${clip(str(a.url), 100)}`;
+    case "computer_use":
+      switch (a.action) {
+        case "observe": return "Look at the screen";
+        case "click": return `Click on the screen at ${Number(a.x)}, ${Number(a.y)}`;
+        case "type": return `Type on the screen: ${clip(JSON.stringify(str(a.text)), 60)}`;
+        case "scroll": return `Scroll the screen ${str(a.direction)}`;
+        case "keypress": return `Press ${Array.isArray(a.keys) ? a.keys.map(String).join("+") : ""} on the screen`;
+        default: return "Use the screen";
+      }
     case "work.list":
       return "Read Work board";
     case "work.get":

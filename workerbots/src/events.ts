@@ -22,6 +22,8 @@ function record(value: unknown): Record<string, unknown> {
 export function shortTool(name: string): string {
   if (name.startsWith("work__")) return "work." + name.slice("work__".length);
   if (name.startsWith("work.")) return name;
+  // The last part alone, "use", says nothing.
+  if (name === "computer.use" || name === "computer__use") return "computer_use";
   const at = Math.max(name.lastIndexOf("__"), name.lastIndexOf("."));
   return at < 0 ? name : name.slice(at + (name[at] === "." ? 1 : 2));
 }
