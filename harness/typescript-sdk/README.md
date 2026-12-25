@@ -228,6 +228,7 @@ See the [Skill guide](../../skills/README.md) and runnable
 | Change models or refresh credentials | [Models and credentials](../../docs/harness/guides/providers.md) |
 | Resume a conversation or delegate work | [Sessions and teams](../../docs/harness/guides/sessions.md) |
 | Accept images, PDFs and text files | [Attachments](../../docs/harness/guides/attachments.md) |
+| Let an agent see and use the screen | [Computer use](../../docs/harness/guides/computer-use.md) |
 | Isolate tools and inspect content | [OpenShell](../../docs/harness/guides/openshell.md) · [Guardrails](../../docs/harness/guides/guardrails.md) |
 | Inspect turns and export traces | [Observability](../../docs/harness/guides/observability.md) |
 | Test what the agent does: checks, test cases, comparing prompts or models, live quality | [Evaluations](../../docs/harness/guides/evals.md) · `harness.evals` |

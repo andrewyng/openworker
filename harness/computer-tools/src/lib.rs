@@ -297,6 +297,19 @@ impl Tool for Computer {
             )),
         }
     }
+    fn control_record(&self, request: &Value, result: &Value) -> Option<Value> {
+        // What was granted, for audit. No screen content exists at this point.
+        match request["action"].as_str()? {
+            "enable" => Some(json!({
+                "action":"enable",
+                "input":request["allow_input"],
+                "duration_seconds":request.get("duration_seconds").cloned().unwrap_or(json!(300)),
+                "enabled":result["enabled"],
+            })),
+            "disable" => Some(json!({"action":"disable"})),
+            _ => None,
+        }
+    }
     fn revoke(&self, sid: &str) {
         self.state.lock().unwrap().revoke(sid);
     }

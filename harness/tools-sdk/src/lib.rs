@@ -116,6 +116,12 @@ pub trait Tool: Send + Sync {
             "This tool has no application controls",
         ))
     }
+    /// What an accepted control change granted or ended, kept in the session
+    /// journal for audit. Fixed, bounded facts only: never screen content, user
+    /// text or anything else private. The engine drops a record over 1000 bytes.
+    fn control_record(&self, _request: &Value, _result: &Value) -> Option<Value> {
+        None
+    }
     /// Revoke transient access synchronously on cancel/close. Cannot undo effects.
     fn revoke(&self, _session_id: &str) {}
     /// End-of-turn cleanup. Defaults to revocation. A tool may retain unused,

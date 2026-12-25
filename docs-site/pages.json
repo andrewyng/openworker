@@ -92,6 +92,10 @@
     "slug": "attachments"
   },
   {
+    "source": "docs/harness/guides/computer-use.md",
+    "slug": "computer-use"
+  },
+  {
     "source": "docs/harness/guides/subagents.md",
     "slug": "subagents"
   },

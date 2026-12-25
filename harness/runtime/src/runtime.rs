@@ -2582,8 +2582,13 @@ impl Runtime {
                     bail!("Session closed");
                 }
                 let name = text(&p, "tool", 80)?;
+                // Refusals here carry fixed, safe words and a leading code, so an
+                // application can tell them apart without parsing engine internals.
                 if !self.bundle.tools.bindings.values().any(|b| b.tool == name) {
-                    bail!("Tool not available to this coworker");
+                    return Err(crate::protocol::Refused(
+                        "tool_not_available: Tool not available to this coworker".into(),
+                    )
+                    .into());
                 }
                 let request = p.get("request").context("Missing control request")?.clone();
                 if request.to_string().len() > 4000 {
@@ -2596,19 +2601,24 @@ impl Runtime {
                     .context("Not a native tool")?;
                 let result = tool
                     .implementation
-                    .control(&sid, request)
-                    .map_err(|e| anyhow::anyhow!("{}: {}", e.code, e.message))?;
+                    .control(&sid, request.clone())
+                    .map_err(|e| crate::protocol::Refused(format!("{}: {}", e.code, e.message)))?;
                 // Control requests contain no pixels. Clearing the image on every
                 // mutation prevents old captures surviving a revoked/replaced lease.
                 if p["request"]["action"] != "status" {
                     self.images.lock().unwrap().clear(&sid);
                     // Do not journal arbitrary control payloads: partner controls
-                    // may contain private data. Record only the bound tool identity.
-                    self.progress(
-                        &sid,
-                        "tool_control_updated",
-                        json!({"tool":name,"source":"trusted_app"}),
-                    )?;
+                    // may contain private data. Record the bound tool identity, and
+                    // only what the tool itself declares safe to keep for audit.
+                    let mut record = json!({"tool":name,"source":"trusted_app"});
+                    if let Some(change) = tool
+                        .implementation
+                        .control_record(&request, &result)
+                        .filter(|change| change.to_string().len() <= 1000)
+                    {
+                        record["change"] = change;
+                    }
+                    self.progress(&sid, "tool_control_updated", record)?;
                 }
                 if result.to_string().len() > 16000 {
                     bail!("Control response too large");

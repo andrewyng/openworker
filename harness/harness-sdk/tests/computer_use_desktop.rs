@@ -274,27 +274,17 @@ async fn a_real_desktop_is_observed_clicked_typed_and_stopped() {
         .await
         .unwrap();
     let session = agent.new_session().await.unwrap();
-    let sid = session.id().to_owned();
-    let control = |request: Value| {
-        let (h, sid) = (&h, sid.clone());
-        async move {
-            h.client()
-                .request(
-                    "tool/control",
-                    json!({"session_id":sid,"tool":"computer.use","request":request}),
-                )
-                .await
-        }
-    };
-    let grant = json!({"action":"enable","share_with_model":true,"allow_input":true,"duration_seconds":120});
+    let screen = session.computer_use();
+    let grant = ComputerAccess::control().duration(Duration::from_secs(120));
 
     let mut window = Window::open(fixture);
     window.bring_to_front();
     assert_eq!(window.ask("read")["text"], "");
 
     // 1. Observe, click, type: one turn, input allowed.
-    let granted = control(grant.clone()).await.unwrap();
-    assert_eq!(granted["control"], true, "{granted}");
+    let granted = screen.enable(grant).await.unwrap();
+    assert!(granted.enabled && granted.input, "{granted:?}");
+    assert!((110..=120).contains(&granted.seconds_left.unwrap()));
     let run = session
         .send("Type the sentence into the window.")
         .await
@@ -340,10 +330,9 @@ async fn a_real_desktop_is_observed_clicked_typed_and_stopped() {
 
     // 2. Access that was used ends with the turn, and the stored screenshot is
     //    not sent again once it has ended.
-    assert_eq!(
-        control(json!({"action":"status"})).await.unwrap(),
-        json!({"enabled":false,"reason":"task_finished"})
-    );
+    let off = screen.status().await.unwrap();
+    assert!(!off.enabled && !off.input, "{off:?}");
+    assert_eq!(off.off_reason.as_deref(), Some("task_finished"));
     let run = session
         .send("Say hello.")
         .await
@@ -361,12 +350,12 @@ async fn a_real_desktop_is_observed_clicked_typed_and_stopped() {
 
     // 3. Ctrl+Alt+Escape ends access at once.
     window.bring_to_front();
-    assert_eq!(control(grant).await.unwrap()["enabled"], true);
+    assert!(screen.enable(grant).await.unwrap().enabled);
     assert_eq!(window.ask("stop")["stop_shortcut_sent"], true);
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(
-        control(json!({"action":"status"})).await.unwrap(),
-        json!({"enabled":false,"reason":"emergency_stop"})
+        screen.status().await.unwrap().off_reason.as_deref(),
+        Some("emergency_stop")
     );
 
     drop(window);
