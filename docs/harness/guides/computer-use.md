@@ -252,6 +252,53 @@ A refused action tells the model why, with one of these codes:
 | `administrator_window` | A window of a program that runs as administrator. Windows drops input sent to it, and the person is not asked |
 | `waiting_for_person` | Input is paused while a question waits for the person |
 
+## When the engine runs on a server
+
+A server cannot see a user's screen. For an application that registers its
+agent with a server (`service.registerAgent`), the tool runs in a small helper program
+on the user's machine, started by your application there. The helper holds the
+access and every rule on this page. The server only passes requests through.
+
+```typescript
+import { ComputerHelper, Harness } from '@openworkerai/harness-sdk';
+
+const service = await Harness.connect({ url, namespace, credentials });
+
+// On the user's machine. `path` is the helper program, or set OPENWORKER_COMPUTER_HELPER.
+const helper = await ComputerHelper.start({ path });
+const registered = await service.registerAgent({
+  name: 'desk',
+  model: 'your-model',
+  instructions: 'Use the screen only for the task the user gave.',
+  tools: { computer_use: helper.tool() },
+});
+helper.attach(registered);
+
+const session = await registered.agent.newSession();
+// The same calls as with a local engine, after the person agreed on this machine.
+const screen = helper.session(session.id);
+await screen.enable({ input: false, minutes: 5 });
+await screen.status();
+await screen.disable();
+
+await helper.close(); // every access ends with the helper
+```
+
+What is different from a local engine:
+
+| Point | With a server |
+|---|---|
+| Tool name | `computer_use`, because a registered tool's name has no dot |
+| Where the person agrees | On their own machine, to your application there. The server can never grant access |
+| Where the screenshot goes | From the user's machine through your server to the model provider. Say so when you ask |
+| What the server knows | Whether access is on and for how long, as the helper reports it. It starts from "off", also after a restart or a reconnect |
+| Before each screenshot is sent on | The server asks the helper once more and waits two seconds. No answer means the screenshot is dropped |
+| The helper stops or the machine goes offline | Every access is gone. The person has to give it again |
+| A refused action | The model gets `{ error: { code, message } }` as the tool's result, with the codes this page lists |
+
+The server keeps a screenshot in memory only, as a local engine does, and sends
+only the newest one.
+
 ## Errors
 
 Both SDKs report these as their own error type (`ComputerUseError`):

@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Harness } from '../../typescript-sdk/dist/index.js';
+import { ComputerHelper, Harness } from '../../typescript-sdk/dist/index.js';
 import { registerAgent } from '../client/serve.mjs';
 
 const exe = process.platform === 'win32' ? '.exe' : '';
@@ -26,16 +26,20 @@ const picture = { [Symbol.for('openworker.toolImageResult')]: true, data: { seen
 // The model calls the tool once, then answers. `seen` says whether the request
 // that followed the tool call carried the picture.
 let calls = 0;
+let expected = base64;
+let wanted = {}; // what the model asks the tool for
 const seen = [];
 const model = createServer(async (req, res) => {
   let body = '';
   for await (const chunk of req) body += chunk;
   const input = JSON.parse(body);
-  const first = input.messages.at(-1).role === 'user' && !body.includes(base64);
+  const image = body.includes('"image_url"');
+  const first = input.messages.at(-1).role === 'user' && !image;
   const name = input.tools?.[0]?.function.name;
-  if (!first) seen.push(body.includes(base64));
+  if (!first) seen.push(image);
+  if (image && expected) assert.ok(body.includes(expected), 'another picture than the tool returned');
   const delta = first
-    ? { tool_calls: [{ index: 0, id: 'c' + ++calls, type: 'function', function: { name, arguments: '{}' } }] }
+    ? { tool_calls: [{ index: 0, id: 'c' + ++calls, type: 'function', function: { name, arguments: JSON.stringify(wanted) } }] }
     : { content: 'Done' };
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   res.write(
@@ -105,7 +109,7 @@ const reg = await registerAgent(service, {
 const on = (number, remainingSeconds = 600) => ({ number, enabled: true, remainingSeconds, status: { on: true } });
 async function turn(chat) {
   const before = seen.length;
-  const result = await (await chat.send('Look')).result();
+  const result = await (await chat.send('Look at the screen')).result();
   assert.equal(result.finalOutput, 'Done', result.failure);
   assert.equal(seen.length, before + 1);
   return seen.at(-1);
@@ -188,6 +192,74 @@ try {
   during = undefined;
   assert.equal(await turn(stopped), false);
   console.log('PASS a cancelled run ends the access');
+
+  // 10. The whole chain with the SDK's helper class: the application gives the
+  //     class's tool to registerAgent, and enable / disable on this machine
+  //     decide what the model sees. The helper here is a stand-in with no screen.
+  await reg.close();
+  wanted = { action: 'observe' };
+  const fake = fileURLToPath(new URL('../../typescript-sdk/test/fake-computer-helper.mjs', import.meta.url));
+  const helper = await ComputerHelper.start({ path: process.execPath, args: [fake] });
+  const app = await registerAgent(service, {
+    name: 'desk',
+    model: 'sample-model',
+    instructions: 'Use the computer.',
+    tools: { computer_use: helper.tool() },
+  });
+  helper.attach(app);
+  try {
+    expected = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('pixels')]).toString('base64');
+    const desk = await app.agent.newSession();
+    const screen = helper.session(desk.id);
+    assert.equal(await turn(desk), false);
+    assert.equal((await screen.enable({ input: false, forSession: true })).enabled, true);
+    assert.equal(await turn(desk), true);
+    assert.equal(await turn(desk), true);
+    await screen.disable();
+    assert.equal(await turn(desk), false);
+    // Access for one turn: the first turn has it, the next does not.
+    await screen.enable({ input: false });
+    assert.equal(await turn(desk), true);
+    for (let i = 0; i < 100 && (await screen.status()).enabled; i++) await wait(50);
+    assert.equal((await screen.status()).offReason, 'task_finished');
+    assert.equal(await turn(desk), false);
+    console.log('PASS the helper class: enable and disable on this machine decide what the model sees');
+  } finally {
+    await helper.close();
+    await app.close().catch(() => {});
+  }
+
+  // 11. The same with the real helper program and the real screen. Asked for
+  //     with LEASES_REAL_HELPER=<path>: it takes a screenshot of this machine,
+  //     which goes to the stand-in model above and nowhere else.
+  if (process.env.LEASES_REAL_HELPER) {
+    const real = await ComputerHelper.start({ path: process.env.LEASES_REAL_HELPER });
+    const live = await registerAgent(service, {
+      name: 'real-desk',
+      model: 'sample-model',
+      instructions: 'Use the computer.',
+      tools: { computer_use: real.tool() },
+    });
+    real.attach(live);
+    try {
+      expected = undefined;
+      const desk = await live.agent.newSession();
+      const screen = real.session(desk.id);
+      const status = await screen.enable({ input: false, forSession: true });
+      const shown = status.enabled && (await turn(desk));
+      if (!shown && (await screen.status()).offReason === 'screen_locked') {
+        console.log('SKIP the real helper: the screen is locked');
+      } else {
+        assert.equal(shown, true);
+        await screen.disable();
+        assert.equal(await turn(desk), false);
+        console.log('PASS the real helper: a real screenshot reaches the model only while access is on');
+      }
+    } finally {
+      await real.close();
+      await live.close().catch(() => {});
+    }
+  }
 } finally {
   await reg.close().catch(() => {});
   service.disconnect();

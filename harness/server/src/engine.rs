@@ -239,7 +239,7 @@ async fn infer(
     };
     // Dropped when this run ends, which is before its engine is stopped.
     #[cfg(not(feature = "combined-preview"))]
-    let _attached = callbacks::attach(h, s, &d, &work.sid, session.id()).await;
+    let _attached = callbacks::attach(h, s, &d, &work.sid, &work.rid, session.id()).await;
     let mut updates = s.updates.subscribe();
     let cancelled = || {
         let rid = work.rid.clone();

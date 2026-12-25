@@ -17,6 +17,7 @@ import { SessionMemory } from "./memory.js";
 export * from "./memory.js";
 import { SessionComputerUse } from "./computer-use.js";
 export * from "./computer-use.js";
+export * from "./computer-helper.js";
 export * from "./observability.js";
 export * from "./run-record.js";
 export * from "./scorers.js";

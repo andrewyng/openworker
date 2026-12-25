@@ -80,10 +80,56 @@ struct Live {
     session: String,
 }
 /// Held while a run can receive access reports. Dropped before its engine stops.
-pub struct Attached(Shared, String);
+pub struct Attached {
+    server: Shared,
+    pin: String,
+    sid: String,
+    rid: String,
+    leased: Vec<String>,
+}
 impl Drop for Attached {
+    // The run is over. If it was cancelled, the access ends: the server says so
+    // itself, because an engine that is being stopped may not get the word out.
     fn drop(&mut self) {
-        self.0.connections.live.lock().unwrap().remove(&self.1);
+        self.server.connections.live.lock().unwrap().remove(&self.sid);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (s, pin, sid, rid) = (
+            self.server.clone(),
+            self.pin.clone(),
+            self.sid.clone(),
+            self.rid.clone(),
+        );
+        let leased = std::mem::take(&mut self.leased);
+        runtime.spawn(async move {
+            let cancelled = s
+                .db(move |c| {
+                    Ok(c.query_row(
+                        "SELECT status IN ('cancelling','cancelled') FROM runs WHERE rid=?",
+                        [rid],
+                        |r| r.get::<_, bool>(0),
+                    )?)
+                })
+                .await;
+            let Ok(owner) = s.connections.owner(&pin) else {
+                return;
+            };
+            if !cancelled.unwrap_or(false) {
+                return;
+            }
+            for tool in leased {
+                let _ = s.connections.with(&owner, |l| {
+                    if let Some(k) = l.access.get_mut(&(tool.clone(), sid.clone())) {
+                        k.access.enabled = false;
+                    }
+                    Ok(())
+                });
+                let notice =
+                    json!({"kind":"lease_notice","notice":"revoked","tool":tool,"sessionId":sid});
+                let _ = s.connections.call_within(&owner, notice, 10_000).await;
+            }
+        });
     }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -500,6 +546,7 @@ pub async fn attach(
     s: &Shared,
     d: &Definition,
     sid: &str,
+    rid: &str,
     session: &str,
 ) -> Option<Attached> {
     let leased = d.registration.tools.iter().filter(|t| t.leased);
@@ -516,7 +563,13 @@ pub async fn attach(
             session: session.to_owned(),
         },
     );
-    let attached = Attached(s.clone(), sid.to_owned());
+    let attached = Attached {
+        server: s.clone(),
+        pin: pin.clone(),
+        sid: sid.to_owned(),
+        rid: rid.to_owned(),
+        leased: leased.clone(),
+    };
     let kept = {
         let map = s.connections.leases.lock().unwrap();
         let time = now();
@@ -540,16 +593,18 @@ pub async fn attach(
     }
     Some(attached)
 }
-// What the engine tells a leased tool goes on to the application. `live` was read
-// when the engine spoke, not later: the engine ends every access as it stops, and
-// the server stops its engine after each run, which is not the person ending it.
+// What the engine tells a leased tool goes on to the application. One thing is
+// not passed on: the engine ends every access as it stops, and the server stops
+// its engine after each run. A run that was cancelled does end the access, and
+// the server says that itself when the run is over (see `Attached`).
+// `server`: where a notice is sent from, so it outlives the engine that spoke.
 async fn told(
     s: Shared,
+    server: tokio::runtime::Handle,
     owner: Owner,
     tool: String,
     sid: String,
     event: LeaseEvent,
-    live: bool,
 ) -> bool {
     let notice = match event {
         // The engine waits two seconds, and no answer is a "no".
@@ -561,20 +616,9 @@ async fn told(
         LeaseEvent::TurnFinished { completed, .. } => {
             json!({"kind":"lease_notice","notice":"turnFinished","completed":completed,"tool":tool,"sessionId":sid})
         }
-        LeaseEvent::Revoked { .. } => {
-            if !live {
-                return true;
-            }
-            let _ = s.connections.with(&owner, |l| {
-                if let Some(k) = l.access.get_mut(&(tool.clone(), sid.clone())) {
-                    k.access.enabled = false;
-                }
-                Ok(())
-            });
-            json!({"kind":"lease_notice","notice":"revoked","tool":tool,"sessionId":sid})
-        }
+        LeaseEvent::Revoked { .. } => return true,
     };
-    tokio::spawn(async move {
+    server.spawn(async move {
         let _ = s.connections.call_within(&owner, notice, 10_000).await;
     });
     true
@@ -613,9 +657,9 @@ pub async fn install(h: &Harness, s: &Shared, d: &Definition, sid: &str, rid: &s
         let lease = spec.leased.then(|| {
             let (s, owner, tool, sid) =
                 (s.clone(), owner.clone(), spec.name.clone(), sid.to_owned());
+            let server = tokio::runtime::Handle::current();
             move |event: LeaseEvent| {
-                let live = s.connections.live.lock().unwrap().contains_key(&sid);
-                told(s.clone(), owner.clone(), tool.clone(), sid.clone(), event, live)
+                told(s.clone(), server.clone(), owner.clone(), tool.clone(), sid.clone(), event)
             }
         });
         let (service, sid, rid, owner, name, guard) = (
