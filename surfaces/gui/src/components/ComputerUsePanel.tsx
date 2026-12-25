@@ -72,6 +72,13 @@ export function ComputerUsePanel({ hold = false }: { hold?: boolean }) {
     }
   }, [consent]);
 
+  // A notice the person dismissed stays away only until access is given again: the next
+  // ending in the same conversation, for the same reason, is new and is shown.
+  const active = !!(status?.consent || status?.access);
+  useEffect(() => {
+    if (active) setDismissed("");
+  }, [active]);
+
   // Settings or the Inbox is open: no agent may click or type meanwhile. Renewed while
   // it stays open, because the server lets a pause lapse when the window goes away.
   const holding = hold && offered;

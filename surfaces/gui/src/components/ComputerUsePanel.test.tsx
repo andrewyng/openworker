@@ -165,6 +165,19 @@ describe("ComputerUsePanel", () => {
     expect(screen.queryByTestId("computer-use-panel")).toBeNull();
   });
 
+  it("shows a second ending in the same conversation after the first was dismissed", async () => {
+    const stopped = { ...base, ended: { session_id: "s1", reason: "stopped" } };
+    await show(stopped);
+    fireEvent.click(screen.getByTestId("computer-use-dismiss"));
+    expect(screen.queryByTestId("computer-use-ended")).toBeNull();
+    api.getComputerUse.mockResolvedValue(access());
+    await act(async () => onEvent({ type: "computer_use" }));
+    expect(screen.getByTestId("computer-use-status")).toBeTruthy();
+    api.getComputerUse.mockResolvedValue(stopped);
+    await act(async () => onEvent({ type: "computer_use" }));
+    expect(screen.getByTestId("computer-use-ended").textContent).toContain("Screen access is off (stopped)");
+  });
+
   it.each([
     ["emergency_stop", "stopped with Ctrl+Alt+Escape"], ["expired", "time ran out"], ["screen_locked", "the screen was locked"],
     ["task_finished", "the turn that used it finished"], ["something_new", "Screen access is off"],

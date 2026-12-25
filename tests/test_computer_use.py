@@ -737,6 +737,24 @@ def test_the_tool_is_listed_only_when_switched_on_and_offered(tmp_path):
             manager.computer_use.close()
 
 
+def test_switching_off_takes_the_tool_from_an_open_conversation(tmp_path):
+    turns = [AssistantTurn(text="one", finish_reason="stop"), AssistantTurn(text="two", finish_reason="stop"), AssistantTurn(text="three", finish_reason="stop")]
+    client, manager, model = _server(tmp_path, turns)
+    try:
+        with client.websocket_connect("/ws/session/s1") as ws:
+            ws.receive_json()
+            _turn(ws, "hello")
+            assert COMPUTER_USE_TOOL in model.requests[0]["tools"]
+            assert client.post("/v1/settings/computer-use", json={"computer_use": False}).json()["ok"] is True
+            _turn(ws, "again")
+            assert COMPUTER_USE_TOOL not in model.requests[1]["tools"]
+            assert client.post("/v1/settings/computer-use", json={"computer_use": True}).json()["ok"] is True
+            _turn(ws, "and again")
+            assert COMPUTER_USE_TOOL in model.requests[2]["tools"]
+    finally:
+        manager.computer_use.close()
+
+
 def test_the_settings_switch(tmp_path):
     client, manager, model = _server(tmp_path, [], on=False)
     try:

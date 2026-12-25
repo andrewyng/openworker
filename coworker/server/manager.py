@@ -1104,6 +1104,12 @@ class SessionManager:
             # The screenshot is attached per request from memory; a stopped turn ends access.
             engine.tool_image_provider = lambda: self.computer_use.image_for(session_id)
             engine._interrupt_hooks.append(lambda: self.computer_use.revoke(session_id))
+            # Built wherever computer use can work, offered only while the Settings switch
+            # is on: an open conversation keeps its engine, so the switch adds and removes
+            # the tool on it (set_computer_use) instead of waiting for a rebuild.
+            engine._computer_use_spec = engine.registry.get(_COMPUTER_USE_TOOL)
+            if not self.computer_use_enabled():
+                engine.registry.remove(_COMPUTER_USE_TOOL)
         # An automation run rebuilt here (manual "Run now" over WS, durable resume) still
         # carries its task's standing allowances — the rules live on the task record.
         owning_task = self.task_store.task_for_run_session(session_id)
@@ -6276,9 +6282,16 @@ class SessionManager:
         if not enabled:
             self.computer_use.stop()
         if before != enabled:
-            # The tool list is fixed when an engine is built: rebuild on the next turn.
-            for session_id in list(self._engines):
-                self._refresh_session_tools(session_id)
+            # An open conversation keeps its engine: offer or withdraw the tool on it,
+            # from its next request on.
+            for engine in list(self._engines.values()):
+                spec = getattr(engine, "_computer_use_spec", None)
+                if spec is None:
+                    continue
+                if enabled:
+                    engine.registry.restore(spec)
+                else:
+                    engine.registry.remove(_COMPUTER_USE_TOOL)
             try:
                 self.audit_store.append({
                     "session_id": "", "tool": _COMPUTER_USE_TOOL, "arguments": {},
@@ -6292,7 +6305,7 @@ class SessionManager:
     def _computer_use_tools(self, session_id: str, ag: Any, record: Any) -> list[Any]:
         """The tool for a conversation's own agent. Team workers do not get it in this
         version, and a subagent never does (see `agent_task_tools`)."""
-        if not self.computer_use.offered():
+        if self.computer_use.unavailable() is not None:
             return []
         if ((record.team if record else {}) or {}).get("role") == "worker":
             return []
