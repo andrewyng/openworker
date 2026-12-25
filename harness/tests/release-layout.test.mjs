@@ -56,6 +56,9 @@ test('only the local engine and the custom-host example register the computer-us
     'harness-sdk/src/lib.rs',
     'harness-sdk/src/main.rs',
     'harness-sdk/tests/computer_use.rs',
+    'harness-sdk/tests/computer_use_desktop.rs',
+    'harness-sdk/tests/computer_use_sdk.rs',
+    'harness-sdk/tests/support/host.rs',
   ]);
   // The standard binary registers it only for the engine an application starts locally.
   const main=readFileSync(join(root,'harness/harness-sdk/src/main.rs'),'utf8');
