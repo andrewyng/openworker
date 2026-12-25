@@ -375,7 +375,8 @@ async fn control(
     h: HeaderMap,
     Json(body): Json<Value>,
 ) -> Reply {
-    mutate(s, h, format!("control:{sid}"), body, move |tx, _server, b, key| {
+    let stop = (body["action"]["kind"] == "cancel").then(|| (s.clone(), sid.clone()));
+    let reply = mutate(s, h, format!("control:{sid}"), body, move |tx, _server, b, key| {
         let command: openworker_service_core::Control<Value> = serde_json::from_value(b)
             .map_err(|_| Reject(StatusCode::BAD_REQUEST))?;
         let rid = command.run_id.as_str();
@@ -433,7 +434,14 @@ async fn control(
         }
         Ok(json!({"status":"applied","command":{"session_id":sid,"turn_id":rid,"request_id":key,"actor":"local-app","action":action},"reason":null}))
     })
-    .await
+    .await;
+    // A stop the server accepted ends the session's access right away, also for
+    // a run that was still queued or waiting and so has no engine to say it.
+    #[cfg(not(feature = "combined-preview"))]
+    if let (Ok(_), Some((s, sid))) = (&reply, stop) {
+        tokio::spawn(async move { crate::callbacks::stopped(&s, &sid).await });
+    }
+    reply
 }
 async fn events(
     State(s): State<Shared>,

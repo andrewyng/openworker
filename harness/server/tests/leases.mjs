@@ -193,10 +193,42 @@ try {
   assert.equal(await turn(stopped), false);
   console.log('PASS a cancelled run ends the access');
 
+  // 9b. The same for a run that never reached an engine: it waits for an
+  //     approval, the person stops it, and the application still hears it.
+  await reg.close();
+  const heard = [];
+  const gated = await registerAgent(service, {
+    name: 'screen',
+    model: 'sample-model',
+    instructions: 'Look at the screen.',
+    variation: 'Manual',
+    requireApproval: true,
+    tools: {
+      look: {
+        description: 'Look at the screen.',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        execute: async () => picture,
+        lease: (event) => {
+          heard.push(event);
+          return true;
+        },
+      },
+    },
+  });
+  const held = await gated.agent.newSession();
+  await gated.reportToolAccess('look', held.id, on(1));
+  const waiting = await held.send('Look');
+  assert.equal((await waiting.result()).status, 'interrupted');
+  await held.control(waiting.id, { kind: 'cancel' });
+  await until(() => heard.some((e) => e.kind === 'revoked' && e.sessionId === held.id), 'the stop notice for a waiting run');
+  await wait(300);
+  assert.equal(heard.filter((e) => e.kind === 'revoked').length, 1);
+  await gated.close();
+  console.log('PASS stopping a run that waits for approval ends the access');
+
   // 10. The whole chain with the SDK's helper class: the application gives the
   //     class's tool to registerAgent, and enable / disable on this machine
   //     decide what the model sees. The helper here is a stand-in with no screen.
-  await reg.close();
   wanted = { action: 'observe' };
   const fake = fileURLToPath(new URL('../../typescript-sdk/test/fake-computer-helper.mjs', import.meta.url));
   const helper = await ComputerHelper.start({ path: process.execPath, args: [fake] });

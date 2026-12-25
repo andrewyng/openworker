@@ -82,10 +82,8 @@ struct Live {
 /// Held while a run can receive access reports. Dropped before its engine stops.
 pub struct Attached {
     server: Shared,
-    pin: String,
     sid: String,
     rid: String,
-    leased: Vec<String>,
 }
 impl Drop for Attached {
     // The run is over. If it was cancelled, the access ends: the server says so
@@ -95,13 +93,7 @@ impl Drop for Attached {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let (s, pin, sid, rid) = (
-            self.server.clone(),
-            self.pin.clone(),
-            self.sid.clone(),
-            self.rid.clone(),
-        );
-        let leased = std::mem::take(&mut self.leased);
+        let (s, sid, rid) = (self.server.clone(), self.sid.clone(), self.rid.clone());
         runtime.spawn(async move {
             let cancelled = s
                 .db(move |c| {
@@ -112,24 +104,46 @@ impl Drop for Attached {
                     )?)
                 })
                 .await;
-            let Ok(owner) = s.connections.owner(&pin) else {
-                return;
-            };
-            if !cancelled.unwrap_or(false) {
-                return;
-            }
-            for tool in leased {
-                let _ = s.connections.with(&owner, |l| {
-                    if let Some(k) = l.access.get_mut(&(tool.clone(), sid.clone())) {
-                        k.access.enabled = false;
-                    }
-                    Ok(())
-                });
-                let notice =
-                    json!({"kind":"lease_notice","notice":"revoked","tool":tool,"sessionId":sid});
-                let _ = s.connections.call_within(&owner, notice, 10_000).await;
+            if cancelled.unwrap_or(false) {
+                stopped(&s, &sid).await;
             }
         });
+    }
+}
+// The person stopped a run of this session: every access the application had
+// reported for it ends, and the application is told once per tool. Called when
+// the stop is accepted, so it also covers a run that never reached an engine.
+pub async fn stopped(s: &Shared, sid: &str) {
+    let id = sid.to_owned();
+    let pin = s
+        .db(move |c| {
+            Ok(
+                c.query_row("SELECT agent FROM sessions WHERE sid=?", [id], |r| {
+                    r.get::<_, String>(0)
+                })?,
+            )
+        })
+        .await;
+    let Ok(pin) = pin else { return };
+    let Ok(owner) = s.connections.owner(&pin) else {
+        return;
+    };
+    let tools = s
+        .connections
+        .with(&owner, |l| {
+            let mut tools = Vec::new();
+            for ((tool, session), k) in l.access.iter_mut() {
+                if session == sid && k.access.enabled {
+                    k.access.enabled = false;
+                    tools.push(tool.clone());
+                }
+            }
+            Ok(tools)
+        })
+        .unwrap_or_default();
+    for tool in tools {
+        let notice = json!({"kind":"lease_notice","notice":"revoked","tool":tool,"sessionId":sid});
+        let _ = s.connections.call_within(&owner, notice, 10_000).await;
     }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -565,10 +579,8 @@ pub async fn attach(
     );
     let attached = Attached {
         server: s.clone(),
-        pin: pin.clone(),
         sid: sid.to_owned(),
         rid: rid.to_owned(),
-        leased: leased.clone(),
     };
     let kept = {
         let map = s.connections.leases.lock().unwrap();
