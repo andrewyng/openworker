@@ -57,6 +57,16 @@ MAX_APPS = 256
 _PLATFORM = sys.platform
 
 _SCHEMA_ACTIONS = ["observe", "click", "type", "scroll", "keypress"]
+# What each action reads. Models that must fill in every field of the schema (OpenAI's
+# strict tools) send the others too, as "", 0 or a placeholder; the helper refuses an
+# observe that carries anything else, so only an action's own fields are passed on.
+_ACTION_FIELDS = {
+    "observe": (),
+    "click": ("observation_id", "x", "y"),
+    "type": ("observation_id", "text"),
+    "scroll": ("observation_id", "direction", "amount"),
+    "keypress": ("observation_id", "keys"),
+}
 
 
 class HelperError(Exception):
@@ -519,6 +529,8 @@ class ComputerUse:
             )
         if arguments.get("action") not in _SCHEMA_ACTIONS:
             return _refused("invalid_arguments", "action must be one of: " + ", ".join(_SCHEMA_ACTIONS))
+        action = arguments["action"]
+        arguments = {"action": action, **{name: arguments[name] for name in _ACTION_FIELDS[action] if name in arguments}}
         wants_input = arguments.get("action") != "observe"
         if agent:
             self._agents[session_id] = agent
@@ -743,6 +755,20 @@ class ComputerUse:
         try:
             self._helper.request("turn_finished", {"session": session_id, "completed": completed})
             self._state(session_id)
+            # The helper ends turn-only access with the turn that used it. A turn whose
+            # calls were all refused never used it, yet the person allowed it for this
+            # turn only: it ends here all the same.
+            with self._lock:
+                holds = self._holder == session_id
+            if holds:
+                status = self._control(session_id, {"action": "status"})
+                if status.get("enabled") and status.get("consent") != "session":
+                    self._control(session_id, {"action": "disable"})
+                    self._images.pop(session_id, None)
+                    with self._lock:
+                        if self._holder == session_id:
+                            self._holder = None
+                            self._ended = {"session_id": session_id, "reason": "task_finished" if completed else "task_failed"}
         except HelperError:
             pass
         self._notify()

@@ -154,6 +154,20 @@ def test_a_call_raises_the_question_and_waits_for_the_person(desk, tmp_path):
     assert _sent(tmp_path) == []
 
 
+def test_a_model_that_fills_in_every_field_can_still_look_and_act(desk, tmp_path):
+    # What GPT-5.6 sent in the desktop app: every field of the schema, with placeholders.
+    filled = {"observation_id": "", "x": 0, "y": 0, "text": "", "direction": "down", "amount": 1, "keys": ["ENTER"]}
+    result, answer, _ = desk.grant("s1", {"action": "observe", **filled}, input=False, scope="turn")
+    assert answer == {"ok": True} and result["observation_id"].startswith("obs_")
+    desk.service.stop()
+    desk.grant("s1", {**filled, "action": "click", "observation_id": "obs_" + "0" * 32}, input=True, scope="session")
+    desk.front("launcher")
+    seen = desk.service.call("s1", {"action": "observe", **filled})
+    typed = desk.service.call("s1", {**filled, "action": "type", "observation_id": seen["observation_id"], "text": "hi"})
+    assert typed.get("input_dispatched") is True, typed
+    assert _sent(tmp_path)[-1]["action"] == "type"
+
+
 def test_session_access_lasts_an_hour_and_carries_control(desk):
     result, answer, consent = desk.grant("s1", {"action": "click", "observation_id": "x", "x": 1, "y": 1}, input=True, scope="session")
     assert answer == {"ok": True} and consent["input"] is True
@@ -449,6 +463,19 @@ def test_access_for_one_turn_ends_with_the_turn_that_used_it(desk):
     assert status["access"] is None and status["ended"] == {"session_id": "s1", "reason": "task_finished"}
     assert desk.service.image_for("s1") is None
     assert ("s1", {"action": "ended", "reason": "task_finished"}) in desk.changes
+
+
+def test_access_for_one_turn_ends_with_the_turn_even_when_every_call_was_refused(desk):
+    # Seen in the desktop app: the person allowed "this turn", the model's calls were all
+    # refused, the turn ended, and the strip still said the agent could view the screen.
+    result, answer, _ = desk.grant("s1", {"action": "type", "observation_id": "obs_" + "0" * 32, "text": "x"}, input=True, scope="turn")
+    assert answer == {"ok": True} and "error" in result
+    assert desk.service.status()["access"]["scope"] == "turn"
+    desk.service.turn_finished("s1")
+    status = desk.service.status()
+    assert status["access"] is None and status["ended"] == {"session_id": "s1", "reason": "task_finished"}
+    again = desk.service.call("s1", {"action": "observe"}, attended=lambda: False)
+    assert again["error"] == "nobody_to_ask"  # access is gone: it would have to be asked for again
 
 
 def test_access_for_the_session_survives_a_turn_and_ends_when_it_is_closed(desk):
