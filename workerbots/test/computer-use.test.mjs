@@ -477,3 +477,12 @@ test("a session: /computer-use needs the opt-in, and piped input can never agree
   assert.match(on.stdout, /Use \/computer-use view\|control \[MINUTES\] \[WORKER\]/);
   assert.match(on.stdout, /Screen access lasts from 1 to 1440 minutes\./);
 });
+
+test("a screenshot the model refused is reported in plain words", async () => {
+  const { failureText } = await import("../dist/interactive.js");
+  const refused = failureText({ status: "failed", failure: "failed", providerError: { category: "configuration", retryable: false, httpStatus: 404, code: "request_with_tool_image_rejected" } });
+  assert.match(refused, /did not accept the screenshot \(HTTP 404\)/);
+  assert.match(refused, /model that takes images/);
+  // Any other failure keeps its short form.
+  assert.equal(failureText({ status: "failed", failure: "failed", providerError: { category: "configuration", retryable: false, httpStatus: 404 } }), "failed, configuration, HTTP 404");
+});

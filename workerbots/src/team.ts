@@ -1591,7 +1591,8 @@ export class CliTeam {
           } finally {
             // Live access ends with the task. Access kept for the session starts again with the next one.
             if(working.get(member.name)===active)working.delete(member.name);
-            await active.endScreen();
+            // Ending the screen must never stop the rest of the cleanup below.
+            try{await active.endScreen();}catch{}
             this.onScreenRequest?.();
             unwatch?.();
             this.previews.stop(sessionId);

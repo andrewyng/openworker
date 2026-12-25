@@ -39,7 +39,38 @@ pub(crate) enum Action {
     },
 }
 impl Action {
-    fn parse(v: Value) -> Result<Self, ToolError> {
+    /// Every field the tool's schema has besides `action`.
+    const FIELDS: &[&str] = &[
+        "observation_id",
+        "x",
+        "y",
+        "text",
+        "direction",
+        "amount",
+        "keys",
+    ];
+    /// The fields one action reads.
+    fn fields(action: &str) -> &'static [&'static str] {
+        match action {
+            "click" => &["observation_id", "x", "y"],
+            "type" => &["observation_id", "text"],
+            "scroll" => &["observation_id", "direction", "amount"],
+            "keypress" => &["observation_id", "keys"],
+            _ => &[],
+        }
+    }
+    fn parse(mut v: Value) -> Result<Self, ToolError> {
+        // Some models, or an application that marks every property as
+        // required, fill in every field of the schema on every call, for
+        // example a look that also carries `x: 0` and `text: ""`. The fields
+        // an action does not read are dropped; a field the schema does not
+        // have is still refused below.
+        let used = Self::fields(v["action"].as_str().unwrap_or_default());
+        if let Some(object) = v.as_object_mut() {
+            object.retain(|key, _| {
+                !Self::FIELDS.contains(&key.as_str()) || used.contains(&key.as_str())
+            });
+        }
         if v["action"] == "observe" && v.as_object().is_none_or(|o| o.len() != 1) {
             return Err(error(
                 "invalid_arguments",
@@ -493,7 +524,11 @@ impl State {
                     "This session permits observation only",
                 ));
             }
-            let obs=lease.observation.as_ref().filter(|o|o.id==id && o.at.elapsed()<Duration::from_secs(30)).ok_or_else(||error("stale_observation","Observe again: the observation is old, consumed or belongs to another session"))?;
+            let obs = lease
+                .observation
+                .as_ref()
+                .filter(|o| o.id == id && o.at.elapsed() < Duration::from_secs(30))
+                .ok_or_else(|| error("stale_observation", STALE_OBSERVATION))?;
             Ok((lease.generation.clone(), Some(obs.clone())))
         } else {
             Ok((lease.generation.clone(), None))
@@ -628,6 +663,11 @@ impl Computer {
 /// How long a call waits for the person's answer about a program.
 #[cfg_attr(not(windows), allow(dead_code))]
 const ANSWER_WAIT: Duration = Duration::from_secs(45);
+/// Said when an input names a screenshot that was already used for an input,
+/// is older than 30 seconds or is not this session's. Live runs showed models
+/// reusing one screenshot for a click and then for typing; the wording says
+/// what to do next so that they do not repeat the click.
+const STALE_OBSERVATION: &str = "This observation was already used for an input or is older than 30 seconds. One observation allows one input action. Observe again, then send this same action again with the new observation_id.";
 pub fn register(registry: &mut ToolRegistry) -> anyhow::Result<()> {
     registry.register(Computer::default())
 }
@@ -1101,6 +1141,53 @@ mod tests {
         }
     }
     #[test]
+    fn fields_an_action_does_not_read_are_ignored() {
+        // Seen live: a model that fills in every field of the schema on a plain look.
+        let id = "obs_00000000000000000000000000000000";
+        let all = |action: &str| json!({"action":action,"observation_id":id,"x":10,"y":20,"text":"hi","direction":"down","amount":1,"keys":["ENTER"]});
+        assert!(matches!(
+            Action::parse(
+                json!({"action":"observe","observation_id":"","x":0,"y":0,"text":"","direction":"down","amount":1,"keys":["ENTER"]})
+            ),
+            Ok(Action::Observe)
+        ));
+        assert!(matches!(
+            Action::parse(all("click")),
+            Ok(Action::Click { x: 10, y: 20, .. })
+        ));
+        assert!(
+            matches!(Action::parse(all("type")), Ok(Action::Type { text, .. }) if text == "hi")
+        );
+        assert!(matches!(
+            Action::parse(all("scroll")),
+            Ok(Action::Scroll { amount: 1, .. })
+        ));
+        assert!(
+            matches!(Action::parse(all("keypress")), Ok(Action::Keypress { keys, .. }) if keys == ["ENTER"])
+        );
+        // A click with an empty text and a key list is still a click.
+        assert!(Action::parse(
+            json!({"action":"click","observation_id":id,"x":1,"y":1,"text":"","keys":["ENTER"]})
+        )
+        .is_ok());
+        // The fields an action does read are still checked, and a field the schema does not have is still refused.
+        assert!(
+            Action::parse(json!({"action":"type","observation_id":id,"text":"","x":0,"y":0}))
+                .is_err()
+        );
+        assert!(
+            Action::parse(json!({"action":"click","observation_id":"","x":1,"y":1,"text":""}))
+                .is_err()
+        );
+        assert!(Action::parse(
+            json!({"action":"click","observation_id":id,"x":1,"y":1,"command":"x"})
+        )
+        .is_err());
+        assert!(
+            Action::parse(json!({"action":"click","observation_id":id,"x":1,"text":"hi"})).is_err()
+        );
+    }
+    #[test]
     fn model_cannot_enable_or_mint_observations() {
         let mut s = State::default();
         assert!(s.prepare("s", &Action::Observe).is_err());
@@ -1124,7 +1211,12 @@ mod tests {
         };
         assert_eq!(s.prepare("s", &a).err().unwrap().code, "input_disabled");
         s.lease.as_mut().unwrap().control = true;
-        assert_eq!(s.prepare("s", &a).err().unwrap().code, "stale_observation");
+        let stale = s.prepare("s", &a).err().unwrap();
+        assert_eq!(stale.code, "stale_observation");
+        // A model that reuses one screenshot for a click and then for typing
+        // must be told what to do next, or it repeats the click and loops.
+        assert!(stale.message.contains("one input action"));
+        assert!(stale.message.contains("same action again"));
         s.lease.as_mut().unwrap().observation = Some(Observation {
             id: "fake".into(),
             at: Instant::now(),
