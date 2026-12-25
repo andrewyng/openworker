@@ -7,6 +7,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+pub mod helper;
 #[cfg(windows)]
 mod windows;
 
