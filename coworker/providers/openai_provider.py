@@ -144,6 +144,11 @@ def _param_fix_retry(kwargs: dict[str, Any], exc: Exception) -> dict[str, Any]:
         fixed = dict(kwargs)
         fixed.pop("reasoning_effort")
         return fixed
+    if "temperature" in kwargs and "temperature" in msg and "only the default" in msg:
+        # Some endpoints reject the title generator's 0.2 and only accept their default.
+        fixed = dict(kwargs)
+        fixed.pop("temperature")
+        return fixed
     if _MAX_TOKENS_ERROR in msg and "max_tokens" in kwargs:
         fixed = dict(kwargs)
         fixed["max_completion_tokens"] = fixed.pop("max_tokens")
