@@ -597,7 +597,7 @@ fn not_approved(name: &str) -> ToolError {
 fn denied(name: &str) -> ToolError {
     error(
         "app_denied",
-        &format!("The person did not allow {name}. Do not try it again; use another way or ask the person."),
+        &format!("The person did not allow {name}, and that answer stands while this access lasts. Do not try {name} again and do not ask them to allow it: a question from you cannot change their answer. Do the task another way, or say in your reply that this step was not done."),
     )
 }
 pub struct Computer {
@@ -1467,7 +1467,11 @@ mod tests {
             "app_not_approved"
         );
         state.answer("s", &excel.id, false).unwrap();
-        assert_eq!(state.admit("s", &excel).unwrap_err().code, "app_denied");
+        let refused = state.admit("s", &excel).unwrap_err();
+        assert_eq!(refused.code, "app_denied");
+        // The refusal must not send the model to a question that cannot change the answer.
+        assert!(refused.message.contains("do not ask them to allow it"));
+        assert!(!refused.message.contains("or ask the person"));
         assert!(state.status("s", false).get("app_request").is_none());
         assert_eq!(
             state.answer("s", &excel.id, true).unwrap_err().code,
