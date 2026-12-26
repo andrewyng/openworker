@@ -1353,7 +1353,7 @@ async fn approval_traces_follow_commits_and_separate_escalation_from_grants() {
 }
 
 /// A native tool that holds consent given through its own control, like `computer.use`.
-struct Consented(Arc<std::sync::atomic::AtomicBool>);
+struct Consented(Arc<std::sync::atomic::AtomicBool>, bool);
 impl openworker_tools::Tool for Consented {
     fn descriptor(&self) -> openworker_tools::ToolDescriptor {
         openworker_tools::ToolDescriptor {
@@ -1369,11 +1369,24 @@ impl openworker_tools::Tool for Consented {
     fn consent_covers_calls(&self, session: &str) -> bool {
         !session.is_empty() && self.0.load(Ordering::SeqCst)
     }
+    fn refuses_without_consent(&self) -> bool {
+        self.1
+    }
 }
 async fn consent_fixture(
     mode: Mode,
     model: Model,
     consent: bool,
+    program: &str,
+) -> (tempfile::TempDir, Arc<Runtime>, String, Value) {
+    consent_fixture_for(mode, model, consent, false, program).await
+}
+/// `refuses`: the tool refuses every call of a session without consent, like `computer.use`.
+async fn consent_fixture_for(
+    mode: Mode,
+    model: Model,
+    consent: bool,
+    refuses: bool,
     program: &str,
 ) -> (tempfile::TempDir, Arc<Runtime>, String, Value) {
     // No sandbox, so the test also runs on Windows, where the tool this stands for lives.
@@ -1390,7 +1403,7 @@ async fn consent_fixture(
     let bundle = &mut Arc::get_mut(&mut rt).unwrap().bundle;
     bundle
         .registry
-        .register(Consented(Arc::new(consent.into())))
+        .register(Consented(Arc::new(consent.into()), refuses))
         .unwrap();
     bundle.tools.servers.insert(
         "test".into(),
@@ -1463,6 +1476,54 @@ async fn consent_held_by_a_native_tool_replaces_the_question_for_each_call() {
 
     // A session that requires fresh approval for the tool still gets its question.
     let (_tmp, rt, sid, call) = consent_fixture(Mode::Ask, plain(), true, "$NATIVE").await;
+    rt.update(&sid, "seeded", json!({}), |s| {
+        s.tools_requiring_approval.insert("test__consent".into());
+        Ok(())
+    })
+    .unwrap();
+    assert!(rt
+        .authorize_call(&sid, &call)
+        .await
+        .unwrap()
+        .response
+        .is_none());
+}
+
+/// `computer.use` after the stop key, or before any access was given: a yes could not
+/// make the call run, so nobody is asked and the tool's own refusal is the answer.
+#[tokio::test]
+async fn a_tool_that_refuses_without_consent_gets_no_question_while_it_has_none() {
+    let plain = || Model::new("fixture".into(), true);
+    let native = |mode, model| consent_fixture_for(mode, model, false, true, "$NATIVE");
+    let (_tmp, rt, sid, call) = native(Mode::Ask, plain()).await;
+    let passed = rt.authorize_call(&sid, &call).await.unwrap();
+    assert_eq!(passed.response.as_deref(), Some("once"));
+    assert_eq!(passed.origin.as_deref(), Some("tool_consent_missing"));
+    // The AI reviewer is not asked either.
+    let seen = Arc::new(AtomicUsize::new(0));
+    let (_tmp, rt, sid, call) = native(Mode::AutoApprove, reviewed("deny", seen.clone())).await;
+    let passed = rt.authorize_call(&sid, &call).await.unwrap();
+    assert_eq!(passed.origin.as_deref(), Some("tool_consent_missing"));
+    assert_eq!(seen.load(Ordering::SeqCst), 0);
+
+    // With consent it is the consent that answers, as before.
+    let (_tmp, rt, sid, call) =
+        consent_fixture_for(Mode::Ask, plain(), true, true, "$NATIVE").await;
+    let allowed = rt.authorize_call(&sid, &call).await.unwrap();
+    assert_eq!(allowed.origin.as_deref(), Some("tool_consent"));
+
+    // A tool outside the engine is asked about as any other tool.
+    let (_tmp, rt, sid, call) =
+        consent_fixture_for(Mode::Ask, plain(), false, true, "$OPENWORKER").await;
+    assert!(rt
+        .authorize_call(&sid, &call)
+        .await
+        .unwrap()
+        .response
+        .is_none());
+
+    // A session that requires fresh approval for the tool still gets its one question.
+    let (_tmp, rt, sid, call) = native(Mode::Ask, plain()).await;
     rt.update(&sid, "seeded", json!({}), |s| {
         s.tools_requiring_approval.insert("test__consent".into());
         Ok(())

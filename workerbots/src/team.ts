@@ -200,6 +200,25 @@ export class CliTeam {
       return kept ? [{name,input:kept.grant.input,forSession:kept.grant.forSession,expiresAt:kept.until}] : [];
     });
   }
+  /** For the Lead: who the person gave the screen to, and that its own access says nothing about a worker's. */
+  private screenFacts(room:Mailroom):NonNullable<TeamStaffing["screen"]>{
+    return {
+      rule:"Each agent's screen access is its own, and only the person gives it, by typing /computer-use control (or /computer-use view) in the terminal where they started owteams. It cannot be given on the Board. When you tell the person how, say that it is typed in that terminal. Yours being off says nothing about a worker's. Assign screen work to a worker listed here. A worker that is not listed can still be assigned: its computer.use call is refused and the person is then shown the command that gives it access.",
+      workers:Object.fromEntries(this.screenWaiting(room).map(kept=>
+        [kept.name,(kept.input?"may see and control":"may see")+" the screen "+(kept.forSession?"in each of its tasks until the time runs out":"in its next task")])),
+    };
+  }
+  /**
+   * The same facts as one paragraph for the Lead's instructions, read before every turn. A Lead
+   * that only sees its own access is off refuses screen work for a worker without looking at the Board.
+   */
+  screenNote(room:Mailroom):string|undefined{
+    if(!this.sharedLocal || !this.computerUseSetting?.())return undefined;
+    const {rule,workers}=this.screenFacts(room);
+    const held=Object.entries(workers).map(([name,access])=>`${name} ${access}`);
+    return rule+" Do not call computer.use yourself for work the person gave to a worker, and do not refuse it because your own access is off: create the ticket and assign it. "+
+      (held.length ? "The person has given the screen to: "+held.join("; ")+"." : "No worker holds screen access for its next task right now.");
+  }
   /** Screen access for one worker. Only the person's answer to /computer-use reaches it. */
   async workerScreen(room:Mailroom,name:string){
     const active=this.working.get(room)?.get(name);
@@ -217,7 +236,7 @@ export class CliTeam {
     return {
       // A worker stops when the screen is refused, so access can be given before its task starts.
       enable:async(grant:ScreenGrant)=>{
-        if(live){await live.enable({...grant,...this.allowedApps()});if(grant.forSession)keep(grant);}
+        if(live){await live.enable({...grant,...this.allowedApps(),agent:name});if(grant.forSession)keep(grant);}
         else keep(grant);
       },
       // Only a worker that is working can be paused or hold a question about a program.
@@ -494,7 +513,7 @@ export class CliTeam {
       routes:Object.fromEntries(Object.entries(this.workerRoles).map(([role,{runtime,model}])=>[role,{runtime,model}])), catalog:roleCatalog,presets:Object.keys(roleCatalog), tags:capabilityTags,
       runtimes:["openworker", ...this.addableRuntimes],
       ...(this.sharedLocal ? {localRuntimes: workerRuntimes} : {}),
-      ...(this.sharedLocal && this.computerUseSetting?.() ? {computerUse:this.computerUseSetting()!} : {}),
+      ...(this.sharedLocal && this.computerUseSetting?.() ? {computerUse:this.computerUseSetting()!,screen:this.screenFacts(room)} : {}),
       canAdd:!!(roster && this.spawnWorker && this.gitRefs.has(room))};
   }
 
@@ -1473,10 +1492,14 @@ export class CliTeam {
           // Screen access the person gave ahead of this task starts with it.
           const kept=this.keptScreen(room,member.name);
           if(kept){
-            if(!kept.grant.forSession)this.screenKept.get(room)!.delete(member.name);
             const minutes=kept.grant.forSession ? Math.max(1,Math.floor((kept.until-Date.now())/60_000)) : kept.grant.minutes;
-            // If it cannot be given now (another agent holds the screen), the worker's refused call asks again.
-            try{await (await active.screen()).enable({...kept.grant,minutes,...this.allowedApps()});this.clearScreenRequest(room,member.name);}catch{}
+            // If it cannot be given now (another agent holds the screen), what the person gave is kept
+            // for the worker's next task, and the worker's refused call shows as a request.
+            try{
+              await (await active.screen()).enable({...kept.grant,minutes,...this.allowedApps(),agent:member.name});
+              if(!kept.grant.forSession)this.screenKept.get(room)?.delete(member.name);
+              this.clearScreenRequest(room,member.name);
+            }catch{}
             this.onScreenRequest?.();
           }
           if (board) member.assignments.set(sessionId, { board, actor: { role: "worker", name: member.name, taskId: task.id }, workspace, ref });

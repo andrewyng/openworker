@@ -8,12 +8,14 @@ import { CliTeam } from "../dist/team.js";
 import { CONFIRM_WAIT_MS, openMailroomView } from "../dist/ui.js";
 import { SessionTrace } from "../dist/trace.js";
 import { Mailroom } from "@openworkerai/harness-sdk";
+import { PassThrough, Writable } from "node:stream";
+import { Prompter } from "../dist/prompter.js";
 import { shortTool } from "../dist/events.js";
 import { toolLine } from "../dist/render.js";
 import {
   SESSION_MINUTES, TURN_MINUTES, computerUseUnavailable, consentChoices, consentLines, grantFor,
-  AllowedApps, appChoices, appQuestionLines,
-  parseComputerUse, screenIndicator, screenStatusLine, computerUseRoles, roleWithoutComputerUse, screenCallRefused, screenRequestLine,
+  AllowedApps, AppQuestion, appChoices, appQuestionLines,
+  parseComputerUse, screenIndicator, screenKeptIndicator, screenStatusLine, computerUseRoles, roleWithoutComputerUse, screenCallRefused, screenRequestLine,
 } from "../dist/computer-use.js";
 
 test("computer use can be switched on for some roles only", async (t) => {
@@ -73,6 +75,13 @@ test("the command names view or control, an optional time and an optional worker
   assert.deepEqual(parseComputerUse("view 10"), { action: "enable", input: false, minutes: 10 });
   assert.deepEqual(parseComputerUse("control  30  ada"), { action: "enable", input: true, minutes: 30, worker: "ada" });
   assert.deepEqual(parseComputerUse("control ada"), { action: "enable", input: true, worker: "ada" });
+  // "lead" names the Lead, as leaving the name out does.
+  assert.deepEqual(parseComputerUse("control lead"), { action: "enable", input: true });
+  assert.deepEqual(parseComputerUse("view 10 Lead"), { action: "enable", input: false, minutes: 10 });
+  assert.deepEqual(parseComputerUse("off lead"), { action: "off", lead: true });
+  // A name alone gets the two commands for it, not the general usage line.
+  assert.throws(() => parseComputerUse("lead"), /Say what lead may do: \/computer-use view lead .* \/computer-use control lead/);
+  assert.throws(() => parseComputerUse("ada"), /\/computer-use control ada/);
   assert.deepEqual(parseComputerUse("view 1440"), { action: "enable", input: false, minutes: 1440 });
   // Nothing is guessed: a wrong word, an extra word or a time out of range is refused.
   for (const bad of ["on", "enable", "View", "status now", "off a b", "view 0", "view 1441", "view 5 6", "view ada 5", "view ada bob", "control 1.5", "control -5 ada x"])
@@ -149,7 +158,14 @@ test("the footer and the status line say who holds the screen and how", () => {
   assert.equal(screenIndicator("ada", { enabled: true, input: true, secondsLeft: 9, paused: true }),
     "Screen: ada can control this turn · paused for your answer · 9s left · Ctrl+Alt+Esc stops");
   assert.equal(screenIndicator("ada", { enabled: true, input: true, secondsLeft: 9, paused: true, appRequest: { app: "c:\\w\\notepad.exe", name: "notepad.exe" } }),
-    "Screen: ada can control this turn · asks to use notepad.exe · 9s left · Ctrl+Alt+Esc stops");
+    "Screen: ada can control this turn · paused: asks to use notepad.exe · 9s left · Ctrl+Alt+Esc stops");
+  // Between a worker's tasks nobody holds the screen; the footer still says what was given and for how long.
+  assert.equal(screenKeptIndicator("ada", true, true, 540),
+    "Screen: ada can control from its next task (this session) · 9 min 00s left · /computer-use off ada ends it");
+  assert.equal(screenKeptIndicator("ada", false, false, -3), "Screen: ada can view from its next task · 0s left · /computer-use off ada ends it");
+  // Several agents may have access; the footer says which one is on the screen and which waits.
+  assert.match(screenIndicator("ada", { enabled: true, input: true, forSession: true, using: true, secondsLeft: 60 }), /^Screen: ada can control this session · using the screen now · /);
+  assert.match(screenIndicator("bob", { enabled: true, input: false, forSession: true, waiting: true, secondsLeft: 60 }), /^Screen: bob can view this session · waiting for the screen · /);
   // View-only access is never paused: it cannot click.
   assert.equal(screenIndicator("ada", { enabled: true, input: false, secondsLeft: 9, paused: true }),
     "Screen: ada can view this turn · 9s left · Ctrl+Alt+Esc stops");
@@ -161,7 +177,7 @@ test("each program is asked for once: this session, always or deny", async (t) =
   assert.match(lines, /The agent "ada" wants to click and type in notepad\.exe/);
   // The full path is shown: two programs can share a file name.
   assert.match(lines, /c:\\windows\\system32\\notepad\.exe/);
-  assert.match(lines, /stays paused until you answer/);
+  assert.match(lines, /paused: nothing is clicked or typed until you answer/);
   assert.deepEqual(appChoices("notepad.exe").map((c) => c.answer), ["session", "always", "deny"]);
   assert.deepEqual(appChoices("notepad.exe").map((c) => c.label),
     ["Allow notepad.exe for this session", "Always allow notepad.exe", "Deny"]);
@@ -212,7 +228,7 @@ test("while an agent controls the screen, a Board change needs a second step tha
   const first = await revoke("g1");
   assert.equal(first.status, 428);
   const asked = await first.json();
-  assert.match(asked.error, /An agent controls the screen and is paused/);
+  assert.match(asked.error, /An agent is using your computer and is paused/);
   assert.equal(asked.waitMs, CONFIRM_WAIT_MS);
   assert.deepEqual([pauses, resumes, revoked], [1, 0, 0]);
   // Given at once it is refused, as keys an agent had already sent would be: a new token replaces it.
@@ -298,7 +314,7 @@ test("a worker can be given the screen while it works or ahead of its next task,
   assert.deepEqual(team.screenWorkers(room), ["ada"]);
   // The task's start used the waiting access, once.
   assert.deepEqual(team.screenWaiting(room), []);
-  assert.deepEqual(calls, [["enable", { input: false, minutes: 5, forSession: false }]]);
+  assert.deepEqual(calls, [["enable", { input: false, minutes: 5, forSession: false, agent: "ada" }]]);
   calls.length = 0;
   assert.deepEqual(await (await team.workerScreen(room, "ada")).status(), { enabled: false, input: false });
   // Another worker's name still reaches nothing.
@@ -368,6 +384,8 @@ test("access kept for a worker that cannot start, because another agent holds th
   assert.equal(sent.error, undefined, JSON.stringify(sent));
   await running; // the task still starts
   assert.equal(tries, 1);
+  // What the person gave is not used up by a start that failed: it is there for the next task.
+  assert.equal(team.screenWaiting(room).map((kept) => kept.name).join(), "ada");
   assert.deepEqual(team.screenRequests(room), []);
   journal({ sessionId: "s_ada", event: { type: "tool_call_finished", data: { result: { isError: true } } },
     summary: { type: "tool_finished", tool: "computer.use", qualifiedName: "computer.use", callId: "c1" } });
@@ -399,6 +417,10 @@ test("the Board shows who holds the screen and can end it, but cannot give it", 
   const page = await (await fetch(view.url)).text(), script = await (await fetch(view.url + "app.js")).text();
   assert.match(page, /id="screen-badge" hidden><\/span>/);
   assert.match(script, /Screen in use/);
+  // Every agent that has access is listed: the one on the screen, and the others with their own row.
+  assert.match(script, /held\.others/);
+  assert.match(script, /is waiting for the screen/);
+  assert.match(script, /also has screen access/);
   assert.match(script, /asks for the screen/);
   assert.match(script, /is waiting to use the screen/);
   assert.match(script, /Screen waiting/);
@@ -413,7 +435,8 @@ test("the Board shows who holds the screen and can end it, but cannot give it", 
   assert.deepEqual((await snapshot()).screenWaiting, []);
   assert.deepEqual((await snapshot()).screenAccess, held);
   assert.match(script, /api\/screen-access\/stop/);
-  assert.doesNotMatch(script, /api\/screen-access\/(?!stop)/);
+  // The one other request answers a program question; it gives no access (see the next test).
+  assert.doesNotMatch(script, /api\/screen-access\/(?!stop|answer)/);
 
   // Ending it needs the operator's key and this page's origin.
   assert.equal((await post("api/screen-access/stop", "wrong")).status, 403);
@@ -436,6 +459,174 @@ test("the Board shows who holds the screen and can end it, but cannot give it", 
     headers: { Origin: new URL(plain.url).origin, "Content-Type": "application/json", "X-OpenWorker-Write": plain.writeKey }, body: "{}" });
   assert.equal(refused.status, 409);
   assert.equal((await (await fetch(plain.url + "snapshot.json")).json()).screenAccess, undefined);
+});
+
+test("a program question is shown on the Board and answered there only through the second step", async (t) => {
+  let question = { agent: "ada", program: "Notepad.exe", path: "C:\\Users\\dev\\Notepad.exe" };
+  let controlled = true, pauses = 0, resumes = 0, back;
+  const answers = [];
+  const settings = {
+    read: () => ({ mode: "ask", editable: true }), change: () => {},
+    pauseScreen: async () => controlled ? (pauses++, async () => { resumes++; }) : undefined,
+    screenQuestion: () => question, screenBack: () => back,
+    answerApp: async (agent, answer) => {
+      if (!question || question.agent !== agent) return false;
+      answers.push([agent, answer]); question = undefined; if (answer !== "deny") back = agent;
+      return true;
+    },
+  };
+  const view = await openMailroomView(new Mailroom([]), new SessionTrace(), undefined, undefined, () => "s_lead",
+    undefined, undefined, settings);
+  t.after(() => view.close());
+  const origin = new URL(view.url).origin;
+  const snapshot = async (key) => (await fetch(view.url + "snapshot.json", key ? { headers: { "X-OpenWorker-Write": key } } : {})).json();
+  const answer = (body, confirm, key = view.writeKey) => fetch(view.url + "api/screen-access/answer", { method: "POST", body: JSON.stringify(body),
+    headers: { Origin: origin, "Content-Type": "application/json", "X-OpenWorker-Write": key, ...(confirm ? { "X-OpenWorker-Confirm": confirm } : {}) } });
+
+  // A Board that only reads gets the program's name; the one that may answer gets the path too.
+  assert.deepEqual((await snapshot()).screenQuestion, { agent: "ada", program: "Notepad.exe" });
+  assert.deepEqual((await snapshot(view.writeKey)).screenQuestion, question);
+  const page = await (await fetch(view.url)).text(), script = await (await fetch(view.url + "app.js")).text();
+  assert.match(page, /id="screen-banner" role="alert" hidden><\/div>/);
+  assert.match(script, /is paused\. It asks to click and type in /);
+  assert.match(script, /Answer needed/);
+  assert.match(script, /has the screen again/);
+
+  // It needs the operator's key, and the first step only pauses and says what will be answered.
+  assert.equal((await answer({ agent: "ada", answer: "session" }, undefined, "wrong")).status, 403);
+  const first = await answer({ agent: "ada", answer: "always" });
+  assert.equal(first.status, 428);
+  const asked = await first.json();
+  assert.match(asked.error, /^Always allow: Notepad\.exe for ada\. ada stays paused until you confirm\./);
+  assert.deepEqual([pauses, resumes, answers.length], [1, 0, 0]);
+  // A token given at once, as an agent's keys would give it, is refused.
+  assert.equal((await answer({ agent: "ada", answer: "always" }, asked.confirm)).status, 428);
+  assert.equal(answers.length, 0);
+  // Cancel answers nothing.
+  assert.equal((await answer({ agent: "ada", answer: "always" }, "cancel")).status, 409);
+  assert.equal(answers.length, 0);
+  // Anything but the three answers is refused before it reaches the terminal.
+  const second = await (await answer({ agent: "ada", answer: "forever" })).json();
+  await new Promise((done) => setTimeout(done, CONFIRM_WAIT_MS + 50));
+  assert.equal((await answer({ agent: "ada", answer: "forever" }, second.confirm)).status, 400);
+  // The question of another agent is not this one.
+  const other = await (await answer({ agent: "bob", answer: "session" })).json();
+  assert.match(other.error, /An agent is using your computer and is paused/);
+  await new Promise((done) => setTimeout(done, CONFIRM_WAIT_MS + 50));
+  assert.equal((await answer({ agent: "bob", answer: "session" }, other.confirm)).status, 409);
+  assert.equal(answers.length, 0);
+  // After the wait the confirmed answer goes through once, and the Board says the agent goes on.
+  const third = await (await answer({ agent: "ada", answer: "session" })).json();
+  await new Promise((done) => setTimeout(done, CONFIRM_WAIT_MS + 50));
+  const done = await answer({ agent: "ada", answer: "session" }, third.confirm);
+  assert.equal(done.status, 200);
+  assert.deepEqual(await done.json(), { answered: true });
+  assert.deepEqual(answers, [["ada", "session"]]);
+  assert.equal(pauses, resumes, "every pause was ended");
+  const after = await snapshot(view.writeKey);
+  assert.equal(after.screenQuestion, undefined);
+  assert.equal(after.screenBack, "ada");
+  // With no question open, and with nobody in control, there is nothing to answer.
+  const late = await (await answer({ agent: "ada", answer: "session" })).json();
+  await new Promise((done) => setTimeout(done, CONFIRM_WAIT_MS + 50));
+  assert.equal((await answer({ agent: "ada", answer: "session" }, late.confirm)).status, 409);
+  controlled = false;
+  question = { agent: "ada", program: "Notepad.exe" };
+  assert.equal((await answer({ agent: "ada", answer: "session" })).status, 409);
+  assert.deepEqual(answers, [["ada", "session"]]);
+});
+
+test("a program question is on the terminal and the Board at once, and an answer on one closes the other", async (t) => {
+  // The real terminal menu and the real Board server, wired as the session wires them.
+  const input = new PassThrough();
+  let shown = "";
+  const output = new Writable({ write(chunk, _encoding, done) { shown += chunk; done(); } });
+  const term = process.env.TERM;
+  process.env.TERM = "xterm-256color";
+  const prompter = new Prompter({ input, output, isTTY: true, color: false, interactiveChoices: true });
+  t.after(() => { prompter.close(); if (term === undefined) delete process.env.TERM; else process.env.TERM = term; });
+  const said = [], settled = [];
+  let asked, back;
+  const question = new AppQuestion({
+    choose: (labels) => prompter.choose(labels, 0),
+    closeMenu: () => prompter.withdrawApproval(),
+    settle: async (agent, _worker, app, answer) => {
+      if (!asked || asked.app !== app) throw new UsageError("not open");
+      settled.push([agent, app, answer]); asked = undefined; if (answer !== "deny") back = agent;
+    },
+    say: (line) => said.push(line),
+  });
+  const view = await openMailroomView(new Mailroom([]), new SessionTrace(), undefined, undefined, () => "s_lead", undefined, undefined, {
+    read: () => ({ mode: "ask", editable: true }), change: () => {},
+    pauseScreen: async () => asked ? async () => {} : undefined,
+    screenQuestion: () => asked ? { agent: asked.agent, program: asked.name, path: asked.app } : undefined,
+    screenBack: () => back,
+    answerApp: async (agent, answer) => { if (!asked || asked.agent !== agent) return false; await question.onBoard(asked, answer); return true; },
+  });
+  t.after(() => view.close());
+  const origin = new URL(view.url).origin;
+  const board = async () => (await fetch(view.url + "snapshot.json", { headers: { "X-OpenWorker-Write": view.writeKey } })).json();
+  const post = (body, confirm) => fetch(view.url + "api/screen-access/answer", { method: "POST", body: JSON.stringify(body),
+    headers: { Origin: origin, "Content-Type": "application/json", "X-OpenWorker-Write": view.writeKey, ...(confirm ? { "X-OpenWorker-Confirm": confirm } : {}) } });
+  const onBoard = async (body) => {
+    const first = await (await post(body)).json();
+    await new Promise((done) => setTimeout(done, CONFIRM_WAIT_MS + 50));
+    return post(body, first.confirm);
+  };
+  const ask = () => { asked = { agent: "ada", worker: true, app: "c:\\apps\\notepad.exe", name: "notepad.exe" }; back = undefined; said.length = 0; shown = ""; };
+  const menuOpen = () => until(() => /Always allow notepad\.exe/.test(shown));
+
+  // 1. Answered on the Board while the terminal menu is open: the menu closes and the terminal says what was answered.
+  ask();
+  let terminal = question.onTerminal("ada", true, asked);
+  await menuOpen();
+  assert.deepEqual((await board()).screenQuestion, { agent: "ada", program: "notepad.exe", path: "c:\\apps\\notepad.exe" });
+  assert.equal((await onBoard({ agent: "ada", answer: "always" })).status, 200);
+  await terminal; // the menu was closed by the Board, not by a key
+  assert.deepEqual(settled, [["ada", "c:\\apps\\notepad.exe", "always"]], "passed on once, not twice");
+  assert.deepEqual(said.slice(-2), ["notepad.exe is allowed from now on (answered on the Board).",
+    "ada has the screen again. Keep your hands off the keyboard and mouse until it is done. Ctrl+Alt+Escape stops it."]);
+  assert.equal((await board()).screenQuestion, undefined);
+  // The prompt is free again: the next question's menu takes keys.
+  // 2. Answered on the terminal: the Board's question goes away, and a late Board answer is refused.
+  ask(); settled.length = 0;
+  terminal = question.onTerminal("ada", true, asked);
+  await menuOpen();
+  assert.equal((await board()).screenQuestion.agent, "ada");
+  const lateStep = await (await post({ agent: "ada", answer: "deny" })).json(); // the Board's dialog is open
+  input.write("\r"); // Enter on the first choice: allow for this session
+  await terminal;
+  assert.deepEqual(settled, [["ada", "c:\\apps\\notepad.exe", "session"]]);
+  assert.equal(said.at(-2), "notepad.exe is allowed for this session.");
+  const after = await board();
+  assert.equal(after.screenQuestion, undefined, "gone from the Board");
+  assert.equal(after.screenBack, "ada");
+  await new Promise((done) => setTimeout(done, CONFIRM_WAIT_MS + 50));
+  const late = await post({ agent: "ada", answer: "deny" }, lateStep.confirm);
+  assert.equal(late.status, 409);
+  assert.match((await late.json()).error, /no longer open/);
+  assert.equal(settled.length, 1, "the terminal's answer stands");
+  // 3. Denied on the Board while the menu is open: closed, and no hand-back line.
+  ask(); settled.length = 0;
+  terminal = question.onTerminal("ada", true, asked);
+  await menuOpen();
+  assert.equal((await onBoard({ agent: "ada", answer: "deny" })).status, 200);
+  await terminal;
+  assert.equal(said.at(-1), "notepad.exe was not allowed (answered on the Board).");
+  assert.equal((await board()).screenBack, undefined);
+  // 4. Answered on the Board while the terminal shows no menu (it is busy with something else): one line is printed.
+  ask(); settled.length = 0;
+  assert.equal((await onBoard({ agent: "ada", answer: "session" })).status, 200);
+  assert.deepEqual(said, ["notepad.exe is allowed for this session (answered on the Board).",
+    "ada has the screen again. Keep your hands off the keyboard and mouse until it is done. Ctrl+Alt+Escape stops it."]);
+  // 5. Escape on the terminal is a no, and the Board's question goes away too.
+  ask(); settled.length = 0;
+  terminal = question.onTerminal("ada", true, asked);
+  await menuOpen();
+  input.write("q");
+  await terminal;
+  assert.deepEqual(settled, [["ada", "c:\\apps\\notepad.exe", "deny"]]);
+  assert.equal((await board()).screenQuestion, undefined);
 });
 
 const engine = { skip: skipWithoutHost || (process.platform !== "win32" && "Computer use needs Windows"), timeout: 120_000 };

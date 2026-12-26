@@ -1,8 +1,8 @@
 //! Manual acceptance on a real Windows desktop, written as an application built
 //! with this SDK would be. Ignored by default: it covers the primary display with
-//! a harmless test window for about two minutes and sends real mouse and keyboard
+//! a harmless test window for about four minutes and sends real mouse and keyboard
 //! input to it. It allows and denies the test window as a person would, pauses
-//! input while a question waits, and leaves one question unanswered. No model is called: a stand-in on localhost
+//! input while a question waits, and answers one question late. No model is called: a stand-in on localhost
 //! plays the model and records what the engine sent it.
 //!
 //! Build the test window first, then run this test alone:
@@ -296,7 +296,7 @@ async fn asked(screen: &ComputerUse) -> ComputerAppRequest {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "covers the primary display and sends real input for about two minutes; run by hand"]
+#[ignore = "covers the primary display and sends real input for about four minutes; run by hand"]
 async fn a_real_desktop_is_observed_clicked_typed_and_stopped() {
     let program = PathBuf::from(env!("CARGO_BIN_EXE_openworker-harness"));
     let fixture = program.parent().unwrap().join("examples/fixture.exe");
@@ -488,12 +488,22 @@ async fn a_real_desktop_is_observed_clicked_typed_and_stopped() {
     );
 
     // 4. A program the person allowed earlier comes with the grant: no question.
-    //    While the application asks the person something else, input is refused.
+    //    While the application asks the person something else, an input call
+    //    waits for that to end. It types nothing itself: the model looks again.
     let apps = [request.app.clone()];
     window.bring_to_front();
     let with = screen.enable_with_apps(grant, &apps).await.unwrap();
     assert_eq!(with.apps, apps);
     screen.pause().await.unwrap();
+    let person = {
+        let screen = session.computer_use();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            assert!(screen.status().await.unwrap().paused);
+            screen.resume().await.unwrap();
+        })
+    };
+    let began = std::time::Instant::now();
     let steps = turn(
         &session,
         &seen,
@@ -501,18 +511,25 @@ async fn a_real_desktop_is_observed_clicked_typed_and_stopped() {
         &[Step::Observe, Step::Type(" no"), Step::Say("Waiting.")],
     )
     .await;
+    person.await.unwrap();
+    assert!(
+        began.elapsed() >= Duration::from_secs(8),
+        "the call did not wait"
+    );
     assert!(
         steps[1].image.is_some(),
         "looking is still allowed while paused"
     );
     let paused = result(&steps[2]);
-    assert!(paused.contains("waiting_for_person"), "{paused}");
+    assert!(
+        paused.contains("\"input_dispatched\":false") && !paused.contains("waiting_for_person"),
+        "{paused}"
+    );
     assert_eq!(
         window.ask("read")["text"],
         TYPED,
         "typed while a question was waiting"
     );
-    screen.resume().await.unwrap();
     window.bring_to_front();
     assert!(!screen.enable_with_apps(grant, &apps).await.unwrap().paused);
     let steps = turn(
@@ -535,10 +552,22 @@ async fn a_real_desktop_is_observed_clicked_typed_and_stopped() {
     assert!(screen.status().await.unwrap().app_request.is_none());
     assert_eq!(window.ask("read")["text"], format!("{TYPED} again"));
 
-    // 5. A question nobody answers: the call gives up after 45 seconds, the turn
-    //    ends, and the question stays open with the access. A late yes counts.
+    // 5. A question the person answers late: the call waits for them, past the
+    //    75 seconds the engine gives other tools, and the same turn goes on.
     window.bring_to_front();
     assert!(screen.enable(grant).await.unwrap().enabled);
+    let person = {
+        let screen = session.computer_use();
+        let app = request.app.clone();
+        tokio::spawn(async move {
+            let late = asked(&screen).await;
+            assert_eq!(late.app, app);
+            tokio::time::sleep(Duration::from_secs(80)).await;
+            let open = screen.status().await.unwrap();
+            assert!(open.enabled && open.paused, "{open:?}");
+            screen.answer_app(&late.app, true).await.unwrap();
+        })
+    };
     let began = std::time::Instant::now();
     let steps = turn(
         &session,
@@ -547,45 +576,24 @@ async fn a_real_desktop_is_observed_clicked_typed_and_stopped() {
         &[
             Step::Observe,
             Step::Type("?"),
-            Step::Say("Nobody answered."),
+            Step::Observe,
+            Step::Type("!"),
+            Step::Say("Done."),
         ],
     )
     .await;
+    person.await.unwrap();
     let waited = began.elapsed();
+    assert!(waited >= Duration::from_secs(80), "{waited:?}");
+    let allowed = result(&steps[2]);
     assert!(
-        waited >= Duration::from_secs(40) && waited < Duration::from_secs(70),
-        "{waited:?}"
+        allowed.contains("app_allowed") && allowed.contains("\"input_dispatched\":false"),
+        "{allowed}"
     );
     assert!(
-        result(&steps[2]).contains("app_not_approved"),
+        result(&steps[4]).contains("\"input_dispatched\":true"),
         "{}",
-        result(&steps[2])
-    );
-    let open = screen.status().await.unwrap();
-    assert!(open.enabled && open.paused, "{open:?}");
-    let late = open
-        .app_request
-        .expect("the question was dropped with the turn");
-    assert_eq!(late.app, request.app);
-    assert_eq!(window.ask("read")["text"], format!("{TYPED} again"));
-    screen.answer_app(&late.app, true).await.unwrap();
-    let answered = screen.status().await.unwrap();
-    assert!(
-        answered.enabled && !answered.paused && answered.apps == apps,
-        "{answered:?}"
-    );
-    window.bring_to_front();
-    let steps = turn(
-        &session,
-        &seen,
-        &script,
-        &[Step::Observe, Step::Type("!"), Step::Say("Done.")],
-    )
-    .await;
-    assert!(
-        result(&steps[2]).contains("\"input_dispatched\":true"),
-        "{}",
-        result(&steps[2])
+        result(&steps[4])
     );
     assert_eq!(window.ask("read")["text"], format!("{TYPED} again!"));
     assert_eq!(

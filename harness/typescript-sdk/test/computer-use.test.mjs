@@ -36,6 +36,11 @@ test("enable sends an explicit, bounded grant", async () => {
   assert.deepEqual(await screen.enable({ input: true, minutes: 1 }), { enabled: true, input: true, forSession: false, secondsLeft: 60, paused: false, apps: [] });
   assert.deepEqual(await screen.enable({ input: false, minutes: 1440 }), { enabled: true, input: false, forSession: false, secondsLeft: 86400, paused: false, apps: [] });
   assert.deepEqual(await screen.enable({ input: false, minutes: 1.5 }), { enabled: true, input: false, forSession: false, secondsLeft: 90, paused: false, apps: [] });
+  // The agent's name, for the mark on the desktop.
+  await screen.enable({ input: false, agent: " implementer-1 " });
+  assert.deepEqual(sent.pop().request, { action: "enable", share_with_model: true, allow_input: false, duration_seconds: 300, scope: "turn", agent: "implementer-1" });
+  for (const agent of ["", "  ", "two\nlines", "x".repeat(41), 7])
+    await assert.rejects(screen.enable({ input: false, agent }), /agent is a name/, String(agent));
   assert.deepEqual(sent.map((m) => m.request), [
     { action: "enable", share_with_model: true, allow_input: false, duration_seconds: 300, scope: "turn" },
     { action: "enable", share_with_model: true, allow_input: true, duration_seconds: 60, scope: "turn" },

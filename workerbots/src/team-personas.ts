@@ -51,6 +51,11 @@ export type TeamStaffing = {
   canAdd: boolean;
   /** Present when workers on this engine can be given the screen. `roles` is the role switch; no list means every role. */
   computerUse?: {roles?: string[]};
+  /**
+   * What the Lead reads about the screen, in words: `computerUse` alone is an empty object when
+   * every role is covered, and a model reads that as "nobody has access".
+   */
+  screen?: {rule: string; workers: Record<string,string>};
 };
 
 export function customRole(args: Record<string,Json>): CustomRole {

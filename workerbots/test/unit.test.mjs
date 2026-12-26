@@ -869,7 +869,10 @@ test("runtime events become the smaller set the CLI shows", () => {
   assert.deepEqual(t.apply(ev("tool_started", {}, { type: "tool_started", tool: "update_plan", callId: "c4", arguments: {} })), []);
   assert.equal(t.apply(ev("interaction_resolved", { kind: "question", origin: "question_policy" }))[0].type, "notice");
   assert.deepEqual(t.apply(ev("model_usage", { input_tokens: 10, output_tokens: 2, cached_input_tokens: 4 })), [{ type: "usage", inputTokens: 10, outputTokens: 2, cachedInputTokens: 4 }]);
-  assert.deepEqual(t.apply(ev("x", {}, { type: "model_attempt_finished", attemptId: "1", status: "failed", failure: "overloaded" })), [{ type: "retry", reason: "overloaded" }]);
+  assert.deepEqual(t.apply(ev("x", {}, { type: "model_attempt_finished", attemptId: "1", status: "failed", failure: "overloaded" })), [{ type: "retry", reason: "overloaded", again: false }]);
+  // Only a kind of failure the engine sends again is announced as "Trying again."
+  assert.deepEqual(t.apply(ev("x", {}, { type: "model_attempt_finished", attemptId: "2", status: "failed", failure: "transport" })), [{ type: "retry", reason: "transport", again: true }]);
+  assert.deepEqual(t.apply(ev("x", {}, { type: "model_attempt_finished", attemptId: "3", status: "failed", failure: "configuration" })), [{ type: "retry", reason: "configuration", again: false }]);
   assert.equal(t.apply(ev("compaction"))[0].type, "notice");
   assert.deepEqual(t.apply(ev("x", {}, { type: "plan_updated", plan: ["a"] })), [{ type: "plan", plan: ["a"] }]);
 });
@@ -881,6 +884,16 @@ test("decisions made for the person are shown; their own are not repeated", () =
   assert.deepEqual(t.apply(ev("interaction_resolved", {}, null, d("app_policy", "allow"))), []);
   assert.deepEqual(t.apply(ev("interaction_resolved", {}, null, d("reviewer", "allow", "routine edit"))), [{ type: "decision", tool: "write_file", origin: "reviewer", verdict: "allow", reason: "routine edit" }]);
   assert.equal(t.apply(ev("interaction_resolved", {}, null, d("hard_policy", "deny")))[0].verdict, "deny");
+});
+
+test("a failed model request says 'Trying again.' only for a failure the engine sends again", () => {
+  const out = memory();
+  const screen = new Screen(out.stream, { style: plain, spinner: false, reasoning: false });
+  screen.event({ type: "retry", reason: "transport", again: true });
+  screen.event({ type: "retry", reason: "configuration", again: false });
+  screen.settle();
+  assert.match(out.text, /failed \(transport\)\. Trying again\./);
+  assert.match(out.text, /failed \(configuration\)\.(?! Trying)/);
 });
 
 test("the screen keeps the agent's words and the tool lines apart", () => {

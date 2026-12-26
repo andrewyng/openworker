@@ -50,7 +50,14 @@ The registry's optional `Tool::control`, `revoke`, `turn_finished`,
 `model_context`, and `images_allowed` hooks are
 tools-SDK extension points, not a new stable embedded OpenWorker harness SDK.
 
-One conversation can hold access in a runtime process. Lease: five minutes by default,
+Several conversations can have access in a runtime process (at most 32), and
+one of them is on the screen at a time. A conversation takes the screen with a
+`computer.use` call and keeps it while it is at work: until its turn ends, or
+45 seconds pass without a call of its. A call made while another conversation
+is on the screen waits in line, first come first served, for up to two minutes,
+and is then refused with `screen_busy`; its access is unchanged. `status`
+reports `using` and `waiting` to the app. The line is per runtime process: two
+processes on one machine do not see each other. Lease: five minutes by default,
 primary display only, memory-only; no automatic renewal. The app may supply an
 optional integer `duration_seconds` on `enable` (60–86,400 seconds). Omission
 defaults to 300 seconds; invalid values reject without replacing the active
@@ -101,8 +108,10 @@ reach, checked last, just before it is sent:
   `name_version_architecture_resource_publisher` is shortened to
   `name_publisher`, so the identity survives an update. A folder shaped like
   that anywhere else is left as it is. A program the lease does not hold opens a
-  question: the call waits up to 45 seconds, `status` reports
+  question: the call waits up to two minutes for the answer, `status` reports
   `app_request {app, name}`, and one `tool_progress` event carries the same.
+  When the person allows the program the call returns `app_allowed` with
+  `input_dispatched:false`: nothing was typed, and the model observes again.
 
 Control requests added for this:
 
@@ -110,7 +119,7 @@ Control requests added for this:
 |---|---|
 | `{"action":"enable", ..., "apps":[paths]}` | Up to 256 lower-case full paths the person allowed earlier. Stored by the app, never by the engine |
 | `{"action":"answer_app","app":path,"allow":bool}` | The person's answer to the open question. Refused when no such question is open |
-| `{"action":"hold"}` / `{"action":"release"}` | The app is asking the person something. While any hold is open, input from every session is refused (`waiting_for_person`); observing is allowed. A hold belongs to the session that sent it and is dropped when that session is revoked |
+| `{"action":"hold"}` / `{"action":"release"}` | The app is asking the person something. While any hold is open, no session's input is sent and observing is allowed. An input call made meanwhile waits up to two minutes for the last hold to go, then returns `input_dispatched:false`; after two minutes it is refused (`waiting_for_person`). A hold belongs to the session that sent it and is dropped when that session is revoked |
 
 `status` also returns `paused` and `apps`. The model's own access facts carry
 file names only (`allowed_apps`, `waiting_for_app`), never paths. The journal
@@ -118,6 +127,24 @@ records `answer_app` with the file name and the answer, `enable` with the
 number of apps passed, and each `hold` and `release`. `hold`, `release` and
 `answer_app` leave the lease as it was, so they do not drop a screenshot the
 model has not been sent yet (`Tool::control_keeps_images`).
+
+A call that waits for the person ends at once when the lease ends (stop key,
+`disable`, deadline, lock) or the turn is cancelled. The lease's time keeps
+running while it waits. The engine ends other native tool calls after 75
+seconds; a tool states a longer limit with `Tool::call_time_limit`, at most one
+hour, and `computer.use` does so to cover this wait.
+
+While the agent is at work the tool draws a mark on the primary display for the
+person: a thin frame and a small pill of text at the top centre, blue while it
+may click and type, amber while it is paused for the person (a hold or an open
+program question, which the pill names), grey for view-only access. It fades in
+and out. At work means a `computer.use` call is running or one
+ended less than 45 seconds ago in a turn that has not finished. A lease that is
+given and not in use shows no mark, so an app still has to say that access is
+on. An open program question shows the amber mark until it is answered. Windows leaves the mark out of every capture
+(`WDA_EXCLUDEFROMCAPTURE`), so the model does not see it; where Windows refuses
+that setting the mark is not shown. Clicks pass through it and it never takes
+the keyboard. An app does not have to do anything for it.
 
 A turn-scoped lease is kept past a completed turn while a program question is
 open. The engine does not pause input for its own approval requests: an app
