@@ -426,3 +426,46 @@ def test_background_unknown_task_errors(executor):
     assert (
         "unknown task" in reg.execute("shell_task_kill", {"task_id": "bg-99"})["error"]
     )
+
+
+@pytest.mark.skipif(not _WIN, reason="Windows PowerShell console output encoding")
+def test_powershell_utf8_console_output(executor):
+    # A sandbox runner can have a different console from the test process.
+    code_page = executor.run("[Console]::OutputEncoding.CodePage")
+    assert code_page["exit_code"] == 0, code_page
+    if code_page["output"].strip() != "65001":
+        pytest.skip("requires a UTF-8 output console")
+    # ASCII input isolates decoding even when PowerShell reads another code page.
+    command = "Write-Output (-join ([char]0xD55C, [char]0xAE00, [char]0x2713))"
+    result = executor.run(command)
+    assert result["exit_code"] == 0, result
+    assert "한글✓" in result["output"]
+
+    reg = ToolRegistry()
+    reg.register_all(shell_tools(executor))
+    task = reg.execute("run_shell", {"command": command, "run_in_background": True})
+    output, result = _poll_output(reg, task["task_id"], until_status="exited")
+    assert result["exit_code"] == 0, result
+    assert "한글✓" in output
+
+
+@pytest.mark.parametrize("code_page", [65001, 949, 0])
+def test_shell_output_respects_utf8_console_without_changing_stdin(monkeypatch, code_page):
+    import ctypes
+    import io
+    from types import SimpleNamespace
+
+    from coworker.sandbox.runner import executor as runner
+
+    monkeypatch.setattr(runner, "_IS_WINDOWS", True)
+    kernel = SimpleNamespace(GetConsoleOutputCP=lambda: code_page)
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=kernel), raising=False)
+    encoding = "utf-8" if code_page == 65001 else "cp949"
+    data = "한글".encode(encoding) + b"\xff"
+    with (
+        io.TextIOWrapper(io.BytesIO(data), encoding="cp949", errors="replace") as stdout,
+        io.TextIOWrapper(io.BytesIO(), encoding="cp949") as stdin,
+    ):
+        runner._configure_shell_output(SimpleNamespace(stdout=stdout, stdin=stdin))
+        assert stdout.read() == "한글\ufffd"
+        assert stdin.encoding == "cp949"
