@@ -781,6 +781,7 @@ _OVERFLOW_MARKERS = (
     # length currently available to the model".
     "longer than the context length",
     "input is too long",
+    "input tokens exceed the configured limit",  # Azure
     "too many tokens",
     "input length and `max_tokens` exceed",
     "exceeds the maximum number of tokens",
