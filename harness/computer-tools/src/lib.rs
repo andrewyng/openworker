@@ -642,6 +642,8 @@ impl State {
         self.last_end.push((session, reason));
     }
     /// Ends every agent's permission: the stop key, a lock, a sleep.
+    /// Only Windows has those; elsewhere nothing but the tests calls it.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn end(&mut self, reason: &'static str) {
         for lease in std::mem::take(&mut self.leases) {
             self.record(lease.session, reason);
@@ -1468,6 +1470,7 @@ mod tests {
             assert!(Action::parse(args).is_err());
         }
     }
+    #[cfg(windows)]
     #[test]
     fn the_facts_given_to_the_model_do_not_change_from_call_to_call() {
         let tool = Computer::default();
