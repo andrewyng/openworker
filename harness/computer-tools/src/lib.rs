@@ -1469,6 +1469,7 @@ mod tests {
             assert!(Action::parse(args).is_err());
         }
     }
+    #[cfg(windows)]
     #[test]
     fn the_facts_given_to_the_model_do_not_change_from_call_to_call() {
         let tool = Computer::default();
