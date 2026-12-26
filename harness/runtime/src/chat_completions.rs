@@ -75,6 +75,49 @@ fn content(value: &Value) -> Result<Value, Error> {
     Ok(json!(blocks))
 }
 
+/// Where the image returned by a tool call goes in the projected messages.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToolImages {
+    /// Chat Completions on the wire: a `tool` message carries text only, so
+    /// the image follows in a `user` message after the tool results.
+    FollowingUserMessage,
+    /// Intermediate projection for native Gemini, which attaches the image to
+    /// its own function response.
+    InToolMessage,
+}
+
+const IMAGE_FOLLOWS: &str = "The image returned by this tool call follows in the next message.";
+
+/// Split a tool output into text for the `tool` message and its image blocks.
+fn tool_output(value: &Value) -> Result<(Value, Vec<Value>), Error> {
+    let converted = content(value)?;
+    let Some(blocks) = converted.as_array() else {
+        return Ok((converted, vec![]));
+    };
+    if !blocks.iter().any(|b| b["type"] == "image_url") {
+        return Ok((converted, vec![]));
+    }
+    let (images, rest): (Vec<Value>, Vec<Value>) = blocks
+        .iter()
+        .cloned()
+        .partition(|b| b["type"] == "image_url");
+    if rest.iter().any(|b| b["type"] != "text") {
+        return Ok((json!(rest), images));
+    }
+    let text = rest
+        .iter()
+        .filter_map(|b| b["text"].as_str())
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = if text.is_empty() {
+        IMAGE_FOLLOWS.to_owned()
+    } else {
+        text
+    };
+    Ok((json!(text), images))
+}
+
 pub fn body(
     model: &str,
     instructions: &str,
@@ -104,8 +147,59 @@ pub fn body_with_binding(
     format: Option<&Value>,
     binding: Option<&str>,
 ) -> Result<Value, Error> {
+    build(
+        model,
+        instructions,
+        history,
+        tools,
+        max_tokens,
+        format,
+        binding,
+        ToolImages::FollowingUserMessage,
+    )
+}
+
+/// The message projection native Gemini converts from. Tool images stay on
+/// their tool message so Gemini can attach them to the function response.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gemini_projection(
+    model: &str,
+    instructions: &str,
+    history: &[Value],
+    tools: &[Value],
+    max_tokens: usize,
+    format: Option<&Value>,
+    binding: Option<&str>,
+) -> Result<Value, Error> {
+    build(
+        model,
+        instructions,
+        history,
+        tools,
+        max_tokens,
+        format,
+        binding,
+        ToolImages::InToolMessage,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build(
+    model: &str,
+    instructions: &str,
+    history: &[Value],
+    tools: &[Value],
+    max_tokens: usize,
+    format: Option<&Value>,
+    binding: Option<&str>,
+    tool_images: ToolImages,
+) -> Result<Value, Error> {
     let mut messages = vec![json!({"role":"system","content":instructions})];
     let mut pending = BTreeSet::new();
+    let mut names = BTreeMap::new();
+    // Images wait until every result of the same assistant turn is written:
+    // tool messages must directly follow the assistant message that called them.
+    let mut images: Vec<Value> = vec![];
     let mut seen = BTreeSet::new();
     let mut signatures = BTreeMap::new();
     for item in history.iter().filter(|item| item["type"] == "reasoning") {
@@ -151,7 +245,9 @@ pub fn body_with_binding(
                 {
                     return Err(config());
                 }
-                let mut call = json!({"id":id,"type":"function","function":{"name":item["name"].as_str().ok_or_else(config)?,"arguments":arguments}});
+                let name = item["name"].as_str().ok_or_else(config)?;
+                names.insert(id, name);
+                let mut call = json!({"id":id,"type":"function","function":{"name":name,"arguments":arguments}});
                 if let Some(signature) = signatures.remove(&("tool_call", id)) {
                     call["extra_content"] = json!({"google":{"thought_signature":signature}});
                 }
@@ -170,9 +266,19 @@ pub fn body_with_binding(
                 if !pending.remove(id) {
                     return Err(config());
                 }
-                messages.push(
-                    json!({"role":"tool","tool_call_id":id,"content":content(&item["output"])?}),
-                );
+                let (text, found) = match tool_images {
+                    ToolImages::FollowingUserMessage => tool_output(&item["output"])?,
+                    ToolImages::InToolMessage => (content(&item["output"])?, vec![]),
+                };
+                messages.push(json!({"role":"tool","tool_call_id":id,"content":text}));
+                if !found.is_empty() {
+                    let name = names.get(id).copied().unwrap_or("tool");
+                    images.push(json!({"type":"text","text":format!("Image returned by the {name} tool call {id}.")}));
+                    images.extend(found);
+                }
+                if pending.is_empty() && !images.is_empty() {
+                    messages.push(json!({"role":"user","content":std::mem::take(&mut images)}));
+                }
             }
             Some("message") | None => {
                 if !pending.is_empty() {
@@ -952,6 +1058,282 @@ mod tests {
         )
         .is_err());
     }
+    const PNG: &str = "data:image/png;base64,iVBORw0KGgo=";
+    const JPEG: &str = "data:image/jpeg;base64,/9j/2Q==";
+    fn call(id: &str) -> Value {
+        json!({"type":"function_call","call_id":id,"name":"computer__use","arguments":"{}"})
+    }
+    fn image_output(id: &str, text: &str, url: &str) -> Value {
+        json!({"type":"function_call_output","call_id":id,"output":[
+            {"type":"input_text","text":text},
+            {"type":"input_image","image_url":url,"detail":"high"}
+        ]})
+    }
+    fn messages(history: &[Value]) -> Vec<Value> {
+        body("fixture", "system", history, &[], 100, None).unwrap()["messages"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn tool_image_follows_text_only_tool_message() {
+        let m = messages(&[
+            json!({"role":"user","content":"Look at the screen"}),
+            call("t1"),
+            image_output("t1", "{\"ephemeral_image\":{\"id\":\"img_1\"}}", PNG),
+        ]);
+        assert_eq!(m.len(), 5);
+        assert_eq!(
+            m[3],
+            json!({"role":"tool","tool_call_id":"t1","content":"{\"ephemeral_image\":{\"id\":\"img_1\"}}"})
+        );
+        assert_eq!(m[4]["role"], "user");
+        assert_eq!(
+            m[4]["content"],
+            json!([
+                {"type":"text","text":"Image returned by the computer__use tool call t1."},
+                {"type":"image_url","image_url":{"url":PNG}}
+            ])
+        );
+        // No tool message may carry anything but text.
+        assert!(m
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .all(|m| m["content"].is_string()));
+    }
+
+    #[test]
+    fn text_only_tool_results_are_unchanged() {
+        let m = messages(&[
+            json!({"role":"user","content":"Hi"}),
+            call("t1"),
+            json!({"type":"function_call_output","call_id":"t1","output":"ok"}),
+            call("t2"),
+            json!({"type":"function_call_output","call_id":"t2","output":[{"type":"input_text","text":"parts"}]}),
+        ]);
+        assert_eq!(m.len(), 6);
+        assert_eq!(
+            m[3],
+            json!({"role":"tool","tool_call_id":"t1","content":"ok"})
+        );
+        assert_eq!(
+            m[5],
+            json!({"role":"tool","tool_call_id":"t2","content":[{"type":"text","text":"parts"}]})
+        );
+        assert!(m.iter().filter(|m| m["role"] == "user").count() == 1);
+    }
+
+    #[test]
+    fn parallel_tool_results_stay_together_before_the_image() {
+        for image_first in [true, false] {
+            let (a, b) = if image_first {
+                (
+                    image_output("t1", "shot", JPEG),
+                    json!({"type":"function_call_output","call_id":"t2","output":"plain"}),
+                )
+            } else {
+                (
+                    json!({"type":"function_call_output","call_id":"t1","output":"plain"}),
+                    image_output("t2", "shot", JPEG),
+                )
+            };
+            let m = messages(&[
+                json!({"role":"user","content":"Go"}),
+                call("t1"),
+                call("t2"),
+                a,
+                b,
+            ]);
+            let roles: Vec<_> = m.iter().map(|m| m["role"].as_str().unwrap()).collect();
+            assert_eq!(
+                roles,
+                ["system", "user", "assistant", "tool", "tool", "user"]
+            );
+            assert_eq!(m[2]["tool_calls"].as_array().unwrap().len(), 2);
+            assert_eq!(m[3]["tool_call_id"], "t1");
+            assert_eq!(m[4]["tool_call_id"], "t2");
+            assert_eq!(m[5]["content"][1]["image_url"]["url"], JPEG);
+            assert_eq!(m[5]["content"].as_array().unwrap().len(), 2);
+        }
+    }
+
+    #[test]
+    fn two_images_in_one_turn_share_one_labelled_user_message() {
+        let m = messages(&[
+            json!({"role":"user","content":"Go"}),
+            call("t1"),
+            call("t2"),
+            image_output("t1", "first", PNG),
+            image_output("t2", "second", JPEG),
+        ]);
+        assert_eq!(m.len(), 6);
+        let parts = m[5]["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 4);
+        assert!(parts[0]["text"].as_str().unwrap().ends_with("call t1."));
+        assert_eq!(parts[1]["image_url"]["url"], PNG);
+        assert!(parts[2]["text"].as_str().unwrap().ends_with("call t2."));
+        assert_eq!(parts[3]["image_url"]["url"], JPEG);
+    }
+
+    #[test]
+    fn image_message_precedes_later_turns_in_order() {
+        let m = messages(&[
+            json!({"role":"user","content":"Go"}),
+            call("t1"),
+            image_output("t1", "shot", PNG),
+            json!({"role":"assistant","content":"I see a window"}),
+            json!({"role":"user","content":"Click it"}),
+            call("t2"),
+            json!({"type":"function_call_output","call_id":"t2","output":"clicked"}),
+        ]);
+        let roles: Vec<_> = m.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(
+            roles,
+            [
+                "system",
+                "user",
+                "assistant",
+                "tool",
+                "user",
+                "assistant",
+                "user",
+                "assistant",
+                "tool"
+            ]
+        );
+        assert_eq!(m[4]["content"][1]["type"], "image_url");
+        assert_eq!(m[6]["content"], "Click it");
+        // A call right after the image message starts a new assistant message.
+        let m = messages(&[
+            json!({"role":"user","content":"Go"}),
+            call("t1"),
+            image_output("t1", "shot", PNG),
+            call("t2"),
+            json!({"type":"function_call_output","call_id":"t2","output":"clicked"}),
+        ]);
+        let roles: Vec<_> = m.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(
+            roles,
+            [
+                "system",
+                "user",
+                "assistant",
+                "tool",
+                "user",
+                "assistant",
+                "tool"
+            ]
+        );
+        assert_eq!(m[5]["tool_calls"][0]["id"], "t2");
+    }
+
+    #[test]
+    fn expired_tool_image_is_plain_text_without_an_extra_message() {
+        let m = messages(&[
+            json!({"role":"user","content":"Go"}),
+            call("t1"),
+            json!({"type":"function_call_output","call_id":"t1","output":"{\"ephemeral_image\":{\"id\":\"img_1\"}}\nScreenshot pixels are no longer available in this request"}),
+        ]);
+        assert_eq!(m.len(), 4);
+        assert!(m[3]["content"]
+            .as_str()
+            .unwrap()
+            .contains("no longer available"));
+    }
+
+    #[test]
+    fn tool_image_keeps_media_type_and_never_leaves_empty_tool_content() {
+        for url in [PNG, JPEG] {
+            let m = messages(&[
+                json!({"role":"user","content":"Go"}),
+                call("t1"),
+                image_output("t1", "", url),
+            ]);
+            assert_eq!(m[3]["content"], IMAGE_FOLLOWS);
+            assert_eq!(m[4]["content"][1]["image_url"]["url"], url);
+        }
+        let only_image = json!({"type":"function_call_output","call_id":"t1","output":[{"type":"input_image","image_url":PNG}]});
+        let m = messages(&[
+            json!({"role":"user","content":"Go"}),
+            call("t1"),
+            only_image,
+        ]);
+        assert_eq!(m[3]["content"], IMAGE_FOLLOWS);
+        assert_eq!(m[4]["content"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn google_compatible_endpoint_gets_the_same_tool_image_shape() {
+        let binding = replay_binding(
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            "gemini-fixture",
+            Some("identity-1"),
+        );
+        let mut d = Decoder::with_binding(binding.clone(), true);
+        d.event(&chunk(
+            json!({"role":"assistant","tool_calls":[signed_call("call-1")]}),
+            Value::Null,
+        ))
+        .unwrap();
+        d.event(&chunk(json!({"role":"assistant"}), json!("stop")))
+            .unwrap();
+        d.done().unwrap();
+        let mut history = vec![json!({"role":"user","content":"Look"})];
+        history.extend(d.finish().unwrap().output);
+        history.push(image_output("call-1", "shot", PNG));
+        let request = body_with_binding(
+            "gemini-fixture",
+            "Instructions",
+            &history,
+            &[],
+            100,
+            None,
+            Some(&binding),
+        )
+        .unwrap();
+        let m = request["messages"].as_array().unwrap();
+        assert_eq!(
+            m[2]["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+            "OPAQUE_SIGNATURE"
+        );
+        assert_eq!(
+            m[3],
+            json!({"role":"tool","tool_call_id":"call-1","content":"shot"})
+        );
+        assert_eq!(m[4]["role"], "user");
+        assert_eq!(m[4]["content"][1]["image_url"]["url"], PNG);
+    }
+
+    #[test]
+    fn gemini_projection_keeps_the_image_on_the_tool_message() {
+        let history = [
+            json!({"role":"user","content":"Look"}),
+            call("t1"),
+            image_output("t1", "shot", PNG),
+        ];
+        let request =
+            gemini_projection("fixture", "system", &history, &[], 100, None, None).unwrap();
+        let m = request["messages"].as_array().unwrap();
+        assert_eq!(m.len(), 4);
+        assert_eq!(m[3]["content"][0], json!({"type":"text","text":"shot"}));
+        assert_eq!(m[3]["content"][1]["image_url"]["url"], PNG);
+    }
+
+    #[test]
+    fn user_attachment_images_are_unchanged_next_to_tool_images() {
+        let m = messages(&[
+            json!({"role":"user","content":[{"type":"input_text","text":"Compare"},{"type":"input_image","image_url":JPEG}]}),
+            call("t1"),
+            image_output("t1", "shot", PNG),
+        ]);
+        assert_eq!(
+            m[1]["content"],
+            json!([{"type":"text","text":"Compare"},{"type":"image_url","image_url":{"url":JPEG}}])
+        );
+        assert_eq!(m[4]["content"][1]["image_url"]["url"], PNG);
+    }
+
     #[test]
     fn roundtrip_tools_and_images() {
         let input = vec![

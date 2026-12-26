@@ -197,6 +197,7 @@ impl Model {
         }
         self.request(instructions, history, tools, limit as usize, None, tx)
             .await
+            .map_err(|e| crate::provider::tool_image_rejection(history, e))
     }
     pub async fn next(
         &self,
@@ -220,6 +221,7 @@ impl Model {
         }
         self.request(instructions, history, tools, 8192, None, tx)
             .await
+            .map_err(|e| crate::provider::tool_image_rejection(history, e))
     }
     async fn request(
         &self,
@@ -650,7 +652,7 @@ impl Model {
                 &self.name,
                 self.connection.as_ref().map(|(_, s)| s.identity.as_str()),
             );
-            let history = crate::chat_completions::body_with_binding(
+            let history = crate::chat_completions::gemini_projection(
                 &self.name,
                 instructions,
                 history,
@@ -1389,12 +1391,16 @@ pub fn public_items(items: &[Value]) -> Vec<Value> {
         .filter(|item| item["type"] != "reasoning")
         .map(|item| {
             let mut item = item.clone();
-            if let Some(blocks) = item["content"].as_array_mut() {
-                for block in blocks {
-                    if block["type"] == "input_image" {
-                        *block = json!({"type":"input_image","content_withheld":true});
-                    } else if block["type"] == "input_file" {
-                        *block = json!({"type":"input_file","filename":block["filename"],"content_withheld":true});
+            // A user message keeps its files in `content`; a tool result keeps
+            // its images (a screenshot, for one) in `output`.
+            for field in ["content", "output"] {
+                if let Some(blocks) = item.get_mut(field).and_then(Value::as_array_mut) {
+                    for block in blocks {
+                        if block["type"] == "input_image" {
+                            *block = json!({"type":"input_image","content_withheld":true});
+                        } else if block["type"] == "input_file" {
+                            *block = json!({"type":"input_file","filename":block["filename"],"content_withheld":true});
+                        }
                     }
                 }
             }
