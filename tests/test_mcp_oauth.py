@@ -372,3 +372,24 @@ async def test_provider_seeds_and_persists_oauth_metadata(tmp_path):
     )
     await auth._initialize()
     assert str(auth.context.oauth_metadata.token_endpoint) == md["token_endpoint"]
+
+
+@pytest.mark.asyncio
+async def test_loaded_token_expires_during_an_open_session(tmp_path, monkeypatch):
+    store = SecretStore(tmp_path / "tokens.json")
+    store.put("mcp-oauth:example", {"oauth_metadata": {
+        "issuer": "https://example.org",
+        "authorization_endpoint": "https://example.org/authorize",
+        "token_endpoint": "https://example.org/token",
+    }})
+    storage = mcp_oauth.SecretStoreTokenStorage("example", store)
+    now = 1_800_000_000.0
+    monkeypatch.setattr(mcp_oauth.time, "time", lambda: now)
+    await storage.set_tokens(OAuthToken(access_token="A", refresh_token="R", expires_in=3600))
+    now += 1800
+    auth = mcp_oauth.build_auth("example", "https://example.org/mcp", store, interactive=False)
+    await auth._initialize()
+    assert auth.context.is_token_valid()
+    now += 1750  # 50 seconds left on the original token, inside the refresh window
+    assert not auth.context.is_token_valid()
+    assert auth.context.current_tokens.refresh_token == "R"
