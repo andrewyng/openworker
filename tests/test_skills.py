@@ -163,3 +163,15 @@ def test_unreadable_single_skill_folder_is_skipped(tmp_path, monkeypatch):
 
     loader = SkillLoader([root])
     assert loader.names() == ["beta"]
+
+
+def test_bom_and_quoted_skill_metadata(tmp_path):
+    directory = tmp_path / "example"
+    directory.mkdir()
+    (directory / "SKILL.md").write_text(
+        "---\nname: 'demo'\ndescription: \"Use: a sample\"\n---\nDo this.",
+        encoding="utf-8-sig",
+    )
+    loader = SkillLoader([tmp_path])
+    assert loader.catalog() == [{"name": "demo", "description": "Use: a sample"}]
+    assert loader.get("demo").instructions == "Do this."
