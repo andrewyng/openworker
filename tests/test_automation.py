@@ -410,7 +410,8 @@ def test_automations_rest(tmp_path, monkeypatch):
 
 
 # -- unseen-run tracking (UX-023 sidebar badges) --------------------------------
-def test_mark_seen_preserves_a_due_run(tmp_path, monkeypatch):
+@pytest.mark.parametrize("kind", ["cron", "once"])
+def test_mark_seen_preserves_a_due_run(tmp_path, monkeypatch, kind):
     from coworker.server.manager import SessionManager
 
     monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "state"))
@@ -418,12 +419,16 @@ def test_mark_seen_preserves_a_due_run(tmp_path, monkeypatch):
     store = manager.task_store
     now = 1_800_000_000.0
     monkeypatch.setattr("coworker.automation.store._epoch_now", lambda: now)
-    task = store.save(_task())
+    task = _task()
+    if kind == "once":
+        fire_at = datetime.fromtimestamp(now + 60, timezone.utc).isoformat()
+        task.schedule = Schedule(kind="once", fire_at=fire_at)
+    store.save(task)
     now = task.next_run + 1  # after the deadline, before the scheduler polls
     assert manager.mark_automation_seen(task.id)["ok"]
     (due,) = store.due()
     assert due.id == task.id and due.next_run == task.next_run
-    assert due.seen_runs_at > 0
+    assert due.seen_runs_at == now
 
 
 def test_unseen_runs_counted_and_cleared_by_mark_seen(tmp_path, monkeypatch):

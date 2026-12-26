@@ -100,10 +100,9 @@ class TaskStore:
             self._conn.commit()
 
     # -- tasks ------------------------------------------------------------------
-    def save(self, task: ScheduledTask, *, reschedule: bool = True) -> ScheduledTask:
+    def save(self, task: ScheduledTask) -> ScheduledTask:
         task.updated_at = _epoch_now()
-        if reschedule:
-            task.next_run = compute_next_run(task) if task.enabled else None
+        task.next_run = compute_next_run(task) if task.enabled else None
         with self._lock:
             self._conn.execute(
                 "INSERT OR REPLACE INTO scheduled_tasks (id, enabled, next_run, data) VALUES (?, ?, ?, ?)",
@@ -116,6 +115,22 @@ class TaskStore:
             )
             self._conn.commit()
         return task
+
+    def mark_seen(self, task_id: str) -> bool:
+        """Update only the seen metadata, even if the next run is already due."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT data FROM scheduled_tasks WHERE id=?", (task_id,)
+            ).fetchone()
+            if row is None:
+                return False
+            data = json.loads(row["data"])
+            data["seen_runs_at"] = data["updated_at"] = _epoch_now()
+            self._conn.execute(
+                "UPDATE scheduled_tasks SET data=? WHERE id=?", (json.dumps(data), task_id)
+            )
+            self._conn.commit()
+            return True
 
     def get(self, task_id: str) -> Optional[ScheduledTask]:
         with self._lock:
