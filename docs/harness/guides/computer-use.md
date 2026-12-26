@@ -94,7 +94,7 @@ A grant of control lets the agent click and type in the Start menu, the taskbar
 and the desktop. The first time it tries to click or type in any other program,
 the engine holds the action and your application asks the person.
 
-1. The agent's call waits, for up to 45 seconds.
+1. The agent's call waits, for up to two minutes.
 2. `status()` shows `appRequest` (Rust: `app_request`): the program's full path
    in `app` and its file name in `name`. `paused` is true.
 3. Your application asks the person and calls `answerApp(app, allow)` (Rust:
@@ -103,7 +103,7 @@ the engine holds the action and your application asks the person.
    take a new screenshot and repeat the action. After a no, the agent is told
    not to try that program again under this grant.
 
-If nobody answers in 45 seconds, the call is refused and the question stays
+If nobody answers in two minutes, the call is refused and the question stays
 open. A grant for one turn is kept past the end of that turn while the question
 is open, so a late answer still counts.
 
@@ -217,8 +217,20 @@ A turn that only answers in text does not use up a grant for one turn. A turn
 that took a screenshot or sent input does: grant access again for the next
 task, or grant it for the session.
 
-One session holds the screen at a time. A second session gets a `busy` error
-until the first one ends its access.
+Several sessions can have access at once, up to 32 in one engine; one more
+gets a `busy` error. One of them uses the screen at a time. A session takes the
+screen with a call and keeps it until its turn ends or 45 seconds pass without
+a call. A call made meanwhile by another session waits in line, first come
+first served, for up to two minutes, and is then refused with `screen_busy`;
+that session's access is unchanged. `status()` says `using` for the session on
+the screen and `waiting` for one in line. The line is kept per engine process.
+
+While an agent is at work, the tool draws a mark on the desktop for the person:
+a thin frame and a small label, blue while the agent controls the screen, amber
+while it waits for the person, grey while it can only look. The mark is left
+out of screenshots. Give the agent's name with the grant (`agent` in
+TypeScript, `enable_as` in Rust; at most 40 characters on one line) and the
+label names it.
 
 ## What the model does
 
@@ -251,6 +263,8 @@ A refused action tells the model why, with one of these codes:
 | `command_window` | A terminal, the Run box or a code editor with a terminal |
 | `administrator_window` | A window of a program that runs as administrator. Windows drops input sent to it, and the person is not asked |
 | `waiting_for_person` | Input is paused while a question waits for the person |
+| `screen_busy` | Another agent is using the screen, and the call waited two minutes for it |
+| `input_incomplete` | The window in front changed while text was typed; the rest was not typed |
 
 ## When the engine runs on a server
 
