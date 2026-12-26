@@ -347,13 +347,14 @@ export class Prompter {
           feedback="";
           selected=(selected+(key.name==="up"?-1:1)+options.length)%options.length;
           this.io.output.write("\r\x1b["+String(rows-1)+"A");draw();
-        }else if(/^[1-9]$/.test(key.sequence??"") && Number(key.sequence)<=options.length)this.settle(String(Number(key.sequence)-1));
+        }else if(/^[1-9]$/.test(key.sequence??"") && Number(key.sequence)<=options.length){selected=Number(key.sequence)-1;redraw();this.settle(String(selected));}
       };
       draw();
       const answer=await waiting;
       return typeof answer==="string"?Number(answer):-1;
     }finally{
-      this.pickKey=undefined;this.asking=false;this.io.output.write("\n");
+      // Take the key hint away so a finished menu does not look as if it still waits.
+      this.pickKey=undefined;this.asking=false;this.io.output.write("\r\x1b[K");
     }
   }
 

@@ -16,6 +16,7 @@ export const page = `<!doctype html>
   <script type="module" src="app.js"></script>
 </head>
 <body>
+  <div id="screen-banner" role="alert" hidden></div>
   <div class="shell">
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-heading">
@@ -44,7 +45,7 @@ export const page = `<!doctype html>
             <svg class="rail-icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="2" width="6" height="4" rx="1"/><path d="M10 6v4M4 14v-4h12v4"/><rect x="1" y="14" width="6" height="4" rx="1"/><rect x="13" y="14" width="6" height="4" rx="1"/></svg>Team
           </button>
           <button type="button" class="nav-item" id="approvals-link" data-view="approvals" aria-pressed="false" hidden>
-            <svg class="rail-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 11l3-7h10l3 7v5H2zM2 11h5l1.5 2h3L13 11h5"/></svg>Approvals <span id="approval-count" hidden></span>
+            <svg class="rail-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 11l3-7h10l3 7v5H2zM2 11h5l1.5 2h3L13 11h5"/></svg>Approvals <span id="approval-count" hidden></span><span id="screen-badge" hidden></span>
           </button>
         </div>
         <div class="nav-group">
@@ -140,6 +141,10 @@ export const page = `<!doctype html>
                 </fieldset>
                 <label>Model<input name="model" placeholder="Use runtime default" maxlength="200"></label>
                 <fieldset id="agent-connector-tools" class="connector-tools" hidden disabled><legend>Tools</legend><div id="agent-connector-options"></div></fieldset>
+                <fieldset id="agent-computer-use" hidden disabled><legend>Computer use</legend>
+                  <label><input name="computerUse" type="checkbox"><span>May be given this computer's screen</span></label>
+                  <small>It still gets the screen only when you agree at the terminal: /computer-use view or control, with its name.</small>
+                </fieldset>
                 <footer><button type="button" id="cancel-agent">Cancel</button><button type="submit" class="work-primary">Add agent</button></footer>
               </section>
               <p id="add-agent-error" role="alert"></p>
@@ -1477,6 +1482,9 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 .connector-setup button + button { margin-left:8px }
 .connector-setup a { color:var(--accent-ink) }
 .connector-address { overflow-wrap:anywhere }
+#agent-computer-use label { display:flex; align-items:center; gap:8px; margin:0 }
+#agent-computer-use input { width:auto; margin:0 }
+#agent-computer-use small { display:block; margin-top:4px; color:var(--muted) }
 #role-tags { display:flex; flex-wrap:wrap; gap:8px }
 #role-tags label { display:flex; align-items:center; margin:0 }
 #role-tags input { width:auto }
@@ -1635,6 +1643,17 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 @media(max-width:590px){#agent-compose footer{flex-wrap:wrap;gap:5px} #compose-model[data-unset=true] {max-width:100%; margin-left:auto}}
 #agent-delivery:not(:empty),#agent-send-status:not(:empty){display:block;margin:7px 4px 0}
 #active-grants {margin-top:30px}
+#screen-banner { position:fixed; z-index:900; top:10px; left:50%; transform:translateX(-50%); width:min(720px,calc(100vw - 24px)); box-sizing:border-box; display:flex; flex-wrap:wrap; gap:10px 14px; align-items:center; padding:12px 16px; border-radius:10px; font-size:13px; line-height:1.45; box-shadow:0 8px 30px rgba(0,0,0,.28) }
+#screen-banner[hidden] { display:none }
+#screen-banner > div { flex:1 1 260px; min-width:0 }
+#screen-banner strong { display:block; font-size:14px }
+#screen-banner small { display:block; overflow-wrap:anywhere }
+#screen-banner.asking { background:var(--warning-soft); color:var(--warning); border:2px solid var(--warning) }
+#screen-banner.back { background:var(--accent); color:var(--surface); border:2px solid var(--accent) }
+#screen-banner .screen-answers { display:flex; flex-wrap:wrap; gap:6px }
+#screen-badge.asking { background:var(--warning-soft); color:var(--warning); border-color:var(--warning) }
+#screen-badge { margin-left:6px; white-space:nowrap; background:var(--surface-muted); color:var(--text); padding:0 6px; font-size:11px; border-radius:5px; border:1px solid var(--line) }
+#approval-count[hidden] + #screen-badge { margin-left:auto }
 .grant-row {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 0;border-top:1px solid var(--line)}
 .grant-row small {display:block;color:var(--muted);margin-top:4px}
 .timed-options {display:flex;align-items:end;justify-content:flex-end;gap:10px;flex-wrap:wrap;padding-top:12px;border-top:1px solid var(--line);margin-top:10px}

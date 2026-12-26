@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import type { HistoryItem, Interruption } from "@openworkerai/harness-sdk";
-import { APPROVAL_MODES, approvalHelp, approvalLabels, UsageError, type ApprovalMode, type CliConfig } from "./config.js";
+import { APPROVAL_MODES, approvalHelp, approvalLabels, cliHome, UsageError, type ApprovalMode, type CliConfig } from "./config.js";
 import type { Approval, Conversation, Engine, Question, SessionChoice, TurnHandlers, TurnResult } from "./engine.js";
 import { shortTool } from "./events.js";
 import { INTERRUPTED, Prompter, type Io } from "./prompter.js";
@@ -24,6 +24,8 @@ import { ago, shortId, titleFrom } from "./sessions.js";
 import { rmSync } from "node:fs";
 import { writeJsonAtomic } from "./config.js";
 import { launchBrowser, openMailroomView } from "./ui.js";
+import { AllowedApps, type AppAnswer, AppQuestion, SCREEN_BACK_MS, consentChoices, consentLines, grantFor, parseComputerUse, screenIndicator, screenKeptIndicator, screenRequestLine, screenStatusLine, type ScreenStatus } from "./computer-use.js";
+import { ComputerUseError } from "@openworkerai/harness-sdk";
 
 const COMMANDS: [string, string][] = [
   ["/skill [load NAME]", "Load a conversation skill or change role assignments"],
@@ -35,6 +37,7 @@ const COMMANDS: [string, string][] = [
   ["/chat TEXT", "Message the Lead without answering a ticket question"],
   ["/board-links", "Print both Board links without opening the browser"],
   ["/worker [NAME]", "View activity, change worker approvals, add or duplicate a teammate"],
+  ["/computer-use view|control [MINUTES] [WORKER]", "Let the Lead or a worker see or use this screen after you agree. Also: status, off"],
   ["/activity", "Inspect the last turn’s tools and decisions"],
   ["/help", "Show all commands"],
   ["/new", "Start a new solo session"],
@@ -72,6 +75,9 @@ export interface InteractiveOptions {
 /** The question a turn failed with, in words a person can act on. */
 export function failureText(result: TurnResult): string {
   const p = result.providerError as { category?: string; httpStatus?: number; code?: string } | undefined;
+  // The engine sets this code when a request that carried a tool's screenshot is refused as a bad request.
+  if (p?.code === "request_with_tool_image_rejected")
+    return `the model or its provider did not accept the screenshot${p.httpStatus ? ` (HTTP ${p.httpStatus})` : ""}. Choose a model that takes images as input, then ask again`;
   const parts = [result.failure, p?.category, p?.httpStatus ? `HTTP ${p.httpStatus}` : undefined, p?.code].filter(Boolean);
   return parts.length ? parts.join(", ") : "no reason was given";
 }
@@ -108,6 +114,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
     if (name === "/skill") return !!engine.options.boardRoles && !engine.options.leadRuntime && !engine.options.harnessProtocol;
     if (teamOnly.includes(name)) return Boolean(engine.options.boardRoles);
     if (name === "/worker") return Boolean(engine.team);
+    if (name === "/computer-use") return !!engine.options.computerUse && !engine.computerUseUnavailable;
     if (name === "/new") return !engine.options.boardRoles;
     if (name === "/activity") return rich;
     return true;
@@ -179,9 +186,165 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       return true;
     }finally{pickingTicket=false;}
   }
+  // What the footer shows about screen access: the last status read, with its end time.
+  let screenHeld: { agent: string; worker: boolean; status: ScreenStatus; until: number } | undefined;
+  /** The other agents that have access now. */
+  let screenOthers: NonNullable<typeof screenHeld>[] = [];
+  let screenRead = 0;
+  const screenAgent = () => conversation.workBoard ? "Lead" : "OpenWorker";
+  /** The Lead and every worker that is working, each with its screen access. One agent holds it at a time. */
+  async function readScreens(): Promise<[string, ScreenStatus, boolean][]> {
+    const all: [string, ScreenStatus, boolean][] = [];
+    // The Lead is left out when computer use is switched on for other roles only.
+    const leadIn = !!engine.computerUseOff || !engine.screenOff;
+    if (leadIn) all.push([screenAgent(), await (await conversation.screen()).status(), false]);
+    for (const name of engine.team?.screenWorkers(conversation.mailroom) ?? []) {
+      try { all.push([name, await (await engine.team!.workerScreen(conversation.mailroom, name)).status(), true]); }
+      catch (error) {
+        // The worker finished in the meantime, or its saved session predates computer use.
+        if (!(error instanceof UsageError) && !(error instanceof ComputerUseError)) throw error;
+      }
+    }
+    // Several agents may have access; one is on the screen at a time. The footer and the Board
+    // lead with the one that is on it now, or else the first that has access.
+    const on = all.findIndex(([, status]) => status.enabled && status.using);
+    const index = on >= 0 ? on : all.findIndex(([, status]) => status.enabled), held = all[index];
+    const seen = ([agent, status, worker]: [string, ScreenStatus, boolean]) => ({ agent, worker, status, until: Date.now() + (status.secondsLeft ?? 0) * 1000 });
+    screenHeld = held ? seen(held) : undefined;
+    screenOthers = all.filter((one, at) => at !== index && one[1].enabled).map(seen);
+    screenRead = Date.now();
+    const asking = all.find(([, status]) => status.appRequest);
+    screenAsk = asking ? { agent: asking[0], worker: asking[2], ...asking[1].appRequest! } : undefined;
+    return all;
+  }
+  // The program question that waits for the person, and the agent that just got the screen back.
+  // The Board shows both: a person who watches the Board does not see the terminal.
+  let screenAsk: { agent: string; worker: boolean; app: string; name: string } | undefined;
+  let screenBack: { agent: string; until: number } | undefined;
+  /** Passes on the person's answer about a program, from the terminal or from the Board. */
+  async function settleApp(agent: string, worker: boolean, app: string, answer: AppAnswer): Promise<void> {
+    const access = worker ? await engine.team!.workerScreen(conversation.mailroom, agent) : await conversation.screen();
+    await access.answerApp(app, answer !== "deny");
+    if (answer === "deny") { screenAsk = undefined; return; }
+    allowedApps.allow(app, answer === "always");
+    screenBack = { agent, until: Date.now() + SCREEN_BACK_MS };
+    screenAsk = undefined;
+  }
+  // The programs the person allowed: "always" from the file, "this session" until owteams exits.
+  const allowedApps = new AllowedApps(cliHome(options.env));
+  if (engine.team) engine.team.screenApps = () => allowedApps.list();
+  // One question is on the terminal at a time: an approval, an agent's question or a program to allow.
+  let asking: Promise<unknown> = Promise.resolve();
+  const oneAtATime = <T>(run: () => Promise<T>): Promise<T> => {
+    const next = asking.then(run, run);
+    asking = next.catch(() => {});
+    return next;
+  };
+  /**
+   * While a question waits for the person, no agent may click or type: the
+   * answer must come from the person, not from an agent that holds the screen.
+   * Every agent is told, with or without access, because access kept for a
+   * worker can start while the question is open. Returns the way to end it.
+   */
+  async function pauseScreens(): Promise<() => Promise<void>> {
+    const paused: { resume(): Promise<unknown> }[] = [];
+    if (!engine.computerUseOff) {
+      const room = conversation.mailroom;
+      const agents: (() => Promise<{ pause(): Promise<unknown>; resume(): Promise<unknown> }>)[] = [];
+      if (!engine.screenOff && conversation.id) agents.push(() => conversation.screen());
+      for (const name of engine.team?.screenWorkers(room) ?? []) agents.push(() => engine.team!.workerScreen(room, name));
+      for (const open of agents) {
+        // An agent that started without the tool has nothing to pause.
+        try { const agent = await open(); await agent.pause(); paused.push(agent); } catch {}
+      }
+    }
+    return async () => { for (const agent of paused) await agent.resume().catch(() => {}); };
+  }
+  // The same question is on the terminal and on the Board; the first answer closes the other.
+  const appQuestion = new AppQuestion({
+    choose: (labels) => prompter.choose(labels, 0),
+    closeMenu: () => prompter.withdrawApproval(),
+    settle: settleApp,
+    say,
+  });
+  let appsWaiting = false;
+  /** Asks the person about each program an agent wants to use and has no answer for. */
+  async function answerApps(): Promise<void> {
+    appsWaiting = false;
+    const room = conversation.mailroom;
+    for (const [agent, status, worker] of await readScreens().catch(() => [])) {
+      const request = status.appRequest;
+      if (!request) continue;
+      screen.pauseWork();
+      screen.settle();
+      try {
+        await appQuestion.onTerminal(agent, worker, request);
+      } catch (error) {
+        if (!(error instanceof UsageError) && !(error instanceof ComputerUseError)) throw error;
+        // Access ended, or the question was withdrawn, while the person was reading it.
+        say(style.dim("That question is no longer open."));
+      }
+      screen.resumeWork();
+    }
+    await readScreens().catch(() => {});
+  }
+  /** Looks for a program question while an agent has control, and puts it on the terminal. */
+  let appWatchBusy = false;
+  const appWatch = engine.computerUseOff ? undefined : setInterval(() => {
+    if (appWatchBusy || !screenHeld?.status.input) return;
+    appWatchBusy = true;
+    void readScreens().then((screens) => {
+      if (!screens.some(([, status]) => status.appRequest)) return;
+      if (readingMessage) { appsWaiting = true; wakePrompt(); }
+      else if (conversation.busy && !activeApproval && !activeQuestion && !appsWaiting) {
+        appsWaiting = true;
+        void oneAtATime(answerApps).catch(() => { appsWaiting = false; });
+      }
+    }).catch(() => {}).finally(() => { appWatchBusy = false; });
+  }, 1000);
+  appWatch?.unref();
+  /** Ends screen access for the Lead and every worker that is working. */
+  async function endScreens(): Promise<void> {
+    const room = conversation.mailroom;
+    if (engine.computerUseOff || !engine.screenOff) await (await conversation.screen()).disable();
+    for (const name of engine.team?.screenWorkers(room) ?? [])
+      await engine.team!.workerScreen(room, name).then((access) => access.disable()).catch(() => {});
+  }
+  /** What the Board shows. Asks the engine again every few seconds while someone holds the screen. */
+  function screenView(): import("./trace.js").ScreenAccessView | undefined {
+    if (!screenHeld) return undefined;
+    if (Date.now() - screenRead > 2000) {
+      screenRead = Date.now();
+      void readScreens().then(() => { if (readingMessage) prompter.updateStatus(idleStatus()); }).catch(() => {});
+    }
+    if (screenHeld.until <= Date.now()) return undefined;
+    const view = ({ agent, worker, status, until }: NonNullable<typeof screenHeld>) => ({
+      agent: worker ? "worker:" + agent : "lead", name: agent, input: status.input, forSession: !!status.forSession, expiresAt: until,
+      ...(status.using ? { using: true } : {}), ...(status.waiting ? { waiting: true } : {}),
+    });
+    const others = screenOthers.filter((other) => other.until > Date.now()).map(view);
+    return { ...view(screenHeld), ...(others.length ? { others } : {}) };
+  }
+  function screenFooter(): string {
+    if (!screenHeld) return "";
+    const secondsLeft = Math.max(0, Math.round((screenHeld.until - Date.now()) / 1000));
+    if (!secondsLeft) { screenHeld = undefined; return ""; }
+    // The others follow, short: who else may use the screen, and who waits for it.
+    const others = screenOthers.filter((other) => other.until > Date.now()).map((other) =>
+      `${other.agent} can ${other.status.input ? "control" : "view"}` + (other.status.waiting ? " (waiting for the screen)" : ""));
+    return screenIndicator(screenHeld.agent, { ...screenHeld.status, secondsLeft }) + (others.length ? " · also: " + others.join(", ") : "");
+  }
+  /** Screen access kept for workers that are not using it now. */
+  const keptScreens=()=>(engine.team?.screenWaiting(conversation.mailroom) ?? []).filter(kept=>screenHeld?.agent!==kept.name && kept.expiresAt>Date.now());
   function idleStatus(){
     if(questions.length)return questions.length+" pending · /answer "+questions[0]!.id+" · F2 Board";
     const parts=[modeStatus()];
+    const held=screenFooter();
+    if(held)parts.unshift(held);
+    // Access given to a worker that is between tasks: nobody holds the screen, and it is still given.
+    for(const kept of keptScreens())parts.unshift(screenKeptIndicator(kept.name,kept.input,kept.forSession,Math.round((kept.expiresAt-Date.now())/1000)));
+    // A worker that needs the screen cannot ask in words: say it here, with the command.
+    for(const name of engine.team?.screenRequests(conversation.mailroom) ?? [])if(!screenOthers.some(other=>other.agent===name) && screenHeld?.agent!==name)parts.unshift(screenRequestLine(name));
     parts.push(conversation.workBoard?"Lead":"OpenWorker",conversation.statusModel.replace(/ \(.*?\)$/,""));
     if(engine.team){
       const tasks=conversation.mailroom.snapshot().tasks;
@@ -263,6 +426,33 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
           if (!activeQuestion || activeQuestion.id !== id || Buffer.byteLength(text) > 4000) return false;
           const answer = pickAnswer(activeQuestion.options,text) ?? (activeQuestion.custom && text.trim());
           return !!answer && prompter.answerApproval(answer);
+        },
+        screen:()=>conversation.mailroom===room ? screenView() : undefined,
+        // Read again at every grant, so this is current. View-only access changes nothing on the Board.
+        // The second step keeps an agent that controls the screen from changing the Board with its own
+        // clicks. The Lead between its turns runs nothing and cannot click, so nothing is asked then.
+        // A worker holds the screen only while it works.
+        pauseScreen:async()=>conversation.mailroom===room && screenHeld?.status.input && screenHeld.until>Date.now()
+          && (screenHeld.worker || !readingMessage || screenAsk) ? pauseScreens() : undefined,
+        screenRequests:()=>(engine.team?.screenRequests(room) ?? []).filter(name=>screenHeld?.agent!==name),
+        // Kept for a worker's next task. The one that holds the screen now is shown as holding it.
+        screenWaiting:()=>(engine.team?.screenWaiting(room) ?? []).filter(kept=>screenHeld?.agent!==kept.name),
+        // The Board that may answer shows the path too; ui.ts leaves it out for a Board that only reads.
+        screenQuestion:()=>conversation.mailroom===room && screenAsk ? {agent:screenAsk.agent,program:screenAsk.name,path:screenAsk.app} : undefined,
+        screenBack:()=>conversation.mailroom===room && screenBack && screenBack.until>Date.now() ? screenBack.agent : undefined,
+        answerApp:async(agent,answer)=>{
+          const asked=conversation.mailroom===room ? screenAsk : undefined;
+          if(!asked || asked.agent!==agent)return false;
+          await appQuestion.onBoard(asked,answer);
+          await readScreens().catch(()=>{});
+          return true;
+        },
+        stopScreen:async(worker)=>{
+          if(conversation.mailroom!==room)throw new UsageError("This Board is not the active session.");
+          if(worker)await (await engine.team!.workerScreen(room,worker)).disable();
+          else await endScreens();
+          await readScreens();
+          if(readingMessage)prompter.updateStatus(idleStatus());
         },
         read:()=>({
           mode:conversationForView.approvalMode,editable:conversationForView.canChangeLeadApprovalMode,
@@ -441,12 +631,24 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
       } finally {activeQuestion=undefined;}
     },
   };
+  // No agent clicks or types while the person is asked something, and one question shows at a time.
+  const askApproval = handlers.onApproval, askQuestion = handlers.onQuestion;
+  handlers.onApproval = (...args) => oneAtATime(async () => {
+    const resume = await pauseScreens();
+    try { return await askApproval(...args); } finally { await resume(); }
+  });
+  handlers.onQuestion = (...args) => oneAtATime(async () => {
+    const resume = await pauseScreens();
+    try { return await askQuestion(...args); } finally { await resume(); }
+  });
   const wakePrompt = () => {
     if(pickingTicket){prompter.withdrawApproval();return;}
     if (readingMessage && prompter.wakeIdle()) workerWake = true;
   };
   if (engine.team) {
     engine.team.onWaiting = wakePrompt;
+    // Access kept for a worker may just have started: read it, so its program questions are seen.
+    engine.team.onScreenRequest = () => { void readScreens().catch(() => {}).then(() => { if (readingMessage) prompter.updateStatus(idleStatus()); }); };
     engine.team.onBoardAttention = (board) => {
       if (board !== conversation.workBoard) return;
       if (conversation.busy) conversation.steerFromBoard();
@@ -945,6 +1147,60 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         }
         throw new UsageError("Use /worker, /worker stop [NAME], or /worker resolve TASK completed|stopped.");
       }
+      case "/computer-use": {
+        const command = parseComputerUse(arg);
+        const worker = command.action === "status" ? undefined : command.worker;
+        const team = engine.team;
+        if (worker && !team) throw new UsageError("This session has no workers. Leave out the worker name.");
+        if (worker && engine.computerUseOff) throw new UsageError(engine.computerUseOff);
+        const room = conversation.mailroom;
+        try {
+          if (command.action === "enable") {
+            const access = worker ? await team!.workerScreen(room, worker) : await conversation.screen();
+            say("");
+            for (const line of consentLines(worker ?? screenAgent(), command.input)) say(line ? "  " + line : "");
+            say("");
+            const choices = consentChoices(command.minutes);
+            // Cancelling is a no. So is input that does not come from a terminal:
+            // the answer has to be given at a terminal. That stops piped input. It cannot
+            // tell a person from a program that provides a terminal.
+            const resume = await pauseScreens();
+            let picked;
+            try { picked = await prompter.choose(choices.map((choice) => choice.label), 0); }
+            finally { await resume(); }
+            const grant = grantFor(command, choices[picked ?? -1]?.answer ?? "deny");
+            if (!grant) {
+              if (worker) team!.clearScreenRequest(room, worker); // a no answers the worker's request too
+              say(picked === undefined ? "Screen access was not given: the answer has to come from a terminal."
+                : "Screen access was not given.");
+              break;
+            }
+            // A worker's grant gets the allowed programs from the team.
+            await access.enable(worker ? grant : { ...grant, apps: allowedApps.list(), agent: screenAgent() });
+            if (worker) team!.clearScreenRequest(room, worker);
+          } else if (command.action === "off") {
+            if (worker) await (await team!.workerScreen(room, worker)).disable();
+            else if (command.lead) await (await conversation.screen()).disable();
+            else await endScreens(); // No name means everyone.
+          }
+          const screens = await readScreens();
+          for (const [agent, status] of screens) say(screenStatusLine(agent, status));
+          // Several agents may have access. They use the screen one at a time, in the order they ask.
+          if (screens.filter(([, status]) => status.enabled).length > 1) say(style.dim("One agent uses the screen at a time. The others wait their turn."));
+          if (!screens.length) say("Screen: off. No agent that may use it is working.");
+        } catch (error) {
+          if (!(error instanceof ComputerUseError)) throw error;
+          if (error.reason === "tool_not_listed") throw new UsageError(worker
+            ? `"${worker}" started this task without computer use. Give it the screen on its next task.`
+            : "This session was started without computer use. Start a new session with --computer-use.");
+          if (error.reason !== "busy") throw new UsageError(error.message);
+          // Only one agent holds the screen at a time. Say which one.
+          const holder = (await readScreens().catch(() => [])).find(([, status]) => status.enabled)?.[0];
+          throw new UsageError(holder ? `${holder} holds the screen. End that first with /computer-use off.`
+            : "Another session on this engine holds the screen. End it there first.");
+        }
+        break;
+      }
       case "/usage":
         say(`Session tokens · ${conversation.total.inputTokens.toLocaleString("en-US")} in · ${conversation.total.outputTokens.toLocaleString("en-US")} out since this window opened`);
         break;
@@ -995,6 +1251,7 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         say(`${style.cyan("›")} ${line}`);
       } else {
         await engine.team?.answerWaiting(handlers);
+        if (appsWaiting) await oneAtATime(answerApps);
         const board = conversation.workBoard;
         for (const ticket of board?.snapshot().items ?? []) {
           if (ticket.humanRequest?.kind==="question" && rich)continue;
@@ -1059,8 +1316,19 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
         const unsubscribe = rich && engine.team ? conversation.mailroom.subscribe(() => {
           refresh ??= setTimeout(() => { refresh = undefined; prompter.updateStatus(idleStatus()); }, 100);
         }) : undefined;
+        // The time left counts down in the footer; the engine is asked again every
+        // few seconds, because the stop key ends access without telling us.
+        const clock = rich ? setInterval(() => {
+          if (!readingMessage || !screenHeld && !keptScreens().length) return;
+          if (screenHeld && Date.now() - screenRead > 3000) {
+            screenRead = Date.now();
+            void readScreens().catch(() => { screenHeld = undefined; }).then(() => { if (readingMessage) prompter.updateStatus(idleStatus()); });
+          } else prompter.updateStatus(idleStatus());
+        }, 1000) : undefined;
+        // A turn, the stop key or the clock may have ended screen access since it was last read.
+        if (screenHeld) await readScreens().catch(() => { screenHeld = undefined; });
         try { typed = await prompter.ask(`${style.cyan("›")} `, { multiline: true, continuation: "  ", details:screen.details,status: rich ? idleStatus() : undefined }); }
-        finally { readingMessage = false; clearTimeout(refresh); unsubscribe?.(); }
+        finally { readingMessage = false; clearTimeout(refresh); clearInterval(clock); unsubscribe?.(); }
         // A submitted draft or Board wake must not race the pending mode change.
         if (modeSwitch) await modeSwitch.done;
         if (typed === null) break;
@@ -1101,11 +1369,13 @@ export async function interactive(options: InteractiveOptions): Promise<number> 
   } finally {
     if (engine.team) {
       engine.team.onWaiting = undefined;
+      engine.team.onScreenRequest = undefined;
       engine.team.onBoardAttention = undefined;
     }
     if(wroteLinks)rmSync(privateLinksPath,{force:true});
     if (!io.isTTY) process.off("SIGINT", onSignal);
     screen.stopWork();
+    clearInterval(appWatch);
     prompter.close();
     await Promise.all([...views.values()].map((view) => view.close()));
   }

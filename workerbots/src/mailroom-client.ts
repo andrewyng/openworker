@@ -12,6 +12,54 @@ import type { Json, MailroomTask, MailroomTraceEvent } from "@openworkerai/harne
 import type { BoardDecision, ActivityDetails, ActivityEdit, SessionViewSnapshot, TraceEvent, TraceStatus, TraceTurn } from "./trace.js";
 import type { LeadBoardChange, WorkerAssignment, WorkItem, WorkStatus } from "./work-board.js";
 
+// While an agent controls the screen, the server pauses it and asks for a second step
+// before any change. The step opens after a short wait, so it is a person who gives it.
+const sendPlain = window.fetch.bind(window);
+function confirmWhileControlled(message: string, waitMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const shade = document.createElement("div");
+    shade.setAttribute("role", "alertdialog");
+    shade.setAttribute("aria-modal", "true");
+    shade.style.cssText = "position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center";
+    const box = document.createElement("div");
+    box.style.cssText = "background:#fff;color:#111;max-width:420px;margin:16px;padding:20px;border-radius:10px;font:14px/1.5 system-ui,sans-serif;box-shadow:0 10px 40px rgba(0,0,0,.4)";
+    const text = document.createElement("p");
+    text.style.cssText = "margin:0 0 16px";
+    text.textContent = message;
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;gap:8px;justify-content:flex-end";
+    const button = (label: string, strong: boolean) => {
+      const made = document.createElement("button");
+      made.type = "button";
+      made.textContent = label;
+      made.style.cssText = "padding:6px 14px;border-radius:6px;border:1px solid #888;cursor:pointer;font:inherit;" + (strong ? "background:#111;color:#fff" : "background:#fff;color:#111");
+      return made;
+    };
+    const cancel = button("Cancel", false), confirm = button("Confirm", true);
+    confirm.disabled = true;
+    confirm.style.opacity = ".4";
+    const done = (yes: boolean) => { clearTimeout(open); shade.remove(); resolve(yes); };
+    const open = setTimeout(() => { confirm.disabled = false; confirm.style.opacity = "1"; }, waitMs + 100);
+    cancel.onclick = () => done(false);
+    confirm.onclick = () => { if (!confirm.disabled) done(true); };
+    row.append(cancel, confirm);
+    box.append(text, row);
+    shade.append(box);
+    document.body.append(shade);
+    cancel.focus();
+  });
+}
+window.fetch = async (input, init) => {
+  const first = await sendPlain(input, init);
+  if (first.status !== 428) return first;
+  const asked = await first.clone().json().catch(() => null) as { confirm?: string; error?: string; waitMs?: number } | null;
+  if (!asked?.confirm) return first;
+  const headers = new Headers(init?.headers);
+  const yes = await confirmWhileControlled(asked.error ?? "An agent controls the screen. Confirm this change.", asked.waitMs ?? 1500);
+  headers.set("X-OpenWorker-Confirm", yes ? asked.confirm : "cancel");
+  return sendPlain(input, { ...init, headers });
+};
+
 const taskLabels = {
   queued: "Queued", running: "Running", waiting: "Waiting", completed: "Completed",
   failed: "Failed", cancelled: "Stopped", needs_check: "Needs check",
@@ -340,6 +388,8 @@ function applyRoute(): void {
   const view = page === "worker" && id && workerNames().includes(id) ? "worker:" + id
     : page==="room" && data.workBoard?.rooms?.some(r=>r.id===id) ? "room/"+id
     : data.workBoard && (page==="team" || page==="approvals") ? page
+    // Without a team the Approvals page exists only to show and end screen access.
+    : page==="approvals" && (screenAccess() || data.screenRequests?.length || screenWaiting().length) ? page
     : page==="lead" || page==="settings" ? page
     : data.workBoard ? "work" : "lead";
   hideTeamPeek();
@@ -993,6 +1043,9 @@ function renderInspectorPermissions(info:InspectorInfo) {
     box.append(element("h3","Pending approvals"),pending);
     if(data.workBoard)box.append(routeLink("Open approvals","approvals"));
   } else box.append(element("p","No pending approvals.","inspect-note"));
+  const held=screenAccess();
+  if(held && held.agent===(info.lead ? "lead" : selected))
+    box.append(element("h3","Screen access"),element("p",screenAccessText(held)),element("small","End it from Approvals, or press Ctrl+Alt+Escape.","inspect-note"));
   if(info.lead){
     const grants=(data.approvalGrants ?? []).filter(g=>g.expiresAt>Date.now());
     if(grants.length)box.append(element("h3","Timed permissions"));
@@ -2119,14 +2172,25 @@ async function messagePost(agent:string,id:string,task:string,text:string,file?:
     for(let i=0;i<bytes.length;i+=16384)data+=String.fromCharCode(...bytes.subarray(i,i+16384));
     attachment={filename:file.name,data:btoa(data)};
   }
-  return new Promise<void>((resolve,reject)=>{
+  const body=JSON.stringify({requestId:id,task:task||null,text,attachment});
+  // Sent with XMLHttpRequest for the upload progress, so the second step that the server asks for
+  // while an agent controls the screen is handled here, as the fetch wrapper does for other changes.
+  const post=(confirm?:string)=>new Promise<{status:number;response:{error?:string;confirm?:string;waitMs?:number}|null}>((resolve,reject)=>{
     const xhr=new XMLHttpRequest();xhr.open("POST","api/agents/"+agent+"/messages");xhr.setRequestHeader("Content-Type","application/json");xhr.setRequestHeader("X-OpenWorker-Write",writeKey!);
+    if(confirm)xhr.setRequestHeader("X-OpenWorker-Confirm",confirm);
     xhr.responseType="json";xhr.timeout=60000;
     xhr.upload.onprogress=e=>{if(selected===agent && file && e.lengthComputable)find("agent-send-status").textContent="Uploading "+Math.round(100*e.loaded/e.total)+"%";};
-    xhr.onload=()=>xhr.status>=200 && xhr.status<300?resolve():reject(Error(xhr.response?.error ?? "Could not send. Try again."));
+    xhr.onload=()=>resolve({status:xhr.status,response:xhr.response});
     xhr.onerror=xhr.ontimeout=()=>reject(Error("Delivery unconfirmed. Send again to retry."));
-    xhr.send(JSON.stringify({requestId:id,task:task||null,text,attachment}));
+    xhr.send(body);
   });
+  let sent=await post();
+  if(sent.status===428 && sent.response?.confirm){
+    const yes=await confirmWhileControlled(sent.response.error ?? "An agent controls the screen. Confirm this change.",sent.response.waitMs ?? 1500);
+    sent=await post(yes ? sent.response.confirm : "cancel");
+    if(!yes)throw Error("Not sent.");
+  }
+  if(sent.status<200 || sent.status>=300)throw Error(sent.response?.error ?? "Could not send. Try again.");
 }
 find<HTMLFormElement>("board-question").onsubmit=async event=>{
   event.preventDefault();const form=find<HTMLFormElement>("board-question");if(!writeKey)return;
@@ -2565,6 +2629,66 @@ function grantExpiry(grant:NonNullable<SessionViewSnapshot["approvalGrants"]>[nu
   const duration=remaining>=60 && remaining%60===0 ? (remaining/60)+"h" : remaining+"m";
   return "Expires "+new Date(grant.expiresAt).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+" · "+duration+" left";
 }
+/** The agent that holds the screen, if its time has not run out. */
+function screenAccess(){
+  const held=data.screenAccess;
+  return held && held.expiresAt>Date.now() ? held : undefined;
+}
+/** Access kept for a worker's next task, while the offer has not lapsed. */
+function screenWaiting(){return (data.screenWaiting ?? []).filter(kept=>kept.expiresAt>Date.now());}
+function screenAccessText(held:NonNullable<SessionViewSnapshot["screenAccess"]>):string {
+  const seconds=Math.max(0,Math.round((held.expiresAt-Date.now())/1000));
+  return (held.agent==="lead"?"Lead":held.name)+" can "+(held.input?"see and control":"see")+" this computer for this "+(held.forSession?"session":"turn")
+    +" · "+(seconds>=90 ? Math.round(seconds/60)+" min" : seconds+"s")+" left";
+}
+/**
+ * Shown on every page while an agent that controls the screen waits for the person, and for a few
+ * seconds after it goes on: a person who watches the Board does not see the terminal.
+ */
+function renderScreenBanner(){
+  const banner=find("screen-banner"),ask=data.screenQuestion,back=ask ? undefined : data.screenBack;
+  banner.hidden=!ask && !back;
+  const key=JSON.stringify([ask,back,!!writeKey]);
+  if(banner.dataset.revision===key)return;
+  banner.dataset.revision=key;
+  banner.className=ask ? "asking" : "back";
+  const text=element("div");
+  if(ask){
+    text.append(element("strong",ask.agent+" is paused. It asks to click and type in "+ask.program+"."),
+      element("small","Nothing is clicked or typed until you answer"+(writeKey ? ", here or in the terminal." : " in the terminal.")+" You can use your keyboard and mouse meanwhile."));
+    if(ask.path)text.append(element("small",ask.path));
+    banner.replaceChildren(text);
+    if(!writeKey)return;
+    const answers=element("div",undefined,"screen-answers"),note=element("small");
+    const buttons=([["session","Allow for this session"],["always","Always allow"],["deny","Deny"]] as const).map(([answer,label])=>{
+      const button=element("button",label,"toggle");
+      button.type="button";
+      button.onclick=async()=>{
+        buttons.forEach(b=>b.disabled=true);
+        note.textContent="";
+        try{
+          // The server pauses every agent and asks for a second step before it passes the answer on.
+          const res=await fetch("api/screen-access/answer",{method:"POST",headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},body:JSON.stringify({agent:ask.agent,answer})});
+          if(!res.ok){
+            const failed=await res.json().catch(()=>null) as {error?:string}|null;
+            throw Error(failed?.error ?? "Not answered.");
+          }
+          await refresh(false);
+        }catch(error){
+          note.textContent=(error instanceof Error ? error.message : "Not answered.")+" You can also answer in the terminal.";
+          buttons.forEach(b=>b.disabled=false);
+        }
+      };
+      return button;
+    });
+    answers.append(...buttons);
+    banner.append(answers,note);
+  }else if(back){
+    text.append(element("strong",back+" has the screen again."),
+      element("small","Keep your hands off the keyboard and mouse until it is done. Ctrl+Alt+Escape stops it."));
+    banner.replaceChildren(text);
+  }
+}
 const liveApprovalHelp="Changes apply to future tool calls. Pending requests still need an answer.";
 function renderScopeTooltip(){
   const mode=find<HTMLSelectElement>("compose-mode").value as ApprovalMode | "runtime";
@@ -2584,12 +2708,64 @@ const scopeControl=find("compose-auth");
 scopeControl.onmouseenter=renderScopeTooltip;
 scopeControl.addEventListener("focusin",renderScopeTooltip);
 function renderGrants(){
-  const section=find("active-grants"),list=find("grant-list"),grants=data.approvalGrants ?? [];
-  section.hidden=!grants.length;
-  const key=JSON.stringify([grants,!!writeKey,Math.floor(Date.now()/60000)]);
+  const section=find("active-grants"),list=find("grant-list"),grants=data.approvalGrants ?? [],held=screenAccess(),asks=data.screenRequests ?? [],waiting=screenWaiting();
+  section.hidden=!grants.length && !held && !asks.length && !waiting.length;
+  const key=JSON.stringify([grants,!!writeKey,Math.floor(Date.now()/60000),held && [held,Math.floor(Date.now()/5000)],asks,waiting]);
   if(list.dataset.revision===key)return;
   list.dataset.revision=key;
-  list.replaceChildren(...grants.map(grant=>{
+  const rows:HTMLElement[]=[];
+  const stopButton=(meta:HTMLElement,worker?:string)=>{
+    const stop=element("button","Stop","toggle"); stop.onclick=async()=>{
+      stop.disabled=true;
+      try{
+        const res=await fetch("api/screen-access/stop",{method:"POST",headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},body:JSON.stringify(worker?{worker}:{})});
+        if(!res.ok)throw Error();
+        await refresh(false);
+      }catch{stop.disabled=false;meta.append(element("small",worker?"Could not stop it. Use /computer-use off "+worker+" at the terminal.":"Could not stop it. Press Ctrl+Alt+Escape."));}
+    };
+    return stop;
+  };
+  if(held){
+    // Screen access is given at the terminal only. The Board shows it and can end it.
+    const row=element("article",undefined,"grant-row"),meta=element("div");
+    const others=(held.others ?? []).filter(other=>other.expiresAt>Date.now());
+    const who=(one:typeof held)=>one.agent==="lead"?"Lead":one.name;
+    meta.append(element("strong",held.using ? "Screen access: in use by "+who(held) : "Screen access: "+who(held)+" has it, not using it now"),element("small",screenAccessText(held)));
+    if(others.length)meta.append(element("small","One agent uses the screen at a time. The others wait their turn."));
+    row.append(meta);
+    // With one agent, Stop ends its access. With several, this Stop ends all of them.
+    if(writeKey){const stop=stopButton(meta); if(others.length)stop.textContent="Stop all"; row.append(stop);}
+    rows.push(row);
+    // Every other agent that has access, so the list is complete.
+    for(const other of others){
+      const row=element("article",undefined,"grant-row"),meta=element("div");
+      meta.append(element("strong",who(other)+(other.waiting ? " is waiting for the screen" : " also has screen access")),element("small",screenAccessText(other)));
+      if(other.agent==="lead")meta.append(element("small","End it at the terminal where owteams runs: /computer-use off lead"));
+      row.append(meta);
+      if(writeKey && other.agent!=="lead")row.append(stopButton(meta,other.name));
+      rows.push(row);
+    }
+  }
+  for(const kept of waiting){
+    // Given at the terminal ahead of the worker's next task. Nothing is in use yet; Stop takes it back.
+    const row=element("article",undefined,"grant-row"),meta=element("div");
+    meta.append(element("strong",kept.name+" is waiting to use the screen"),
+      element("small","Can "+(kept.input?"see and control":"see")+" this computer from its next task"+(kept.forSession?", for this session":"")
+        +" · offer ends "+new Date(kept.expiresAt).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})));
+    // One agent holds the screen at a time. Without this line both rows read as if both could act.
+    if(held)meta.append(element("small","One agent uses the screen at a time: it waits its turn while "+(held.agent==="lead"?"Lead":held.name)+" is on it."));
+    row.append(meta);
+    if(writeKey)row.append(stopButton(meta,kept.name));
+    rows.push(row);
+  }
+  for(const name of asks){
+    // A worker tried to use the screen without access. Only the terminal can give it.
+    const row=element("article",undefined,"grant-row"),meta=element("div");
+    meta.append(element("strong",name+" asks for the screen"),
+      element("small","Give it at the terminal where owteams runs: /computer-use view "+name+" or /computer-use control "+name));
+    row.append(meta);rows.push(row);
+  }
+  list.replaceChildren(...rows,...grants.map(grant=>{
     const row=element("article",undefined,"grant-row"),meta=element("div");
     meta.append(element("strong",grant.action),element("small","Lead · "+grantScope(grant)+" · "+grantExpiry(grant)));
     row.append(meta);
@@ -3110,6 +3286,14 @@ function showNativeRoleTools() {
   const fields = find<HTMLFieldSetElement>("agent-connector-tools");
   fields.hidden = fields.disabled = !data.modelSettings?.roleConnectors || agentRuntime.value !== "openworker";
 }
+/** Offered for a worker on the OpenWorker engine, in a session started with computer use. */
+function showComputerUse(reset=false) {
+  const setting = data.workBoard?.staffing?.computerUse;
+  const fields = find<HTMLFieldSetElement>("agent-computer-use");
+  fields.hidden = fields.disabled = !setting || agentRuntime.value !== "openworker";
+  // It starts as the role switch has it: on for every role, or for the listed ones.
+  if (reset) (addAgentForm.elements.namedItem("computerUse") as HTMLInputElement).checked = !!setting && (!setting.roles || setting.roles.includes(agentRole.value));
+}
 function toggleCustomRole() {
   const fields=find<HTMLFieldSetElement>("custom-role-fields");
   fields.hidden=fields.disabled=agentRole.value!=="__custom";
@@ -3126,12 +3310,14 @@ function applyRoleSettings(){
   model.placeholder="Custom model";
   mountModelPicker(model,agentRuntime.value,"Use role default");
   showNativeRoleTools();
+  showComputerUse(true);
 }
 
 function selectAgentRuntime() {
   const model=addAgentForm.elements.namedItem("model") as HTMLInputElement;
   model.value="";mountModelPicker(model,agentRuntime.value,"Use role default");
   showNativeRoleTools();
+  showComputerUse();
 }
 agentRuntime.onchange=selectAgentRuntime;
 type PickerRole={id:string;label:string;summary:string;category:string;tags:string[]};
@@ -3254,10 +3440,13 @@ addAgentForm.onsubmit=async event=>{
   if(submit.disabled || !find("role-library").hidden)return;
   const fields=new FormData(addAgentForm);
   fields.delete("local-runtime");
-  const args=Object.fromEntries([...fields].map(([key,value])=>[key,String(value).trim()]));
+  const args:Record<string,string|boolean>=Object.fromEntries([...fields].map(([key,value])=>[key,String(value).trim()]));
   delete args["local-runtime"];
+  // An unticked box sends nothing, so say it in words. Left out where the choice is not offered.
+  delete args.computerUse;
+  if(!find<HTMLFieldSetElement>("agent-computer-use").disabled)args.computerUse=(addAgentForm.elements.namedItem("computerUse") as HTMLInputElement).checked;
   if(agentRole.value==="__custom"){
-    args.role=(args.typeName ?? "").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"");
+    args.role=String(args.typeName ?? "").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"");
     args.tags=fields.getAll("tags").join(",");
     args.skills=fields.getAll("skills").join(",");
   }
@@ -6209,7 +6398,15 @@ function renderSnapshot(): void {
   renderArtifact();
   workLink.hidden = !data.workBoard;
   find("team-link").hidden = !data.workBoard;
-  find("approvals-link").hidden = !data.workBoard;
+  const screenAsked=!!data.screenRequests?.length;
+  // A session without a team has no Approvals page, except while an agent holds
+  // or asks for the screen: that page is where it is shown and ended.
+  const screenKept=!!screenWaiting().length;
+  find("approvals-link").hidden = !data.workBoard && !screenAccess() && !screenAsked && !screenKept;
+  find("screen-badge").hidden=!screenAccess() && !screenAsked && !screenKept;
+  find("screen-badge").textContent=data.screenQuestion ? "Answer needed" : screenAccess() ? "Screen in use" : screenAsked ? "Screen asked" : "Screen waiting";
+  find("screen-badge").classList.toggle("asking",!!data.screenQuestion);
+  renderScreenBanner();
   const pending=data.approvals?.length ?? 0;
   find("approval-count").hidden=!pending;
   find("approval-count").textContent=String(pending);

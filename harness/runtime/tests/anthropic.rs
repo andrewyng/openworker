@@ -348,3 +348,105 @@ fn real_anthropic_token_limit_can_omit_block_stop() {
         assert!(d.finish().is_err());
     }
 }
+
+/// Read one HTTP request and return its lower-cased header block and JSON body.
+async fn read_request(socket: &mut tokio::net::TcpStream) -> (String, Value) {
+    let mut bytes = Vec::new();
+    let mut block = [0u8; 4096];
+    loop {
+        let n = socket.read(&mut block).await.unwrap();
+        assert!(n > 0);
+        bytes.extend_from_slice(&block[..n]);
+        if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            let headers = String::from_utf8_lossy(&bytes[..end]).to_lowercase();
+            let len: usize = headers
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            if bytes.len() >= end + 4 + len {
+                let body = serde_json::from_slice(&bytes[end + 4..end + 4 + len]).unwrap();
+                return (headers, body);
+            }
+        }
+        assert!(bytes.len() < 1 << 20);
+    }
+}
+
+// Seen live with a screenshot tool: the engine drops a used image from an
+// earlier tool result, the model's thinking after it no longer matches, and
+// the provider rejects the request. The engine sends once more and lets the
+// provider drop the blocks that fail.
+#[tokio::test]
+async fn thinking_that_no_longer_matches_is_dropped_and_the_request_sent_again() {
+    use openworker_runtime::{
+        connections::{Choice, Manager},
+        model::Model,
+    };
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = server.local_addr().unwrap();
+    let answer = [
+        start(),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"done"}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}),
+        json!({"type":"message_stop"}),
+    ]
+    .iter()
+    .map(|e| format!("data: {e}\n\n"))
+    .collect::<String>();
+    let task = tokio::spawn(async move {
+        let (mut socket, _) = server.accept().await.unwrap();
+        let first = read_request(&mut socket).await;
+        let rejection = json!({"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. UPSTREAM_TEXT"}}).to_string();
+        socket.write_all(format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{rejection}",rejection.len()).as_bytes()).await.unwrap();
+        drop(socket);
+        let (mut socket, _) = server.accept().await.unwrap();
+        let second = read_request(&mut socket).await;
+        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",answer.len()).as_bytes()).await.unwrap();
+        (first, second)
+    });
+    let root = tempfile::tempdir().unwrap();
+    let manager = std::sync::Arc::new(Manager::open(root.path()).unwrap());
+    manager
+        .set_provider(json!({"name":"Fixture","api":"anthropic","base_url":format!("http://{address}/v1"),"credentials":{"api_key":"fixture-key","storage":"memory"}}))
+        .unwrap();
+    let selected = manager
+        .resolve(&Choice::new("Fixture", "fixture-model"))
+        .unwrap();
+    let mut model = Model::new(selected.model.clone(), false);
+    model.connection = Some((manager, selected));
+    let history = vec![
+        json!({"role":"user","content":"Look at the screen"}),
+        json!({"type":"reasoning","provider":"anthropic","block":{"type":"thinking","thinking":"","signature":"signed"}}),
+        json!({"role":"assistant","content":"BLUEBERRY"}),
+        json!({"role":"user","content":"Now type hello"}),
+    ];
+    let (tx, mut rx) = mpsc::channel(32);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        model.next("Be helpful.", &history, &[], tx),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut completed = false;
+    while let Some(progress) = rx.recv().await {
+        completed |= matches!(progress, Progress::Complete(_));
+    }
+    assert!(completed);
+    let ((first_headers, first), (second_headers, second)) = task.await.unwrap();
+    // The first request is the ordinary one.
+    assert!(first["thinking"].is_null());
+    assert!(!first_headers.contains("anthropic-beta"));
+    // The second keeps every block and asks the provider to drop what fails.
+    assert_eq!(
+        second["thinking"],
+        json!({"type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}})
+    );
+    assert!(second_headers.contains("anthropic-beta: thinking-binding-controls-2026-08-01"));
+    assert_eq!(second["messages"], first["messages"]);
+    assert_eq!(second["messages"][1]["content"][0]["type"], "thinking");
+}

@@ -61,6 +61,8 @@ export interface ApprovalPanel {
 /** Reserve the bottom rows for editing. Transcript writes resume at their saved cursor. */
 export class TerminalDock extends Writable {
   private height=0;
+  // Set once the dock has been taken down: text written since then sits at the live caret.
+  private released=false;
   private terminalRows=0;
   private terminalColumns=0;
   private lastRows:string[]=[];
@@ -302,7 +304,14 @@ export class TerminalDock extends Writable {
         }
         out+=at(Math.max(1,Math.min(oldTop,top)))+"\x1b[J";
       }
-      out+="\x1b[1;"+(top-1)+"r"+(this.height ? "\x1b8" : at(top-1)+"\x1b7");
+      if(!this.height && this.released){
+        // The dock comes back after a menu or plain prompt. Scroll the text written
+        // meanwhile clear of the dock rows instead of painting over it.
+        const reserve=this.rows-top+1;
+        out+="\x1bD".repeat(reserve)+"\x1b["+reserve+"A\x1b7";
+      }
+      out+="\x1b[1;"+(top-1)+"r"+(this.height || this.released ? "\x1b8" : at(top-1)+"\x1b7");
+      this.released=false;
       this.height=rows.length;this.terminalRows=this.rows;this.terminalColumns=this.columns;
     }
     for(const [i,line] of rows.entries()){
@@ -323,6 +332,6 @@ export class TerminalDock extends Writable {
     if(!this.height)return;
     const top=Math.max(2,this.rows-this.height+1);
     this.terminal.write(at(top)+"\x1b[J\x1b[r\x1b8");
-    this.height=0;this.lastRows=[];this.cursor="";
+    this.height=0;this.lastRows=[];this.cursor="";this.released=true;
   }
 }

@@ -39,6 +39,7 @@ import { Prompter } from "./prompter.js";
 import { pairLocalWorker, runInvitedWorker, workerInvite } from "./worker-client.js";
 import { connectChatGPT, environmentKey, registerProvider, listModels, parseModel, providerSpecs, resolveModel, savedProviderNames, saveProviderKey, usable, type ProviderSpec } from "./providers.js";
 import { blinkStartupEyes, makeStyle, startupHeader } from "./render.js";
+import { computerUseRoles } from "./computer-use.js";
 import { SessionIndex, ago, findSession, matchSession, shortId, type SessionEntry } from "./sessions.js";
 
 const VERSION = (createRequire(import.meta.url)("../package.json") as { version: string }).version;
@@ -77,6 +78,8 @@ Choices
       --env-file <path>          Read model keys from a KEY=VALUE file
       --thinking                 Show the model's reasoning when it provides it
       --subagents                Allow a task sub-agent in the same workspace
+      --computer-use             Let the Lead or a worker use this screen after you agree with /computer-use (Windows)
+      --computer-use-roles <a,b>  The same, for these roles only: lead, worker or a role name
       --harness-protocol <name>  native (default) or acp for the native OpenShell Lead
       --team-protocol <name>     app-server (new OpenShell Codex teams), native or acp
       --connect <url>            Headless Board via Standalone Serve (OW_APP_TOKEN, --model serve/ID)
@@ -152,6 +155,8 @@ interface Flags {
   "env-file"?: string[];
   thinking?: boolean;
   subagents?: boolean;
+  "computer-use"?: boolean;
+  "computer-use-roles"?: string;
   prompt?: string;
   "prompt-file"?: string;
   file?: string[];
@@ -200,6 +205,8 @@ function parse(argv: string[]): { flags: Flags; words: string[] } {
         "env-file": { type: "string", multiple: true },
         thinking: { type: "boolean" },
         subagents: { type: "boolean" },
+        "computer-use": { type: "boolean" },
+        "computer-use-roles": { type: "string" },
         prompt: { type: "string" },
         "prompt-file": { type: "string" },
         file: { type: "string", short: "f", multiple: true },
@@ -819,6 +826,12 @@ export async function main(argv: string[]): Promise<number> {
       scripted: !openshell && env.OPENWORKER_CLI_SCRIPTED === "1",
       thinking: flags.thinking === true,
       subagents: flags.subagents === true || !!(saved && entry?.subagents),
+      // Nobody is at the screen under serve, so nobody could agree.
+      computerUse: !serving && (flags["computer-use"] === true || flags["computer-use-roles"] !== undefined
+        || config.computerUse === true || (config.computerUse === undefined && !!config.computerUseRoles)),
+      // --computer-use alone means every role, whatever the config file lists.
+      computerUseRoles: flags["computer-use-roles"] !== undefined ? computerUseRoles(flags["computer-use-roles"], "--computer-use-roles")
+        : flags["computer-use"] === true ? undefined : config.computerUseRoles,
     });
     try {
       await startupAnimation;

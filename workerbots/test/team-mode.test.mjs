@@ -509,6 +509,49 @@ test("a native Ask me default does not control external workers",async t=>{
   await assert.rejects(access("approval-mode",{name:"qa",mode:"ask",previous:"auto-approve",applyDefault:true}),/runtime manages/);
 });
 
+test("the screen cannot be given to a worker on another runtime, or to one that is idle",async t=>{
+  const {team,room}=await fixture(t);
+  await team.workerAccess("s_test","add",{name:"qa",role:"verifier",runtime:"codex"});
+  await team.workerAccess("s_test","add",{name:"builder",role:"implementer",runtime:"openworker"});
+  await assert.rejects(team.workerScreen(room,"qa"),/"qa" runs on codex\. Computer use is available only for workers that run on the OpenWorker engine\./);
+  assert.equal((await (await team.workerScreen(room,"builder")).status()).enabled,false);
+  await assert.rejects(team.workerScreen(room,"nobody"),/There is no worker named "nobody" on this team\./);
+  assert.deepEqual(team.screenWorkers(room),[]);
+});
+
+test("Add agent can switch computer use on or off for one agent, ahead of the role switch",async t=>{
+  const {team,board,room}=await fixture(t);
+  const add=(name,role,more)=>team.workerAccess("s_test","add",{name,role,runtime:"openworker",...more});
+  const kept=name=>team.persona(room,name).computerUse;
+  // Not offered while the session has no computer use.
+  assert.equal(board.snapshot().staffing.computerUse,undefined);
+  await assert.rejects(add("early","researcher",{computerUse:true}),/Computer use is available only for workers that run on the OpenWorker engine on this computer/);
+  await add("plain","researcher",{computerUse:false});
+  assert.equal(kept("plain"),undefined);
+
+  team.computerUseSetting=()=>({roles:["researcher"]});
+  assert.deepEqual(board.snapshot().staffing.computerUse,{roles:["researcher"]});
+  // The Lead reads who the person gave the screen to, in words, and that its own access is separate.
+  assert.match(board.snapshot().staffing.screen.rule,/only the person gives it, by typing \/computer-use control \(or \/computer-use view\) in the terminal where they started owteams\. It cannot be given on the Board\./);
+  assert.deepEqual(board.snapshot().staffing.screen.workers,{});
+  await (await team.workerScreen(room,"plain")).enable({input:true,minutes:15,forSession:true});
+  assert.deepEqual(board.snapshot().staffing.screen.workers,{plain:"may see and control the screen in each of its tasks until the time runs out"});
+  // The same facts reach the Lead's instructions, so it does not have to look at the Board first.
+  assert.match(team.screenNote(room),/do not refuse it because your own access is off: create the ticket and assign it\. The person has given the screen to: plain may see and control the screen in each of its tasks until the time runs out\./);
+  await (await team.workerScreen(room,"plain")).disable();
+  assert.match(team.screenNote(room),/No worker holds screen access for its next task right now\.$/);
+  assert.deepEqual(board.snapshot().staffing.screen.workers,{});
+  // Only a choice that differs from the role switch is stored.
+  await add("same-on","researcher",{computerUse:true});
+  await add("off","researcher",{computerUse:false});
+  await add("same-off","implementer",{computerUse:false});
+  await add("on","implementer",{computerUse:true});
+  await add("unsaid","implementer");
+  assert.deepEqual(["same-on","off","same-off","on","unsaid"].map(kept),[undefined,false,undefined,true,undefined]);
+  await assert.rejects(add("bad","implementer",{computerUse:"on"}),/Choose whether this agent may be given the screen/);
+  await assert.rejects(team.workerAccess("s_test","add",{name:"qa",role:"verifier",runtime:"codex",computerUse:true}),/Computer use is available only/);
+});
+
 test("duplicating a managed worker copies its configuration and starts fresh after resume",async t=>{
   const {team,board,room,startTeam,ref,home}=await fixture(t,false,true);
   const add=(action,args)=>team.workerAccess("s_test",action,args);
