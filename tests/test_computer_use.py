@@ -133,6 +133,22 @@ def test_status_never_starts_the_helper(desk):
 # -- the consent question -------------------------------------------------------------
 
 
+def test_the_grant_gives_the_helper_the_agents_name_for_its_mark_on_the_screen(desk):
+    sent: list[dict] = []
+    control = desk.service._control
+    desk.service._control = lambda session, request: (sent.append(request), control(session, request))[1]
+    desk.grant("s1", {"action": "observe"}, agent="  Research\nhelper " + "x" * 60)
+    names = [request.get("agent") for request in sent if request["action"] == "enable"]
+    # One line of at most 40 characters, as the helper asks. Without a name the field is left out.
+    assert names == [("Research helper " + "x" * 60)[:40]]
+    assert cu._mark_name("\t\n ") == "" and cu._mark_name(None) == ""
+
+
+def test_one_call_is_given_longer_than_the_helper_waits_for_the_person():
+    # The tool waits 2 minutes for the person and allows 75 seconds for the work.
+    assert cu.CALL_WAIT > 120 + 75
+
+
 def test_a_call_raises_the_question_and_waits_for_the_person(desk, tmp_path):
     thread, box = desk.call_in_thread("s1", {"action": "observe"}, agent="Cowork", agent_id="cowork")
     consent = desk.wait_for(lambda status: status["consent"])

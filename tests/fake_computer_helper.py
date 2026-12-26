@@ -116,6 +116,11 @@ def control(session: str, request: dict) -> dict:
                 raise Refused("invalid_control", "duration")
             if request.get("scope", "turn") not in ("turn", "session"):
                 raise Refused("invalid_control", "scope")
+            name = request.get("agent")
+            if "agent" in request and not (
+                isinstance(name, str) and 0 < len(name.strip()) <= 40 and name.isprintable()
+            ):
+                raise Refused("invalid_control", "agent")
             if lease is not None and time.monotonic() >= lease["expires"]:
                 end("expired")
             if lease is not None and lease["session"] != session:
