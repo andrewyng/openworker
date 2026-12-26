@@ -732,9 +732,9 @@ pub fn execute(
         state.admit(&ctx.session_id, &target)?;
         let lease = state.active(&ctx.session_id)?;
         lease.observation = None; // consume BEFORE injection; never replay uncertain effects
-        // Text goes one character at a time. Sent as one block, programs such as
-        // Notepad read the characters faster than they arrive and repeat or drop
-        // some ("hey siri" came out as "hey iiii").
+                                  // Text goes one character at a time. Sent as one block, programs such as
+                                  // Notepad read the characters faster than they arrive and repeat or drop
+                                  // some ("hey siri" came out as "hey iiii").
         let mut sent = 0u32;
         let mut moved = false;
         for (index, size) in batches(&action, events.len()).into_iter().enumerate() {
@@ -749,7 +749,11 @@ pub fn execute(
             }
             let block = &events[sent as usize..sent as usize + size];
             let done = unsafe {
-                SendInput(block.len() as u32, block.as_ptr(), size_of::<INPUT>() as i32)
+                SendInput(
+                    block.len() as u32,
+                    block.as_ptr(),
+                    size_of::<INPUT>() as i32,
+                )
             };
             sent += done;
             if done != block.len() as u32 {
