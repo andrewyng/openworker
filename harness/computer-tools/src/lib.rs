@@ -637,6 +637,8 @@ impl State {
         self.last_end.push((session, reason));
     }
     /// Ends every agent's permission: the stop key, a lock, a sleep.
+    /// Only Windows has those; elsewhere nothing but the tests calls it.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn end(&mut self, reason: &'static str) {
         for lease in std::mem::take(&mut self.leases) {
             self.record(lease.session, reason);
