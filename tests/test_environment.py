@@ -77,6 +77,7 @@ def test_build_engine_injects_environment(tmp_path):
 
 
 def test_git_subject_survives_non_utf8_locale(tmp_path, monkeypatch):
+    from coworker.connectors.integration_tools import _run_git
     from coworker.sandbox.runner.tools_git import git_log
 
     ws = _git_repo(tmp_path)
@@ -94,6 +95,7 @@ def test_git_subject_survives_non_utf8_locale(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "run", local_run)
     assert subject in environment_context(ws)
     assert git_log(str(ws))["commits"][0]["subject"] == subject
+    assert _run_git(["log", "-1", "--format=%s"], cwd=ws) == (subject, "")
 
 
 def test_ripgrep_preserves_utf8_text(tmp_path, monkeypatch):
