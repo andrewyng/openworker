@@ -15,6 +15,7 @@ import os
 from typing import Any, Callable, Optional
 
 import aisuite as ai
+import httpx
 
 from ..secrets import SecretStore
 from .providers import WebSearchProvider, build_provider, provider_class
@@ -175,11 +176,18 @@ def make_web_search_tool(
         except ValueError as exc:
             return {"error": str(exc)}
         n = max_results if isinstance(max_results, int) else 5
+        limit = max(1, min(n, 10))
         try:
-            results = p.search(query, max_results=max(1, min(n, 10)))
+            try:
+                results = p.search(query, max_results=limit)
+            except httpx.ConnectTimeout:
+                # The connection timed out before the request was sent. Replaying
+                # a read timeout or HTTP failure could bill the same query twice.
+                results = p.search(query, max_results=limit)
         except Exception as exc:  # network / library / quota
+            detail = str(exc).strip() or type(exc).__name__
             return {
-                "error": f"web search failed: {exc}",
+                "error": f"web search failed: {detail}",
                 "provider": getattr(p, "name", "?"),
             }
         return {"provider": p.name, "results": [r.to_dict() for r in results]}
