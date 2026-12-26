@@ -532,7 +532,7 @@ test("Add agent can switch computer use on or off for one agent, ahead of the ro
   team.computerUseSetting=()=>({roles:["researcher"]});
   assert.deepEqual(board.snapshot().staffing.computerUse,{roles:["researcher"]});
   // The Lead reads who the person gave the screen to, in words, and that its own access is separate.
-  assert.match(board.snapshot().staffing.screen.rule,/only the person gives it, with \/computer-use in the terminal/);
+  assert.match(board.snapshot().staffing.screen.rule,/only the person gives it, by typing \/computer-use control \(or \/computer-use view\) in the terminal where they started owteams\. It cannot be given on the Board\./);
   assert.deepEqual(board.snapshot().staffing.screen.workers,{});
   await (await team.workerScreen(room,"plain")).enable({input:true,minutes:15,forSession:true});
   assert.deepEqual(board.snapshot().staffing.screen.workers,{plain:"may see and control the screen in each of its tasks until the time runs out"});
