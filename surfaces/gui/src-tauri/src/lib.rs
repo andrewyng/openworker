@@ -949,11 +949,16 @@ pub fn run() {
                 }
             });
 
-            // 3. System tray: Open / Settings / Quit.
+            // 3. System tray: Open / Settings / Stop computer use / Quit.
             let open_i = MenuItem::with_id(app, "open", "Open OpenWorker", true, None::<&str>)?;
             let settings_i = MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?;
+            // Ends every agent's screen access (OPE-486), also while the window is hidden.
+            // The window makes the request, as its Stop button does; the helper refuses
+            // an agent's clicks on this app, its tray menu included.
+            let stop_cu_i =
+                MenuItem::with_id(app, "stop_computer_use", "Stop computer use", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_i, &settings_i, &quit_i])?;
+            let menu = Menu::with_items(app, &[&open_i, &settings_i, &stop_cu_i, &quit_i])?;
 
             // A monochrome template icon (black + alpha, raw RGBA 44×44) so the menu bar tints
             // it for light/dark automatically — not the full-color app icon.
@@ -970,6 +975,13 @@ pub fn run() {
                         if let Some(w) = app.get_webview_window("main") {
                             let _ = w.eval(
                                 "window.dispatchEvent(new CustomEvent('coworker:open-settings'))",
+                            );
+                        }
+                    }
+                    "stop_computer_use" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.eval(
+                                "window.dispatchEvent(new CustomEvent('coworker:stop-computer-use'))",
                             );
                         }
                     }

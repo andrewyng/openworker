@@ -323,6 +323,10 @@ body {
 }
 /* The overlay build pads the collapsed cluster past the traffic lights — reserve that too. */
 .app.nav-collapsed.tauri-overlay .main-title { max-width: max(96px, calc(100% - 416px)); }
+/* The computer-use chip (ComputerUsePanel, about 240px) sits in the right cluster while an
+   agent holds the screen. The title is centred on the bar, so it gives up that width on
+   both sides and ellipsizes instead of running under the chip. */
+.main-topbar:has(#computer-use-slot:not(:empty)) .main-title { max-width: max(72px, calc(100% - 812px)); }
 .main-title-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: min(460px, 100%); }
 .title-ghost { color: var(--faint); font-weight: 400; }
 /* The facts subtitle — fixed facts, not controls (persona · model · folder); click → coworker page. */

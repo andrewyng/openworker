@@ -93,6 +93,7 @@ import { SessionSetupRow } from "./components/SessionSetupRow";
 import { SandboxChip, type SessionSandbox } from "./components/SandboxChip";
 import { SendFolderDialog } from "./components/SendFolderDialog";
 import { Onboarding } from "./components/Onboarding";
+import { COMPUTER_USE_CHANGED, ComputerUsePanel } from "./components/ComputerUsePanel";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { reconcileResolvedGates, retireFinishedGate } from "./gateReconciliation";
 import { ScheduledView } from "./components/ScheduledView";
@@ -1748,6 +1749,8 @@ export function App() {
   } | null>(null);
   useEffect(() => {
     const stop = connectEvents((msg) => {
+      // The computer-use panel listens for this instead of opening its own connection.
+      if (msg.type === "computer_use") window.dispatchEvent(new Event(COMPUTER_USE_CHANGED));
       if (msg.type !== "automation_run_started") return;
       const d = (msg.data ?? {}) as Record<string, string>;
       setRunToast({
@@ -2152,6 +2155,15 @@ export function App() {
       )}
       {/* Desktop-only auto-update prompt (15s after boot, then every 30 min; inert in browser). */}
       <UpdateBanner />
+      {/* Computer use (OPE-486): the question, the status and Stop, for the whole app.
+          Settings and the Inbox pause every agent's clicks and typing while open. */}
+      <ComputerUsePanel
+        hold={surface === "settings" || surface === "inbox"}
+        sessionId={sessionId}
+        onOpenSession={(id, ag) =>
+          selectSession(id, sessions.find((s) => s.session_id === id)?.workspace || "", ag)
+        }
+      />
       {/* UX-026: automation-start toast — quiet panel, neutral dot/drain, accent only
           on the action (rev 2); auto-dismisses with the 5s drain bar. */}
       {runToast && (
@@ -2409,6 +2421,8 @@ export function App() {
           {/* Right: session-settings icon (§23) + panel toggle. Model/mode/persona chrome is
               gone — the facts live in the subtitle, the controls in the composer (§22). */}
           <div className="main-topbar-side main-topbar-actions" onPointerDown={beginWindowDrag}>
+            {/* Where the computer-use chip is drawn (ComputerUsePanel, CHIP_SLOT). */}
+            <div id="computer-use-slot" className="flex items-center" />
             {railHidden && artifactCount > 0 && (
               <button
                 className="topbar-artifacts-btn"

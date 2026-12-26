@@ -63,6 +63,14 @@ class ToolRegistry:
             out._tools[name] = spec
         return out
 
+    def remove(self, name: str) -> Optional[ToolSpec]:
+        """Stop offering a tool on a live engine; the spec is returned so `restore` can
+        offer it again (a Settings switch that takes effect on the next request)."""
+        return self._tools.pop(name, None)
+
+    def restore(self, spec: ToolSpec) -> None:
+        self._tools[spec.name] = spec
+
     def get(self, name: str) -> Optional[ToolSpec]:
         return self._tools.get(name)
 

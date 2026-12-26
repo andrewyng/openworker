@@ -648,6 +648,8 @@ class TurnEngine:
         # TOOL_FINISHED event can carry the note to the tool card (§25).
         self._standing_notes: dict[str, str] = {}
         self._interrupt_hooks: list[Callable[[], None]] = list(interrupt_hooks or [])
+        # Returns a screenshot held in memory for this conversation, or None (OPE-486).
+        self.tool_image_provider: Optional[Callable[[], Optional[dict[str, str]]]] = None
 
     # -- external controls ------------------------------------------------------
     def _reset_cancel(self) -> None:
@@ -4237,7 +4239,7 @@ class TurnEngine:
         ) or ""
         self._last_context_block = context
         if not context:
-            return out
+            return self._with_tool_image(out)
         # The block rides on the LAST user message — one shape for every provider. In a
         # chat that is the newest message; in a tool loop (tool results carry role "tool")
         # it is the task prompt, message one. That is only safe because the block holds
@@ -4267,7 +4269,26 @@ class TurnEngine:
                 msg["content"] = block
             out[i] = msg
             break
-        return out
+        return self._with_tool_image(out)
+
+    def _with_tool_image(self, out: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Attach the screenshot a tool holds in memory for this conversation (computer
+        use, OPE-486). Done last and outbound only: the picture is never part of
+        `self.messages`, so it is never saved, and the per-turn context block above stays
+        on the user's own message."""
+        provider = self.tool_image_provider
+        if provider is None:
+            return out
+        try:
+            image = provider()
+        except Exception:  # noqa: BLE001 - no picture is the safe result
+            image = None
+        if not image:
+            return out
+        from .computer_use import with_tool_image
+
+        vision = bool(getattr(self.provider.capabilities(self.model), "vision", False))
+        return with_tool_image(out, image, vision)
 
 
 def _effort_record(turn: AssistantTurn, setting: Optional[str]) -> Optional[dict[str, Any]]:
