@@ -854,3 +854,21 @@ def test_unrelated_temperature_error_is_not_retried():
     with pytest.raises(RuntimeError, match="temperature must be"):
         OpenAIProvider(client=client).complete(model="test-model", messages=[], temperature=3)
     create.assert_called_once()
+
+
+def test_stream_retries_a_default_only_temperature_before_yielding():
+    from unittest.mock import Mock
+
+    client = _FakeClient(_response())
+    error = RuntimeError(
+        "Unsupported value: 'temperature' does not support 0.2 with this model. "
+        "Only the default (1) value is supported."
+    )
+    create = Mock(side_effect=[error, iter([_chunk(content="ok"), _chunk(finish="stop")])])
+    client.chat.completions.create = create
+    provider = OpenAIProvider(client=client)
+    chunks = list(provider.stream(model="test-model", messages=[], temperature=0.2))
+    assert chunks
+    initial, retried = create.call_args_list
+    assert initial.kwargs["temperature"] == 0.2
+    assert retried.kwargs == {k: v for k, v in initial.kwargs.items() if k != "temperature"}
