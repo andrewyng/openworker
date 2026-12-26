@@ -16,7 +16,7 @@ import re
 import sqlite3
 import threading
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 from .sessions import SessionRecord
 
@@ -140,6 +140,15 @@ class ConversationStore:
             raise ValueError(f"unsafe session id: {sid!r}")
         return path
 
+    @staticmethod
+    def _jsonl_lines(path: Path) -> Iterator[str]:
+        # splitlines() also splits on Unicode separators inside valid JSON strings.
+        # Read physical records one at a time, including during cold prefix checks.
+        with path.open(encoding="utf-8") as source:
+            for line in source:
+                if line.strip():
+                    yield line.rstrip("\n")
+
     def _read_jsonl(self, sid: str) -> Optional[list[dict]]:
         path = self._file(sid)
         if not path.exists():
@@ -151,9 +160,7 @@ class ConversationStore:
         # it. Skip the bad line(s) and keep the recoverable history. (Every other JSON read
         # in this module is already tolerant; this one was the outlier.)
         messages: list[dict] = []
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
+        for line in self._jsonl_lines(path):
             try:
                 messages.append(json.loads(line))
             except json.JSONDecodeError:
@@ -272,9 +279,7 @@ class ConversationStore:
         path = self._file(sid)
         if not path.exists():
             return 0
-        return sum(
-            1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
-        )
+        return sum(1 for _ in self._jsonl_lines(path))
 
     def _append(self, sid: str, messages: list[dict]) -> None:
         with open(self._file(sid), "a", encoding="utf-8") as f:
@@ -305,10 +310,12 @@ class ConversationStore:
         known = self._persisted.get(sid)
         if known is not None and len(known) == existing:
             return all(a is b for a, b in zip(messages, known))
-        lines = [ln for ln in self._file(sid).read_text(encoding="utf-8").splitlines() if ln.strip()]
-        return len(lines) == existing and all(
-            json.dumps(m) == ln for m, ln in zip(messages, lines)
-        )
+        count = 0
+        for line in self._jsonl_lines(self._file(sid)):
+            if count >= existing or json.dumps(messages[count]) != line:
+                return False
+            count += 1
+        return count == existing
 
     def _backfill_counts(self) -> None:
         """One-time per session: move any inline blob into a .jsonl and persist
