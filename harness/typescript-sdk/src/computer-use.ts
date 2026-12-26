@@ -13,6 +13,8 @@ export type ComputerAccess = {
   forSession?: boolean;
   /** Programs the person allowed before, as `ComputerAppRequest.app` gave them. Every other program is asked for the first time the model clicks or types in it. */
   apps?: string[];
+  /** What the person calls this agent, such as "implementer-1": at most 40 characters on one line. The mark on the desktop names it, so the person sees who has the screen. */
+  agent?: string;
 };
 
 /** The model aimed at a program the person has not allowed. Ask them, then call `answerApp`. */
@@ -31,6 +33,10 @@ export type ComputerStatus = {
   forSession: boolean;
   /** Clicking and typing are refused right now, because a question waits for the person. Always `false` when not enabled. */
   paused: boolean;
+  /** This agent is on the screen now. Several agents may have access; one uses the screen at a time. Absent when not. */
+  using?: boolean;
+  /** A call of this agent waits for the screen while another agent uses it. Absent when not. */
+  waiting?: boolean;
   /** Programs the model may click and type in. Terminals and code editors are refused even when listed. Empty when not enabled. */
   apps: string[];
   /** The program the person is being asked about. Input stays paused until `answerApp`. */
@@ -46,7 +52,7 @@ export type ComputerUseErrorReason =
   | "not_available"
   /** The harness holds the tool but cannot act on this operating system. No request was sent. */
   | "unsupported_platform"
-  /** Another conversation holds the screen. Stop it there first. */
+  /** Too many conversations have screen access (32). End one first. Several may have it; they use the screen one at a time. */
   | "busy"
   /** The session's agent does not list `computer.use` in its tools. */
   | "tool_not_listed";
@@ -54,7 +60,7 @@ export type ComputerUseErrorReason =
 const MESSAGES: Record<ComputerUseErrorReason, string> = {
   not_available: "This harness does not provide computer use",
   unsupported_platform: "Computer use is not available on this operating system",
-  busy: "Another conversation holds screen access; stop it first",
+  busy: "Too many conversations have screen access; end one first",
   tool_not_listed: "This session's agent does not list the computer.use tool",
 };
 
@@ -79,6 +85,7 @@ function parseStatus(value: unknown): ComputerStatus {
     return {
       enabled: true, input: v.control, forSession: v.consent === "session", secondsLeft: v.remaining_seconds as number,
       paused: v.paused === true,
+      ...(v.using === true ? { using: true } : {}), ...(v.waiting === true ? { waiting: true } : {}),
       apps: Array.isArray(v.apps) ? v.apps.filter((app): app is string => typeof app === "string") : [],
       ...(typeof asked === "object" && asked !== null && typeof asked.app === "string" && typeof asked.name === "string"
         ? { appRequest: { app: asked.app, name: asked.name } } : {}),
@@ -123,17 +130,20 @@ export class SessionComputerUse {
   async enable(access: ComputerAccess): Promise<ComputerStatus> {
     if (typeof access !== "object" || access === null || typeof access.input !== "boolean")
       throw new HarnessError("InvalidInput", "Say whether input is allowed: { input: true } or { input: false }");
-    const unknown = Object.keys(access).filter((key) => key !== "input" && key !== "minutes" && key !== "forSession" && key !== "apps");
-    if (unknown.length > 0) throw new HarnessError("InvalidInput", "Screen access takes only input, minutes, forSession and apps");
+    const unknown = Object.keys(access).filter((key) => key !== "input" && key !== "minutes" && key !== "forSession" && key !== "apps" && key !== "agent");
+    if (unknown.length > 0) throw new HarnessError("InvalidInput", "Screen access takes only input, minutes, forSession, apps and agent");
     if (access.apps !== undefined && (!Array.isArray(access.apps) || access.apps.length > 256 || access.apps.some((app) => typeof app !== "string" || app.length === 0 || app.length > 1024)))
       throw new HarnessError("InvalidInput", "apps is a list of at most 256 program paths");
+    const agent = access.agent === undefined ? undefined : typeof access.agent === "string" ? access.agent.trim() : "";
+    if (agent !== undefined && (agent.length === 0 || [...agent].length > 40 || /\p{Cc}/u.test(agent)))
+      throw new HarnessError("InvalidInput", "agent is a name of at most 40 characters on one line");
     if (access.forSession !== undefined && typeof access.forSession !== "boolean")
       throw new HarnessError("InvalidInput", "forSession is true or false");
     const minutes = access.minutes === undefined ? DEFAULT_MINUTES : access.minutes;
     const seconds = typeof minutes === "number" ? minutes * 60 : NaN;
     if (!Number.isSafeInteger(seconds) || seconds < 60 || seconds > 86400)
       throw new HarnessError("InvalidInput", "Screen access lasts from 1 minute to 1440 minutes, as a whole number of seconds");
-    return parseStatus(await this.control({ action: "enable", share_with_model: true, allow_input: access.input, duration_seconds: seconds, scope: access.forSession ? "session" : "turn", ...(access.apps ? { apps: access.apps } : {}) }));
+    return parseStatus(await this.control({ action: "enable", share_with_model: true, allow_input: access.input, duration_seconds: seconds, scope: access.forSession ? "session" : "turn", ...(access.apps ? { apps: access.apps } : {}), ...(agent ? { agent } : {}) }));
   }
 
   /**

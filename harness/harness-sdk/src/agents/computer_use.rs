@@ -77,6 +77,11 @@ pub struct ComputerStatus {
     /// Clicking and typing are refused right now, because a question waits for
     /// the person. `false` when not enabled.
     pub paused: bool,
+    /// This agent is on the screen now. Several agents may have access; one
+    /// uses the screen at a time.
+    pub using: bool,
+    /// A call of this agent waits for the screen while another agent uses it.
+    pub waiting: bool,
     /// Programs the model may click and type in. Terminals and code editors are
     /// refused even when listed. Empty when not enabled.
     pub apps: Vec<String>,
@@ -92,7 +97,8 @@ pub enum ComputerUseError {
     /// The engine holds the tool but cannot act on this operating system.
     /// No request was sent.
     UnsupportedPlatform,
-    /// Another conversation holds the screen. Stop it there first.
+    /// Too many conversations have screen access (32). End one first.
+    /// Several may have it; they use the screen one at a time.
     Busy,
     /// The session's agent does not list `computer.use` in its tools.
     ToolNotListed,
@@ -105,7 +111,7 @@ impl std::fmt::Display for ComputerUseError {
             Self::UnsupportedPlatform => {
                 f.write_str("Computer use is not available on this operating system")
             }
-            Self::Busy => f.write_str("Another conversation holds screen access; stop it first"),
+            Self::Busy => f.write_str("Too many conversations have screen access; end one first"),
             Self::ToolNotListed => {
                 f.write_str("This session's agent does not list the computer.use tool")
             }
@@ -151,6 +157,17 @@ fn apps_request(mut request: Value, apps: &[String]) -> Result<Value, ComputerUs
     Ok(request)
 }
 
+fn agent_request(mut request: Value, agent: &str) -> Result<Value, ComputerUseError> {
+    let agent = agent.trim();
+    if agent.is_empty() || agent.chars().count() > 40 || agent.chars().any(char::is_control) {
+        return Err(ComputerUseError::Other(Error::InvalidInput(
+            "agent is a name of at most 40 characters on one line".into(),
+        )));
+    }
+    request["agent"] = json!(agent);
+    Ok(request)
+}
+
 fn enable_request(access: ComputerAccess) -> Result<Value, ComputerUseError> {
     let seconds = access.duration.as_secs();
     if access.duration.subsec_nanos() != 0 || !(60..=86400).contains(&seconds) {
@@ -178,6 +195,8 @@ fn status(value: &Value) -> Result<ComputerStatus, ComputerUseError> {
             seconds_left: Some(value["remaining_seconds"].as_u64().ok_or_else(invalid)?),
             off_reason: None,
             paused: value["paused"] == true,
+            using: value["using"] == true,
+            waiting: value["waiting"] == true,
             apps: value["apps"]
                 .as_array()
                 .map(|apps| {
@@ -245,6 +264,18 @@ impl ComputerUse {
         apps: &[String],
     ) -> Result<ComputerStatus, ComputerUseError> {
         let request = apps_request(enable_request(access)?, apps)?;
+        status(&self.control(request).await?)
+    }
+    /// As [`enable_with_apps`](Self::enable_with_apps), with what the person
+    /// calls this agent, such as "implementer-1". The mark on the desktop
+    /// names it, so the person sees who has the screen.
+    pub async fn enable_as(
+        &self,
+        agent: &str,
+        access: ComputerAccess,
+        apps: &[String],
+    ) -> Result<ComputerStatus, ComputerUseError> {
+        let request = agent_request(apps_request(enable_request(access)?, apps)?, agent)?;
         status(&self.control(request).await?)
     }
     pub async fn status(&self) -> Result<ComputerStatus, ComputerUseError> {
@@ -381,6 +412,12 @@ mod tests {
             enable_request(ComputerAccess::view().for_session()).unwrap()["scope"],
             "session"
         );
+        // The agent's name for the mark on the desktop.
+        let named = |name| agent_request(enable_request(ComputerAccess::view()).unwrap(), name);
+        assert_eq!(named(" implementer-1 ").unwrap()["agent"], "implementer-1");
+        for name in ["", "  ", "two\nlines", &"x".repeat(41)] {
+            assert!(named(name).is_err(), "{name:?}");
+        }
         // Allowed programs, the question for one more, and the pause it causes.
         let asked = status(&json!({"enabled":true,"control":true,"remaining_seconds":9,"paused":true,
             "apps":["c:\\a\\tool.exe",3],"app_request":{"app":"c:\\b\\other.exe","name":"other.exe"}}))

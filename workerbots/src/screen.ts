@@ -225,7 +225,7 @@ export class Screen {
         break;
       case "retry":
         this.text.fresh();
-        this.side.line(this.style.yellow(`The model request failed (${event.reason}). Trying again.`));
+        this.side.line(this.style.yellow(`The model request failed (${event.reason}).${event.again ? " Trying again." : ""}`));
         this.last = "side";
         break;
       case "tool_start": {
