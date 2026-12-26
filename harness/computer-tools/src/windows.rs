@@ -91,7 +91,7 @@ fn refuse_controller(window: HWND) -> Result<(), ToolError> {
     Ok(())
 }
 
-fn class_of(window: HWND) -> String {
+pub(crate) fn class_of(window: HWND) -> String {
     let mut buffer = [0u16; 128];
     let length = unsafe { GetClassNameW(window, buffer.as_mut_ptr(), buffer.len() as i32) };
     String::from_utf16_lossy(&buffer[..length.max(0) as usize])
@@ -302,7 +302,7 @@ pub fn emergency_stop(state: Weak<Mutex<State>>) {
                 // Asked twice a second, not on every look.
                 state.lock().unwrap().end("screen_locked");
             }
-            let held = state.lock().unwrap().lease.is_some();
+            let held = state.lock().unwrap().any();
             if held && !registered {
                 registered = unsafe {
                     RegisterHotKey(
@@ -545,6 +545,44 @@ fn key_events(k: &str, up: bool) -> INPUT {
     )
 }
 /// The input events for an action, and the window they would reach.
+/// Brings `window` back to the front after the person answered in another
+/// window. Windows lets a background process do that only while its input is
+/// joined to the thread of the window in front, so it is joined for the call.
+/// Sends no key and no click. False when the window is gone or Windows refuses.
+pub(crate) fn bring_forward(window: usize) -> bool {
+    let window = window as HWND;
+    unsafe {
+        if IsWindow(window) == 0 {
+            return false;
+        }
+        let front = GetForegroundWindow();
+        if front == window {
+            return true;
+        }
+        let ours = GetCurrentThreadId();
+        let theirs = GetWindowThreadProcessId(front, null_mut());
+        let joined = theirs != 0 && theirs != ours && AttachThreadInput(ours, theirs, 1) != 0;
+        if IsIconic(window) != 0 {
+            ShowWindow(window, SW_RESTORE);
+        }
+        SetForegroundWindow(window);
+        if joined {
+            AttachThreadInput(ours, theirs, 0);
+        }
+        GetForegroundWindow() == window
+    }
+}
+/// How many input events go to Windows in each call, for `total` events.
+/// Text is sent a character at a time (two events for each UTF-16 unit, so a
+/// character outside the basic plane stays whole); everything else at once.
+pub(crate) fn batches(action: &Action, total: usize) -> Vec<usize> {
+    match action {
+        Action::Type { text, .. } if !text.is_empty() => {
+            text.chars().map(|c| c.len_utf16() * 2).collect()
+        }
+        _ => vec![total],
+    }
+}
 fn inputs(action: &Action, o: &Observation) -> Result<(Vec<INPUT>, HWND), ToolError> {
     // Never reset the user's held keys. Refuse instead of accidentally producing
     // a modified shortcut or interfering with manual input.
@@ -694,13 +732,33 @@ pub fn execute(
         state.admit(&ctx.session_id, &target)?;
         let lease = state.active(&ctx.session_id)?;
         lease.observation = None; // consume BEFORE injection; never replay uncertain effects
-        let sent = unsafe {
-            SendInput(
-                events.len() as u32,
-                events.as_ptr(),
-                size_of::<INPUT>() as i32,
-            )
-        };
+        // Text goes one character at a time. Sent as one block, programs such as
+        // Notepad read the characters faster than they arrive and repeat or drop
+        // some ("hey siri" came out as "hey iiii").
+        let mut sent = 0u32;
+        let mut moved = false;
+        for (index, size) in batches(&action, events.len()).into_iter().enumerate() {
+            if index > 0 {
+                std::thread::sleep(Duration::from_millis(8));
+                // The person, or a program, brought another window forward: the
+                // rest of the text is not for that window.
+                if unsafe { GetForegroundWindow() } as usize != obs.foreground {
+                    moved = true;
+                    break;
+                }
+            }
+            let block = &events[sent as usize..sent as usize + size];
+            let done = unsafe {
+                SendInput(block.len() as u32, block.as_ptr(), size_of::<INPUT>() as i32)
+            };
+            sent += done;
+            if done != block.len() as u32 {
+                break;
+            }
+        }
+        if moved {
+            return Err(error("input_incomplete", "Another window came to the front while the text was typed, so only part of it was typed. Observe again to see what is there."));
+        }
         if sent != events.len() as u32 {
             // Release only keys this call intended to press, after a partial dispatch.
             // Do not retry the original input. Windows may reject elevated targets.

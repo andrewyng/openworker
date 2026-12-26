@@ -179,6 +179,14 @@ fn main() {
                 io::stdout().flush().unwrap();
                 continue;
             }
+            // A real program gives the keyboard back to its text field when its
+            // window comes to the front again. This bare window does not, so a
+            // key that arrives at the window itself goes on to the field.
+            if msg.hwnd == main && (WM_KEYFIRST..=WM_KEYLAST).contains(&msg.message) {
+                eprintln!("test window: keyboard focus given back to the text field");
+                SetFocus(edit);
+                msg.hwnd = edit;
+            }
             // Classic Win32 EDIT does not implement Ctrl+A by itself. This test
             // app deliberately implements the familiar editor shortcut.
             if msg.hwnd == edit

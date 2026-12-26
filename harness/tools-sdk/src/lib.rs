@@ -156,6 +156,21 @@ pub trait Tool: Send + Sync {
     fn consent_covers_calls(&self, _session_id: &str) -> bool {
         false
     }
+    /// True for a tool that runs only with consent given through `control`, and
+    /// refuses every call of a session that has none. The engine then raises no
+    /// approval question while that consent is missing: an answer could not make
+    /// the call run. The call goes to the tool, and its refusal tells the model
+    /// that access is off. Hard policy checks, and a session that requires fresh
+    /// approval for the tool, still apply.
+    fn refuses_without_consent(&self) -> bool {
+        false
+    }
+    /// How long the engine lets one call of this tool run before it ends the
+    /// call as timed out. A tool that waits inside a call for the person to
+    /// answer returns a longer time. The engine allows at most one hour.
+    fn call_time_limit(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(75)
+    }
     /// Recheck consent before forwarding ephemeral images to a model.
     fn images_allowed(&self, _session_id: &str) -> bool {
         true
