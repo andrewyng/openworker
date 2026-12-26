@@ -24,6 +24,7 @@ import logging
 import json
 import os
 import re
+from collections import OrderedDict
 from typing import Any, Optional
 
 from .effort import EffortPlan, anthropic_effort, mentions_effort
@@ -154,6 +155,9 @@ _PREFIX_MISMATCH = "the block is bound to a different conversation"
 # later request of a conversation that was rejected once.
 _BINDING_BETA = "thinking-binding-controls-2026-08-01"
 _THINKING_BLOCKS = ("thinking", "redacted_thinking")
+# How many conversations the provider remembers as "thinking dropped". Past this the one
+# used longest ago is forgotten, which costs it one more rejected request, no more.
+_THINKING_DROPPED_MAX = 1024
 
 
 def _is_prefix_mismatch(exc: BaseException) -> bool:
@@ -584,8 +588,10 @@ class AnthropicProvider(ProviderClient):
         self._effort_rejected: set[str] = set()
         # Conversations (see _conversation_key) whose thinking was rejected once as no
         # longer matching: every later request of theirs drops it. In memory only, so
-        # after a restart such a conversation is rejected and resent once more.
-        self._thinking_dropped: set[str] = set()
+        # after a restart such a conversation is rejected and resent once more. Ordered
+        # by last use and capped at _THINKING_DROPPED_MAX, so a long-running server does
+        # not keep one entry for every conversation it ever served.
+        self._thinking_dropped: OrderedDict[str, None] = OrderedDict()
 
     def _ensure_client(self) -> Any:
         if self._client is None:
@@ -789,6 +795,7 @@ class AnthropicProvider(ProviderClient):
         if key is None:
             return self._call_with_effort_fallback(model, kwargs, fn)
         if key in self._thinking_dropped:
+            self._thinking_dropped.move_to_end(key)
             return self._call_with_effort_fallback(
                 model, _drop_mismatched_thinking(model, kwargs), fn
             )
@@ -802,7 +809,9 @@ class AnthropicProvider(ProviderClient):
                 "conversation; resending with it dropped (%s)",
                 exc,
             )
-            self._thinking_dropped.add(key)
+            self._thinking_dropped[key] = None
+            while len(self._thinking_dropped) > _THINKING_DROPPED_MAX:
+                self._thinking_dropped.popitem(last=False)
             return self._call_with_effort_fallback(
                 model, _drop_mismatched_thinking(model, kwargs), fn
             )

@@ -855,3 +855,21 @@ def test_another_error_and_a_repeated_rejection_are_not_retried():
             model="claude-sonnet-5-6", messages=_history_with_thinking()
         ))
     assert len(always.calls) == 2
+
+
+def test_the_dropped_thinking_memory_is_capped_and_forgets_the_one_used_longest_ago(monkeypatch):
+    monkeypatch.setattr("coworker.providers.anthropic_provider._THINKING_DROPPED_MAX", 2)
+    client = _RejectingClient(events=[])
+    provider = AnthropicProvider(client=client)
+
+    def turn(signature):
+        before = len(client.calls)
+        list(provider.stream(model="claude-sonnet-5-6", messages=_history_with_thinking(signature)))
+        return len(client.calls) - before
+
+    assert turn("a") == 2 and turn("b") == 2  # each rejected once, then resent
+    assert turn("a") == 1  # remembered, and now the most recently used
+    assert turn("c") == 2  # a third conversation pushes out "b", not "a"
+    assert len(provider._thinking_dropped) == 2
+    assert turn("a") == 1
+    assert turn("b") == 2  # forgotten: one more rejected request, then it works again
