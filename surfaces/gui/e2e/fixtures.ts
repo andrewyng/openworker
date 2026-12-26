@@ -606,6 +606,7 @@ export async function mockApi(page: import("@playwright/test").Page) {
   ];
   // Inbox items + the outbound routing binding — mutable for resolve + the inline Slack config.
   const inbox: any[] = INBOX_ITEMS.map((i) => ({ ...i }));
+  let dmSession: string | null = null;
   const routing: { name: string; channel: string | null; target: string } = {
     name: "default",
     channel: null,
@@ -2210,6 +2211,16 @@ export async function mockApi(page: import("@playwright/test").Page) {
           { channel: "slack:C0BBB222", last_from: "bob", last_text: "deploy failed" },
         ],
       });
+
+    // The DM picker reloads its route after saving. Keep the selection across
+    // that read and subsequent polls, including a cleared route.
+    if (p.endsWith("/v1/messaging/dm-route")) {
+      if (m === "POST") {
+        dmSession = req.postDataJSON().session_id || null;
+        return json({ ok: true, dm_session: dmSession });
+      }
+      return json({ dm_session: dmSession });
+    }
 
     // inbox: pending items + the outbound routing binding (inline Slack config)
     if (/\/v1\/inbox\/[^/]+\/resolve$/.test(p) && m === "POST") {
