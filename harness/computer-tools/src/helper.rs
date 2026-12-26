@@ -495,7 +495,7 @@ mod tests {
     /// once, which is right, and leaves nothing to check here.
     #[cfg(windows)]
     #[test]
-    fn one_conversation_holds_the_screen_and_another_cannot_take_or_stop_it() {
+    fn a_second_conversation_may_have_access_and_cannot_end_the_first_ones() {
         let mut helper = Helper::start();
         let enable = json!({"action":"enable","share_with_model":true,"allow_input":false,"duration_seconds":120,"scope":"session"});
         let granted =
@@ -506,8 +506,11 @@ mod tests {
             granted["result"]["record"],
             json!({"action":"enable","input":false,"duration_seconds":120,"scope":"session","enabled":true})
         );
+        // The tool lets several conversations hold access and take turns on the
+        // screen. An app that wants one at a time, as the desktop app does,
+        // refuses the second one itself.
         let other = helper.ask(json!({"id":"2","method":"control","session":"b","request":enable}));
-        assert_eq!(other["error"]["code"], "computer_busy");
+        assert_eq!(other["result"]["response"]["enabled"], true);
         helper
             .ask(json!({"id":"3","method":"control","session":"b","request":{"action":"disable"}}));
         helper.ask(json!({"id":"4","method":"revoke","session":"b"}));
