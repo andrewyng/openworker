@@ -2172,14 +2172,25 @@ async function messagePost(agent:string,id:string,task:string,text:string,file?:
     for(let i=0;i<bytes.length;i+=16384)data+=String.fromCharCode(...bytes.subarray(i,i+16384));
     attachment={filename:file.name,data:btoa(data)};
   }
-  return new Promise<void>((resolve,reject)=>{
+  const body=JSON.stringify({requestId:id,task:task||null,text,attachment});
+  // Sent with XMLHttpRequest for the upload progress, so the second step that the server asks for
+  // while an agent controls the screen is handled here, as the fetch wrapper does for other changes.
+  const post=(confirm?:string)=>new Promise<{status:number;response:{error?:string;confirm?:string;waitMs?:number}|null}>((resolve,reject)=>{
     const xhr=new XMLHttpRequest();xhr.open("POST","api/agents/"+agent+"/messages");xhr.setRequestHeader("Content-Type","application/json");xhr.setRequestHeader("X-OpenWorker-Write",writeKey!);
+    if(confirm)xhr.setRequestHeader("X-OpenWorker-Confirm",confirm);
     xhr.responseType="json";xhr.timeout=60000;
     xhr.upload.onprogress=e=>{if(selected===agent && file && e.lengthComputable)find("agent-send-status").textContent="Uploading "+Math.round(100*e.loaded/e.total)+"%";};
-    xhr.onload=()=>xhr.status>=200 && xhr.status<300?resolve():reject(Error(xhr.response?.error ?? "Could not send. Try again."));
+    xhr.onload=()=>resolve({status:xhr.status,response:xhr.response});
     xhr.onerror=xhr.ontimeout=()=>reject(Error("Delivery unconfirmed. Send again to retry."));
-    xhr.send(JSON.stringify({requestId:id,task:task||null,text,attachment}));
+    xhr.send(body);
   });
+  let sent=await post();
+  if(sent.status===428 && sent.response?.confirm){
+    const yes=await confirmWhileControlled(sent.response.error ?? "An agent controls the screen. Confirm this change.",sent.response.waitMs ?? 1500);
+    sent=await post(yes ? sent.response.confirm : "cancel");
+    if(!yes)throw Error("Not sent.");
+  }
+  if(sent.status<200 || sent.status>=300)throw Error(sent.response?.error ?? "Could not send. Try again.");
 }
 find<HTMLFormElement>("board-question").onsubmit=async event=>{
   event.preventDefault();const form=find<HTMLFormElement>("board-question");if(!writeKey)return;
@@ -2630,6 +2641,54 @@ function screenAccessText(held:NonNullable<SessionViewSnapshot["screenAccess"]>)
   return (held.agent==="lead"?"Lead":held.name)+" can "+(held.input?"see and control":"see")+" this computer for this "+(held.forSession?"session":"turn")
     +" · "+(seconds>=90 ? Math.round(seconds/60)+" min" : seconds+"s")+" left";
 }
+/**
+ * Shown on every page while an agent that controls the screen waits for the person, and for a few
+ * seconds after it goes on: a person who watches the Board does not see the terminal.
+ */
+function renderScreenBanner(){
+  const banner=find("screen-banner"),ask=data.screenQuestion,back=ask ? undefined : data.screenBack;
+  banner.hidden=!ask && !back;
+  const key=JSON.stringify([ask,back,!!writeKey]);
+  if(banner.dataset.revision===key)return;
+  banner.dataset.revision=key;
+  banner.className=ask ? "asking" : "back";
+  const text=element("div");
+  if(ask){
+    text.append(element("strong",ask.agent+" is paused. It asks to click and type in "+ask.program+"."),
+      element("small","Nothing is clicked or typed until you answer"+(writeKey ? ", here or in the terminal." : " in the terminal.")+" You can use your keyboard and mouse meanwhile."));
+    if(ask.path)text.append(element("small",ask.path));
+    banner.replaceChildren(text);
+    if(!writeKey)return;
+    const answers=element("div",undefined,"screen-answers"),note=element("small");
+    const buttons=([["session","Allow for this session"],["always","Always allow"],["deny","Deny"]] as const).map(([answer,label])=>{
+      const button=element("button",label,"toggle");
+      button.type="button";
+      button.onclick=async()=>{
+        buttons.forEach(b=>b.disabled=true);
+        note.textContent="";
+        try{
+          // The server pauses every agent and asks for a second step before it passes the answer on.
+          const res=await fetch("api/screen-access/answer",{method:"POST",headers:{"Content-Type":"application/json","X-OpenWorker-Write":writeKey!},body:JSON.stringify({agent:ask.agent,answer})});
+          if(!res.ok){
+            const failed=await res.json().catch(()=>null) as {error?:string}|null;
+            throw Error(failed?.error ?? "Not answered.");
+          }
+          await refresh(false);
+        }catch(error){
+          note.textContent=(error instanceof Error ? error.message : "Not answered.")+" You can also answer in the terminal.";
+          buttons.forEach(b=>b.disabled=false);
+        }
+      };
+      return button;
+    });
+    answers.append(...buttons);
+    banner.append(answers,note);
+  }else if(back){
+    text.append(element("strong",back+" has the screen again."),
+      element("small","Keep your hands off the keyboard and mouse until it is done. Ctrl+Alt+Escape stops it."));
+    banner.replaceChildren(text);
+  }
+}
 const liveApprovalHelp="Changes apply to future tool calls. Pending requests still need an answer.";
 function renderScopeTooltip(){
   const mode=find<HTMLSelectElement>("compose-mode").value as ApprovalMode | "runtime";
@@ -2669,10 +2728,23 @@ function renderGrants(){
   if(held){
     // Screen access is given at the terminal only. The Board shows it and can end it.
     const row=element("article",undefined,"grant-row"),meta=element("div");
-    meta.append(element("strong","Screen access"),element("small",screenAccessText(held)));
+    const others=(held.others ?? []).filter(other=>other.expiresAt>Date.now());
+    const who=(one:typeof held)=>one.agent==="lead"?"Lead":one.name;
+    meta.append(element("strong",held.using ? "Screen access: in use by "+who(held) : "Screen access: "+who(held)+" has it, not using it now"),element("small",screenAccessText(held)));
+    if(others.length)meta.append(element("small","One agent uses the screen at a time. The others wait their turn."));
     row.append(meta);
-    if(writeKey)row.append(stopButton(meta));
+    // With one agent, Stop ends its access. With several, this Stop ends all of them.
+    if(writeKey){const stop=stopButton(meta); if(others.length)stop.textContent="Stop all"; row.append(stop);}
     rows.push(row);
+    // Every other agent that has access, so the list is complete.
+    for(const other of others){
+      const row=element("article",undefined,"grant-row"),meta=element("div");
+      meta.append(element("strong",who(other)+(other.waiting ? " is waiting for the screen" : " also has screen access")),element("small",screenAccessText(other)));
+      if(other.agent==="lead")meta.append(element("small","End it at the terminal where owteams runs: /computer-use off lead"));
+      row.append(meta);
+      if(writeKey && other.agent!=="lead")row.append(stopButton(meta,other.name));
+      rows.push(row);
+    }
   }
   for(const kept of waiting){
     // Given at the terminal ahead of the worker's next task. Nothing is in use yet; Stop takes it back.
@@ -2680,6 +2752,8 @@ function renderGrants(){
     meta.append(element("strong",kept.name+" is waiting to use the screen"),
       element("small","Can "+(kept.input?"see and control":"see")+" this computer from its next task"+(kept.forSession?", for this session":"")
         +" · offer ends "+new Date(kept.expiresAt).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})));
+    // One agent holds the screen at a time. Without this line both rows read as if both could act.
+    if(held)meta.append(element("small","One agent uses the screen at a time: it waits its turn while "+(held.agent==="lead"?"Lead":held.name)+" is on it."));
     row.append(meta);
     if(writeKey)row.append(stopButton(meta,kept.name));
     rows.push(row);
@@ -2688,7 +2762,7 @@ function renderGrants(){
     // A worker tried to use the screen without access. Only the terminal can give it.
     const row=element("article",undefined,"grant-row"),meta=element("div");
     meta.append(element("strong",name+" asks for the screen"),
-      element("small","Give it at the terminal: /computer-use view "+name+" or /computer-use control "+name));
+      element("small","Give it at the terminal where owteams runs: /computer-use view "+name+" or /computer-use control "+name));
     row.append(meta);rows.push(row);
   }
   list.replaceChildren(...rows,...grants.map(grant=>{
@@ -6330,7 +6404,9 @@ function renderSnapshot(): void {
   const screenKept=!!screenWaiting().length;
   find("approvals-link").hidden = !data.workBoard && !screenAccess() && !screenAsked && !screenKept;
   find("screen-badge").hidden=!screenAccess() && !screenAsked && !screenKept;
-  find("screen-badge").textContent=screenAccess() ? "Screen in use" : screenAsked ? "Screen asked" : "Screen waiting";
+  find("screen-badge").textContent=data.screenQuestion ? "Answer needed" : screenAccess() ? "Screen in use" : screenAsked ? "Screen asked" : "Screen waiting";
+  find("screen-badge").classList.toggle("asking",!!data.screenQuestion);
+  renderScreenBanner();
   const pending=data.approvals?.length ?? 0;
   find("approval-count").hidden=!pending;
   find("approval-count").textContent=String(pending);

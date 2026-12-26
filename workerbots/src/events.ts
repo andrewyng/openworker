@@ -1,11 +1,16 @@
 import type { Json, RunEvent } from "@openworkerai/harness-sdk";
 
+/** The kinds of failure the engine sends again (harness/runtime/src/provider.rs, `retryable`).
+ *  The engine also gives up on the last attempt and on a long wait, which this cannot see. */
+const RESENT = new Set(["rate_limit", "transient", "transport", "incomplete_stream"]);
+
 /** What the CLI shows or prints. `--format json` writes these one per line. */
 export type UiEvent =
   | { type: "text"; text: string }
   | { type: "text_end" }
   | { type: "reasoning"; text: string }
-  | { type: "retry"; reason: string }
+  /** A model request failed. `again` is false for a kind of failure the engine never sends again. */
+  | { type: "retry"; reason: string; again: boolean }
   | { type: "tool_start"; callId: string; tool: string; args: Json }
   /** `executed` is false when the call was refused and never ran. */
   | { type: "tool_end"; callId: string; interactionId?: string; tool: string; ok: boolean; executed: boolean; output: string }
@@ -72,7 +77,7 @@ export class Translator {
         break;
       case "model_attempt_finished":
         if (summary.status === "failed") {
-          out.push({ type: "retry", reason: summary.failure ?? "the model request failed" });
+          out.push({ type: "retry", reason: summary.failure ?? "the model request failed", again: RESENT.has(String(summary.failure)) });
           this.streamed = false;
         }
         break;

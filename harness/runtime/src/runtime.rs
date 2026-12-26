@@ -3978,7 +3978,13 @@ impl Runtime {
         })
         .catch_unwind();
         tokio::pin!(future);
-        let timeout = tokio::time::sleep(std::time::Duration::from_secs(75));
+        // 75 seconds, unless the tool waits for the person inside a call.
+        let timeout = tokio::time::sleep(
+            registered
+                .implementation
+                .call_time_limit()
+                .min(std::time::Duration::from_secs(3600)),
+        );
         tokio::pin!(timeout);
         let mut count = 0;
         let mut open = true;
@@ -4092,25 +4098,33 @@ impl Runtime {
             hard_denial = Some(e.to_string());
             i.response = Some("deny".into());
             i.origin = Some("hard_policy".into());
-        } else if !needs_fresh_approval
-            && binding.is_some_and(|b| {
-                // Only the engine's own tools: a remote tool cannot claim consent.
+        } else if let Some(consent) = binding
+            .filter(|_| !needs_fresh_approval)
+            // Only the engine's own tools: a remote tool cannot claim consent.
+            .filter(|b| {
                 self.bundle
                     .tools
                     .servers
                     .get(&b.server)
                     .is_some_and(|server| server.program == "$NATIVE")
-                    && self
-                        .bundle
-                        .registry
-                        .native(&b.tool)
-                        .is_some_and(|t| t.implementation.consent_covers_calls(sid))
+            })
+            .and_then(|b| self.bundle.registry.native(&b.tool))
+            .and_then(|t| {
+                if t.implementation.consent_covers_calls(sid) {
+                    // The user already answered once, through the app, for this turn or
+                    // session. Asking again for every call would not add consent.
+                    Some("tool_consent")
+                } else if t.implementation.refuses_without_consent() {
+                    // No consent, and the tool refuses without it. A question here
+                    // would have a yes with no effect. The tool's refusal is the answer.
+                    Some("tool_consent_missing")
+                } else {
+                    None
+                }
             })
         {
-            // The user already answered once, through the app, for this turn or
-            // session. Asking again for every call would not add consent.
             i.response = Some("once".into());
-            i.origin = Some("tool_consent".into());
+            i.origin = Some(consent.into());
         } else if !needs_fresh_approval
             && s.permissions.mode != Mode::Bypass
             && self.local_policy_allows(sid, alias, &args)

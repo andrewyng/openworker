@@ -43,8 +43,13 @@ SESSION_SECONDS = 60 * 60
 CONSENT_WAIT = 120.0
 # A screenshot the model has not been sent within this time is dropped.
 IMAGE_SECONDS = 5 * 60
-# The helper waits 45 seconds for an answer about a program, after a 3 second countdown.
-CALL_WAIT = 90.0
+# One call may wait in the helper up to 2 minutes for the person (a question about a
+# program, a pause) or for another agent to leave the screen, and then do its work: the
+# tool's own limit is 3 minutes 15 seconds. This is a little longer, so the helper's
+# answer always arrives first.
+CALL_WAIT = 210.0
+# The longest agent name the helper puts in its mark on the screen.
+MARK_NAME = 40
 # A pause the window asked for (Settings is open) ends by itself unless renewed, so a
 # window that went away cannot leave every agent paused.
 HOLD_SECONDS = 20.0
@@ -76,6 +81,12 @@ class HelperError(Exception):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
+
+
+def _mark_name(agent: Any) -> str:
+    """The agent's name as the helper accepts it: one line of at most MARK_NAME characters."""
+    words = "".join(ch if ch.isprintable() else " " for ch in str(agent or ""))
+    return " ".join(words.split())[:MARK_NAME].strip()
 
 
 def _refused(code: str, message: str) -> dict[str, Any]:
@@ -674,14 +685,19 @@ class ComputerUse:
                 # A wider grant for the same conversation keeps the programs already allowed.
                 kept = self._control(session_id, {"action": "status"}).get("apps") or []
                 apps = sorted({*self.apps.list(), *(app for app in kept if _app_path(app))})[:MAX_APPS]
-                self._control(session_id, {
+                grant = {
                     "action": "enable",
                     "share_with_model": True,
                     "allow_input": control,
                     "duration_seconds": SESSION_SECONDS if scope == "session" else TURN_SECONDS,
                     "scope": scope,
                     "apps": apps,
-                })
+                }
+                # The helper's mark on the screen names the agent that works there.
+                name = _mark_name(request.get("agent"))
+                if name:
+                    grant["agent"] = name
+                self._control(session_id, grant)
             except HelperError as error:
                 request["refusal"] = _refused(error.code, error.message)
                 request["answered"].set()

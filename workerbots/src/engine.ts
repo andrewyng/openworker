@@ -1016,6 +1016,17 @@ export class Conversation {
       if (retained && guide) retained["board:guide"] = { label: "team operating guide", text: guide };
       if (retained && this.workBoard?.leadMemory) retained["board:memory-guide"] = { label: "Lead memory usage", text: memoryGuidance };
       if (retained && procedure) retained["board:procedure"] = { label: "published procedure", text: procedure };
+      // Who the person gave the screen to. Read each turn: it changes with every /computer-use answer.
+      const screens = boardRoles && !boardWorkerRole && !this.engine.options.workerRole ? this.engine.team?.screenNote(this.mailroom) : undefined;
+      // The Lead's own access too: the person may have given or ended it since the Lead last looked.
+      let own = "";
+      if (retained && screens && this.session && !this.engine.screenOff) {
+        const mine = await this.session.computerUse.status().catch(() => undefined);
+        if (mine) own = mine.enabled
+          ? ` Your own screen access is on now: you may ${mine.input ? "see the screen, click and type" : "see the screen, not click or type"}, for about ${Math.max(1, Math.round((mine.secondsLeft ?? 60) / 60))} more minutes. Use it when the person asks you to; do not ask them for access again.`
+          : " Your own screen access is off now.";
+      }
+      if (retained && screens) retained["board:screen"] = { label: "screen access", text: screens + own };
       // Keep editable preferences turn-scoped so replaced instructions do not reach the next turn as chat history.
       let addendum = [project, preferences].filter(Boolean).join("\n\n");
       if (preferences && Buffer.byteLength(addendum) > 32000) {

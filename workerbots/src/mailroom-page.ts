@@ -16,6 +16,7 @@ export const page = `<!doctype html>
   <script type="module" src="app.js"></script>
 </head>
 <body>
+  <div id="screen-banner" role="alert" hidden></div>
   <div class="shell">
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-heading">
@@ -1642,6 +1643,15 @@ ${Object.entries(avatarThemes).flatMap(([theme,roles])=>roles.map(([role])=>`
 @media(max-width:590px){#agent-compose footer{flex-wrap:wrap;gap:5px} #compose-model[data-unset=true] {max-width:100%; margin-left:auto}}
 #agent-delivery:not(:empty),#agent-send-status:not(:empty){display:block;margin:7px 4px 0}
 #active-grants {margin-top:30px}
+#screen-banner { position:fixed; z-index:900; top:10px; left:50%; transform:translateX(-50%); width:min(720px,calc(100vw - 24px)); box-sizing:border-box; display:flex; flex-wrap:wrap; gap:10px 14px; align-items:center; padding:12px 16px; border-radius:10px; font-size:13px; line-height:1.45; box-shadow:0 8px 30px rgba(0,0,0,.28) }
+#screen-banner[hidden] { display:none }
+#screen-banner > div { flex:1 1 260px; min-width:0 }
+#screen-banner strong { display:block; font-size:14px }
+#screen-banner small { display:block; overflow-wrap:anywhere }
+#screen-banner.asking { background:var(--warning-soft); color:var(--warning); border:2px solid var(--warning) }
+#screen-banner.back { background:var(--accent); color:var(--surface); border:2px solid var(--accent) }
+#screen-banner .screen-answers { display:flex; flex-wrap:wrap; gap:6px }
+#screen-badge.asking { background:var(--warning-soft); color:var(--warning); border-color:var(--warning) }
 #screen-badge { margin-left:6px; white-space:nowrap; background:var(--surface-muted); color:var(--text); padding:0 6px; font-size:11px; border-radius:5px; border:1px solid var(--line) }
 #approval-count[hidden] + #screen-badge { margin-left:auto }
 .grant-row {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 0;border-top:1px solid var(--line)}
