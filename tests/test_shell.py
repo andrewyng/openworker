@@ -426,3 +426,38 @@ def test_background_unknown_task_errors(executor):
     assert (
         "unknown task" in reg.execute("shell_task_kill", {"task_id": "bg-99"})["error"]
     )
+
+
+def test_windows_shell_retries_a_transient_start_failure(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    from coworker.sandbox.runner import executor
+
+    denied = PermissionError("access denied")
+    denied.winerror = 5
+    process = MagicMock()
+    start = MagicMock(side_effect=[denied, process])
+    monkeypatch.setattr(executor, "_IS_WINDOWS", True)
+    monkeypatch.setattr(executor.subprocess, "CREATE_NEW_PROCESS_GROUP", 512, raising=False)
+    monkeypatch.setattr(executor.subprocess, "Popen", start)
+    shell = executor.LocalExecutor(cwd=tmp_path)
+    shell._reader.join(timeout=2)
+    assert start.call_count == 2
+    assert start.call_args_list[0] == start.call_args_list[1]
+    process.stdin.write.assert_called_once()
+
+
+def test_windows_shell_propagates_other_start_failures(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    import pytest
+
+    from coworker.sandbox.runner import executor
+
+    start = MagicMock(side_effect=FileNotFoundError("missing shell"))
+    monkeypatch.setattr(executor, "_IS_WINDOWS", True)
+    monkeypatch.setattr(executor.subprocess, "CREATE_NEW_PROCESS_GROUP", 512, raising=False)
+    monkeypatch.setattr(executor.subprocess, "Popen", start)
+    with pytest.raises(FileNotFoundError):
+        executor.LocalExecutor(cwd=tmp_path)
+    start.assert_called_once()
