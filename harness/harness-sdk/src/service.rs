@@ -117,6 +117,7 @@ pub struct SessionRef {
 pub struct Agent {
     service: Service,
     pub id: String,
+    selector: Option<String>,
 }
 #[derive(Clone)]
 pub struct Session {
@@ -138,9 +139,11 @@ pub struct RunResult {
     pub submission_id: String,
     pub cursor: i64,
     pub final_output: Option<String>,
+    pub limit_reached: Option<openworker_runtime::budget::LimitReached>,
     pub failure: Option<String>,
     pub interruptions: Vec<Value>,
 }
+pub use openworker_runtime::environment::LoopPlacement;
 pub use openworker_store_postgres::service_catalog::{
     Entry as CatalogEntry, Operation as ServiceOperation, Profile as RuntimeProfile,
     Release as AgentRelease,
@@ -148,6 +151,14 @@ pub use openworker_store_postgres::service_catalog::{
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<openworker_runtime::conversation::Choice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_sinks: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub integrations: openworker_runtime::integrations::Preferences,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -188,6 +199,10 @@ pub fn endpoint(raw: &str) -> Result<String> {
     Ok(u.to_string().trim_end_matches('/').into())
 }
 impl Service {
+    /// Application services configured on the connected Serve host.
+    pub fn services(&self) -> crate::services::Services {
+        crate::services::Services::remote(self.clone())
+    }
     pub async fn connect(options: ConnectOptions) -> Result<Self> {
         id(&options.namespace)?;
         let urls = std::iter::once(&options.url)
@@ -329,6 +344,99 @@ impl Service {
         }
         Err(error("unauthorized"))
     }
+    pub async fn publish_app_agent(
+        &self,
+        name: &str,
+        definition: Value,
+        key: &str,
+    ) -> Result<Value> {
+        self.json(
+            "POST",
+            &format!("/v1/app-agents/{}", id(name)?),
+            Some(definition),
+            Some(key),
+        )
+        .await
+    }
+    pub async fn app_agents(&self) -> Result<Value> {
+        self.json("GET", "/v1/app-agents", None, None).await
+    }
+    pub async fn model_providers(&self) -> Result<Value> {
+        self.json("GET", "/v1/model-providers", None, None).await
+    }
+    pub async fn model_provider(&self, name: &str) -> Result<Value> {
+        let catalog = self.model_providers().await?;
+        catalog["providers"]
+            .as_array()
+            .and_then(|providers| providers.iter().find(|p| p["name"] == name))
+            .cloned()
+            .ok_or_else(|| error("model_provider_not_found"))
+    }
+    pub async fn rotate_model_provider_key(
+        &self,
+        name: &str,
+        secret: &str,
+        key: &str,
+    ) -> Result<Value> {
+        self.json(
+            "POST",
+            &format!("/v1/model-providers/{}/rotate", id(name)?),
+            Some(json!({"apiKey":secret})),
+            Some(key),
+        )
+        .await
+    }
+    pub async fn disable_model_provider(&self, name: &str, key: &str) -> Result<Value> {
+        self.json(
+            "POST",
+            &format!("/v1/model-providers/{}/disable", id(name)?),
+            Some(json!({})),
+            Some(key),
+        )
+        .await
+    }
+    pub async fn share_app_agent(
+        &self,
+        release: &str,
+        principals: &[String],
+        key: &str,
+    ) -> Result<Value> {
+        self.json(
+            "PUT",
+            &format!("/v1/app-agents/{}/sharing", id(release)?),
+            Some(json!({"sharedWith":principals})),
+            Some(key),
+        )
+        .await
+    }
+    pub async fn register_model_provider(
+        &self,
+        provider: &openworker_store_postgres::model_registry::Provider,
+        secret: &str,
+        key: &str,
+    ) -> Result<Value> {
+        self.json(
+            "POST",
+            "/v1/model-providers",
+            Some(json!({"provider":provider,"apiKey":secret})),
+            Some(key),
+        )
+        .await
+    }
+    pub async fn set_model_profile(
+        &self,
+        name: &str,
+        model: &openworker_runtime::connections::Choice,
+        key: &str,
+    ) -> Result<Value> {
+        self.json(
+            "PUT",
+            &format!("/v1/model-profiles/{}", id(name)?),
+            Some(json!(model)),
+            Some(key),
+        )
+        .await
+    }
     pub async fn json(
         &self,
         method: &str,
@@ -370,6 +478,35 @@ impl Service {
             operation_id: None,
         })
     }
+    /// Use an operator-authenticated service client. The returned handle pins this revision.
+    pub async fn save_variation(&self, mut config: Value, key: &str) -> Result<Agent> {
+        let fields = config
+            .as_object_mut()
+            .ok_or_else(|| error("invalid_variation"))?;
+        fields.insert("action".into(), json!("save"));
+        fields.entry("description").or_insert(json!(""));
+        for name in ["tools", "skills", "rules"] {
+            fields.entry(name).or_insert(json!([]));
+        }
+        let receipt = self
+            .json("POST", "/v1/catalog", Some(config), Some(key))
+            .await?;
+        self.agent(
+            receipt["pin"]
+                .as_str()
+                .ok_or_else(|| error("invalid_reference"))?,
+        )
+        .await
+    }
+    pub async fn variations(&self, family: &str) -> Result<Value> {
+        self.json(
+            "GET",
+            &format!("/v1/agents/{}/variations", id(family)?),
+            None,
+            None,
+        )
+        .await
+    }
     pub async fn agent(&self, name: &str) -> Result<Agent> {
         let a = self
             .json("GET", &format!("/v1/agents/{}", id(name)?), None, None)
@@ -380,6 +517,7 @@ impl Service {
         Ok(Agent {
             service: self.clone(),
             id: a["id"].as_str().unwrap().into(),
+            selector: (a["selector"].as_str() == Some(name)).then(|| name.to_owned()),
         })
     }
     pub async fn resume(&self, reference: SessionRef) -> Result<Session> {
@@ -435,6 +573,23 @@ impl Service {
     }
 }
 impl Agent {
+    fn matches_release(&self, release: &str) -> bool {
+        if self.selector.is_none() {
+            return self.id == release;
+        }
+        let Some((family, version)) = release.split_once('@') else {
+            return false;
+        };
+        self.id
+            .split_once('@')
+            .is_some_and(|(original, _)| original == family)
+            && version
+                .as_bytes()
+                .first()
+                .is_some_and(|byte| matches!(byte, b'1'..=b'9'))
+            && version.bytes().all(|byte| byte.is_ascii_digit())
+    }
+
     pub async fn new_session(&self, environment_id: &str, key: Option<&str>) -> Result<Session> {
         self.new_session_with(
             SessionOptions {
@@ -446,6 +601,14 @@ impl Agent {
         .await
     }
     pub async fn admit_session(&self, options: SessionOptions, key: &str) -> Result<Value> {
+        self.admit_with_tag(options, key, None).await
+    }
+    async fn admit_with_tag(
+        &self,
+        options: SessionOptions,
+        key: &str,
+        tag: Option<&str>,
+    ) -> Result<Value> {
         if options.limits.is_some() {
             return Err(error("turn_limits_require_message"));
         }
@@ -454,7 +617,16 @@ impl Agent {
         }
         let mut input =
             serde_json::to_value(options).map_err(|_| error("invalid_session_options"))?;
-        input["agent"] = json!(self.id);
+        if let Some(tag) = tag {
+            if self.service.capabilities()["features"]["sessionTags"] != true {
+                return Err(error("unsupported_session_option"));
+            }
+            input["tag"] = json!(tag);
+        }
+        input["agent"] = json!(self.selector.as_deref().unwrap_or(&self.id));
+        if self.service.capabilities()["features"]["agentVariations"] == true {
+            input["origin"] = json!("sdk");
+        }
         self.service
             .json("POST", "/v1/sessions", Some(input), Some(key))
             .await
@@ -464,9 +636,21 @@ impl Agent {
         options: SessionOptions,
         key: Option<&str>,
     ) -> Result<Session> {
+        self.start_session(options, key, None).await
+    }
+    /// Assign a non-sensitive category to all turns for Observe sampling.
+    pub async fn new_tagged_session(&self, tag: &str, key: Option<&str>) -> Result<Session> {
+        self.start_session(Default::default(), key, Some(tag)).await
+    }
+    async fn start_session(
+        &self,
+        options: SessionOptions,
+        key: Option<&str>,
+        tag: Option<&str>,
+    ) -> Result<Session> {
         let generated = openworker_runtime::id("idem");
         let key = key.unwrap_or(&generated);
-        let mut value = self.admit_session(options, key).await?;
+        let mut value = self.admit_with_tag(options, key, tag).await?;
         if let Some(operation) = value["operation"]["id"].as_str() {
             let op = self
                 .service
@@ -482,7 +666,7 @@ impl Agent {
             serde_json::from_value(value).map_err(|_| error("invalid_reference"))?;
         if reference.service_id != self.service.capabilities()["serviceId"]
             || reference.namespace != self.service.capabilities()["namespace"]
-            || reference.agent != self.id
+            || !self.matches_release(&reference.agent)
         {
             return Err(error("invalid_reference"));
         }
@@ -1006,6 +1190,17 @@ impl Session {
     }
 }
 impl AgentTeam {
+    pub async fn reauthorize(&self) -> Result<Value> {
+        self.lead
+            .service
+            .json(
+                "POST",
+                &format!("/v1/sessions/{}/team/reauthorize", id(self.lead.id())?),
+                Some(json!({})),
+                None,
+            )
+            .await
+    }
     pub async fn stop(&self, key: &str) -> Result<Value> {
         self.command(key, "stop", json!({})).await
     }

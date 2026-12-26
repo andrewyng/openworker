@@ -7,10 +7,12 @@ use postgres::Transaction;
 use serde_json::{json, Value};
 
 pub(crate) fn migrate(tx: &mut Transaction<'_>) -> Result<()> {
-    #[cfg(feature = "guardrails")]
     tx.batch_execute(include_str!("observers.sql"))?;
     #[cfg(feature = "compliance")]
-    tx.batch_execute(include_str!("compliance.sql"))?;
+    {
+        tx.batch_execute(include_str!("compliance.sql"))?;
+        super::compliance_catalog::migrate(tx)?;
+    }
     #[cfg(not(feature = "compliance"))]
     let _ = tx;
     Ok(())
@@ -197,7 +199,8 @@ impl db::Database {
                 &[&sid, &sink],
             )?
             .map(|r| r.get::<_, Value>(0));
-        if raw.is_none() {
+        let registered = raw.is_some();
+        if !registered {
             let count: i64 = tx
                 .query_one(
                     "SELECT count(*) FROM compliance_delivery WHERE session_id=$1",
@@ -225,7 +228,10 @@ impl db::Database {
             through = id;
         }
         let claimed = c.claim(binding, token, openworker_runtime::store::now_ms(), through)?;
-        tx.execute("INSERT INTO compliance_delivery VALUES($1,$2,$3) ON CONFLICT(session_id,sink) DO UPDATE SET data=excluded.data",&[&sid,&sink,&json!(c)])?;
+        // An idle poll leaves the checkpoint unchanged; skip the write.
+        if claimed || !registered {
+            tx.execute("INSERT INTO compliance_delivery VALUES($1,$2,$3) ON CONFLICT(session_id,sink) DO UPDATE SET data=excluded.data",&[&sid,&sink,&json!(c)])?;
+        }
         if claimed {
             auth::audit(
                 &mut tx,

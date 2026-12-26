@@ -204,18 +204,19 @@ fn sidecar_env() -> std::collections::HashMap<String, String> {
     std::collections::HashMap::new()
 }
 
-/// Path to the server entrypoint. Resolution order:
+/// The server entrypoint and the arguments that precede the shell's own. Resolution order:
 ///   1. `COWORKER_SERVER_BIN` env override.
 ///   2. The bundled onedir sidecar shipped via Tauri `resources` (production): the
 ///      `sidecar/` folder lands in Contents/Resources on macOS and in the install dir
 ///      (next to the app exe) on Windows.
 ///   3. Legacy onefile slot: `openworker-server[.exe]` next to the app binary (pre-onedir
 ///      builds used Tauri externalBin).
-///   4. Dev fallback: the repo venv, relative to this crate (`src-tauri` → repo-root `.venv`;
-///      `bin/` on POSIX, `Scripts\` on Windows).
-fn server_bin() -> PathBuf {
+///   4. Dev fallback: the repo venv's Python, relative to this crate (`src-tauri` → repo-root
+///      `.venv`; `bin/` on POSIX, `Scripts\` on Windows), running `-m coworker.server.run`.
+///      The venv has no server executable: the package's only console script is `openworker`.
+fn server_command() -> (PathBuf, &'static [&'static str]) {
     if let Ok(p) = std::env::var("COWORKER_SERVER_BIN") {
-        return PathBuf::from(p);
+        return (PathBuf::from(p), &[]);
     }
     let exe_name = if cfg!(windows) {
         "openworker-server.exe"
@@ -233,18 +234,37 @@ fn server_bin() -> PathBuf {
             candidates.push(dir.join(exe_name)); // legacy onefile externalBin slot
             for c in candidates {
                 if c.exists() {
-                    return c;
+                    return (c, &[]);
                 }
             }
         }
     }
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     if cfg!(windows) {
-        p.push("../../../.venv/Scripts/openworker-server.exe");
+        p.push("../../../.venv/Scripts/python.exe");
     } else {
-        p.push("../../../.venv/bin/openworker-server");
+        p.push("../../../.venv/bin/python");
     }
-    p
+    (p, &["-m", "coworker.server.run"])
+}
+
+#[cfg(test)]
+mod server_command_tests {
+    use super::server_command;
+
+    #[test]
+    fn dev_fallback_runs_the_server_module_with_the_repo_venv_python() {
+        let (program, leading) = server_command();
+
+        let venv = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.venv");
+        let python = if cfg!(windows) {
+            venv.join("Scripts").join("python.exe")
+        } else {
+            venv.join("bin").join("python")
+        };
+        assert_eq!(program, python);
+        assert_eq!(leading, ["-m", "coworker.server.run"]);
+    }
 }
 
 /// Mirror of `coworker.secrets.state_dir()` so the shell and server agree on `desktop.json`.
@@ -828,8 +848,10 @@ pub fn run() {
         ])
         .setup(move |app| {
             // 1. Start the Python server sidecar on the chosen port (inherits our env).
-            let mut server_cmd = Command::new(server_bin());
+            let (server_program, server_leading_args) = server_command();
+            let mut server_cmd = Command::new(server_program);
             server_cmd
+                .args(server_leading_args)
                 .args(["--host", "127.0.0.1", "--port", &port.to_string()])
                 // The user's real shell environment (PATH to their tools, AWS_PROFILE,
                 // KUBECONFIG, …) — see sidecar_env(). Applied FIRST so the explicit COWORKER_*

@@ -3,7 +3,7 @@ use anyhow::{bail, Context, Result};
 use std::{
     ffi::OsStr,
     os::windows::{ffi::OsStrExt, io::AsRawHandle},
-    path::Path,
+    path::{Component, Path, Prefix},
     ptr,
 };
 use windows_sys::Win32::{
@@ -16,6 +16,14 @@ use windows_sys::Win32::{
 pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(Some(0)).collect()
 }
+/// Atomically publish a staged file on the same volume. An existing destination
+/// makes the move fail. AppContainer workspaces can grant rename without linking.
+pub(crate) fn rename_new_file(from: &Path, to: &Path) -> Result<()> {
+    let from = wide(from);
+    let to = wide(to);
+    check(unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) })
+}
+
 pub fn check(ok: i32) -> Result<()> {
     if ok == 0 {
         Err(std::io::Error::last_os_error().into())
@@ -55,6 +63,170 @@ impl Handle {
             Ok(Self(h))
         }
     }
+}
+// MXC grants individual directory trees. The ancestors above a grant (including
+// the drive root) can legitimately be unreadable to the AppContainer token.
+static MXC_ROOTS: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+fn app_container_token() -> Result<bool> {
+    let mut isolated = 0u32;
+    unsafe {
+        let mut token = ptr::null_mut();
+        check(OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY,
+            &mut token,
+        ))?;
+        let token = Handle::new(token)?;
+        let mut returned = 0;
+        check(GetTokenInformation(
+            token.0,
+            TokenIsAppContainer,
+            (&mut isolated as *mut u32).cast(),
+            4,
+            &mut returned,
+        ))?;
+    }
+    Ok(isolated == 1)
+}
+
+pub fn configure_mxc_roots(roots: &[&Path]) -> Result<()> {
+    anyhow::ensure!(
+        app_container_token()?,
+        "--inside-mxc requires an AppContainer process token"
+    );
+    let mut checked = Vec::new();
+    for root in roots {
+        let (ordinary, canonical) = checked_mxc_root(root)?;
+        checked.extend([ordinary, canonical]);
+    }
+    MXC_ROOTS
+        .set(checked)
+        .map_err(|_| anyhow::anyhow!("MXC roots already configured"))
+}
+
+// This value can carry a gateway-issued proxy password. Keep it in the
+// verified sandbox's process tree, never in Git config or diagnostics.
+const MXC_CODING_PROXY: &str = "OPENWORKER_MXC_CODING_PROXY";
+
+fn local_mxc_proxy(value: &str) -> bool {
+    reqwest::Url::parse(value).is_ok_and(|url| {
+        url.scheme() == "http"
+            && url.host_str() == Some("127.0.0.1")
+            && url.port().is_some()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
+}
+
+// Hosted inference in MXC uses the same authenticated gateway as Git.
+// Local model servers and ordinary host sessions keep their direct transport.
+pub(crate) fn mxc_model_route(endpoint: &str, key: &str, credential: &str) -> Result<bool> {
+    if MXC_ROOTS.get().is_none() {
+        return Ok(false);
+    }
+    let url = reqwest::Url::parse(endpoint)?;
+    if url.host_str().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    }) {
+        return Ok(false);
+    }
+    anyhow::ensure!(
+        url.scheme() == "https",
+        "Hosted MXC inference requires HTTPS"
+    );
+    let proxy = std::env::var("HTTPS_PROXY").context("MXC inference needs the gateway proxy")?;
+    anyhow::ensure!(
+        local_mxc_proxy(&proxy),
+        "Expected the MXC loopback egress proxy"
+    );
+    anyhow::ensure!(
+        key.strip_prefix("openshell:resolve:env:")
+            .is_some_and(|name| name.ends_with(credential)
+                && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')),
+        "MXC inference requires the attached provider credential placeholder"
+    );
+    Ok(true)
+}
+
+#[cfg(test)]
+mod mxc_proxy_tests {
+    use super::local_mxc_proxy;
+
+    #[test]
+    fn mxc_proxy_accepts_only_a_local_gateway_endpoint() {
+        assert!(local_mxc_proxy("http://openshell:fixture@127.0.0.1:34291"));
+        for other in [
+            "http://127.0.0.1:34291@untrusted.example",
+            "http://192.0.2.3:34291",
+            "https://127.0.0.1:34291",
+            "http://127.0.0.1:34291/path",
+            "http://127.0.0.1:34291/?query=true",
+            "http://127.0.0.1",
+        ] {
+            assert!(!local_mxc_proxy(other));
+        }
+    }
+}
+
+pub(crate) fn configure_coding_supervisor(command: &mut std::process::Command) -> Result<()> {
+    if MXC_ROOTS.get().is_some() {
+        if let Ok(proxy) = std::env::var("HTTPS_PROXY") {
+            anyhow::ensure!(
+                local_mxc_proxy(&proxy),
+                "Expected the MXC loopback egress proxy"
+            );
+            command.env(MXC_CODING_PROXY, proxy);
+        }
+    }
+    Ok(())
+}
+
+fn checked_mxc_root(root: &Path) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
+    super::validate_path(root)?;
+    anyhow::ensure!(
+        root.is_absolute()
+            && root.parent().is_some()
+            && root
+                .components()
+                .all(|c| !matches!(c, Component::ParentDir | Component::CurDir)),
+        "Expected an absolute MXC grant directory"
+    );
+    let metadata = root.symlink_metadata()?;
+    anyhow::ensure!(
+        metadata.is_dir() && !super::linked(&metadata),
+        "MXC grant must be a directory"
+    );
+    // Reject aliases through an inaccessible ancestor. canonicalize obtains
+    // the resolved path from the opened Windows file handle.
+    let canonical = root.canonicalize()?;
+    let ordinary = std::path::absolute(root)?;
+    let extended = match ordinary.components().next() {
+        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)) => {
+            let mut raw = std::ffi::OsString::from(r"\\?\");
+            raw.push(ordinary.as_os_str());
+            std::path::PathBuf::from(raw)
+        }
+        _ => ordinary.clone(),
+    };
+    anyhow::ensure!(canonical == extended, "MXC grant resolves through an alias");
+    Ok((ordinary, canonical))
+}
+
+pub(crate) fn mxc_root(path: &Path) -> Result<Option<&'static Path>> {
+    let Some(root) = MXC_ROOTS
+        .get()
+        .and_then(|roots| roots.iter().find(|root| path.starts_with(root)))
+    else {
+        return Ok(None);
+    };
+    checked_mxc_root(root)?;
+    Ok(Some(root))
 }
 pub fn process(pid: u32) -> Result<Handle> {
     Handle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) })
@@ -231,6 +403,7 @@ pub fn spawn_in_job(
     workspace: &Path,
     command: &[String],
     handles: [HANDLE; 3],
+    path: Option<&OsStr>,
 ) -> Result<Handle> {
     if command.is_empty() || !Path::new(&command[0]).is_absolute() {
         bail!("Absolute executable required");
@@ -243,16 +416,42 @@ pub fn spawn_in_job(
             .collect::<Result<Vec<_>>>()?
             .join(" "),
     );
-    let cwd = wide(workspace);
+    let mut cwd = wide(workspace);
+    // CreateProcessW counts the verbatim prefix against the current directory
+    // limit. Use the equivalent drive path when removing it makes the path fit.
+    if cwd.len() > MAX_PATH as usize
+        && cwd.len() - 4 <= MAX_PATH as usize
+        && matches!(workspace.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_)))
+    {
+        cwd.drain(..4);
+    }
     let mut environment = Vec::new();
     let mut vars = std::collections::BTreeMap::new();
-    for name in ["SystemRoot", "WINDIR", "SystemDrive"] {
-        if let Ok(value) = std::env::var(name) {
-            vars.insert(name, value);
+    if let Ok(proxy) = std::env::var(MXC_CODING_PROXY) {
+        if app_container_token()? && local_mxc_proxy(&proxy) {
+            let key = if command.get(1).is_some_and(|arg| arg == "mcp-coding") {
+                MXC_CODING_PROXY
+            } else {
+                "HTTPS_PROXY"
+            };
+            vars.insert(key, proxy.into());
         }
     }
-    if let Some(root) = vars.get("SystemRoot") {
-        vars.insert("PATH", format!("{root}\\System32"));
+    for name in ["SystemRoot", "WINDIR", "SystemDrive"] {
+        if let Ok(value) = std::env::var(name) {
+            vars.insert(name, std::ffi::OsString::from(value));
+        }
+    }
+    // Without these extensions PowerShell can launch a native command without waiting
+    // for its output or exit code, even when given its absolute path.
+    vars.insert("PATHEXT", ".COM;.EXE;.BAT;.CMD".into());
+    if let Some(path) = path {
+        vars.insert("PATH", path.to_owned());
+    } else if let Some(root) = vars.get("SystemRoot") {
+        let mut path = root.clone();
+        path.push(r"\System32");
+        vars.insert("PATH", path);
     }
     for name in ["HOME", "USERPROFILE", "TEMP", "TMP"] {
         vars.insert(
@@ -264,7 +463,9 @@ pub fn spawn_in_job(
         );
     }
     for (name, value) in vars {
-        environment.extend(wide(format!("{name}={value}")));
+        let mut entry = std::ffi::OsString::from(format!("{name}="));
+        entry.push(value);
+        environment.extend(wide(entry));
     }
     environment.push(0);
     let mut inherited = Vec::new();
@@ -342,8 +543,13 @@ pub fn spawn_in_job(
     }
 }
 
-pub async fn shell(workspace: &Path, command: &str) -> Result<serde_json::Value> {
-    use std::{io::Read, os::windows::io::FromRawHandle, time::Duration};
+/// Spawn the system PowerShell with untrusted command text inside an owned Job.
+pub(crate) fn spawn_shell(
+    workspace: &Path,
+    command: &str,
+    path: Option<&OsStr>,
+) -> Result<(Job, Handle, std::fs::File, std::fs::File)> {
+    use std::os::windows::io::FromRawHandle;
     fn pipe() -> Result<(std::fs::File, std::fs::File)> {
         let (mut read, mut write) = (ptr::null_mut(), ptr::null_mut());
         unsafe {
@@ -358,14 +564,6 @@ pub async fn shell(workspace: &Path, command: &str) -> Result<serde_json::Value>
                 std::fs::File::from_raw_handle(write),
             ))
         }
-    }
-    fn read(mut file: std::fs::File) -> Result<Vec<u8>> {
-        let mut data = Vec::new();
-        (&mut file).take(64001).read_to_end(&mut data)?;
-        if data.len() > 64000 {
-            bail!("Tool output exceeds 64 KB");
-        }
-        Ok(data)
     }
     let shell =
         std::path::PathBuf::from(std::env::var_os("SystemRoot").context("SystemRoot missing")?)
@@ -390,9 +588,24 @@ pub async fn shell(workspace: &Path, command: &str) -> Result<serde_json::Value>
             out_write.as_raw_handle(),
             err_write.as_raw_handle(),
         ],
+        path,
     )?;
     drop(out_write);
     drop(err_write);
+    Ok((job, child, out, err))
+}
+
+pub async fn shell(workspace: &Path, command: &str) -> Result<serde_json::Value> {
+    use std::{io::Read, time::Duration};
+    fn read(mut file: std::fs::File) -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        (&mut file).take(64001).read_to_end(&mut data)?;
+        if data.len() > 64000 {
+            bail!("Tool output exceeds 64 KB");
+        }
+        Ok(data)
+    }
+    let (job, child, out, err) = spawn_shell(workspace, command, None)?;
     let stdout = tokio::task::spawn_blocking(move || read(out));
     let stderr = tokio::task::spawn_blocking(move || read(err));
     let result=tokio::time::timeout(Duration::from_secs(60),async {

@@ -312,3 +312,151 @@ test("service attachments use bounded authenticated uploads before submitting re
     assert.equal(run.id,"run-one");assert.deepEqual(uploads.map(v=>v.operation),["begin","chunk","commit"]);assert.deepEqual(submitted.content.map(v=>v.type),["text","document","text"]);assert.ok(submitted.content[1].attachment_id.startsWith("att_"));assert.ok(!JSON.stringify(submitted).includes("aGVsbG8="));
   }finally{service.disconnect();}
 });
+
+
+test("session-scoped resume verifies the release and private loop using the session snapshot", async (t) => {
+  const url = await server(t, (req, res) => {
+    if (handshake(req, res)) return;
+    if (req.url !== "/v1/sessions/s_owned") {
+      res.writeHead(403).end();
+      return;
+    }
+    res.end(JSON.stringify({
+      service: { releaseId: "builder@1", runtimeProfile: "loop@1" },
+      session: { loopPlacement: "sandbox", loopEnvironmentId: "private", environment: { environment_id: "tools" } },
+    }));
+  });
+  const service = await Harness.connect(options(url));
+  t.after(() => service.disconnect());
+  const ref = { serviceId: "service-one", namespace: "test", sessionId: "s_owned",
+    agent: "builder@1", runtimeProfile: "loop@1", loopPlacement: "sandbox",
+    loopEnvironmentId: "private", environmentId: "tools" };
+  assert.equal((await service.resume(ref)).id, ref.sessionId);
+  await assert.rejects(service.resume({ ...ref, agent: "other" }), /release_identity_mismatch/);
+  await assert.rejects(service.resume({ ...ref, loopEnvironmentId: "other" }), /loop_identity_mismatch/);
+});
+
+test("cluster model profiles and app-owned agent revisions use scoped service routes", async (t) => {
+  const writes = [];
+  const url = await server(t, async (req, res) => {
+    if (handshake(req, res)) return;
+    headers(res);
+    if (req.method === "GET") {
+      res.end(JSON.stringify(req.url === "/v1/app-agents"
+        ? {agents:[{owner:"tester",name:"builder",releaseId:"app-catalog@2",revision:2}]}
+        : {providers:[{name:"spark",enabled:true}],profiles:[]}));
+      return;
+    }
+    let text = "";
+    for await (const chunk of req) text += chunk;
+    writes.push([req.method,req.url,req.headers["idempotency-key"],JSON.parse(text)]);
+    res.end(JSON.stringify({id:"app-catalog@2"}));
+  });
+  const s = await Harness.connect(options(url));t.after(()=>s.disconnect());
+  const provider={name:"spark",api:"chat-completions",baseUrl:"https://model.example/v1",contextLimit:8192,
+    inferenceOptions:{body:{deployment:"local"}},integrations:{scheduler:{}}};
+  await s.registerModelProvider(provider,"test-only-model-key",{idempotencyKey:"register"});
+  await s.setModelProfile("coding",{connection:"spark",model:"local-code"},{idempotencyKey:"default"});
+  const definition={instructions:"Build",tools:["coding.read_file"],runtimeProfiles:["project@1"],modelProfile:"coding"};
+  assert.equal((await s.publishAppAgent("builder",definition,{idempotencyKey:"revision"})).id,"app-catalog@2");
+  assert.equal((await s.appAgent("builder")).id,"app-catalog@2");
+  assert.equal((await s.getModelProvider("spark")).enabled,true);
+  assert.deepEqual(writes,[
+    ["POST","/v1/model-providers","register",{provider,apiKey:"test-only-model-key"}],
+    ["PUT","/v1/model-profiles/coding","default",{connection:"spark",model:"local-code"}],
+    ["POST","/v1/app-agents/builder","revision",definition],
+  ]);
+});
+
+test("a managed channel follows promotion while exact handles stay pinned", async (t) => {
+  let production = "support@1";
+  const submissions = [];
+  const url = await server(t,(request,response)=>{
+    if (handshake(request,response)) return;
+    const path = decodeURIComponent(request.url);
+    if (path === "/v1/agents/support") {
+      response.end(JSON.stringify({id:production,selector:"support"}));
+      return;
+    }
+    if (path === "/v1/agents/support@1") {
+      response.end(JSON.stringify({id:"support@1"}));
+      return;
+    }
+    assert.equal(path,"/v1/sessions");
+    let body = "";
+    request.on("data",part=>body+=part);
+    request.on("end",()=>{
+      const {agent} = JSON.parse(body);
+      submissions.push(agent);
+      response.end(JSON.stringify({
+        serviceId:"service-one",namespace:"test",sessionId:"session-"+submissions.length,
+        environmentId:"environment",agent:agent==="support"?production:agent,
+      }));
+    });
+  });
+  const service = await Harness.connect(options(url));
+  t.after(()=>service.disconnect());
+  const channel = await service.agent("support");
+  const exact = await service.agent("support@1");
+  const original = await channel.newSession();
+  production = "support@2";
+  assert.equal((await channel.newSession()).reference().agent,"support@2");
+  assert.equal((await exact.newSession()).reference().agent,"support@1");
+  assert.equal(original.reference().agent,"support@1");
+  assert.deepEqual(submissions,["support","support","support@1"]);
+});
+
+test("old services reject unsupported workflows before any mutation", async t => {
+  let mutations = 0;
+  const url = await server(t, (req, res) => {
+    if (handshake(req, res)) return;
+    if (req.method !== "GET") ++mutations;
+    if (req.url === "/v1/agents/helper") return res.end('{"id":"helper"}');
+    if (req.url === "/v1/sessions/one")
+      return res.end('{"session":{"environment":{"environment_id":"local"}},"service":{"releaseId":"helper"}}');
+    res.writeHead(400).end();
+  });
+  const service = await Harness.connect(options(url));
+  try {
+    const agent = await service.agent("helper");
+    const ref = { serviceId: "service-one", namespace: "test", sessionId: "one", agent: "helper", environmentId: "local" };
+    const session = await agent.resumeSession(ref);
+    await assert.rejects(agent.resumeSession({...ref, agent:"different"}), /release_identity_mismatch/);
+    await assert.rejects(service.registerAgent({name:"helper",tools:{}}), /Serve/);
+    await assert.rejects(session.steer("run","notice"), /steering/);
+    await assert.rejects(session.send("later",{runAt:123}), /scheduled turns/);
+    await assert.rejects(session.respond({kind:"approval"},{decision:"once"}), /interactive controls/);
+    assert.equal(mutations,0);
+  } finally { service.disconnect(); }
+});
+
+test("approval responses preserve pins and reject unsupported decision options", async t => {
+  let posts=0;
+  const url=await server(t,(req,res)=>{
+    headers(res);
+    if(req.url==="/v1/capabilities")return res.end(JSON.stringify({apiVersion:"1",namespace:"test",serviceId:"service-one",agent:"helper",features:{controls:true,standalone:true}}));
+    if(handshake(req,res))return;
+    if(req.url==="/v1/sessions/one")return res.end('{"session":{"environment":{"environment_id":"local"}}}');
+    assert.equal(req.url,"/v1/sessions/one/controls");
+    assert.equal(req.headers["idempotency-key"],"answer-1");
+    ++posts;
+    let raw="";
+    req.on("data",chunk=>raw+=chunk);
+    req.on("end",()=>{
+      assert.deepEqual(JSON.parse(raw),{runId:"run",action:{kind:"response",interaction_id:"tool",response:"once",binding:pins}});
+      res.end('{"status":"applied"}');
+    });
+  });
+  const service=await Harness.connect(options(url));
+  const pins={bundle_digest:"b",schema_digest:"s",policy_digest:"p",resource_policy_digest:"r"};
+  const item={id:"tool",turn_id:"run",kind:"approval",...pins};
+  try{
+    const session=await service.resume({serviceId:"service-one",namespace:"test",sessionId:"one",agent:"helper",environmentId:"local"});
+    await session.respond(item,{defer:true});
+    await assert.rejects(session.respond(item,{answer:"yes"}),/Approve or deny/);
+    await assert.rejects(session.respond(item,{decision:"session"}),/Unsupported/);
+    await assert.rejects(session.respond(item,{decision:"deny",reason:"why"}),/Unsupported/);
+    await session.respond(item,{decision:"once"},{idempotencyKey:"answer-1"});
+    assert.equal(posts,1);
+  }finally{service.disconnect();}
+});

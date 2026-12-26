@@ -20,6 +20,10 @@
     "slug": "tools"
   },
   {
+    "source": "docs/harness/guides/application-services.md",
+    "slug": "application-services"
+  },
+  {
     "source": "docs/harness/guides/sessions.md",
     "slug": "sessions"
   },
@@ -38,6 +42,10 @@
   {
     "source": "docs/harness/guides/observability.md",
     "slug": "observability"
+  },
+  {
+    "source": "docs/harness/guides/evals.md",
+    "slug": "evals"
   },
   {
     "source": "docs/harness/guides/releases.md",
@@ -98,5 +106,9 @@
   {
     "source": "docs/harness/guides/upgrades.md",
     "slug": "upgrades"
+  },
+  {
+    "source": "docs/harness/guides/edge-inspection.md",
+    "slug": "edge-inspection"
   }
 ]

@@ -209,9 +209,11 @@ pub(super) async fn qualify(
         .unwrap()
         .session_id
         .clone();
+    // The tool outside the child's grant is refused and nothing runs; the child's turn goes
+    // on to its end.
     assert_eq!(
         metadata(config, &restricted).await.turn.unwrap().status,
-        "failed"
+        "completed"
     );
     let journal = service
         .json(
@@ -329,7 +331,11 @@ pub(super) async fn live(
             }
         }
     }
-    assert!(state.budget.model_calls <= 30);
-    assert!(state.budget.reported_output_tokens > 0);
-    eprintln!("PASS bounded live standalone app, async builder and notes, sync verifier, {} model calls and {} output tokens",state.budget.model_calls,state.budget.reported_output_tokens);
+    let budget = &state.standalone.unwrap().turn_budgets[&run.id].budget;
+    assert!(budget.model_calls <= 30);
+    assert!(budget.reported_output_tokens > 0);
+    eprintln!(
+        "PASS bounded live standalone app, async builder and notes, sync verifier, {} model calls and {} output tokens",
+        budget.model_calls, budget.reported_output_tokens
+    );
 }

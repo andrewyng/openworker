@@ -11,6 +11,7 @@ dist/
 /harness/target/
 /harness/test-output/
 /harness/**/node_modules
+/workerbots/node_modules/
 /.ow-aws/
 /.ow-stack/
 /.ow-helm/

@@ -15,6 +15,27 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
     Ok(())
 }
 impl Store {
+    pub(super) fn manage_session_memory(
+        &mut self,
+        sid: &str,
+        command: assistant_tools::MemoryCommand,
+    ) -> Result<MemoryBank> {
+        let session = self.metadata(sid)?;
+        anyhow::ensure!(
+            session.package.memory && session.integrations.memory_provider.is_none(),
+            "Memory is disabled for this session"
+        );
+        let scope = assistant_tools::scope(&session);
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut bank = load_bank(&tx, &scope)?;
+        if bank.manage(command)? {
+            tx.execute("INSERT INTO assistant_memories VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET data=excluded.data",params![scope,serde_json::to_string(&bank)?])?;
+        }
+        tx.commit()?;
+        Ok(bank)
+    }
     pub fn assistant_call(
         &mut self,
         sid: &str,
@@ -25,17 +46,7 @@ impl Store {
         let mut s = self.get(sid)?;
         let scope = assistant_tools::scope(&s);
         let tx = self.db.transaction()?;
-        let old: Option<String> = tx
-            .query_row(
-                "SELECT data FROM assistant_memories WHERE scope=?",
-                [&scope],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let mut bank: MemoryBank = old
-            .map(|v| serde_json::from_str(&v))
-            .transpose()?
-            .unwrap_or_default();
+        let mut bank = load_bank(&tx, &scope)?;
         let data = assistant_tools::finish(&mut s, &mut bank, tid, call, args)?;
         if call["name"]
             .as_str()
@@ -67,4 +78,18 @@ impl Store {
         tx.commit()?;
         Ok(event)
     }
+}
+
+pub(super) fn load_bank(db: &Connection, scope: &str) -> Result<MemoryBank> {
+    let data: Option<String> = db
+        .query_row(
+            "SELECT data FROM assistant_memories WHERE scope=?",
+            [scope],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(data
+        .map(|v| serde_json::from_str(&v))
+        .transpose()?
+        .unwrap_or_default())
 }

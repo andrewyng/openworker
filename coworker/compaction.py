@@ -14,6 +14,7 @@ footprint to a few lines and makes every policy testable without a provider.
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -31,6 +32,8 @@ KEEP_RECENT_FRACTION = 0.25
 # — the budget is shared with the model's thinking, and in a 15-task trial Kimi K3
 # spent it thinking on 60 of 103 summary calls, so the summary itself was cut off or never
 # started. Overridable per run ("summary_max_tokens" in the compaction settings).
+# OPE-329: a model that cannot switch thinking off can still spend all of it thinking;
+# "summary_effort" in the same settings sends a reasoning-effort level with this call.
 SUMMARY_MAX_TOKENS = 16_000
 # A summary is the coworker's ONLY memory of the span, so "not empty" is too low a bar to
 # accept one. Below this, or missing the sections, it is refused and retried (OPE-189).
@@ -539,15 +542,19 @@ def summarize_span(
     *,
     prior_summary: str = "",
     max_tokens: int = SUMMARY_MAX_TOKENS,
+    settings: Optional[dict[str, Any]] = None,
 ) -> str:
     """One summarizer round-trip (blocking — the engine runs it off-loop). Tools are
-    disabled; the Settings model override is just a different `model` id. Raises on
-    provider failure or an UNUSABLE summary — the caller owns the retry/trim policy."""
+    disabled; the Settings model override is just a different `model` id. `settings` are
+    the extra provider settings the caller wants on this call (OPE-329: the session's
+    provider routing, a reasoning-effort level); the output ceiling is always `max_tokens`.
+    Raises on provider failure or an UNUSABLE summary — the caller owns the retry/trim
+    policy."""
     turn = provider.complete(
         model=model,
         messages=summarizer_messages(span, prior_summary=prior_summary),
         tools=None,
-        max_tokens=max_tokens,
+        **{**(settings or {}), "max_tokens": max_tokens},
     )
     text = (getattr(turn, "text", None) or "").strip()
     problem = summary_quality_problem(text)
@@ -591,6 +598,7 @@ def build_state(
     prior: Optional[CompactionState] = None,
     summary_max_tokens: int = SUMMARY_MAX_TOKENS,
     user_budget_tokens: int = _USER_BUDGET_MAX,
+    summary_settings: Optional[dict[str, Any]] = None,
 ) -> Optional[CompactionState]:
     """Summarize everything older than the picked boundary into a new CompactionState.
     On repeated compaction the prior summary heads the new span. Returns None when there
@@ -607,6 +615,7 @@ def build_state(
         span,
         prior_summary=prior.summary_text if prior is not None else "",
         max_tokens=summary_max_tokens,
+        settings=summary_settings,
     )
     users, dropped = fit_user_messages(
         prior_users + extract_user_messages(span),
@@ -783,3 +792,35 @@ def is_context_overflow(exc: BaseException) -> bool:
     estimate path) — routed into the compaction policy instead of surfacing."""
     text = str(exc).lower()
     return any(marker in text for marker in _OVERFLOW_MARKERS)
+
+
+# The limit a provider states in its overflow error, when it states one. Each pattern's
+# single group is the window in tokens; thousands separators are tolerated.
+_LIMIT_PATTERNS = tuple(
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        r"maximum context length is (\d[\d,]*) tokens",  # OpenAI and compatible
+        r"\d[\d,]* tokens > (\d[\d,]*) maximum",  # Anthropic: "213456 tokens > 200000 maximum"
+        r"context length of (?:only )?(\d[\d,]*)",  # vLLM / llama.cpp
+        r"maximum (?:context|input)(?: length| size| tokens)? (?:of|is) (\d[\d,]*)",
+        r"exceeds the (?:model's )?maximum (?:context length|input length|number of tokens)(?: of)? (\d[\d,]*)",
+        r"limit(?: of|:)? (\d[\d,]*) tokens",
+    )
+)
+
+
+def overflow_limit(exc: BaseException) -> Optional[int]:
+    """The context window the provider named in its overflow error, or None. Used to
+    correct the window of a model nobody has a verified figure for (OPE-252): the
+    provider's own refusal is the one source that is never wrong about its own limit."""
+    text = str(exc)
+    for pattern in _LIMIT_PATTERNS:
+        m = pattern.search(text)
+        if m:
+            try:
+                value = int(m.group(1).replace(",", ""))
+            except ValueError:
+                continue
+            if value >= 1000:
+                return value
+    return None

@@ -130,6 +130,25 @@ requires explicit propagation. Session/turn hashes correlate auxiliary lifecycle
 activity without inventing parentage. Invalid-clock intervals stay visible as
 unknown timing in recording/logs and do not manufacture invalid-duration spans.
 
+### Tool approval decisions
+
+A committed approval emits `approval.decision` with a fixed
+`openworker.approval.origin` and `openworker.approval.verdict`. Origins include
+`human` (the application submitted a human response), `reviewer`, `app_policy`,
+`hard_policy`, `bypass`, `session_grant`, `workspace_read_grant`,
+`workspace_write_grant` and `subagent_creation_grant`. These describe the
+decision path. They establish no operating-system or authenticated user identity.
+
+An unsure review records `unsure` with outcome `waiting`. Its eventual approval
+or refusal records a separate `allow` or `deny` with the same hashed interaction
+identity. Only a pending interaction accrues an `approval.wait` interval.
+Re-reading history does not emit decisions. Questions remain separate.
+
+Metadata capture adds the bounded identifiers `gen_ai.tool.name`,
+`gen_ai.tool.call.id` and `openworker.approval.interaction_id` to the exported
+decision span. The local recording stores the origin, outcome and hashed
+interaction identity. Approval spans exclude arguments and free-form reasons.
+
 ## Metrics and bounds
 
 Metric dimensions are limited to operation, outcome, model purpose and token
@@ -163,7 +182,7 @@ observations. Missing telemetry never authorizes replay of an uncertain tool.
 ## Embedded integration
 
 The core crate has no OTel SDK/exporter dependency unless `otel`/`otlp` is enabled.
-Existing runtime/stdio/Harness SDK defaults stay off; no new high-level SDK API.
+Existing runtime/stdio/OpenWorker harness SDK defaults stay off; no new high-level SDK API.
 Trusted hosts can pass `Telemetry` to `Runtime::open_instrumented` and PostgreSQL
 `Config.telemetry`. `otlp::Config::start(role)` builds instance-owned exporters;
 construct it on a blocking thread when embedding in Tokio.

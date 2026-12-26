@@ -6,7 +6,10 @@ use super::team::Team;
 use crate::{ApprovalDecision, Error, Event, HarnessClient, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+};
 use tokio::sync::mpsc;
 
 /// Per-call long-poll bound. Well under the client request timeout.
@@ -100,6 +103,7 @@ impl Interruption {
 pub enum Response {
     Approve(ApprovalDecision),
     Deny,
+    DenyWithReason(String),
     Answer(String),
     /// Leave it pending; the run returns `Interrupted`.
     Defer,
@@ -120,9 +124,12 @@ pub struct RunResult {
     pub status: RunStatus,
     /// Lead agent's last assistant message for this run, if any.
     pub final_output: Option<String>,
+    pub limit_reached: Option<openworker_runtime::budget::LimitReached>,
     pub interruptions: Vec<Interruption>,
     /// Stable ID of the submitted input; reuse it to retry after `OutcomeUnknown`.
     pub submission_id: Option<String>,
+    /// The engine's ID of the turn this run was; pass it to `observability` reads.
+    pub turn_id: Option<String>,
     /// Lead session's journal cursor when the run returned.
     pub cursor: i64,
     /// Team board at the end of the run, for sessions with subagents.
@@ -130,7 +137,7 @@ pub struct RunResult {
     pub provider_error: Option<openworker_runtime::provider::Diagnostic>,
 }
 impl RunResult {
-    fn from_wire(v: &Value) -> Self {
+    pub(crate) fn from_wire(v: &Value) -> Self {
         let status = match v["status"].as_str().unwrap_or("") {
             "completed" => RunStatus::Completed,
             "interrupted" => RunStatus::Interrupted,
@@ -140,6 +147,7 @@ impl RunResult {
         Self {
             status,
             final_output: v["final_output"].as_str().map(str::to_owned),
+            limit_reached: serde_json::from_value(v["limit_reached"].clone()).ok(),
             interruptions: v["interruptions"]
                 .as_array()
                 .into_iter()
@@ -147,6 +155,7 @@ impl RunResult {
                 .filter_map(Interruption::from_wire)
                 .collect(),
             submission_id: v["submission_id"].as_str().map(str::to_owned),
+            turn_id: v["turn_id"].as_str().map(str::to_owned),
             cursor: v["cursor"].as_i64().unwrap_or(0),
             board: v.get("board").filter(|b| !b.is_null()).cloned(),
             provider_error: serde_json::from_value(v["provider_error"].clone()).ok(),
@@ -189,6 +198,19 @@ pub enum RunEvent {
         turn_id: Option<String>,
         attempt_id: String,
         elapsed_ms: u64,
+    },
+    /// Reported totals for one completed model call. Missing usage emits no event.
+    ModelUsage {
+        session_id: String,
+        turn_id: Option<String>,
+        event_id: i64,
+        usage: openworker_runtime::provider::Usage,
+    },
+    ModelRoute {
+        session_id: String,
+        turn_id: Option<String>,
+        attempt_id: String,
+        metadata: openworker_runtime::provider_adapters::AttemptAnnotations,
     },
     ProviderError {
         session_id: String,
@@ -261,6 +283,16 @@ pub enum RunEvent {
 }
 impl RunEvent {
     fn from_wire(item: &Value) -> Option<Self> {
+        // Usage is a journal event even when the host has no display summary,
+        // including events forwarded from child sessions.
+        if item["event"]["type"] == "model_usage" {
+            return Some(Self::ModelUsage {
+                session_id: item["event"]["session_id"].as_str()?.to_owned(),
+                turn_id: item["event"]["turn_id"].as_str().map(str::to_owned),
+                event_id: item["event"]["event_id"].as_i64()?,
+                usage: serde_json::from_value(item["event"]["data"].clone()).ok()?,
+            });
+        }
         if let (Some(agent_id), Some(parent_session_id)) = (
             item["agent_id"].as_str(),
             item["parent_session_id"].as_str(),
@@ -351,6 +383,18 @@ impl RunEvent {
                 attempt_id: attempt_id(),
                 elapsed_ms: summary["elapsed_ms"].as_u64()?,
             },
+            Some("model_usage") => RunEvent::ModelUsage {
+                session_id,
+                turn_id,
+                event_id: item["event"]["event_id"].as_i64()?,
+                usage: serde_json::from_value(item["event"]["data"].clone()).ok()?,
+            },
+            Some("model_route") => RunEvent::ModelRoute {
+                session_id,
+                turn_id,
+                attempt_id: attempt_id(),
+                metadata: serde_json::from_value(item["event"]["data"].clone()).ok()?,
+            },
             Some("provider_error") => RunEvent::ProviderError {
                 session_id,
                 turn_id,
@@ -394,15 +438,40 @@ impl RunEvent {
     }
 }
 
+/// Persist after handling an event to resume journal delivery after a reconnect.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunCheckpoint {
+    pub session_id: String,
+    pub submission_id: Option<String>,
+    pub cursors: BTreeMap<String, i64>,
+}
+
+struct StreamItem {
+    event: RunEvent,
+    cursor: Option<(String, i64)>,
+}
+
 /// A run in progress. `next()` yields events; `finish()` returns the result.
 pub struct RunStream {
-    rx: mpsc::UnboundedReceiver<RunEvent>,
+    rx: mpsc::UnboundedReceiver<StreamItem>,
     task: tokio::task::JoinHandle<Result<RunResult>>,
+    checkpoint: RunCheckpoint,
 }
 impl RunStream {
     pub async fn next(&mut self) -> Option<RunEvent> {
-        self.rx.recv().await
+        let item = self.rx.recv().await?;
+        if let Some((session, cursor)) = item.cursor {
+            self.checkpoint.cursors.insert(session, cursor);
+        }
+        Some(item.event)
     }
+
+    /// The latest event handed to the caller for each session. Save after
+    /// processing it; reconnect can replay work after the saved checkpoint.
+    pub fn checkpoint(&self) -> RunCheckpoint {
+        self.checkpoint.clone()
+    }
+
     /// Drain remaining events and return the outcome.
     pub async fn finish(mut self) -> Result<RunResult> {
         while self.rx.recv().await.is_some() {}
@@ -457,8 +526,29 @@ pub struct Run {
     session: Session,
     submission: String,
     cursors: Map<String, Value>,
+    checkpoint: std::sync::Arc<std::sync::Mutex<RunCheckpoint>>,
 }
 impl Run {
+    fn new(session: Session, submission: String, cursors: Map<String, Value>) -> Self {
+        let checkpoint = RunCheckpoint {
+            session_id: session.id().to_owned(),
+            submission_id: Some(submission.clone()),
+            cursors: cursors
+                .iter()
+                .filter_map(|(id, v)| v.as_i64().map(|n| (id.clone(), n)))
+                .collect(),
+        };
+        Self {
+            session,
+            submission,
+            cursors,
+            checkpoint: std::sync::Arc::new(std::sync::Mutex::new(checkpoint)),
+        }
+    }
+    /// Save after handling an event. Cloned references share the last delivered position.
+    pub fn checkpoint(&self) -> RunCheckpoint {
+        self.checkpoint.lock().unwrap().clone()
+    }
     pub fn id(&self) -> &str {
         &self.submission
     }
@@ -474,7 +564,14 @@ impl Run {
             loop {
                 let value=me.session.client.request("run/wait",json!({"session_id":me.session.id(),"submission_id":me.submission,"wait_ms":WAIT_MS,"max_events":128,"cursors":cursors})).await?;
                 for item in value["events"].as_array().into_iter().flatten() {
-                    if let Some(event)=RunEvent::from_wire(item) { yield event; }
+                    if let Some(event)=RunEvent::from_wire(item) {
+                        if let Some((sid,cursor))=item["event"]["session_id"].as_str().zip(item["event"]["event_id"].as_i64()) {
+                            let mut cp=me.checkpoint.lock().unwrap();
+                            let previous=cp.cursors.entry(sid.to_owned()).or_insert(0);
+                            *previous=(*previous).max(cursor);
+                        }
+                        yield event;
+                    }
                 }
                 cursors=value["cursors"].as_object().cloned().ok_or_else(||Error::Remote("Missing event cursors".into()))?;
                 if value["status"]!="running" && value["more_events"]!=true { break; }
@@ -554,12 +651,15 @@ impl Session {
         if let Some(output) = options.output {
             parameters["output"] = json!(output);
         }
+        if let Some(labels) = options.labels {
+            parameters["labels"] = json!(labels);
+        }
         let started = self.client.request("session/send", parameters).await?;
-        Ok(Run {
-            session: self.clone(),
-            submission: id,
-            cursors: started["cursors"].as_object().cloned().unwrap_or_default(),
-        })
+        Ok(Run::new(
+            self.clone(),
+            id,
+            started["cursors"].as_object().cloned().unwrap_or_default(),
+        ))
     }
     pub async fn send(&self, input: impl Into<SessionInput>) -> Result<Run> {
         let input = input.into();
@@ -586,11 +686,7 @@ impl Session {
             .as_str()
             .ok_or_else(|| Error::Remote("Control accepted without an SDK run reference".into()))?
             .to_owned();
-        Ok(Run {
-            session: self.clone(),
-            submission,
-            cursors,
-        })
+        Ok(Run::new(self.clone(), submission, cursors))
     }
     pub async fn send_with_limits(&self, text: &str, limits: super::TurnLimits) -> Result<Run> {
         self.send_with_id_and_limits(&openworker_runtime::id("sub"), text, Some(limits))
@@ -625,11 +721,11 @@ impl Session {
             parameters["limits"] = json!(limits);
         }
         let started = self.client.request("session/send", parameters).await?;
-        Ok(Run {
-            session: self.clone(),
-            submission: id.into(),
-            cursors: started["cursors"].as_object().cloned().unwrap_or_default(),
-        })
+        Ok(Run::new(
+            self.clone(),
+            id.into(),
+            started["cursors"].as_object().cloned().unwrap_or_default(),
+        ))
     }
     /// Authoritative read only; no scheduling or automatic approval side effects.
     pub async fn state(&self) -> Result<Value> {
@@ -657,6 +753,20 @@ impl Session {
         Self::create_options(client, options).await
     }
     pub(crate) async fn create_options(client: HarnessClient, options: Value) -> Result<Self> {
+        if options.get("data_options").is_some()
+            && client.info()["capabilities"]["memory_providers"] != true
+        {
+            return Err(crate::Error::InvalidInput(
+                "Update the host to configure memory and conversation sinks".into(),
+            ));
+        }
+        if options.get("integrations").is_some()
+            && !client.info()["capabilities"]["integrations"].is_object()
+        {
+            return Err(Error::Setup(
+                "Update the host to configure session integrations".into(),
+            ));
+        }
         if (options.get("auto_approver_context").is_some() || options.get("compaction").is_some())
             && client.info()["capabilities"]["application_guidance"] != true
         {
@@ -689,6 +799,12 @@ impl Session {
         // Attach every member at its current cursor so child-restart recovery
         // covers them without replaying history.
         for sid in session.member_ids() {
+            if session.client.info()["capabilities"]["session_validate_resume"] == true {
+                session
+                    .client
+                    .request("session/validate-resume", json!({"session_id":sid}))
+                    .await?;
+            }
             let cursor = session.client.snapshot(&sid).await?["cursor"]
                 .as_i64()
                 .unwrap_or(0);
@@ -713,6 +829,15 @@ impl Session {
             .team
             .as_ref()
             .map(|t| Team::new(self.client.clone(), t.team_id.clone()))
+    }
+    /// Aggregate outbox state. Sent counts destinations with an acknowledged cursor.
+    pub async fn conversation_health(&self) -> Result<Value> {
+        self.client
+            .request(
+                "session/conversation-health",
+                json!({"session_id":self.id()}),
+            )
+            .await
     }
     /// Current durable state of the lead session.
     pub async fn snapshot(&self) -> Result<Value> {
@@ -787,12 +912,12 @@ impl Session {
         let id = options
             .submission_id
             .unwrap_or_else(|| openworker_runtime::id("sub"));
-        let value=self.client.request("session/send",json!({"session_id":self.id(),"submission_id":id,"input":{"content":parts},"limits":options.limits,"safety":options.safety,"instruction_addendum":options.instruction_addendum,"auto_approver_context":options.auto_approver_context,"compaction":options.compaction,"output":options.output})).await?;
-        Ok(Run {
-            session: self.clone(),
-            submission: id,
-            cursors: value["cursors"].as_object().cloned().unwrap_or_default(),
-        })
+        let value=self.client.request("session/send",json!({"session_id":self.id(),"submission_id":id,"input":{"content":parts},"limits":options.limits,"safety":options.safety,"instruction_addendum":options.instruction_addendum,"auto_approver_context":options.auto_approver_context,"compaction":options.compaction,"output":options.output,"labels":options.labels})).await?;
+        Ok(Run::new(
+            self.clone(),
+            id,
+            value["cursors"].as_object().cloned().unwrap_or_default(),
+        ))
     }
     pub async fn run_input(&self, input: crate::UserInput) -> Result<RunResult> {
         let parts = input.upload(&self.client, self.id()).await?;
@@ -844,6 +969,26 @@ impl Session {
         Ok(self.spawn(None, cursors))
     }
 
+    /// Resume a specific run from a saved stream checkpoint. Events after
+    /// the checkpoint remain visible even if the run has already completed.
+    pub fn resume_streamed_from(&self, checkpoint: &RunCheckpoint) -> Result<RunStream> {
+        if checkpoint.session_id != self.id()
+            || checkpoint.cursors.values().any(|cursor| *cursor < 0)
+        {
+            return Err(Error::InvalidInput(
+                "Invalid checkpoint for this session".into(),
+            ));
+        }
+        Ok(self.spawn(
+            checkpoint.submission_id.clone(),
+            checkpoint
+                .cursors
+                .iter()
+                .map(|(session, cursor)| (session.clone(), json!(cursor)))
+                .collect(),
+        ))
+    }
+
     async fn start(&self, submission_id: &str, input: &str) -> Result<Value> {
         self.client
             .request(
@@ -868,6 +1013,16 @@ impl Session {
         }
     }
     fn spawn(&self, submission: Option<String>, mut cursors: Map<String, Value>) -> RunStream {
+        let checkpoint = RunCheckpoint {
+            session_id: self.id().to_owned(),
+            submission_id: submission.clone(),
+            cursors: cursors
+                .iter()
+                .filter_map(|(session, value)| {
+                    value.as_i64().map(|cursor| (session.clone(), cursor))
+                })
+                .collect(),
+        };
         // Unbounded so an unread stream never stalls the run.
         let (tx, rx) = mpsc::unbounded_channel();
         let me = self.clone();
@@ -883,8 +1038,14 @@ impl Session {
                     )
                     .await?;
                 for item in v["events"].as_array().into_iter().flatten() {
-                    if let Some(e) = RunEvent::from_wire(item) {
-                        let _ = tx.send(e);
+                    if let Some(event) = RunEvent::from_wire(item) {
+                        let cursor = item["event"]["session_id"]
+                            .as_str()
+                            .zip(item["event"]["event_id"].as_i64());
+                        let _ = tx.send(StreamItem {
+                            event,
+                            cursor: cursor.map(|(session, id)| (session.to_owned(), id)),
+                        });
                     }
                 }
                 if let Some(c) = v["cursors"].as_object() {
@@ -893,7 +1054,10 @@ impl Session {
                 let result = RunResult::from_wire(&v);
                 for i in &result.interruptions {
                     if announced.insert(i.id.clone()) {
-                        let _ = tx.send(RunEvent::Interrupted(i.clone()));
+                        let _ = tx.send(StreamItem {
+                            event: RunEvent::Interrupted(i.clone()),
+                            cursor: None,
+                        });
                     }
                 }
                 if v["status"] != "running" && v["more_events"] != true {
@@ -901,7 +1065,11 @@ impl Session {
                 }
             }
         });
-        RunStream { rx, task }
+        RunStream {
+            rx,
+            task,
+            checkpoint,
+        }
     }
 
     /// Reply to an interruption. The host checks the reply matches the
@@ -915,6 +1083,15 @@ impl Session {
             (InterruptionKind::Approval { .. }, Response::Deny) => {
                 p["decision"] = json!(ApprovalDecision::Deny)
             }
+            (InterruptionKind::Approval { .. }, Response::DenyWithReason(reason)) => {
+                if self.client.info()["capabilities"]["approval_refusal_reason"] != true {
+                    return Err(Error::InvalidInput(
+                        "Runtime does not support refusal reasons".into(),
+                    ));
+                }
+                p["decision"] = json!(ApprovalDecision::Deny);
+                p["reason"] = json!(reason);
+            }
             (InterruptionKind::Question { .. }, Response::Answer(a)) => p["answer"] = json!(a),
             _ => {
                 return Err(Error::InvalidInput(
@@ -925,6 +1102,9 @@ impl Session {
         let mut input = json!({"type":if p.get("decision").is_some(){"approval"}else{"answer"},"interaction_id":interruption.id,"target_session_id":interruption.session_id});
         if let Some(d) = p.get("decision") {
             input["decision"] = d.clone();
+            if let Some(reason) = p.get("reason") {
+                input["reason"] = reason.clone();
+            }
         } else {
             input["text"] = p["answer"].clone();
         }
@@ -939,6 +1119,127 @@ impl Session {
             .await
             .and_then(check_member_errors)
     }
+    /// [`Self::cancel`], saying who stopped the reply (`"user"`, `"timeout"`): the journal
+    /// keeps it with each turn stopped, and the `finished` check's reason names it. Up to
+    /// 100 characters, with no personal data (it is refused if it looks like an email
+    /// address or a secret).
+    pub async fn cancel_by(&self, by: impl Into<String>) -> Result<()> {
+        self.client
+            .request(
+                "run/cancel",
+                json!({"session_id": self.id(), "by": by.into()}),
+            )
+            .await
+            .and_then(check_member_errors)
+    }
+    /// Compact saved context between turns. Returns None when nothing can be compacted.
+    pub async fn compact(
+        &self,
+        instructions: crate::CompactionInstructions,
+    ) -> Result<Option<crate::CompactionReport>> {
+        self.compact_with_options(instructions.into()).await
+    }
+
+    /// Compact with a one-time override for the amount of recent history retained.
+    pub async fn compact_with_options(
+        &self,
+        options: crate::ManualCompactionOptions,
+    ) -> Result<Option<crate::CompactionReport>> {
+        options
+            .validate()
+            .map_err(|e| Error::InvalidInput(e.to_string()))?;
+        let result = self
+            .client
+            .request(
+                "session/compact",
+                json!({
+                    "session_id": self.id(), "options": options,
+                }),
+            )
+            .await?;
+        if let Some(error) = result["error"].as_str() {
+            let message = match error {
+                "turn_active" => "Finish the current turn before compacting",
+                "session_closed" => "Session is closed",
+                _ => "Could not compact this session",
+            };
+            return Err(Error::Remote(message.into()));
+        }
+        serde_json::from_value(result["compaction"].clone())
+            .map_err(|_| Error::Remote("Invalid compaction report".into()))
+    }
+
+    /// Return the effective automatic compaction settings for this session.
+    pub async fn compaction_policy(&self) -> Result<crate::EffectiveCompactionPolicy> {
+        serde_json::from_value(self.state().await?["compaction"].clone())
+            .map_err(|_| Error::Remote("Compaction policy unavailable".into()))
+    }
+
+    /// Set the approval mode for future turns of this session.
+    pub async fn set_approval_mode(&self, mode: super::SessionApprovalMode) -> Result<()> {
+        let mut params = json!({"session_id": self.id(), "mode": "ask"});
+        if let super::SessionApprovalMode::Auto(reviewer) = mode {
+            params["mode"] = json!("auto-approve");
+            params["reviewer_model"] = json!(reviewer);
+        }
+        let result = self.client.request("permissions/set-mode", params).await?;
+        if result["updated"] == true {
+            return Ok(());
+        }
+        let message = match result["reason"].as_str() {
+            Some("turn_active") => {
+                "Finish or cancel the current turn before changing approval mode"
+            }
+            Some("session_closed") => "Session is closed",
+            Some("reviewer_unavailable") => {
+                "Configure an available reviewer model before switching to auto"
+            }
+            _ => "Could not change session approval mode",
+        };
+        Err(Error::Remote(message.into()))
+    }
+
+    /// Ends the session's conversation after its latest turn, for conversation checks on
+    /// the agent ([`crate::evaluate::ConversationChecks`]): the next turn starts a new one.
+    /// A turn still running ends the conversation when it ends.
+    #[cfg(feature = "evaluations")]
+    pub async fn end_conversation(&self) -> Result<()> {
+        let answer = self
+            .client
+            .request(
+                "observability/conversation-end",
+                json!({"session_id": self.id()}),
+            )
+            .await?;
+        match answer["invalid"].as_str() {
+            Some(message) => Err(Error::InvalidInput(message.to_owned())),
+            None => Ok(()),
+        }
+    }
+
+    /// Replaces the labels every later turn of this session carries. Names must be declared
+    /// on the agent ([`super::Harness::declare_labels`]).
+    pub async fn set_labels(
+        &self,
+        labels: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    ) -> Result<()> {
+        let labels: std::collections::BTreeMap<String, String> = labels
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        let answer = self
+            .client
+            .request(
+                "observability/labels-session",
+                json!({"session_id": self.id(), "labels": labels}),
+            )
+            .await?;
+        match answer["invalid"].as_str() {
+            Some(message) => Err(Error::InvalidInput(message.to_owned())),
+            None => Ok(()),
+        }
+    }
+
     /// Close the session and its workers. Cancel active turns first.
     pub async fn close(&self) -> Result<()> {
         self.client
@@ -976,6 +1277,16 @@ impl super::Approvals {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn model_usage_without_summary_remains_typed_for_children() {
+        let item = json!({"agent_id":"child", "parent_session_id":"parent", "event":{
+            "session_id":"child-session", "event_id":7, "turn_id":"turn", "type":"model_usage",
+            "data":{"input_tokens":15,"output_tokens":4,"cached_input_tokens":0}
+        }});
+        assert!(
+            matches!(RunEvent::from_wire(&item), Some(RunEvent::ModelUsage { event_id:7, usage, .. }) if usage.output_tokens == 4)
+        );
+    }
     #[test]
     fn partial_member_failure_is_not_success() {
         assert!(check_member_errors(

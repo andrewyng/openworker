@@ -321,9 +321,12 @@ impl Sink for RecordingSink {
             let mut outgoing = records.to_vec();
             for record in &mut outgoing {
                 match self.export_capture {
-                    Capture::Off => record.attributes.clear(),
+                    Capture::Off => record.attributes.retain(|(key, value)| {
+                        openworker_telemetry::content_free_attribute(key, value)
+                    }),
                     Capture::Metadata => record.attributes.retain(|(key, value)| {
                         openworker_telemetry::metadata_attribute(key, value)
+                            || openworker_telemetry::content_free_attribute(key, value)
                     }),
                     Capture::Full => record
                         .attributes

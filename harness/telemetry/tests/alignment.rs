@@ -160,6 +160,22 @@ async fn content_off_generations_have_usage_identity_and_links_without_names_or_
             span.first_output();
             span.finish(outcome);
         }
+        let mut decision = t.span(
+            Operation::ApprovalDecision,
+            Some("PRIVATE_SESSION"),
+            Some("PRIVATE_ID"),
+        );
+        decision.approval_decision("reviewer", "unsure");
+        decision.metadata(a::TOOL_NAME, "PRIVATE_TOOL");
+        decision.metadata(a::TOOL_CALL_ID, "PRIVATE_CALL");
+        decision.metadata(a::APPROVAL_INTERACTION_ID, "PRIVATE_INTERACTION");
+        decision.finish(Outcome::Waiting);
+        let mut recall = t.span(Operation::MemoryRecall, Some("PRIVATE_SESSION"), None);
+        recall.memory_recall("ok", 3);
+        recall.finish(Outcome::Ok);
+        let mut guard = t.span(Operation::SafetyCheck, Some("PRIVATE_SESSION"), None);
+        guard.blocked_items(2);
+        guard.finish(Outcome::Denied);
         let mut tool = t.span(Operation::Tool, Some("PRIVATE_SESSION"), None);
         tool.usage(88888, 88888);
         tool.metadata(a::TOOL_NAME, "PRIVATE_TOOL");
@@ -224,7 +240,27 @@ async fn content_off_generations_have_usage_identity_and_links_without_names_or_
             _ => panic!(),
         }
     }
-    assert_eq!(spans.len(), 9); // two segments, three completions/starts, one tool; skewed wait withheld
+    assert_eq!(spans.len(), 12);
+    let decision = spans
+        .iter()
+        .find(|s| s.name == "approval.decision")
+        .unwrap();
+    assert_eq!(string(&decision.attributes, a::APPROVAL_ORIGIN), "reviewer");
+    assert_eq!(string(&decision.attributes, a::APPROVAL_VERDICT), "unsure");
+    assert!(!export_attribute(a::APPROVAL_ORIGIN, "root"));
+    assert!(!export_attribute(a::APPROVAL_VERDICT, "arbitrary"));
+    assert!(!metadata_attribute(a::APPROVAL_ORIGIN, "reviewer"));
+    let recall = spans.iter().find(|s| s.name == "memory.recall").unwrap();
+    assert_eq!(
+        attr(&recall.attributes, a::MEMORY_RECALL_COUNT),
+        Some(&V::IntValue(3))
+    );
+    assert_eq!(string(&recall.attributes, a::MEMORY_RECALL_STATUS), "ok");
+    let guard = spans.iter().find(|s| s.name == "safety.check").unwrap();
+    assert_eq!(
+        attr(&guard.attributes, a::SAFETY_BLOCKED_ITEMS),
+        Some(&V::IntValue(2))
+    );
     let generations: Vec<_> = spans
         .iter()
         .filter(|s| string(&s.attributes, a::OBSERVATION_TYPE) == "generation")

@@ -21,6 +21,33 @@ pub(crate) fn migrate(tx: &mut postgres::Transaction<'_>) -> Result<()> {
     Ok(())
 }
 impl Database {
+    pub(crate) fn manage_memory(
+        &mut self,
+        sid: &str,
+        command: assistant_tools::MemoryCommand,
+    ) -> Result<MemoryBank> {
+        let epoch = self.epoch(sid)?;
+        let mut tx = self.client.transaction()?;
+        let s = db::locked(&mut tx, sid, Some((&self.owner, epoch)))?;
+        ensure!(
+            s.package.memory && s.integrations.memory_provider.is_none(),
+            "Memory is disabled for this session"
+        );
+        let scope = assistant_tools::scope(&s);
+        let mut bank = if matches!(command, assistant_tools::MemoryCommand::List) {
+            load_bank(&mut tx, &scope)?
+        } else {
+            locked_bank(&mut tx, &scope)?
+        };
+        if bank.manage(command)? {
+            tx.execute(
+                "UPDATE assistant_memories SET data=$2 WHERE scope=$1",
+                &[&scope, &serde_json::to_value(&bank)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(bank)
+    }
     pub(crate) fn assistant_call(
         &mut self,
         sid: &str,
@@ -42,20 +69,11 @@ impl Database {
             .as_str()
             .is_some_and(|n| n.starts_with("memory_"));
         let scope = assistant_tools::scope(&s);
-        let mut bank = MemoryBank::default();
-        if memory {
-            tx.execute(
-                "INSERT INTO assistant_memories VALUES($1,$2) ON CONFLICT DO NOTHING",
-                &[&scope, &serde_json::to_value(&bank)?],
-            )?;
-            bank = serde_json::from_value(
-                tx.query_one(
-                    "SELECT data FROM assistant_memories WHERE scope=$1 FOR UPDATE",
-                    &[&scope],
-                )?
-                .get(0),
-            )?;
-        }
+        let mut bank = if memory {
+            locked_bank(&mut tx, &scope)?
+        } else {
+            MemoryBank::default()
+        };
         let data = assistant_tools::finish(&mut s, &mut bank, tid, call, args)?;
         if memory {
             tx.execute(
@@ -77,4 +95,30 @@ impl Database {
         tx.commit()?;
         Ok(event)
     }
+}
+
+// Admission and listing only need a committed snapshot. Reserve rows for writers.
+pub(crate) fn load_bank(tx: &mut postgres::Transaction<'_>, scope: &str) -> Result<MemoryBank> {
+    let row = tx.query_opt(
+        "SELECT data FROM assistant_memories WHERE scope=$1",
+        &[&scope],
+    )?;
+    Ok(row
+        .map(|row| serde_json::from_value(row.get(0)))
+        .transpose()?
+        .unwrap_or_default())
+}
+
+fn locked_bank(tx: &mut postgres::Transaction<'_>, scope: &str) -> Result<MemoryBank> {
+    tx.execute(
+        "INSERT INTO assistant_memories VALUES($1,$2) ON CONFLICT DO NOTHING",
+        &[&scope, &serde_json::to_value(MemoryBank::default())?],
+    )?;
+    Ok(serde_json::from_value(
+        tx.query_one(
+            "SELECT data FROM assistant_memories WHERE scope=$1 FOR UPDATE",
+            &[&scope],
+        )?
+        .get(0),
+    )?)
 }

@@ -63,10 +63,35 @@ pub struct State {
     pub reported_output_tokens: u64,
     pub summary_started: bool,
     pub stop_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_limit_reached: Option<LimitReached>,
     pub validation_errors: u32,
     pub consecutive_validation_errors: u32,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitReached {
+    pub reason: String,
+    pub limits: Limits,
+    pub model_calls: u32,
+    pub charged_output_tokens: u64,
+}
+
 impl State {
+    pub fn limit_reached(&self) -> Option<LimitReached> {
+        self.shared_limit_reached
+            .clone()
+            .or_else(|| Some(self.limit_record(self.stop_reason.as_deref()?)))
+    }
+    pub(crate) fn limit_record(&self, reason: &str) -> LimitReached {
+        LimitReached {
+            reason: reason.into(),
+            limits: self.limits.clone(),
+            model_calls: self.model_calls,
+            charged_output_tokens: self.charged_output_tokens,
+        }
+    }
+
     pub fn new(defaults: Option<&Limits>, requested: Option<Limits>) -> Result<Self> {
         let limits = requested.as_ref().or(defaults).cloned().unwrap_or_default();
         limits.validate()?;

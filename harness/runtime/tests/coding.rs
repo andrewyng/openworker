@@ -39,20 +39,49 @@ fn coding_classification_keeps_file_guards_independent() {
     .is_err());
 }
 
-#[cfg(not(target_os = "linux"))]
 #[tokio::test]
-async fn unsupported_process_platform_does_not_fall_back() {
+async fn process_logs_to_a_workspace_file_and_stops_by_handle() {
     let dir = tempfile::tempdir().unwrap();
-    let mut t = CodingTools::default();
-    let e = t
+    let mut tools = CodingTools::default();
+    let command = if cfg!(windows) {
+        "[Console]::WriteLine('ready'); Start-Sleep -Seconds 120"
+    } else {
+        "echo ready; exec sleep 120"
+    };
+    let started = tools
         .call(
             dir.path(),
             "process_start",
-            &json!({"command":"echo must-not-run"}),
+            &json!({
+                "command":command, "log_file":true
+            }),
         )
         .await
-        .unwrap_err();
-    assert!(e.to_string().contains("currently require Linux"));
+        .unwrap();
+    assert_eq!(started["status"], "running");
+    let handle = &started["process_id"];
+    let relative = started["log_file"].as_str().unwrap();
+    assert_eq!(std::path::Path::new(relative).components().count(), 1);
+    let log = dir.path().join(relative);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !std::fs::read_to_string(&log).unwrap().contains("ready") {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let stopped = tools
+        .call(dir.path(), "process_stop", &json!({"process_id":handle}))
+        .await
+        .unwrap();
+    assert_eq!(stopped["status"], "stopped");
+    let logs = tools
+        .call(dir.path(), "process_logs", &json!({"process_id":handle}))
+        .await
+        .unwrap();
+    assert!(logs["stdout"].as_str().unwrap().contains("ready"));
+    assert_eq!(logs["log_file"], relative);
+    assert_eq!(logs["log_file_write_failed"], false);
 }
 
 #[cfg(target_os = "linux")]
@@ -297,6 +326,42 @@ async fn command_timeout_and_output_limits_are_enforced() {
         .await
         .is_err());
     t.shutdown().await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn shell_cleanup_preserves_exit_code_and_stops_leftover_group_members() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tools = CodingTools::default();
+    for (command, code) in [
+        ("printf 'ready' | cat; exit 0", 0),
+        ("printf 'ready'; exit 7", 7),
+        ("(sleep 1; touch leaked) & printf 'ready'; exit 0", 0),
+    ] {
+        let run = tools
+            .call(
+                dir.path(),
+                "run_shell",
+                &json!({"command":command,"yield_ms":5000}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(run["status"], "exited", "{run}");
+        assert_eq!(run["exit_code"], code);
+        assert_eq!(run["stdout"], "ready");
+        let status = tools
+            .call(
+                dir.path(),
+                "process_status",
+                &json!({"process_id":run["process_id"]}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status["status"], "exited");
+        assert_eq!(status["exit_code"], code);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    assert!(!dir.path().join("leaked").exists());
 }
 
 #[cfg(target_os = "linux")]

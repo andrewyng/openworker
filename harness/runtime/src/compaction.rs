@@ -23,6 +23,8 @@ pub struct Config {
     pub context_window: usize,
     pub threshold_pct: f64,
     pub cap_tokens: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_recent_tokens: Option<usize>,
     pub summary_max_tokens: usize,
     pub summary_model: Option<String>,
     /// Independent bookkeeping policy, not human presence or tool authorization.
@@ -36,6 +38,7 @@ impl Default for Config {
             context_window: 128_000,
             threshold_pct: 0.8,
             cap_tokens: 250_000,
+            keep_recent_tokens: None,
             summary_max_tokens: 16_000,
             summary_model: None,
             auto_trim_on_failure: false,
@@ -48,6 +51,7 @@ impl Config {
             "compaction.additionalInstructions",
             self.additional_instructions.as_deref(),
         )?;
+        validate_keep_recent(self.keep_recent_tokens)?;
         if !(1024..=2_000_000).contains(&self.context_window)
             || !self.threshold_pct.is_finite()
             || !(0.1..=0.9).contains(&self.threshold_pct)
@@ -69,7 +73,64 @@ impl Config {
             self.cap_tokens,
         )
     }
+
+    pub fn keep_recent(&self) -> usize {
+        self.keep_recent_tokens
+            .unwrap_or_else(|| self.trigger() / 4)
+    }
+
+    pub fn effective_policy(&self) -> EffectivePolicy {
+        EffectivePolicy {
+            enabled: self.enabled,
+            trigger_tokens: self.trigger(),
+            keep_recent_tokens: self.keep_recent(),
+        }
+    }
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectivePolicy {
+    pub enabled: bool,
+    pub trigger_tokens: usize,
+    pub keep_recent_tokens: usize,
+}
+
+fn validate_keep_recent(keep_recent_tokens: Option<usize>) -> Result<()> {
+    if keep_recent_tokens.is_some_and(|tokens| tokens > 1_000_000) {
+        bail!("compaction.keepRecentTokens must be between 0 and 1,000,000");
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ManualOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub additional_instructions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_recent_tokens: Option<usize>,
+}
+
+impl ManualOptions {
+    pub fn validate(&self) -> Result<()> {
+        crate::turn_options::validate_guidance(
+            "compaction.additionalInstructions",
+            self.additional_instructions.as_deref(),
+        )?;
+        validate_keep_recent(self.keep_recent_tokens)
+    }
+}
+
+impl From<Instructions> for ManualOptions {
+    fn from(value: Instructions) -> Self {
+        Self {
+            additional_instructions: value.additional_instructions,
+            keep_recent_tokens: None,
+        }
+    }
+}
+
 /// Partial application guidance; omission inherits, an empty string clears guidance.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -111,6 +172,15 @@ pub struct State {
     pub trimmed: bool,
     pub model: String,
 }
+/// Estimates cover the provider history before and after compaction.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub estimated_tokens_before: usize,
+    pub estimated_tokens_after: usize,
+    pub summary: Option<String>,
+}
+
 pub fn trigger(window: Option<usize>, pct: f64, cap: usize) -> usize {
     ((pct * window.unwrap_or(128_000) as f64) as usize).min(cap)
 }
@@ -270,14 +340,52 @@ pub fn block(state: &State) -> String {
         state.users.join("\n"),state.dropped,REFERENCE["prompts"]["continuation"].as_str().unwrap())
 }
 pub fn outbound(raw: &[Value], state: Option<&State>) -> Vec<Value> {
-    match state {
-        Some(s) if s.boundary > 0 && s.boundary < raw.len() => {
-            let mut result = vec![json!({"role":"user","content":block(s)})];
-            result.extend_from_slice(&raw[s.boundary..]);
-            result
-        }
-        _ => raw.to_vec(),
+    let compact = state.filter(|s| s.boundary > 0 && s.boundary < raw.len());
+    let boundary = compact.map_or(0, |s| s.boundary);
+    let mut result = Vec::new();
+    if let Some(s) = compact {
+        result.push(json!({"role":"user","content":block(s)}));
     }
+    // Memory edits take effect even before compaction. Keep the audit log intact.
+    let mut latest = std::collections::BTreeMap::new();
+    for (i, row) in raw.iter().enumerate() {
+        if let Some(key) = row["_context_key"].as_str() {
+            latest.insert(key, i);
+        }
+    }
+    // Recall is journalled after admission. Project the retained matches
+    // immediately before their input, without changing raw history indices.
+    let mut before_input = None;
+    for (i, row) in raw.iter().enumerate() {
+        if let Some(key) = row["_context_key"]
+            .as_str()
+            .filter(|k| k.starts_with("recall/"))
+        {
+            if latest[key] == i && row["_context_hash"].is_string() {
+                let at = before_input.get_or_insert(result.len());
+                result.insert(*at, row.clone());
+                *at += 1;
+            }
+            continue;
+        }
+        before_input = None;
+        let keep = match row["_context_key"].as_str() {
+            Some(key) if key.starts_with(crate::turn_options::MEMORY_PREFIX) => {
+                latest[key] == i && row["_context_hash"].is_string()
+            }
+            Some(key) if compact.is_some() => {
+                latest[key] == i && (row["_context_hash"].is_string() || i >= boundary)
+            }
+            _ => i >= boundary,
+        };
+        if keep {
+            if row["role"] == "user" && row["_runtime_notice"].is_null() {
+                before_input = Some(result.len());
+            }
+            result.push(row.clone());
+        }
+    }
+    result
 }
 
 pub struct Candidate {
@@ -305,7 +413,7 @@ pub fn candidate(
         (target..groups.len())
             .find(|&i| messages[i]["role"] == "user" || messages[i]["role"] == "assistant")?
     } else {
-        boundary(&messages, cfg.trigger() / 4)?
+        boundary(&messages, cfg.keep_recent())?
     };
     let boundary = groups[cut].0;
     if boundary <= previous || boundary >= raw.len() {
@@ -319,6 +427,9 @@ pub fn candidate(
     let mut users = prior.map_or(vec![], |s| s.users.clone());
     let mut lines = vec![];
     for msg in span {
+        if msg["_runtime_notice"] == "retained_context" {
+            continue;
+        }
         let role = msg["role"].as_str().unwrap_or("");
         let text = msg["content"]
             .as_str()

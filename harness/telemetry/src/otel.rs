@@ -114,6 +114,7 @@ impl Sink for OtelSink {
                 crate::Operation::ApprovalRequested
                     | crate::Operation::ModelStarted
                     | crate::Operation::ApprovalResolved
+                    | crate::Operation::ApprovalDecision
                     | crate::Operation::Cancellation
                     | crate::Operation::UnknownOutcome
                     | crate::Operation::BudgetExceeded
@@ -242,7 +243,12 @@ impl Sink for OtelSink {
                     .iter()
                     .take(12)
                     .filter(|(key, value)| crate::export_attribute(key, value) && seen.insert(*key))
-                    .map(|(key, value)| KeyValue::new(*key, value.clone())),
+                    .filter_map(|(key, value)| {
+                        if matches!(*key, a::SAFETY_BLOCKED_ITEMS | a::MEMORY_RECALL_COUNT) {
+                            return value.parse::<i64>().ok().map(|n| KeyValue::new(*key, n));
+                        }
+                        Some(KeyValue::new(*key, value.clone()))
+                    }),
             );
             // Cross-worker wall clocks can disagree. Preserve the unknown wait in
             // recording/logs; do not export an invalid negative-duration span.

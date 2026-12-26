@@ -3,6 +3,18 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { start, allowed } from "../server.mjs";
 const token = "test-only-token-".repeat(4);
+test("managed agent proxy admits the collection read and exact resource mutations", () => {
+  assert(allowed("GET", "/v1/managed-agents"));
+  assert(allowed("GET", "/v1/managed-agents/support"));
+  assert(allowed("POST", "/v1/managed-agents/support"));
+  assert(!allowed("POST", "/v1/managed-agents"));
+  assert(allowed("GET", "/v1/managed-agents/support/assets/policy/2"));
+  assert(!allowed("POST", "/v1/managed-agents/support/assets/policy/2"));
+  assert(!allowed("GET", "/v1/managed-agents/support/assets/policy/0"));
+  assert(!allowed("DELETE", "/v1/managed-agents/support"));
+  assert(!allowed("POST", "/v1/managed-agents/support?agent=other"));
+  assert(!allowed("POST", "/v1/managed-agents/../settings"));
+});
 test("strict route and query boundary", () => {
   for (const p of [
     "/v1/sessions?limit=50",
@@ -254,4 +266,48 @@ test("browser session expires independently of the provider credential", async (
     upstream.closeAllConnections();
     await new Promise((r) => upstream.close(r));
   }
+});
+
+test("eval catalog proxy bounds searches, cursors and filters to their list routes", () => {
+  assert.equal(allowed("GET", "/v1/evals/datasets?q=Page+editor+%C2%B7+Core+flows&limit=16"), true);
+  assert.equal(allowed("GET", "/v1/evals/datasets?owner=app_editor&after=evalset_123"), true);
+  assert.equal(allowed("GET", "/v1/evals/runs?dataset=evalset_123&status=queued&since=1770000000000&limit=16"), true);
+  for (const path of [
+    "/v1/evals/runs?status=completed&status=queued",
+    "/v1/evals/runs?status=processing",
+    "/v1/evals/runs?limit=51",
+    "/v1/evals/runs?after=thing%2Fother",
+    "/v1/evals/runs?since=-1",
+    "/v1/evals/datasets?status=queued",
+    "/v1/evals/datasets?q=first%0Asecond",
+    "/v1/evals/datasets/x/jobs/y?q=anything",
+  ]) {
+    assert.equal(allowed("GET", path), false, path);
+  }
+  assert.equal(allowed("POST", "/v1/evals/runs"), false);
+  assert.equal(allowed("GET", "/v1/evals/candidates?tag=guardrail%3Abuiltin.credit-card&from_ms=1770000000000"), true);
+  assert.equal(allowed("GET", "/v1/evals/evaluators?q=Release+check&after=abc"), true);
+  assert.equal(allowed("GET", "/v1/evals/batches/job_abc"), true);
+  assert.equal(allowed("POST", "/v1/evals/tags/session_abc/turn_abc"), true);
+  assert.equal(allowed("POST", "/v1/evals/batches"), true);
+  for (const path of [
+    "/v1/evals/candidates",
+    "/v1/evals/candidates?tag=foo&tag=bar",
+    "/v1/evals/candidates?tag=guardrail%3A",
+    "/v1/evals/evaluators?owner=app_other",
+    "/v1/evals/batches/job_abc?raw=true",
+    "/v1/evals/tags/session_abc/..",
+  ]) assert.equal(allowed("GET", path), false, path);
+});
+
+test("studio preview routes accept only the designated method and path", () => {
+  assert.equal(allowed("GET","/v1/studio/options"),true);
+  assert.equal(allowed("POST","/v1/studio/test-secrets"),true);
+  assert.equal(allowed("POST","/v1/studio/options"),false);
+  assert.equal(allowed("GET","/v1/studio/test-secrets?text=private"),false);
+});
+
+test("profile discovery accepts a scoped managed-agent ID",()=>{
+  assert.ok(allowed("GET","/v1/studio/options?agent=agent-scope"));
+  assert.equal(allowed("GET","/v1/studio/options?agent=../other"),false);
 });

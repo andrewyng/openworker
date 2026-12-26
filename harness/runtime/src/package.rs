@@ -16,6 +16,8 @@ pub struct BuiltinTools {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub integrations: crate::integrations::Preferences,
     #[serde(default = "one")]
     pub schema_version: u32,
     pub id: String,
@@ -96,13 +98,7 @@ pub fn parse(text: &str) -> Result<(Manifest, String)> {
         bail!("Unsupported coworker schema_version; expected 1");
     }
     if let Some(scope) = &m.memory_scope {
-        if !m.memory
-            || scope.is_empty()
-            || scope.len() > 128
-            || !scope
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"-_:./".contains(&c))
-        {
+        if !m.memory || !valid_memory_scope(scope) {
             bail!("memory_scope requires enabled memory and a bounded application-owned ASCII identifier");
         }
     }
@@ -138,4 +134,12 @@ pub fn parse(text: &str) -> Result<(Manifest, String)> {
         bail!("Invalid or duplicate coworker skill selection");
     }
     Ok((m, body.into()))
+}
+
+pub(crate) fn valid_memory_scope(scope: &str) -> bool {
+    !scope.is_empty()
+        && scope.len() <= 128
+        && scope
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_:./".contains(&c))
 }

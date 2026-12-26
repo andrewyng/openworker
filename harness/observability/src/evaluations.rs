@@ -21,6 +21,11 @@ pub struct Evaluator {
     pub name: String,
     pub version: String,
     pub source: Source,
+    /// What made the score: a ready-made check's `type`, a file check's `type`, `judge`, or
+    /// `custom` for a check written as code. Absent on scores saved before it was kept, and
+    /// on scores an app recorded itself without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,6 +54,21 @@ pub enum Status {
     Skipped,
     Error,
 }
+
+/// What a saved score says, in one word: `pass` and `fail` for a yes or no, `skipped` when
+/// the check could not decide, `error` when it could not be made, and `scored` for a score
+/// that is a number, a category or a text.
+pub fn outcome(result: &Input) -> &'static str {
+    match (&result.status, &result.score) {
+        (Status::Skipped, _) => "skipped",
+        (Status::Error, _) => "error",
+        (Status::Completed, Some(Score::Boolean(true))) => "pass",
+        (Status::Completed, Some(Score::Boolean(false))) => "fail",
+        (Status::Completed, _) => "scored",
+    }
+}
+/// The words [`outcome`] gives.
+pub const OUTCOMES: [&str; 5] = ["pass", "fail", "skipped", "error", "scored"];
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
@@ -247,6 +267,7 @@ mod tests {
                 id: "e1".into(),
                 name: "correctness".into(),
                 evaluator: Evaluator {
+                    kind: None,
                     name: "fixture".into(),
                     version: "1".into(),
                     source: Source::Code,

@@ -1,3 +1,7 @@
+export interface IntegrationOptions {
+  enabled?: boolean;
+  [option: string]: Json | undefined;
+}
 import type { SafetyOptions } from "./safety.js";
 export type Json =
   null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -39,9 +43,18 @@ export interface ProviderAuth {
     signal: AbortSignal;
   }) => Promise<AccessToken>;
 }
+export interface InferenceOptions {
+  headers?: Record<string, string>;
+  query?: Record<string, string>;
+  body?: Record<string, Json>;
+  timeouts?: { requestMs?: number; generationMs?: number };
+}
 export interface ModelProvider {
+  integrations?: Record<string, IntegrationOptions>;
+  inferenceOptions?: InferenceOptions;
+
   name: string;
-  api: "responses" | "chat-completions" | "anthropic";
+  api: "responses" | "chat-completions" | "anthropic" | "gemini" | "chatgpt-plan";
   baseUrl?: string;
   /** Chat Completions only. Request streaming usage by default; false omits
    * stream_options for servers that do not support it. Omit to preserve an
@@ -94,15 +107,39 @@ export class ToolImageResult {
     },
   ) {}
 }
+/**
+ * Throw this from an application tool when the tool ran and could not do what was asked,
+ * and the model should be told why: `throw new ToolFailure("Folder not found")`.
+ *
+ * The model receives the message as the error result of the call and the run goes on. The
+ * engine cuts the message to 500 characters and masks common credential shapes. Any other
+ * error thrown by a tool stays hidden from the model and ends the run, because nobody can
+ * say whether the action happened.
+ */
+export class ToolFailure extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ToolFailure";
+  }
+}
 export interface ApplicationTools {
   namespace: string;
   tools: Record<string, ApplicationTool>;
 }
 export type ConnectionState = "ready" | "recovering" | "closed" | "unavailable";
-export type Approvals =
+export type Approvals = { allowWorkspaceReads?: string[] } & (
   | { mode: "auto"; reviewerModel: Model }
   | { mode: "always" | "reviewer" | "never" }
-  | { mode: "only"; tools: string[] };
+  | { mode: "only"; tools: string[] });
+
+export interface CompactionReport {
+  estimatedTokensBefore: number;
+  estimatedTokensAfter: number;
+  summary: string | null;
+}
+export type SessionApprovalMode =
+  | { mode: "always" }
+  | { mode: "auto"; reviewerModel: Model };
 
 /** Definitions are fixed at host startup. Tools are qualified registered names. */
 export interface TurnLimits {
@@ -113,52 +150,136 @@ export interface TurnLimits {
   /** Reserved inside maxOutputTokens for one additional tool-free summary. Default 512. */
   summaryTokens?: number;
 }
-/** Application guidance. Omission inherits; an empty string clears inherited guidance. */
+/** Application guidance. For agent and turn configuration, omission inherits and an empty string clears inherited guidance. */
 export interface CompactionOptions {
   additionalInstructions?: string;
+}
+export interface HarnessCompactionOptions extends CompactionOptions {
+  triggerAtContextFraction?: number;
+  contextWindow?: number;
+  /** Maximum automatic trigger (512–1,000,000, default 250,000). */
+  maxTriggerTokens?: number;
+  /** Recent history target (0–1,000,000, default one quarter of the trigger). */
+  keepRecentTokens?: number;
+}
+export interface ManualCompactionOptions extends CompactionOptions {
+  /** Override the recent history target for this compaction only. */
+  keepRecentTokens?: number;
+}
+export interface EffectiveCompactionPolicy {
+  enabled: boolean;
+  triggerTokens: number;
+  keepRecentTokens: number;
 }
 export interface ApplicationGuidance {
   /** Facts/guidance for the action reviewer; does not grant tool permissions. */
   autoApproverContext?: string;
   compaction?: CompactionOptions;
 }
-export interface Agent extends ApplicationGuidance {
+export interface AutoRecall {
+  /** Up to 20 matches. Default 5. */
+  limit?: number;
+  /** Default 1500 ms. */
+  timeoutMs?: number;
+  /** Cumulative estimated token budget. Default 2000. */
+  maxTokens?: number;
+}
+export interface MemoryConfig {
+  autoRecall?: AutoRecall;
+  provider: string;
+  /** Nonsecret, adapter-validated settings. Use references for credentials. */
+  providerOptions?: Record<string, unknown>;
+}
+export interface ConversationSinkConfig extends Omit<MemoryConfig, "autoRecall"> {
+  id?: string;
+  include?: ("userText" | "assistantText" | "toolNames" | "approvalDecisions")[];
+  samplingRate?: number;
+}
+export interface MemoryAndCaptureOptions {
+  memory?: boolean | MemoryConfig | {autoRecall: AutoRecall; provider?: never};
+  memoryScope?: string;
+  /** Replaces the inherited list. An empty list disables optional sinks. */
+  conversationSinks?: ConversationSinkConfig[];
+}
+
+export interface Agent extends ApplicationGuidance, MemoryAndCaptureOptions {
   builtinTools?: { askUser?: boolean; readHistory?: boolean };
   limits?: TurnLimits;
+  integrations?: Record<string, IntegrationOptions>;
   id: string;
   name?: string;
   description?: string;
   instructions: string;
   tools: string[];
-  model?: { connection: string; model: string };
+  model?: { connection: string; model: string; notify_on_session_state?: boolean };
   provider?: Provider;
   fallbackModel?: string;
   planning?: boolean;
-  memory?: boolean;
   /** Application-owned scope, never a model-selected learner/workspace ID. */
   memoryScope?: string;
   scheduling?: boolean;
   approvals?: Approvals;
   /** Skip structured ask_user calls without changing tool approvals. */
   autoSkipQuestions?: boolean;
+  /** Reject outside-workspace first-party file operations before review. Defaults to false. */
+  neverAllowReadWriteOutsideWorkspace?: boolean;
   /** Existing arrays configure board workers; an object enables standalone children. */
-  subagents?: Agent[] | { enabled: boolean; maxConcurrent?: number; maxChildren?: number; limits?: TurnLimits };
+  subagents?: Agent[] | SubagentOptions;
   servers?: string;
   toolPolicy?: string;
   runtimePolicy?: string;
 }
 /** Reusable desktop agent definition. Credentials are never part of a definition. */
 export interface AgentDefinition extends Omit<Agent, "id" | "name" | "model"> {
+  /** Called for each action that reaches the LLM reviewer. */
+  reviewContextProvider?: ReviewContextProvider;
   name: string;
   defaultModel?: Model;
+  /**
+   * The label names this agent's turns may carry (1 to 40 lowercase letters, digits or `_`). A label or a
+   * rule's `when` with a name not declared here is refused, so a typo cannot match nothing in silence.
+   */
+  labelKeys?: string[];
+  /** Labels every turn of this agent carries, such as `{ channel: "web" }`. */
+  labels?: Record<string, string>;
 }
+export interface ReviewEvidence {
+  source: "operator_request" | "collaborator" | "application_fact";
+  reference: string;
+  text: string;
+}
+export interface ReviewRequest {
+  sessionId: string;
+  turnId: string;
+  submissionId: string;
+  callId: string;
+  tool: string;
+  arguments: Json;
+  signal: AbortSignal;
+}
+export type ReviewContextProvider = (request: ReviewRequest) => readonly ReviewEvidence[] | Promise<readonly ReviewEvidence[]>;
 export interface Model {
+  notifyOnSessionState?: boolean;
   provider: string;
   name: string;
 }
 export interface ComplianceOptions { retentionDays?: number; maxPendingEvents?:number }
 export interface ComplianceQuery { after?: number; limit?: number; kind?: string; outcome?: string }
-export interface SessionOptions extends SafetyOptions, ApplicationGuidance {
+export interface SubagentOptions {
+  enabled: boolean;
+  maxConcurrent?: number;
+  maxChildren?: number;
+  limits?: TurnLimits;
+  childLimits?: TurnLimits;
+  creationGrant?: { maxCreations: number; tools: string[]; workspace?: { read?: string[]; write?: string[] } };
+}
+
+export interface SessionOptions extends SafetyOptions, ApplicationGuidance, MemoryAndCaptureOptions {
+  /** Labels every turn of this session carries, such as `{ feature: "billing" }`. Names must be declared on the agent. */
+  labels?: Record<string, string>;
+  /** Token budget and automatic compaction threshold for this new session. */
+  contextLimits?: { contextWindow: number; compactAtPercent: number };
+  integrations?: Record<string, IntegrationOptions>;
   /** Completed portable transcript only. Imported calls never execute. */
   initialHistory?: HistoryItem[];
   compliance?: ComplianceOptions;
@@ -195,7 +316,10 @@ export interface Telemetry {
   };
 }
 export interface ComplianceSink { name:string; endpoint:string; credentialEnv:string; allowLoopbackHttp?:boolean }
-export interface HarnessOptions extends SafetyOptions {
+export type IntegrationPolicy = "on-by-default" | "off-by-default" | "required" | "forbidden";
+export interface HarnessOptions extends SafetyOptions, MemoryAndCaptureOptions {
+  integrations?: Record<string, IntegrationOptions>;
+  integrationPolicies?: Record<string, IntegrationPolicy>;
   complianceSinks?:ComplianceSink[];
   compliance?: ComplianceOptions;
   /** App-owned immutable coworker bundles; same host policy as dynamically defined agents. */
@@ -209,18 +333,33 @@ export interface HarnessOptions extends SafetyOptions {
   }[];
   executable?: string;
   stateDir?: string;
+  /** Local development only. Set false to permit app tool edits across restarts. */
+  toolFingerprinting?: boolean;
   appId?: string;
   sessions?: { persist?: boolean; directory?: string };
   scratch?: { directory: string };
-  compaction?: CompactionOptions & { triggerAtContextFraction?: number; contextWindow?: number };
+  compaction?: HarnessCompactionOptions;
   modelProviders?: ModelProvider[];
   runner?: string;
   agents?: Agent[];
   storage?: Storage;
   sandbox?: "openshell" | "off" | { provider: "openshell" };
+  /** Run the Linux host over a trusted SSH config generated by a local OpenShell gateway.
+   * executable, runner, workspace and stateDir refer to paths inside the sandbox. */
+  /** Start the Linux child from an adapter already inside its OpenShell sandbox. */
+  insideOpenShell?: boolean;
+  openshellSsh?: { configPath: string; host: string };
   mcpServers?: McpServer[];
   telemetry?: Telemetry;
   recording?: RecordingOptions;
+  /** Eval settings that work with recording off. Checks and run records are read from the working journal. */
+  evals?: EvalsOptions;
+  /**
+   * Delete sessions whose last journal entry is older than this many days (1 to 3650), once an hour:
+   * their messages, replies and tool results, with the helpers (sub-agents) each started. Sessions that are
+   * running (or whose helper is), in a team, or under compliance capture are kept. Local journal only.
+   */
+  sessionRetentionDays?: number;
   restart?: { maxRestarts?: number; delayMs?: number };
   requestTimeoutMs?: number;
   shutdownTimeoutMs?: number;
@@ -252,15 +391,25 @@ export type Interruption = {
   | { kind: "safety"; code: string }
 );
 export type Response =
-  | { decision: "once" | "session" | "deny" }
-  | { answer: string }
+  | { decision: "once" | "session"; reason?: never }
+  | { decision: "deny"; reason?: string }
+  | { answer: string; customAnswer?: boolean }
   | { defer: true };
 export type RunStatus = "completed" | "interrupted" | "cancelled" | "failed";
+export interface LimitReached {
+  reason: string;
+  limits: TurnLimits;
+  modelCalls: number;
+  chargedOutputTokens: number;
+}
 export interface RunResult {
   status: RunStatus;
   finalOutput: string | null;
+  limitReached?: LimitReached;
   interruptions: Interruption[];
   submissionId: string | null;
+  /** The engine's turn ID for observability reads. Null if unreported, absent on older results. */
+  turnId?: string | null;
   failure?: string;
   providerError?: ProviderDiagnostic;
   cursor: number;
@@ -268,12 +417,16 @@ export interface RunResult {
 }
 export type Cursors = Record<string, number>;
 export interface RunOptions extends SafetyOptions, ApplicationGuidance {
+  /** @internal WorkerBots compatibility. */
+  retainedContext?: Record<string, { label: string; text: string }>;
   /** Trusted application instructions for this turn only, separate from user text. */
   instructionAddendum?: string;
   output?: OutputOptions;
   limits?: TurnLimits;
   /** Persist before sending if the application must survive a crash. */
   submissionId?: string;
+  /** Labels this turn carries, over the session's and the agent's, such as `{ action: "refund-button" }`. */
+  labels?: Record<string, string>;
   /** Stops waiting only. Call session.cancel() to cancel agent execution. */
   signal?: AbortSignal;
 }
@@ -292,6 +445,7 @@ export type ControlInput =
       interactionId: string;
       targetSessionId?: string;
       decision: "once" | "session" | "deny";
+      reason?: string;
     }
   | {
       type: "answer";
@@ -305,7 +459,8 @@ export interface SessionState {
   active: Json[];
   pending: Interruption[];
   timers: { id: string; nextRunAt: number; remainingRuns: number }[] | null;
-  capabilities: { steering: false; timers: boolean };
+  capabilities: { steering: boolean; timers: boolean };
+  compaction?: EffectiveCompactionPolicy;
   canAcceptMessage: boolean;
   lastOutcome: string | null;
   cursor: number;
@@ -326,7 +481,7 @@ export interface ApprovalDecision {
   interactionId: string;
   callId: string;
   tool: string;
-  origin: "reviewer" | "human" | "app_policy" | "session_grant" | "hard_policy" | "bypass";
+  origin: "reviewer" | "human" | "app_policy" | "session_grant" | "subagent_creation_grant" | "workspace_read_grant" | "workspace_write_grant" | "hard_policy" | "bypass";
   verdict: "allow" | "deny" | "unsure";
   /** Bounded released display context; may be unavailable or withheld. */
   reason?: string;
@@ -349,6 +504,8 @@ export interface RunEvent {
         | { type: "assistant_delta"; attemptId: string; text: string }
         | { type: "reasoning_delta"; attemptId: string; kind: "summary" | "thinking"; text: string; blockIndex: number }
         | { type: "model_activity"; attemptId: string; elapsedMs: number }
+        | { type: "model_route"; attemptId: string; requestId?: string; routeLocus?: string; responseModel?: string }
+        | { type: "model_usage"; inputTokens: number; outputTokens: number; cachedInputTokens: number; purpose?: "compaction" }
         | { type: "provider_error"; attemptId: string; diagnostic: ProviderDiagnostic }
         | {
             type: "tool_started";
@@ -416,11 +573,14 @@ export type ErrorCode =
   | "InvalidInput"
   | "Setup"
   | "Remote"
+  | "SessionExecutionMismatch"
   | "Unavailable"
   | "OutcomeUnknown"
   | "Closed"
   | "Aborted"
-  | "Protocol";
+  | "Protocol"
+  /** Another program uses the state folder: one harness at a time can. */
+  | "StateInUse";
 export class HarnessError extends Error {
   constructor(
     public readonly code: ErrorCode,
@@ -434,6 +594,9 @@ export class HarnessError extends Error {
       reason?: "agent_definition_conflict";
       agentId?: string;
       conflictingFields?: string[];
+      /** With `StateInUse`: the state folder, and the process that holds it when it said. */
+      stateDir?: string;
+      pid?: number;
     },
   ) {
     super(message);
@@ -441,11 +604,28 @@ export class HarnessError extends Error {
   }
 }
 
+/**
+ * The engine's answer when another program holds the state folder, as an error that says
+ * which folder and which process. Only the folder and a process number are read from it.
+ */
+export function stateInUse(value: unknown): HarnessError | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const v = value as Record<string, unknown>;
+  if (typeof v.dir !== "string" || v.dir.length === 0 || v.dir.length > 4096) return undefined;
+  const pid = typeof v.pid === "number" && Number.isInteger(v.pid) && v.pid > 0 ? v.pid : undefined;
+  const held = pid === undefined ? "" : ` (process ${pid})`;
+  return new HarnessError(
+    "StateInUse",
+    `The state folder ${v.dir} is in use by another program${held}: one harness at a time can use a state folder. Close that program, or start this one with another state folder.`,
+    { stateDir: v.dir, ...(pid === undefined ? {} : { pid }) },
+  );
+}
+
 /** Accept only identity/field metadata, never arbitrary remote error messages or values. */
 export function agentDefinitionConflict(value: unknown): {reason: "agent_definition_conflict"; agentId: string; conflictingFields: string[]} | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const v = value as Record<string, unknown>;
-  const fields = ["name","description","instructions","limits","builtin_tools","tools","model","provider","fallback_model","planning","memory","memory_scope","scheduling","approvals","auto_skip_questions","auto_approver_context","compaction","subagents","standalone_subagents","servers","tool_policy","runtime_policy"];
+  const fields = ["name","description","instructions","limits","builtin_tools","tools","model","provider","fallback_model","planning","memory","memory_scope","data_options","scheduling","approvals","auto_skip_questions","never_allow_read_write_outside_workspace","auto_approver_context","compaction","subagents","standalone_subagents","servers","tool_policy","runtime_policy"];
   if (typeof v.agent_id !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(v.agent_id) || !Array.isArray(v.conflicting_fields) || v.conflicting_fields.length === 0 || v.conflicting_fields.length > fields.length || v.conflicting_fields.some(f => typeof f !== "string" || !fields.includes(f))) return undefined;
   return {reason: "agent_definition_conflict", agentId: v.agent_id, conflictingFields: [...v.conflicting_fields] as string[]};
 }
@@ -456,7 +636,7 @@ export interface ProviderDiagnostic {
   retryable: boolean;
   httpStatus?: number;
   requestId?: string;
-  api?: "responses" | "chat-completions" | "anthropic";
+  api?: ModelProvider["api"];
   /** Fixed parser code or allowlisted upstream code, not upstream message text. */
   code?: string;
 }
@@ -470,8 +650,8 @@ export function providerDiagnostic(value: unknown): ProviderDiagnostic | undefin
     category: v.category as ProviderFailure, retryable: v.retryable,
     ...(Number.isInteger(v.http_status) && Number(v.http_status) >= 100 && Number(v.http_status) <= 599 ? { httpStatus: Number(v.http_status) } : {}),
     ...(typeof v.request_id === "string" && /^[a-zA-Z0-9_:-]{1,128}$/.test(v.request_id) && !v.request_id.startsWith("sk-") ? { requestId: v.request_id } : {}),
-    ...(["responses", "chat-completions", "anthropic"].includes(String(v.api)) ? { api: v.api as ProviderDiagnostic["api"] } : {}),
-    ...(["invalid_api_key","authentication_error","permission_error","invalid_request_error","rate_limit_exceeded","rate_limit_error","insufficient_quota","context_length_exceeded","server_error","api_error","overloaded_error","misalignment_policy_violation","RESOURCE_EXHAUSTED","INVALID_ARGUMENT","UNAUTHENTICATED","PERMISSION_DENIED","http_error_body_unavailable","invalid_response","incomplete_stream","invalid_stream_json","invalid_anthropic_message","invalid_anthropic_request","invalid_chat_completion","invalid_chat_request_history","invalid_tool_call_index"].includes(String(v.code)) ? {code:String(v.code)} : {}),
+    ...(["responses", "chat-completions", "anthropic", "gemini"].includes(String(v.api)) ? { api: v.api as ProviderDiagnostic["api"] } : {}),
+    ...(["invalid_api_key","authentication_error","permission_error","invalid_request_error","rate_limit_exceeded","rate_limit_error","insufficient_quota","context_length_exceeded","server_error","api_error","overloaded_error","misalignment_policy_violation","RESOURCE_EXHAUSTED","INVALID_ARGUMENT","UNAUTHENTICATED","PERMISSION_DENIED","http_error_body_unavailable","invalid_response","incomplete_stream","invalid_stream_json","invalid_anthropic_message","invalid_anthropic_request","invalid_chat_completion","invalid_chat_request_history","invalid_tool_call_index","adapter_invalid_receipt","adapter_outcome_unknown","connection_refused"].includes(String(v.code)) ? {code:String(v.code)} : {}),
   };
 }
 
@@ -505,16 +685,65 @@ export interface ComplianceActivity {
 export interface CompliancePage { activities:ComplianceActivity[]; nextAfter:number; hasMore:boolean }
 export interface ComplianceDeliveryHealth { sinks:{sink:string;cursor:number;pending:number;failures:number;nextAtMs:number;lastSuccessMs:number|null}[] }
 
-/** Optional diagnostics storage, independent from execution storage. */
+/** What content run records may include. Without it a record has names, order, outcomes and cost only, and checks on text answer `insufficient_evidence`. */
+export interface EvidenceOptions {userInput?:boolean;assistantOutput?:boolean;toolArguments?:boolean;toolResults?:boolean;maxBytes:number}
+/**
+ * Eval settings that do not need recording. Run records, ready-made checks, your own checks
+ * and `runEvals` read the working journal, so they work with recording off. Only a turn's
+ * duration and saving scores need `recording`.
+ */
+export interface EvalsOptions {
+  /** What content run records may include. Give it here or in `recording.evidence`, not both. */
+  evidence?: EvidenceOptions;
+  /** The model that answers `scorers.judge` checks, and what judging may spend. */
+  judge?: JudgeOptions;
+}
+/**
+ * Settings for judge checks. Limits are per day, UTC, and are counted in the harness's
+ * state folder, so a restart does not reset them. A judge check past a limit gives `error`
+ * without calling the model.
+ */
+export interface JudgeOptions {
+  /** The judge model for every judge check that does not name its own: a connection set up with `setModelProvider`, and a model of it. */
+  model?: { connection: string; model: string };
+  /** Judge calls per day. */
+  callsPerDay?: number;
+  /** Judge tokens (input and output) per day. Checked before each call, so the last call of a day can go over by its own size. */
+  tokensPerDay?: number;
+  /** The most one judge call may read, as JSON text: 1,024 to 1,048,576 bytes; 65,536 by default. */
+  maxInputBytes?: number;
+  /** The most a judge may answer, in tokens: 64 to 4,096; 512 by default. */
+  maxOutputTokens?: number;
+}
+/**
+ * Recording: what the engine writes down about each turn (its steps, timings and tokens) and, with
+ * `evaluations: true`, the scores your checks save. It is kept apart from the journal the sessions live in.
+ * Values out of range are refused when the harness starts.
+ */
 export interface RecordingOptions {
-  maxPendingEvaluations?:number;
-  evaluationRetentionDays?:number;
-  evaluationSinks?: {name:string;url:string;authorizationEnv:string;includeExplanation?:boolean}[];
-  evidence?: {userInput?:boolean;assistantOutput?:boolean;toolArguments?:boolean;toolResults?:boolean;maxBytes:number};
-  /** Enable acknowledged evaluation-result storage (requires runtime capability). */
-  evaluations?: boolean;
+  /** Where it is kept. SQLite: an absolute file path. PostgreSQL: the environment variable holding the connection, and a schema of its own. */
   database: { type: "sqlite"; path: string } | { type: "postgres"; connectionEnv: string; schema: string; caFile?: string; loopbackPlaintext?: boolean };
+  /** Keep saved scores (a rule's `save`, the runner's `saveScores`, `recordEvaluation`). Off by default. */
+  evaluations?: boolean;
+  /**
+   * What run records, checks and judges may read of the conversation: the user's messages, the agent's replies,
+   * tool arguments and tool results. All off by default: checks then see names, outcomes and timings only.
+   */
+  evidence?: EvidenceOptions;
+  /** Names this app's data in a shared store, so two apps' scores and steps stay apart. 1 to 64 characters; `sdk` by default. */
   deployment?: string;
+  /** Days recorded steps are kept: 1 to 365; 30 by default. */
   retentionDays?: number;
+  /** Days saved scores are kept: 1 to 3,650; 30 by default. */
+  evaluationRetentionDays?: number;
+  /** Steps waiting to be written before the oldest are dropped (and counted in health): 1 to 2,048; 1,024 by default. */
   queueCapacity?: number;
+  /** Saved scores waiting for delivery to the sinks, before new ones are refused: 1 to 1,000,000; 10,000 by default. */
+  maxPendingEvaluations?:number;
+  /**
+   * Where saved scores are sent, such as Langfuse: at most 8. `authorizationEnv` names the environment variable
+   * holding the header value; the key itself is never in the options. A score's reason can quote the conversation,
+   * so it is sent only with `includeExplanation: true`.
+   */
+  evaluationSinks?: {name:string;url:string;authorizationEnv:string;includeExplanation?:boolean}[];
 }

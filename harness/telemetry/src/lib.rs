@@ -25,7 +25,13 @@ pub use observation::{Gauge, Observation};
 /// strings. Reserved typed fields cannot be overridden via metadata strings.
 pub fn metadata_attribute(key: &str, value: &str) -> bool {
     attributes::field(key).is_some_and(|f| f.capture == attributes::CaptureClass::Metadata)
-        && !value.is_empty()
+        && bounded_identifier(value)
+        && (key != attributes::POLICY_DIGEST
+            || value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn bounded_identifier(value: &str) -> bool {
+    !value.is_empty()
         && value.len() <= 256
         && !value.starts_with('/')
         && !value.contains("://")
@@ -33,11 +39,77 @@ pub fn metadata_attribute(key: &str, value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_-./:".contains(&b))
         && redact(value) == value
-        && (key != attributes::POLICY_DIGEST
-            || value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
 }
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuardrailEvidence {
+    pub configured: Vec<(String, String)>,
+    pub decisions: Vec<GuardrailDecision>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuardrailDecision {
+    pub check: String,
+    pub version: String,
+    pub phase: String,
+    pub outcome: String,
+    pub tool: Option<String>,
+}
+
+impl GuardrailEvidence {
+    pub fn valid(&self) -> bool {
+        self.configured.len() <= 4096
+            && self.decisions.len() <= 4096
+            && self
+                .configured
+                .iter()
+                .all(|(id, v)| bounded_identifier(id) && bounded_identifier(v))
+            && self.decisions.iter().all(|d| {
+                bounded_identifier(&d.check)
+                    && bounded_identifier(&d.version)
+                    && bounded_identifier(&d.phase)
+                    && bounded_identifier(&d.outcome)
+                    && d.tool.as_deref().is_none_or(bounded_identifier)
+            })
+    }
+}
+
+/// Fixed classifications and counters which remain safe with content capture off.
+/// Other typed fields (for example request IDs) do not belong in this list.
+pub fn content_free_attribute(key: &str, value: &str) -> bool {
+    match key {
+        attributes::APPROVAL_ORIGIN => matches!(
+            value,
+            "reviewer"
+                | "human"
+                | "app_policy"
+                | "session_grant"
+                | "workspace_read_grant"
+                | "workspace_write_grant"
+                | "subagent_creation_grant"
+                | "hard_policy"
+                | "bypass"
+        ),
+        attributes::APPROVAL_VERDICT => matches!(value, "allow" | "deny" | "unsure"),
+        attributes::MEMORY_RECALL_COUNT => value.parse::<u8>().is_ok_and(|n| n <= 20),
+        attributes::MEMORY_RECALL_STATUS => {
+            matches!(value, "ok" | "unavailable" | "timeout" | "error")
+        }
+        attributes::SAFETY_BLOCKED_ITEMS => value.parse::<i64>().is_ok_and(|n| n > 0),
+        _ => false,
+    }
+}
+
 pub fn export_attribute(key: &str, value: &str) -> bool {
+    #[cfg(feature = "otlp")]
+    if key == attributes::GUARDRAILS {
+        return value.len() <= 65536
+            && serde_json::from_str::<GuardrailEvidence>(value).is_ok_and(|e| e.valid());
+    }
     metadata_attribute(key, value)
+        || content_free_attribute(key, value)
+        || (key == attributes::MODEL_REQUEST_ID && bounded_identifier(value))
         || attributes::field(key)
             .is_some_and(|f| f.capture == attributes::CaptureClass::Full && value.len() <= 65539)
 }
@@ -209,6 +281,8 @@ pub enum Operation {
     Tool,
     Policy,
     SafetyCheck,
+    MemoryRecall,
+    ApplicationService,
     Environment,
     Storage,
     Worker,
@@ -217,6 +291,7 @@ pub enum Operation {
     RecoveryScan,
     ApprovalRequested,
     ApprovalResolved,
+    ApprovalDecision,
     QuestionRequested,
     QuestionResolved,
     Cancellation,
@@ -246,6 +321,7 @@ impl Operation {
             Self::ModelStarted
             | Self::ApprovalRequested
             | Self::ApprovalResolved
+            | Self::ApprovalDecision
             | Self::QuestionRequested
             | Self::QuestionResolved
             | Self::Cancellation
@@ -271,6 +347,8 @@ impl Operation {
             Self::Tool => "tool.execute",
             Self::Policy => "policy.review",
             Self::SafetyCheck => "safety.check",
+            Self::MemoryRecall => "memory.recall",
+            Self::ApplicationService => "application.service",
             Self::Environment => "environment.operation",
             Self::Storage => "storage.call",
             Self::Worker => "worker.activation",
@@ -279,6 +357,7 @@ impl Operation {
             Self::RecoveryScan => "session.recovery_scan",
             Self::ApprovalRequested => "approval.requested",
             Self::ApprovalResolved => "approval.resolved",
+            Self::ApprovalDecision => "approval.decision",
             Self::QuestionRequested => "question.requested",
             Self::QuestionResolved => "question.resolved",
             Self::Cancellation => "turn.cancellation",
@@ -724,6 +803,55 @@ impl Span {
             }
         }
     }
+    /// Provider correlation uses a bounded identifier and never becomes a metric label.
+    pub fn model_request_id(&mut self, id: &str) {
+        if self
+            .record
+            .as_ref()
+            .is_some_and(|r| r.operation == Operation::Model)
+            && bounded_identifier(id)
+        {
+            self.push_attribute(attributes::MODEL_REQUEST_ID, id.to_owned());
+        }
+    }
+    /// Total withheld items reported by enforcing result hooks. No payload data.
+    pub fn blocked_items(&mut self, count: usize) {
+        if count > 0
+            && self
+                .record
+                .as_ref()
+                .is_some_and(|r| r.operation == Operation::SafetyCheck)
+        {
+            self.push_attribute(
+                attributes::SAFETY_BLOCKED_ITEMS,
+                count.min(i64::MAX as usize).to_string(),
+            );
+        }
+    }
+    pub fn approval_decision(&mut self, origin: &str, verdict: &str) {
+        if self
+            .record
+            .as_ref()
+            .is_some_and(|r| r.operation == Operation::ApprovalDecision)
+            && content_free_attribute(attributes::APPROVAL_ORIGIN, origin)
+            && content_free_attribute(attributes::APPROVAL_VERDICT, verdict)
+        {
+            self.push_attribute(attributes::APPROVAL_ORIGIN, origin.to_owned());
+            self.push_attribute(attributes::APPROVAL_VERDICT, verdict.to_owned());
+        }
+    }
+    pub fn memory_recall(&mut self, status: &str, count: usize) {
+        if self
+            .record
+            .as_ref()
+            .is_some_and(|r| r.operation == Operation::MemoryRecall)
+            && export_attribute(attributes::MEMORY_RECALL_STATUS, status)
+            && count <= 20
+        {
+            self.push_attribute(attributes::MEMORY_RECALL_COUNT, count.to_string());
+            self.push_attribute(attributes::MEMORY_RECALL_STATUS, status.to_owned());
+        }
+    }
     pub fn purpose(&mut self, purpose: ModelPurpose) {
         if let Some(r) = &mut self.record {
             r.purpose = Some(purpose);
@@ -827,6 +955,19 @@ impl Span {
                 r.attributes.push((key, value));
             }
         }
+    }
+    /// Only identifiers and outcomes are eligible for metadata capture.
+    pub fn guardrails(&mut self, evidence: &GuardrailEvidence) {
+        #[cfg(feature = "otlp")]
+        if self.policy().is_some() && evidence.valid() {
+            if let Ok(value) = serde_json::to_string(evidence) {
+                if value.len() <= 65536 {
+                    self.push_attribute(attributes::GUARDRAILS, value);
+                }
+            }
+        }
+        #[cfg(not(feature = "otlp"))]
+        let _ = evidence;
     }
     pub fn first_output(&mut self) {
         if let Some(r) = &mut self.record {

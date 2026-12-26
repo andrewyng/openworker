@@ -8,13 +8,50 @@ async fn fixture(
     alias: &str,
     args: Value,
 ) -> (tempfile::TempDir, Arc<Runtime>, String, Value) {
+    fixture_with_runner(mode, skip, model, alias, args, false, Backend::Openshell).await
+}
+
+async fn fixture_with_runner(
+    mode: Mode,
+    skip: bool,
+    model: Model,
+    alias: &str,
+    args: Value,
+    coding: bool,
+    backend: Backend,
+) -> (tempfile::TempDir, Arc<Runtime>, String, Value) {
     let tmp = tempfile::tempdir().unwrap();
-    let runner = tmp.path().join("runner");
-    std::fs::write(&runner, b"\x7fELFtest-only-no-execution").unwrap();
+    let runner = if backend == Backend::Off {
+        std::env::current_exe().unwrap()
+    } else {
+        let runner = tmp.path().join("runner");
+        std::fs::write(&runner, b"\x7fELFtest-only-no-execution").unwrap();
+        runner
+    };
     let workspace = tmp.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
-    let bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/assistant");
-    let rt = Runtime::open(&tmp.path().join("state"), &bundle, &runner, model).unwrap();
+    let example_bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/assistant");
+    let bundle = if coding {
+        let bundle = tmp.path().join("bundle");
+        std::fs::create_dir_all(bundle.join("coworker")).unwrap();
+        std::fs::copy(
+            example_bundle.join("coworker/manifest.md"),
+            bundle.join("coworker/manifest.md"),
+        )
+        .unwrap();
+        let tools = std::fs::read_to_string(example_bundle.join("tools.json")).unwrap();
+        std::fs::write(
+            bundle.join("tools.json"),
+            tools.replace("mcp-example", "mcp-coding"),
+        )
+        .unwrap();
+        bundle
+    } else {
+        example_bundle
+    };
+    let rt =
+        Runtime::open_with_backend(&tmp.path().join("state"), &bundle, &runner, model, backend)
+            .unwrap();
     let created = rt
         .dispatch(
             "session/create",
@@ -91,6 +128,7 @@ async fn queued_model_readiness_requires_the_pinned_credential_without_calling_p
     s.model_selection = Some(
         rt.connections
             .resolve(&crate::connections::Choice {
+                notify_on_session_state: None,
                 connection: "test".into(),
                 model: "fixture".into(),
             })
@@ -125,6 +163,199 @@ fn seed_grant(rt: &Runtime, sid: &str, alias: &str) -> String {
     })
     .unwrap();
     id
+}
+
+#[tokio::test]
+async fn worker_mode_switch_preserves_pending_approval_and_reviews_future_calls() {
+    let seen = Arc::new(AtomicUsize::new(0));
+    let (_tmp, rt, sid, call) = fixture_with_runner(
+        Mode::Ask,
+        false,
+        reviewed(
+            r#"{"verdict":"allow","reason":"requested change"}"#,
+            seen.clone(),
+        ),
+        "write_file",
+        json!({"path":"proof.txt","content":"new"}),
+        false,
+        Backend::Off,
+    )
+    .await;
+    let first = rt.authorize_call(&sid, &call).await.unwrap();
+    assert!(first.response.is_none());
+    assert!(rt.set_approval_mode(&sid, Mode::AutoApprove).is_err());
+    assert!(rt
+        .set_future_call_approval_mode(&sid, Mode::Bypass)
+        .is_err());
+    rt.set_future_call_approval_mode(&sid, Mode::AutoApprove)
+        .unwrap();
+    assert!(rt
+        .store
+        .lock()
+        .unwrap()
+        .get(&sid)
+        .unwrap()
+        .interactions
+        .iter()
+        .any(|i| i.id == first.id && i.response.is_none()));
+    let mut next = call.clone();
+    next["call_id"] = json!("second_call");
+    let queue = |call: &Value| {
+        rt.update(&sid, "fixture_next_call", json!({}), |s| {
+            let t = s.turn.as_mut().unwrap();
+            t.status = "running".into();
+            t.queue = vec![call.clone()];
+            Ok(())
+        })
+        .unwrap();
+    };
+    queue(&next);
+    let reviewed = rt.authorize_call(&sid, &next).await.unwrap();
+    assert_eq!(reviewed.origin.as_deref(), Some("reviewer"));
+    rt.set_future_call_approval_mode(&sid, Mode::Ask).unwrap();
+    next["call_id"] = json!("third_call");
+    queue(&next);
+    assert!(rt
+        .authorize_call(&sid, &next)
+        .await
+        .unwrap()
+        .response
+        .is_none());
+}
+
+#[tokio::test]
+async fn changed_tools_invalidate_only_their_decisions() {
+    let (_tmp, rt, sid, call) = fixture(
+        Mode::Ask,
+        false,
+        Model::new("fixture".into(), true),
+        "write_file",
+        json!({"path":"proof.txt","content":"new"}),
+    )
+    .await;
+    let original = BTreeMap::from([
+        ("read_file".into(), "stable".into()),
+        ("write_file".into(), "old".into()),
+        ("example_echo".into(), "removed".into()),
+    ]);
+    rt.bind_tool_fingerprints(&sid, original, Some("schemas"))
+        .unwrap();
+    let read = seed_grant(&rt, &sid, "read_file");
+    let _echo = seed_grant(&rt, &sid, "example_echo");
+    let old = rt.authorize_call(&sid, &call).await.unwrap();
+    assert!(old.response.is_none());
+    let _write = seed_grant(&rt, &sid, "write_file");
+    // Resuming an accepted response marks the turn running before discovery.
+    rt.update(&sid, "fixture", json!({}), |s| {
+        s.turn.as_mut().unwrap().status = "running".into();
+        Ok(())
+    })
+    .unwrap();
+    rt.bind_tool_fingerprints(
+        &sid,
+        BTreeMap::from([
+            ("read_file".into(), "stable".into()),
+            ("write_file".into(), "new".into()),
+        ]),
+        None,
+    )
+    .unwrap();
+    let s = rt.store.lock().unwrap().metadata(&sid).unwrap();
+    assert_eq!(s.approval_grants.len(), 1);
+    assert_eq!(s.approval_grants[0].id, read);
+    assert!(s.approval_grants[0].matches(&s, "read_file", &rt.bundle));
+    assert!(s.tools_requiring_approval.contains("write_file"));
+    assert!(!s.interactions.iter().any(|i| i.id == old.id));
+    let fresh = rt.authorize_call(&sid, &call).await.unwrap();
+    assert_ne!(fresh.id, old.id);
+    assert!(fresh.response.is_none());
+}
+
+#[tokio::test]
+async fn unrelated_discovered_tool_does_not_change_session_authority() {
+    let (_tmp, rt, sid, _) = fixture(
+        Mode::Ask,
+        false,
+        Model::new("fixture".into(), true),
+        "example_echo",
+        json!({"text":"test"}),
+    )
+    .await;
+    let mut discovered: Vec<_> = rt
+        .bundle
+        .tools
+        .bindings
+        .values()
+        .map(|binding| json!({"name":binding.tool,"inputSchema":{"type":"object"}}))
+        .collect();
+    let catalogs = |tools| BTreeMap::from([("example-tools".into(), json!({"tools":tools}))]);
+    let (tools, pinned) =
+        crate::bundle::discover_bound_tools(&rt.bundle, &catalogs(discovered.clone()), false)
+            .unwrap();
+    let id = seed_grant(&rt, &sid, "example_echo");
+    discovered.insert(
+        0,
+        json!({"name":"ungranted","inputSchema":{"type":"object"}}),
+    );
+    let (after, fingerprint) =
+        crate::bundle::discover_bound_tools(&rt.bundle, &catalogs(discovered), false).unwrap();
+    assert_eq!(tools, after);
+    assert_eq!(pinned, fingerprint);
+    // A legacy session cannot prove its saved grant was for the current schema.
+    rt.bind_tool_fingerprints(&sid, fingerprint, Some("legacy catalog now differs"))
+        .unwrap();
+    let s = rt.store.lock().unwrap().metadata(&sid).unwrap();
+    assert!(!s.approval_grants.iter().any(|g| g.id == id));
+    assert!(s.tools_requiring_approval.contains("example_echo"));
+    assert!(!s.tool_fingerprints.unwrap().contains_key("ungranted"));
+}
+
+#[tokio::test]
+async fn active_turn_blocks_switch_and_idle_switch_persists() {
+    let (_tmp, rt, sid, _) = fixture(
+        Mode::Ask,
+        false,
+        Model::new("fixture".into(), true),
+        "example_echo",
+        json!({"text":"test"}),
+    )
+    .await;
+    let _grant = seed_grant(&rt, &sid, "example_echo");
+    rt.connections.set(json!({"id":"test","label":"Test","provider":"anthropic","api_key":"synthetic-not-a-real-key","persistence":"memory"})).unwrap();
+    let auto = json!({"session_id":sid,"mode":"auto-approve","reviewer_model":{"connection":"test","model":"fixture"}});
+    assert_eq!(
+        rt.dispatch("permissions/set-mode", auto.clone())
+            .await
+            .unwrap()["reason"],
+        "turn_active"
+    );
+    rt.update(&sid, "fixture", json!({}), |s| {
+        s.turn.as_mut().unwrap().status = "completed".into();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        rt.dispatch("permissions/set-mode", auto).await.unwrap()["updated"],
+        true
+    );
+    let saved = rt.store.lock().unwrap().metadata(&sid).unwrap();
+    assert_eq!(saved.permissions.mode, Mode::AutoApprove);
+    assert!(saved.reviewer_selection.is_some());
+    assert!(saved.approval_mode_overridden);
+    assert_eq!(saved.approval_grants.len(), 1);
+    assert_eq!(
+        rt.dispatch(
+            "permissions/set-mode",
+            json!({"session_id":sid,"mode":"ask"})
+        )
+        .await
+        .unwrap()["updated"],
+        true
+    );
+    let saved = rt.store.lock().unwrap().metadata(&sid).unwrap();
+    assert_eq!(saved.permissions.mode, Mode::Ask);
+    assert!(saved.reviewer_selection.is_none());
+    assert_eq!(saved.approval_grants.len(), 1);
 }
 #[tokio::test]
 async fn session_grant_skips_reviewer_but_not_hard_checks_or_policy_identity() {
@@ -248,6 +479,7 @@ async fn managed_agent_without_reviewer_does_not_reuse_agent_model() {
     .await;
     rt.update(&sid, "configured_test", json!({}), |s| {
         s.model_selection = Some(crate::connections::Selection {
+            notify_on_session_state: false,
             provider: crate::provider::Kind::Openai,
             connection: "test".into(),
             model: "agent-only".into(),
@@ -823,4 +1055,299 @@ async fn protected_reviewer_reason_is_not_released_or_saved_as_denial_context() 
     assert!(!serde_json::to_string(&events)
         .unwrap()
         .contains("PRIVATE_REASON"));
+}
+
+#[tokio::test]
+async fn cancellation_during_or_after_parked_job_cleanup_always_settles() {
+    for cleanup_first in [false, true] {
+        let (tmp, rt, sid, call) = fixture(
+            Mode::Ask,
+            false,
+            Model::new("fixture".into(), true),
+            "write_file",
+            json!({"path":"proof.txt","content":"must not execute"}),
+        )
+        .await;
+        let interaction = rt.authorize_call(&sid, &call).await.unwrap();
+        assert!(interaction.response.is_none());
+        rt.update(&sid, "parked", json!({}), |s| {
+            s.turn.as_mut().unwrap().status = "waiting".into();
+            Ok(())
+        })
+        .unwrap();
+        let turn_id = rt
+            .store
+            .lock()
+            .unwrap()
+            .metadata(&sid)
+            .unwrap()
+            .turn
+            .unwrap()
+            .id;
+        // The driver already returned its waiting outcome; its cleanup job is still registered.
+        let token = CancellationToken::new();
+        rt.jobs.lock().unwrap().insert(sid.clone(), token.clone());
+        if cleanup_first {
+            rt.finish_job(&sid, &token).await.unwrap();
+        }
+        rt.cancel_turn(&sid, &turn_id, None).await.unwrap();
+        if !cleanup_first {
+            assert_eq!(
+                rt.store
+                    .lock()
+                    .unwrap()
+                    .metadata(&sid)
+                    .unwrap()
+                    .turn
+                    .unwrap()
+                    .status,
+                "cancelling"
+            );
+            rt.finish_job(&sid, &token).await.unwrap();
+        }
+        assert!(!rt.jobs.lock().unwrap().contains_key(&sid));
+        let saved = rt.store.lock().unwrap().get(&sid).unwrap();
+        assert_eq!(saved.turn.unwrap().status, "cancelled");
+        let saved_interaction = saved
+            .interactions
+            .iter()
+            .find(|i| i.id == interaction.id)
+            .unwrap();
+        assert!(saved_interaction.response.is_none());
+        assert!(saved_interaction.resolved_at_ms.is_some());
+        assert!(!tmp.path().join("workspace/proof.txt").exists());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn external_file_access_uses_exact_review_and_the_workspace_only_flag_wins() {
+    use std::sync::Mutex;
+    for (alias, operation) in [("read_file", "read"), ("write_file", "write")] {
+        let expected = Arc::new(Mutex::new(None));
+        let captured = expected.clone();
+        let mut model = Model::new("fixture".into(), true);
+        model.review_hook = Some(Arc::new(move |input| {
+            let captured = captured.clone();
+            Box::pin(async move {
+                *captured.lock().unwrap() = Some(serde_json::from_str::<Value>(&input).unwrap());
+                Ok(r#"{"verdict":"allow","reason":"Specific file requested"}"#.into())
+            })
+        }));
+        let mut args = json!({"path":"/scratch/requested.txt"});
+        if operation == "write" {
+            args["content"] = json!("fixture");
+        }
+        let (_tmp, rt, sid, call) = fixture_with_runner(
+            Mode::AutoApprove,
+            false,
+            model,
+            alias,
+            args.clone(),
+            true,
+            Backend::Openshell,
+        )
+        .await;
+        let mut session = rt.store.lock().unwrap().metadata(&sid).unwrap();
+        assert!(!session.permissions.never_allow_read_write_outside_workspace);
+        let server = rt.bundle.tools.bindings[alias].server.clone();
+        session
+            .resource_policy
+            .servers
+            .insert(server.clone(), crate::resource_policy::Placement::Host);
+        assert!(permissions::hard_check_session(&rt.bundle, &session, alias, &args).is_err());
+        session
+            .resource_policy
+            .servers
+            .insert(server, crate::resource_policy::Placement::Sandbox);
+        for mode in [Mode::Ask, Mode::Bypass] {
+            session.permissions.mode = mode;
+            assert!(permissions::hard_check_session(&rt.bundle, &session, alias, &args).is_err());
+        }
+        session.permissions.mode = Mode::AutoApprove;
+        for path in [
+            "/",
+            "//scratch/requested.txt",
+            "/scratch/../secret",
+            "/scratch/./secret",
+        ] {
+            assert!(permissions::hard_check_session(
+                &rt.bundle,
+                &session,
+                alias,
+                &json!({"path":path})
+            )
+            .is_err());
+        }
+
+        let allowed = rt.authorize_call(&sid, &call).await.unwrap();
+        assert_eq!(allowed.origin.as_deref(), Some("reviewer"));
+        assert_eq!(allowed.response.as_deref(), Some("once"));
+        let review = expected.lock().unwrap().take().unwrap();
+        assert_eq!(
+            review["runtime_facts"]["external_file_action"]["operation"],
+            operation
+        );
+        assert_eq!(
+            review["runtime_facts"]["external_file_action"]["path"],
+            args["path"]
+        );
+        assert_eq!(review["proposed_action"]["arguments"], args);
+
+        rt.update(&sid, "test_workspace_boundary", json!({}), |s| {
+            s.permissions.never_allow_read_write_outside_workspace = true;
+            Ok(())
+        })
+        .unwrap();
+        let denied = rt.authorize_call(&sid, &call).await.unwrap();
+        assert_eq!(denied.origin.as_deref(), Some("hard_policy"));
+        assert_eq!(denied.response.as_deref(), Some("deny"));
+        assert!(expected.lock().unwrap().is_none());
+        let strict = rt.store.lock().unwrap().metadata(&sid).unwrap();
+        assert!(permissions::hard_check_session(
+            &rt.bundle,
+            &strict,
+            alias,
+            &json!({"path":"local.txt"})
+        )
+        .is_ok());
+    }
+}
+
+#[tokio::test]
+async fn approval_traces_follow_commits_and_separate_escalation_from_grants() {
+    use crate::telemetry::{attributes as a, Capture, ContentPolicy, Record, Sink, Snapshot};
+    use std::time::Duration;
+    struct Report(std::sync::mpsc::Sender<Record>);
+    impl Sink for Report {
+        fn export(&mut self, records: &[Record], _: Snapshot) -> bool {
+            for r in records {
+                self.0.send(r.clone()).unwrap();
+            }
+            true
+        }
+    }
+    for scenario in [
+        "reviewer",
+        "human",
+        "session_grant",
+        "bypass",
+        "question",
+        "app_policy",
+    ] {
+        let mode = if scenario == "bypass" {
+            Mode::Bypass
+        } else {
+            Mode::AutoApprove
+        };
+        let model = reviewed(
+            if scenario == "reviewer" {
+                r#"{"verdict":"allow","reason":"PRIVATE_REVIEW"}"#
+            } else {
+                r#"{"verdict":"unsure","reason":"PRIVATE_REVIEW"}"#
+            },
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let (tool, args) = if scenario == "question" {
+            (
+                "ask_user",
+                json!({"question":"PRIVATE_QUESTION","options":["a","b"]}),
+            )
+        } else {
+            (
+                "write_file",
+                json!({"path":"proof.txt","content":"PRIVATE_CONTENT"}),
+            )
+        };
+        let (_tmp, mut rt, sid, call) = fixture(mode, false, model, tool, args).await;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (telemetry, controller) = Telemetry::start_with_content(
+            Report(tx),
+            64,
+            ContentPolicy {
+                capture: Capture::Metadata,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        Arc::get_mut(&mut rt).unwrap().telemetry = telemetry;
+        if scenario == "session_grant" {
+            seed_grant(&rt, &sid, tool);
+        }
+        let interaction = rt.authorize_call(&sid, &call).await.unwrap();
+        let escalated = matches!(scenario, "human" | "app_policy");
+        if escalated {
+            let response = if scenario == "human" {
+                json!({"interaction_id":interaction.id,"decision":"deny","reason":"PRIVATE_REASON"})
+            } else {
+                json!({"interaction_id":interaction.id,"decision":"once"})
+            };
+            for duplicate in [false, true] {
+                let result = rt
+                    .respond_with_origin(&sid, &response, None, scenario)
+                    .await
+                    .unwrap();
+                assert_eq!(result["duplicate"], duplicate);
+            }
+        }
+        for _ in 0..2 {
+            let events = rt.store.lock().unwrap().events(&sid, 0).unwrap();
+            let _ = events
+                .iter()
+                .filter_map(permissions::approval_decision)
+                .count();
+        }
+        assert!(controller.shutdown(Duration::from_secs(3)));
+        let records: Vec<_> = rx.try_iter().collect();
+        let decisions: Vec<_> = records
+            .iter()
+            .filter(|r| r.operation == Op::ApprovalDecision)
+            .collect();
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| r.operation == Op::ApprovalWait)
+                .count(),
+            usize::from(escalated)
+        );
+        if scenario == "question" {
+            assert!(decisions.is_empty());
+            continue;
+        }
+        assert_eq!(decisions.len(), if escalated { 2 } else { 1 }, "{scenario}");
+        for r in &decisions {
+            assert!(r.turn_hash.is_some());
+            assert_eq!(r.identity.action, decisions[0].identity.action);
+            assert!(r.attributes.contains(&(a::TOOL_NAME, tool.into())));
+            assert!(r
+                .attributes
+                .contains(&(a::TOOL_CALL_ID, "call_policy".into())));
+            assert!(r
+                .attributes
+                .contains(&(a::APPROVAL_INTERACTION_ID, interaction.id.clone())));
+            assert!(!format!("{:?}", r.attributes).contains("PRIVATE"));
+        }
+        if escalated {
+            assert_eq!(decisions[0].outcome, Outcome::Waiting);
+            assert!(decisions[0]
+                .attributes
+                .contains(&(a::APPROVAL_VERDICT, "unsure".into())));
+            assert!(decisions[0]
+                .attributes
+                .contains(&(a::APPROVAL_ORIGIN, "reviewer".into())));
+        }
+        let last = decisions.last().unwrap();
+        assert!(last
+            .attributes
+            .contains(&(a::APPROVAL_ORIGIN, scenario.into())));
+        let (verdict, outcome) = if scenario == "human" {
+            ("deny", Outcome::Denied)
+        } else {
+            ("allow", Outcome::Ok)
+        };
+        assert_eq!(last.outcome, outcome);
+        assert!(last
+            .attributes
+            .contains(&(a::APPROVAL_VERDICT, verdict.into())));
+    }
 }

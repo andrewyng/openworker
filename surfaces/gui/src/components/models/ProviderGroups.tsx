@@ -59,7 +59,12 @@ export function ProviderGroups({
 
   const cardFor = (p: ProviderInfo) => {
     const connected = providerConnected(p, ps.keylessOk);
-    const count = connected ? modelCountFor(p.name, models, known) : 0;
+    // A keyed provider's card counts the picker's models (what the key is used for). A
+    // local server's card counts what the server holds: its live listing comes with the
+    // row, and counting the picker instead made the card drop to "4 models" the moment
+    // one of five installed models was unticked (OPE-260 feedback).
+    const live = p.kind === "local" ? p.suggested_models?.length || 0 : 0;
+    const count = connected ? live || modelCountFor(p.name, models, known) : 0;
     return (
       <button
         key={p.name}
@@ -84,6 +89,12 @@ export function ProviderGroups({
             <span className="block text-meta text-faint truncate">{t(p.setup_here ? "llamacpp.card_not_set_up" : "provider.not_connected")}</span>
           ) : (
             ps.statusFor(p, { lastUsed: true })
+          )}
+          {connected && (p.new_models || 0) > 0 && (
+            // Models the provider added since the last check of its own list (OPE-252).
+            <span className="block text-meta text-ok font-medium truncate" data-testid={`${tp}-new-${p.name}`}>
+              {t("provider.new_count", { count: p.new_models })}
+            </span>
           )}
         </span>
         <span className="text-faint text-body">›</span>

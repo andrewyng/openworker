@@ -3,9 +3,9 @@
 Build apps that put agents to work on complex tasks.
 
 Create an autonomous coding agent, a support agent that investigates and resolves
-issues, or a team that coordinates a workflow across your systems. OpenWorker
-Harness SDK handles model calls, tool execution, delegation and durable sessions
-so you can focus on your product experience.
+issues, or a team that coordinates a workflow across your systems. OpenWorker harness SDK
+handles model calls, tool execution, delegation and durable sessions so you can
+focus on your product experience.
 
 ## Choose a track
 
@@ -22,9 +22,11 @@ multiple agents and remote service deployments as your application grows.
 | Agents that act on your systems | [Application tools and MCP](tools.md) |
 | Work split between agents | [Sub-agents and teams](subagents.md) |
 | Conversations that survive restarts | [Sessions and recovery](sessions.md) |
+| PII detection, masking and web search | [Application services](application-services.md) |
 | Images, PDFs and text files | [Attachments](attachments.md) |
 | Control over actions and sensitive content | [Approvals](alignment.md) · [Guardrails and hooks](guardrails.md) |
 | Visibility into latency, token usage and failures | [Observability](observability.md) |
+| Test what an agent does: checks on a run, judge models, test cases and a runner, comparing prompts or models, checks on live turns and quality over time | [Evaluations](evals.md) |
 
 Choose cloud or local models. Run the Rust harness in-process in a Rust application,
 or as a managed child process through the TypeScript SDK. A browser talks to your

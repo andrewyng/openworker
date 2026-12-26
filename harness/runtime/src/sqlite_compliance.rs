@@ -172,6 +172,13 @@ impl Store {
 }
 
 impl Store {
+    pub fn compliance_sessions(&self, after: &str) -> Result<Vec<Session>> {
+        let mut q = self.db.prepare(
+            "SELECT data FROM sessions WHERE id>?1 AND json_type(data,'$.compliance')='object' ORDER BY id LIMIT 100",
+        )?;
+        let rows = q.query_map([after], |r| r.get::<_, String>(0))?;
+        rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+    }
     pub fn claim_compliance_export(
         &mut self,
         sid: &str,
@@ -196,7 +203,8 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?;
-        if raw.is_none() {
+        let registered = raw.is_some();
+        if !registered {
             let count: i64 = tx.query_row(
                 "SELECT count(*) FROM compliance_delivery WHERE session_id=?1",
                 [sid],
@@ -233,6 +241,10 @@ impl Store {
             through = id;
         }
         let claimed = c.claim(binding, token, now_ms(), through)?;
+        if !claimed && registered {
+            // An idle poll leaves the checkpoint unchanged; skip the write.
+            return Ok(None);
+        }
         tx.execute("INSERT INTO compliance_delivery VALUES(?1,?2,?3) ON CONFLICT(session_id,sink) DO UPDATE SET data=excluded.data",params![sid,sink,serde_json::to_string(&c)?])?;
         tx.commit()?;
         Ok(claimed.then(|| Batch {
@@ -368,6 +380,76 @@ mod export_tests {
             .is_err());
         assert_eq!(db.events(&s.id, 0).unwrap().len(), 104);
         assert!(db.metadata(&s.id).unwrap().turn.is_none());
+    }
+}
+
+#[cfg(all(test, feature = "compliance"))]
+mod idle_export_tests {
+    use super::*;
+    fn session(id: &str, compliance: bool) -> Session {
+        let mut v = json!({"id":id,"name":"test","workspace":"/work","coworker":"test","bundle_digest":"b","schema_digest":null,"interactions":[],"turn":null,"sandbox":null,"closed":false,"resource_policy":crate::resource_policy::Resolved::default()});
+        if compliance {
+            v["compliance"] = json!({});
+        }
+        serde_json::from_value(v).unwrap()
+    }
+    #[test]
+    fn compliance_sessions_pages_only_enabled_sessions_by_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut db = Store::open(tmp.path()).unwrap();
+        for i in (0..250).rev() {
+            db.save(
+                &session(&format!("s_{i:03}"), i % 2 == 0),
+                "session_created",
+                json!({}),
+            )
+            .unwrap();
+        }
+        let ids = |after: &str| {
+            StateStore::compliance_sessions(&db, after)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.id)
+                .collect::<Vec<_>>()
+        };
+        let first = ids("");
+        let expected = (0..200)
+            .step_by(2)
+            .map(|i| format!("s_{i:03}"))
+            .collect::<Vec<_>>();
+        assert_eq!(first, expected);
+        let rest = ids(first.last().unwrap());
+        let expected = (200..250)
+            .step_by(2)
+            .map(|i| format!("s_{i:03}"))
+            .collect::<Vec<_>>();
+        assert_eq!(rest, expected);
+    }
+    #[test]
+    fn idle_claim_does_not_rewrite_the_checkpoint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut db = Store::open(tmp.path()).unwrap();
+        let s = session("s_idle", true);
+        db.save(&s, "session_created", json!({})).unwrap();
+        let batch = db
+            .claim_compliance_export(&s.id, "sink", "binding", "first")
+            .unwrap()
+            .unwrap();
+        db.settle_compliance_export(&s.id, "sink", &batch.token, true)
+            .unwrap();
+        db.db.execute_batch("CREATE TRIGGER deny_checkpoint_write BEFORE UPDATE ON compliance_delivery BEGIN SELECT RAISE(ABORT,'idle checkpoint write'); END;").unwrap();
+        assert!(db
+            .claim_compliance_export(&s.id, "sink", "binding", "idle")
+            .unwrap()
+            .is_none());
+        db.db
+            .execute_batch("DROP TRIGGER deny_checkpoint_write")
+            .unwrap();
+        db.append_event(&s.id, "tool_finished", json!({})).unwrap();
+        assert!(db
+            .claim_compliance_export(&s.id, "sink", "binding", "next")
+            .unwrap()
+            .is_some());
     }
 }
 
