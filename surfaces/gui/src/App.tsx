@@ -93,7 +93,7 @@ import { SessionSetupRow } from "./components/SessionSetupRow";
 import { SandboxChip, type SessionSandbox } from "./components/SandboxChip";
 import { SendFolderDialog } from "./components/SendFolderDialog";
 import { Onboarding } from "./components/Onboarding";
-import { ComputerUsePanel } from "./components/ComputerUsePanel";
+import { COMPUTER_USE_CHANGED, ComputerUsePanel } from "./components/ComputerUsePanel";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { reconcileResolvedGates, retireFinishedGate } from "./gateReconciliation";
 import { ScheduledView } from "./components/ScheduledView";
@@ -1749,6 +1749,8 @@ export function App() {
   } | null>(null);
   useEffect(() => {
     const stop = connectEvents((msg) => {
+      // The computer-use panel listens for this instead of opening its own connection.
+      if (msg.type === "computer_use") window.dispatchEvent(new Event(COMPUTER_USE_CHANGED));
       if (msg.type !== "automation_run_started") return;
       const d = (msg.data ?? {}) as Record<string, string>;
       setRunToast({

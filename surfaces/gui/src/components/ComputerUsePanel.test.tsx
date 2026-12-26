@@ -10,11 +10,10 @@ const api = vi.hoisted(() => ({
   answerComputerUseApp: vi.fn(),
   stopComputerUse: vi.fn(),
   holdComputerUse: vi.fn(),
-  connectEvents: vi.fn(),
 }));
 vi.mock("../api", () => api);
 
-import { ComputerUsePanel, timeLeft } from "./ComputerUsePanel";
+import { COMPUTER_USE_CHANGED, ComputerUsePanel, timeLeft } from "./ComputerUsePanel";
 
 const base: ComputerUseStatus = {
   available: true, reason: null, enabled: true, stop_shortcut: "Ctrl+Alt+Escape",
@@ -28,7 +27,10 @@ const access = (over: Partial<NonNullable<ComputerUseStatus["access"]>> = {}): C
   access: { session_id: "s1", agent: "Coworker", input: true, scope: "session", seconds_left: 252, paused: false, app_request: null, ...over },
 });
 
-let onEvent: (msg: { type: string }) => void = () => undefined;
+// What App.tsx does with a server event: only a computer-use change is passed on.
+const onEvent = (msg: { type: string }) => {
+  if (msg.type === "computer_use") window.dispatchEvent(new Event(COMPUTER_USE_CHANGED));
+};
 
 afterEach(() => {
   cleanup();
@@ -36,10 +38,6 @@ afterEach(() => {
 });
 beforeEach(() => {
   Object.values(api).forEach((mock) => mock.mockReset());
-  api.connectEvents.mockImplementation((handler: typeof onEvent) => {
-    onEvent = handler;
-    return () => undefined;
-  });
   api.holdComputerUse.mockResolvedValue({ ok: true, paused: true });
 });
 

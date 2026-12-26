@@ -12,7 +12,6 @@ import { useTranslation } from "react-i18next";
 import {
   answerComputerUseApp,
   answerComputerUseConsent,
-  connectEvents,
   getComputerUse,
   holdComputerUse,
   stopComputerUse,
@@ -32,6 +31,10 @@ export const chipTime = (seconds: number): string =>
 
 /** The place in the conversation's top bar (`.main-topbar`) where the chip is drawn. */
 export const CHIP_SLOT = "computer-use-slot";
+/** The window event the app sends when the server says computer use changed. The app
+ * keeps the one connection to the server's events (App.tsx) and passes this on, so the
+ * panel does not open a second one. */
+export const COMPUTER_USE_CHANGED = "coworker:computer-use-changed";
 
 const ENDINGS = ["stopped", "expired", "task_finished", "task_failed", "emergency_stop", "screen_locked", "computer_slept"];
 
@@ -71,10 +74,9 @@ export function ComputerUsePanel({
   const offered = !!(status?.available && status.enabled);
   useEffect(() => {
     void refresh();
-    const stop = connectEvents((msg) => {
-      if (msg.type === "computer_use") void refresh();
-    });
-    return stop;
+    const changed = () => void refresh();
+    window.addEventListener(COMPUTER_USE_CHANGED, changed);
+    return () => window.removeEventListener(COMPUTER_USE_CHANGED, changed);
   }, [refresh]);
   useEffect(() => {
     const timer = window.setInterval(() => void refresh(), live ? 1000 : offered ? 5000 : 30000);
