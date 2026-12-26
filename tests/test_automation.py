@@ -480,6 +480,45 @@ async def test_scheduled_run_broadcasts_run_started_event(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_live_scheduled_approval_does_not_start_a_second_turn(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from coworker.server.manager import SessionManager
+
+    monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "state"))
+    manager = SessionManager(data_dir=tmp_path / "data")
+    task = manager.task_store.save(_task(workspace=str(tmp_path)))
+    resume = AsyncMock()
+    monkeypatch.setattr(manager, "_durable_resume", resume)
+    waiting = asyncio.Event()
+
+    class ParkedEngine:
+        messages = []
+
+        async def run(self, _opening, **_kw):
+            item = manager.inbox.add_approval(self.sid, "Proceed?", tool_call_id="call_1")
+            waiting.set()
+            self.answer = await manager.inbox.wait(item.id)
+            yield
+
+    engine = ParkedEngine()
+
+    def build(_task, *, session_id):
+        engine.sid = session_id
+        return engine
+
+    monkeypatch.setattr(manager, "_build_task_engine", build)
+    pending = asyncio.create_task(manager._run_scheduled_task(task, trigger="schedule"))
+    await asyncio.wait_for(waiting.wait(), timeout=5)
+    (item,) = manager.inbox.pending(engine.sid)
+    assert await manager.resolve_inbox(item.id, "allow")
+    run = await asyncio.wait_for(pending, timeout=5)
+    assert run.status == "ok" and engine.answer == "allow"
+    resume.assert_not_awaited()
+    assert not manager.is_running(run.session_id)
+
+
+@pytest.mark.asyncio
 async def test_cancelled_scheduled_run_is_not_left_running(tmp_path, monkeypatch):
     from coworker.server.manager import SessionManager
 
@@ -515,11 +554,13 @@ async def test_cancelled_scheduled_run_is_not_left_running(tmp_path, monkeypatch
     await asyncio.wait_for(started.wait(), timeout=1.0)
     (initial,) = manager.task_store.runs(task.id)
     assert initial.status == "running"
+    assert manager.is_running(initial.session_id)
 
     pending.cancel()
     with pytest.raises(asyncio.CancelledError):
         await pending
 
+    assert not manager.is_running(initial.session_id)
     (stored,) = manager.task_store.runs(task.id)
     assert stored.run_id == initial.run_id
     assert stored.status == "error"
