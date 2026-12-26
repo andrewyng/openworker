@@ -1303,6 +1303,12 @@ impl Host {
             *self.tools.write().unwrap() = registry;
             return Ok(json!({"registered":true}));
         }
+        if method == "application/lease" {
+            return self.callbacks.lease(&p);
+        }
+        if method == "application/lease_check" {
+            return self.callbacks.checked(&p);
+        }
         if method == "application/result" || method == "application/progress" {
             return self
                 .callbacks
@@ -1322,7 +1328,22 @@ impl Host {
                 !descriptors.is_empty() && descriptors.len() <= 128,
                 "Invalid application tool count"
             );
+            // Tools whose access is granted where the engine cannot see it. The
+            // engine then sends their images only while the application says so.
+            let leased: Vec<String> = match p.get("leased") {
+                Some(names) => serde_json::from_value(names.clone())?,
+                None => vec![],
+            };
+            ensure!(
+                leased
+                    .iter()
+                    .all(|name| descriptors.iter().any(|d| &d.qualified_name == name)),
+                "Unknown leased tool"
+            );
             self.register_application_tools(owner, &descriptors).await?;
+            for name in &leased {
+                self.callbacks.set_leased(name);
+            }
             return Ok(json!({"registered":true}));
         }
         if method.starts_with("observability/") {
@@ -1432,6 +1453,7 @@ impl Host {
                 c.insert("approval_refusal_reason".into(), json!(true));
                 c.insert("application_callbacks".into(), json!(true));
                 c.insert("application_tool_images".into(), json!(true));
+                c.insert("application_tool_leases".into(), json!(true));
                 c.insert("application_tool_failures".into(), json!(true));
                 // Present only when this engine holds the tool. A null
                 // platform means it is registered but cannot act here.

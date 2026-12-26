@@ -555,6 +555,19 @@ impl Harness {
             .register(&self.client, namespace, tools)
             .await
     }
+    /// Reports what access one session of a leased tool has now: a tool
+    /// registered with `Tool::lease`, named with its namespace, such as
+    /// `app.computer_use`. Report every change, with a higher `number` each time.
+    pub async fn report_tool_access(
+        &self,
+        tool: &str,
+        session_id: &str,
+        access: crate::ToolAccess,
+    ) -> Result<()> {
+        self.application_tools
+            .report_access(&self.client, tool, session_id, access)
+            .await
+    }
     /// Configure or rotate a named provider before or after registering agents.
     /// Environment credentials resolve in this application, not in tool processes.
     pub async fn set_model_provider(&self, mut provider: crate::ModelProvider) -> Result<()> {

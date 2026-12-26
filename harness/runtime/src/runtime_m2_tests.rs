@@ -296,6 +296,92 @@ async fn image_consent_is_rechecked_on_each_provider_retry_without_journaling_pi
     );
 }
 
+/// A tool whose consent lives on another machine is asked again, and waited
+/// for, just before its stored image is sent.
+#[tokio::test]
+async fn a_stored_image_is_sent_only_after_the_tool_answered_the_question_asked_at_that_moment() {
+    use openworker_tools::{Tool, ToolContext, ToolDescriptor, ToolFuture, ToolImage};
+    struct Remote(Arc<AtomicBool>, Arc<AtomicUsize>);
+    impl Tool for Remote {
+        fn descriptor(&self) -> ToolDescriptor {
+            ToolDescriptor {
+                qualified_name: "test.remote".into(),
+                description: "test".into(),
+                version: "1".into(),
+                input_schema: json!({"type":"object"}),
+            }
+        }
+        fn call(&self, _: ToolContext, _: Value) -> ToolFuture<'_> {
+            Box::pin(async { unreachable!() })
+        }
+        fn images_allowed_now<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+            Box::pin(async move {
+                self.1.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                self.0.load(Ordering::SeqCst)
+            })
+        }
+    }
+    let still_on = Arc::new(AtomicBool::new(true));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let saw = seen.clone();
+    let mut model = Model::new("test".into(), true);
+    model.sample_hook = Some(Arc::new(move |_, history, tx| {
+        let saw = saw.clone();
+        Box::pin(async move {
+            saw.lock().unwrap().push(history[0]["output"].clone());
+            tx.send(Progress::Complete(Completion {
+                output: vec![],
+                usage: None,
+            }))
+            .await
+            .unwrap();
+            Ok(())
+        })
+    }));
+    let (_tmp, mut rt, sid) = fixture(model, true).await;
+    Arc::get_mut(&mut rt)
+        .unwrap()
+        .bundle
+        .registry
+        .register(Remote(still_on.clone(), asked.clone()))
+        .unwrap();
+    let meta = rt
+        .images
+        .lock()
+        .unwrap()
+        .put(
+            &sid,
+            "test.remote",
+            vec![ToolImage {
+                mime_type: "image/jpeg".into(),
+                base64: "/9j/2Q==".into(),
+            }],
+        )
+        .unwrap();
+    let history = vec![
+        json!({"type":"function_call_output","call_id":"test","output":json!({"ephemeral_image":meta}).to_string()}),
+    ];
+    rt.sample(&sid, &history, &[]).await.unwrap();
+    // The person stops sharing on their machine. Nothing told the engine.
+    still_on.store(false, Ordering::SeqCst);
+    rt.sample(&sid, &history, &[]).await.unwrap();
+    // The image is gone for good: with nothing stored, nobody is asked again.
+    still_on.store(true, Ordering::SeqCst);
+    rt.sample(&sid, &history, &[]).await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0][1]["type"], "input_image");
+    for later in &seen[1..] {
+        assert!(later.as_str().unwrap().contains("no longer available"));
+    }
+    assert_eq!(seen.len(), 3);
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+}
+
 async fn fixture(model: Model, attended: bool) -> (tempfile::TempDir, Arc<Runtime>, String) {
     let tmp = tempfile::tempdir().unwrap();
     let runner = tmp.path().join("runner");
