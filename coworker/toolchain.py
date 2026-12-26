@@ -189,10 +189,15 @@ def resolve(name: str) -> Optional[str]:
     if found:
         return str(Path(found).resolve())
 
+    filenames = [name]
+    if sys.platform == "win32" and not name.lower().endswith(".exe"):
+        filenames.append(name + ".exe")
     for raw in _KNOWN_DIRS:
-        candidate = Path(raw).expanduser() / name
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate.resolve())
+        directory = Path(raw).expanduser()
+        for filename in filenames:
+            candidate = directory / filename
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate.resolve())
 
     tool = MANAGED.get(name)
     if tool:
