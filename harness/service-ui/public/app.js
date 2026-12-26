@@ -1,7 +1,15 @@
 import {renderCompliance} from "./compliance.js";
+import {mountComplianceCatalog} from "./compliance-catalog.js";
 import {mountSessionTracing, serviceTracingAdapter} from "./tracing.js";
 import { mountObservability } from "./observability.js";
+import { captureEvalCase, mountEvals } from "./evals.js";
+import { editEvalTags, evalOutcome, evalSelectionLink, evalTagPath } from "./eval-selection.js";
+import { jobHref } from "./eval-lists.js";
+import { guardrailPath, guardrailRows, mountGuardrailCatalog } from "./guardrail-view.js";
+import { resetStudio } from "./agent-studio.js";
+import { createManagedAgent, managedDirectory, managedPage } from "./managed-agents.js";
 let disposeObservability = null;
+let managedAgentAction = null;
 let safetyActivity = null;
 const paths = {
   overview: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
@@ -27,6 +35,7 @@ const paths = {
   more: "M5 12h.01M12 12h.01M19 12h.01",
   menu: "M4 6h16M4 12h16M4 18h16",
   external: "M14 3h7v7M10 14 21 3M10 3H3v18h18v-7",
+  download: "M12 3v12m-4-4 4 4 4-4M5 15v5h14v-5",
   branch:
     "M6 3v12a4 4 0 0 0 4 4h8M6 6h7a4 4 0 0 0 4-4M3 18a3 3 0 1 0 6 0 3 3 0 0 0-6 0",
   chart: "M4 20V10m8 10V4m8 16v-7",
@@ -63,6 +72,7 @@ let auth = null,
 let sessions = [],
   nextAfter = null,
   releases = [],
+  appAgents = [],
   profiles = [],
   pools = [],
   snapshot = null,
@@ -72,8 +82,10 @@ let sessions = [],
   formHandler = null;
 const terminal = new Set(["completed", "failed", "cancelled", "interrupted", "truncated", "blocked"]);
 const role = () => auth?.identity.role;
+const auditOnly = () => ["compliance_reader", "compliance_auditor"].includes(role());
+const canReadCompliance = () => auth?.capabilities.features?.compliance && (role() === "administrator" || auditOnly());
 const can = {
-  run: () => ["administrator", "operator"].includes(role()),
+  run: () => ["administrator", "operator","app"].includes(role()),
   publish: () => ["administrator", "publisher"].includes(role()),
   activate: () => ["administrator", "release_administrator"].includes(role()),
   configure: () =>
@@ -93,8 +105,8 @@ const status = (s) =>
 const head = (title, sub = "", actions = "") =>
   `<div class="page-heading"><div><h1>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div><div class="heading-actions">${actions}${btn("Refresh", "refresh", false)}</div></div>`;
 const empty = (text) => `<div class="empty">${esc(text)}</div>`;
-const field = (name, id, value = "", type = "text") =>
-  `<div class="field"><label for="${id}">${esc(name)}</label>${type === "textarea" ? `<textarea id="${id}" required>${esc(value)}</textarea>` : `<input id="${id}" type="${type}" value="${esc(value)}" required>`}</div>`;
+const field = (name, id, value = "", type = "text", required = true) =>
+  `<div class="field"><label for="${id}">${esc(name)}</label>${type === "textarea" ? `<textarea id="${id}" ${required ? "required" : ""}>${esc(value)}</textarea>` : `<input id="${id}" type="${type}" value="${esc(value)}" ${required ? "required" : ""}>`}</div>`;
 const select = (name, id, options) =>
   `<div class="field"><label for="${id}">${esc(name)}</label><select id="${id}">${options.map(([value, label]) => `<option value="${esc(value)}">${esc(label)}</option>`).join("")}</select></div>`;
 function toast(text) {
@@ -111,9 +123,11 @@ function stop() {
   clearTimeout(refreshTimer);
 }
 function loggedOut(message = "") {
+  resetStudio();
   clearTimeout(expiryTimer);
   version++;
   stop();
+  managedAgentAction = null;
   auth = null;
   settingsTab = "Defaults";
   sessionTab = "Trace";
@@ -289,6 +303,12 @@ function showApp() {
   $("#app").hidden = false;
   $("#workspace-name").textContent = auth.capabilities.namespace;
   $("#principal-label").textContent = auth.identity.principal;
+  for (const link of document.querySelectorAll("[data-nav]")) {
+    link.hidden = link.dataset.nav === "compliance" ? !canReadCompliance() : auditOnly();
+  }
+  $("#settings-link").hidden = auditOnly();
+  $("#search-trigger").hidden = auditOnly();
+  $(".brand").href = auditOnly() ? "#compliance" : "#overview";
   render();
 }
 const nav = [
@@ -297,6 +317,8 @@ const nav = [
   ["sessions", "Sessions", "sessions"],
   ["activity", "Activity", "activity"],
   ["observability", "Observability", "chart"],
+  ["evals", "Evals", "check"],
+  ["compliance", "Compliance", "shield"],
   ["infrastructure", "Infrastructure", "infra"],
 ];
 $("#nav").innerHTML = nav
@@ -379,6 +401,13 @@ function overview() {
     }</section></div><div class="section-heading"><h2>Recent sessions</h2><a class="text-link" href="#sessions">All sessions ${icon("arrow")}</a></div>${rows(sessions.slice(0, 10))}`
   );
 }
+function managedAgentUi() {
+  return {
+    api, drawer, field, select, icon, mutate, render, profiles, toast,
+    canEdit: can.publish(), canActivate: can.activate(), canRun: can.run(),
+    principal: auth.identity.principal, runAgent: agent=>newSession(agent, true),
+  };
+}
 function agentsPage() {
   return (
     head(
@@ -386,7 +415,7 @@ function agentsPage() {
       "",
       can.publish() ? btn("Publish release", "new-release", true, "plus") : "",
     ) +
-    `<div class="agent-grid">${releases.map((a) => `<article class="card agent-card"><div class="agent-card-top"><span class="row-icon">${icon("agents")}</span><span class="tag">${a.activated ? "Active" : "Unactivated"}</span></div><h2>${esc(a.id)}</h2><p>${esc(a.definition.instructions.slice(0, 160))}</p><div class="agent-card-meta"><span class="tag">${esc(a.definition.defaultModel?.model || "Service default")}</span><span class="tag">${a.definition.tools.length} tools</span></div><div class="agent-card-foot">${btn("Details", "release:" + a.id)}${can.activate() && !a.activated ? btn("Activate", "activate-release:" + a.id) : ""}${can.run() && a.activated ? btn("Run", "run:" + a.id, true) : ""}</div></article>`).join("")}</div>${releases.length ? "" : empty("No visible agent releases.")}`
+    `<div class="agent-grid">${releases.map((a) => `<article class="card agent-card"><div class="agent-card-top"><span class="row-icon">${icon("agents")}</span><span class="tag">${a.activated ? "Active" : "Unactivated"}</span></div><h2>${esc(a.id)}</h2><p>${esc(a.definition.instructions.slice(0, 160))}</p><div class="agent-card-meta"><span class="tag">${esc(a.definition.modelProfile ? "Model profile · " + a.definition.modelProfile : a.definition.defaultModel?.model || "Service default")}</span><span class="tag">${a.definition.tools.length} tools</span></div><div class="agent-card-foot">${btn("Details", "release:" + a.id)}${can.admin() && appAgents.some(row=>row.releaseId===a.id)?btn("Share revision","share-app:"+a.id):""}${can.activate() && !a.activated ? btn("Activate", "activate-release:" + a.id) : ""}${can.run() && a.activated ? btn("Run", "run:" + a.id, true) : ""}</div></article>`).join("")}</div>${releases.length ? "" : empty("No visible agent releases.")}`
   );
 }
 function sessionList() {
@@ -415,10 +444,26 @@ function infrastructure() {
     `<div class="pool-layout">${pools.map((p) => `<section class="card pool-card"><div class="pool-top"><h2>${esc(p.binding.id)}</h2><span class="tag">${esc(p.binding.ownership)}</span></div><div class="pool-count">${p.desiredReplicas}<small>desired workers</small></div><p class="small-note">${esc(human(p.observed.status || "unknown"))} · ${p.observed.readyReplicas ?? "—"} ready</p><p class="small-note">${esc(p.observed.reason || "")}</p><div class="pool-footer">${btn("Details", "pool:" + p.binding.id)}${can.admin() && p.binding.ownership === "manual" ? btn("Scale", "scale:" + p.binding.id) : ""}</div></section>`).join("") || empty("No registered worker pools.")}</div><div class="section-heading"><h2>Runtime profiles</h2>${can.configure() ? btn("New profile", "new-profile", false, "plus") : ""}</div>${profileTable()}${can.admin() ? `<div class="section-heading activity-heading"><h2>Environments</h2>${btn("View environments", "environments")}</div>` : ""}`
   );
 }
+const hasModelRegistry = () => can.admin() && auth.capabilities.features?.modelRegistry;
+function modelProfiles({ profiles, available }) {
+  return `<div class="section-heading"><h2>Managed model profiles</h2>${available ? btn("New model profile","new-model-profile",true,"plus") : ""}</div>
+    <p class="small-note">Changing a profile updates new sessions using it.</p>
+    ${profiles.length ? `<div class="card table-wrap"><table class="table" aria-label="Managed model profiles">
+      <thead><tr><th>Profile</th><th>Connection</th><th>Model</th><th></th></tr></thead>
+      <tbody>${profiles.map(({name, model}) => `<tr><td>${esc(name)}</td><td>${esc(model.connection)}</td>
+        <td>${esc(model.model)}</td><td>${available ? btn("Change model","edit-model-profile:"+esc(name)) : ""}</td></tr>`).join("")}</tbody></table></div>`
+      : empty(available ? "No managed model profiles." : "No model connections are available.")}`;
+}
+const modelConnections = (catalog) => [...new Set([
+  ...(catalog.installedConnections || []),
+  ...catalog.providers.filter(provider => provider.enabled).map(provider => provider.name),
+])].sort();
+let visibleCredentials=[];
 function settings(value) {
+  if(settingsTab === "Access") visibleCredentials = value.credentials || [];
   return (
     head("Settings") +
-    `<div class="tabs">${["Defaults", ...(can.admin() ? ["Access", "Audit"] : []), "Integrations"].map((t) => `<button class="tab ${t === settingsTab ? "active" : ""}" data-settings-tab="${t}">${t}</button>`).join("")}</div><div class="settings-layout">${settingsTab === "Defaults" ? `<div class="settings-section"><div class="setting-row"><span>Admissions</span><span>${value.configuration.admissionsPaused ? "Paused" : "Open"}</span></div><div class="setting-row"><span>Compaction threshold</span><span>${esc(Math.round(value.configuration.compaction.threshold_pct * 100))}%</span></div><div class="setting-row"><span>Environments per principal</span><span>${value.configuration.maxEnvironmentsPerPrincipal}</span></div><div class="setting-row"><span>Revision</span><span>${value.revision}</span></div></div>${can.admin() ? btn("Edit configuration", "configuration", true) : ""}` : settingsTab === "Access" ? `<div class="section-heading"><h2>Service credentials</h2>${btn("Issue token", "issue", true)}</div><div class="card table-wrap"><table class="table"><thead><tr><th>Principal</th><th>Role</th><th>Expires</th><th></th></tr></thead><tbody>${(value.credentials || []).map((c) => `<tr><td>${esc(c.principal || c.spec?.principal || c.id)}</td><td>${esc(c.role || c.spec?.role)}</td><td>${c.expires_at || c.spec?.expires_at ? esc(new Date((c.expires_at || c.spec.expires_at) * 1000).toLocaleString()) : "—"}</td><td>${c.revoked ? "Revoked" : btn("Revoke", "revoke:" + c.id)}</td></tr>`).join("")}</tbody></table></div>${value.next_after ? btn("Next page", "credentials-next:" + value.next_after) : ""}` : settingsTab === "Audit" ? `<details open><summary>Security audit</summary><pre>${esc(pretty(value))}</pre></details>` : `<div class="integration-card"><div><h3>Grafana and Langfuse</h3><p>Export configuration will be added here.</p></div></div>`}</div>`
+    `<div class="tabs">${["Defaults", ...(can.admin() ? ["Access", "Audit"] : []), ...(hasModelRegistry() ? ["Models"] : []), "Integrations"].map((t) => `<button class="tab ${t === settingsTab ? "active" : ""}" data-settings-tab="${t}">${t}</button>`).join("")}</div><div class="settings-layout">${settingsTab === "Defaults" ? `<div class="settings-section"><div class="setting-row"><span>Admissions</span><span>${value.configuration.admissionsPaused ? "Paused" : "Open"}</span></div><div class="setting-row"><span>Compaction threshold</span><span>${esc(Math.round(value.configuration.compaction.threshold_pct * 100))}%</span></div><div class="setting-row"><span>Environments per principal</span><span>${value.configuration.maxEnvironmentsPerPrincipal}</span></div><div class="setting-row"><span>Revision</span><span>${value.revision}</span></div></div>${can.admin() ? btn("Edit configuration", "configuration", true) : ""}` : settingsTab === "Access" ? `<div class="section-heading"><h2>Service credentials</h2>${btn("Issue token", "issue", true)}</div><div class="card table-wrap"><table class="table"><thead><tr><th>Principal</th><th>Role</th><th>Expires</th><th></th></tr></thead><tbody>${(value.credentials || []).map((c) => `<tr><td>${esc(c.principal || c.spec?.principal || c.id)}</td><td>${esc(c.role || c.spec?.role)}</td><td>${c.expires_at || c.spec?.expires_at ? esc(new Date((c.expires_at || c.spec.expires_at) * 1000).toLocaleString()) : "—"}</td><td>${c.revoked ? "Revoked" : (c.spec?.role==="app"?btn("Rotate","rotate-app:"+c.id):"")+btn("Revoke", "revoke:" + c.id)}</td></tr>`).join("")}</tbody></table></div>${value.next_after ? btn("Next page", "credentials-next:" + value.next_after) : ""}` : settingsTab === "Models" ? modelProfiles({profiles:value.profiles,available:modelConnections(value).length > 0}) : settingsTab === "Audit" ? `<details open><summary>Security audit</summary><pre>${esc(pretty(value))}</pre></details>` : `<div class="integration-card"><div><h3>Grafana and Langfuse</h3><p>Export configuration will be added here.</p></div></div>`}</div>`
   );
 }
 function renderTrace() {
@@ -548,10 +593,17 @@ async function render() {
   if (!auth) return;
   const v = ++version;
   stop();
-  const [route = "overview", id] = location.hash.slice(1).split("/");
+  managedAgentAction = null;
+  const fragment = location.hash.slice(1);
+  const [routePath, search] = /^(agents|evals|compliance)(?:[/?]|$)/.test(fragment) ? fragment.split("?", 2) : [fragment];
+  const [route = "overview", id, detailId] = routePath.split("/");
   const page = route || "overview";
+  if (auditOnly() && canReadCompliance() && page !== "compliance") {
+    location.replace("#compliance");
+    return;
+  }
   $("#sidebar").classList.remove("open");
-  $("#crumb").textContent = page === "operation" ? "Submission" : human(page);
+  $("#crumb").textContent = page === "operation" ? "Submission" : page === "evals" ? "Evals" : page === "compliance" ? "Compliance" : human(page);
   for (const a of document.querySelectorAll("[data-nav]")) {
     a.classList.toggle("active", a.dataset.nav === page);
     if (a.dataset.nav === page) a.setAttribute("aria-current", "page");
@@ -559,14 +611,56 @@ async function render() {
   }
   main.innerHTML = empty("Loading…");
   try {
+    if (page === "compliance") {
+      if (!canReadCompliance()) { main.innerHTML = empty("Compliance is unavailable for this credential."); return; }
+      disposeObservability = mountComplianceCatalog(main, {
+        api, icon, view: id, params: new URLSearchParams(search),
+        canExport: role() !== "compliance_reader", canTrace: !auditOnly(), canForward: role() === "administrator",
+        canCoverage: role() === "administrator" && auth.identity.scope?.kind === "all",
+        rolloutChecks: role() === "administrator" && auth.identity.scope?.kind === "all"
+          ? (auth.capabilities.configuredIntegrations || []).filter(id =>
+            auth.capabilities.integrations?.[id]?.capability === "blocking_checks")
+          : [],
+      });
+      return;
+    }
+    if (page === "evals") {
+      disposeObservability = mountEvals(main, {
+        api, datasetId: id, jobId: detailId, canRun: can.run(), query: new URLSearchParams(search),
+      });
+      return;
+    }
     if (page === "observability") {
       const request = (path, signal) =>
         api(path, "GET", undefined, undefined, signal);
+      if (id === "guardrails" && !detailId) {
+        disposeObservability = mountGuardrailCatalog(main, request, can.run());
+        return;
+      }
       const tracing = () => {
         disposeObservability?.();
         const view = mountSessionTracing(main, {
-          adapter: serviceTracingAdapter(request),
+          adapter: {
+            ...serviceTracingAdapter(request),
+            guardrails: (q, signal) => request(guardrailPath({ session_id: q.sessionId, turn_id: q.turnId, limit: 50 }), signal),
+            tags: (q, signal) => request(evalTagPath(q), signal),
+          },
+          renderGuardrails: guardrailRows,
+          renderEvalTags: value => (value?.tags || []).map(({ tag }) =>
+            `<a class="tr-eval-tag" href="${evalSelectionLink(tag)}">${esc(tag)}</a>`).join(""),
+          renderEvalResults: value => (value?.evaluations || []).map(({ job_id, dataset_id, needs_evidence, result }) => {
+            const [kind, label] = needs_evidence && result.status !== "error" ? ["needs-evidence", "Needs evidence"] : evalOutcome(result);
+            return `<a href="${jobHref(dataset_id, job_id)}">${esc(result.evaluator.name)} · v${esc(result.evaluator.version)} <span class="ev-pill ev-${kind}"><i></i>${esc(label)}</span></a>`;
+          }).join(""),
+          evalSelectionLink,
           onOverview: overview,
+          initialRun: id ? { session_id: id, turn_id: detailId } : null,
+          onNavigate: (sessionId, turnId) => {
+            const hash = "#" + ["observability", sessionId, turnId].filter(Boolean).map(encodeURIComponent).join("/");
+            if (location.hash !== hash) window.history.pushState(null, "", hash);
+          },
+          onCapture: can.run() ? (turn, signal) => captureEvalCase(main, api, turn, signal) : undefined,
+          onTags: can.run() ? (target, signal, onChange) => editEvalTags(main, { api, target, signal, onChange }) : undefined,
         });
         disposeObservability = () => view.dispose();
       };
@@ -586,7 +680,7 @@ async function render() {
       tracing();
       return;
     }
-    let html;
+    let html, mountStudio;
     if (
       page === "overview" ||
       (page === "sessions" && !id) ||
@@ -602,12 +696,37 @@ async function render() {
             : sessionList();
     } else if (page === "agents") {
       await loadCatalog();
-      html = agentsPage();
+      if (v !== version) return;
+      const hasManagedAgents = auth.capabilities.features?.managedAgents &&
+        (can.publish() || can.activate() || can.admin());
+      if (hasManagedAgents && id) {
+        const detail = await managedPage(decodeURIComponent(id), detailId, new URLSearchParams(search), managedAgentUi());
+        if (v !== version) return;
+        html = detail.html;
+        mountStudio=detail.mount;disposeObservability=detail.dispose;
+        managedAgentAction = detail.handle;
+        if (detail.waiting) refreshTimer = setTimeout(()=>{ if (!panel.open) render(); },1800);
+      } else {
+        appAgents = auth.capabilities.features?.appAgents ? (await api("/v1/app-agents")).agents : [];
+        if (v !== version) return;
+        html = agentsPage();
+        if (hasManagedAgents) {
+          const {agents} = await api("/v1/managed-agents");
+          if (v !== version) return;
+          html = managedDirectory(agents, can.publish(), icon) +
+            `<details class="ma-legacy"><summary>Catalog releases</summary>${html}</details>`;
+          managedAgentAction = action => {
+            if (action === "create") return createManagedAgent(managedAgentUi());
+          };
+        }
+      }
     } else if (page === "infrastructure") {
       await loadCatalog();
       pools = (await api("/v1/worker-pools")).pools;
       html = infrastructure();
     } else if (page === "settings") {
+      if ((["Access", "Audit"].includes(settingsTab) && !can.admin()) ||
+          (settingsTab === "Models" && !hasModelRegistry())) settingsTab = "Defaults";
       const value =
         settingsTab === "Defaults"
           ? await api("/v1/configuration")
@@ -615,7 +734,7 @@ async function render() {
             ? await api("/v1/credentials")
             : settingsTab === "Audit"
               ? await api("/v1/audit?after=0")
-              : {};
+              : settingsTab === "Models" ? await api("/v1/model-providers") : {};
       html = settings(value);
     } else if (page === "sessions" && id) {
       safetyActivity=null;
@@ -641,6 +760,7 @@ async function render() {
     } else html = empty("Page not found");
     if (v !== version) return;
     main.innerHTML = html;
+    mountStudio?.();
     $("#connection-label").textContent = "Connected";
     if (page === "sessions" && id) {connectStream(id, v);if(sessionTab==="Safety")await loadSafety();}
   } catch (e) {
@@ -653,9 +773,9 @@ async function render() {
 function details(title, data) {
   drawer(title, `<pre>${esc(pretty(data))}</pre>`);
 }
-async function newSession(agent) {
+async function newSession(agent, channel = false) {
   await loadCatalog();
-  const choices = releases.filter((r) => r.activated);
+  const choices = channel ? [{id:agent}] : releases.filter((r) => r.activated);
   if (!choices.length) {
     toast("No active releases available.");
     return;
@@ -705,6 +825,7 @@ async function controls(action, { sid, runId }) {
   );
 }
 async function act(action) {
+  if (action.startsWith("managed-")) return managedAgentAction?.(action.slice(8));
   if(action==="resume-safety")return controls({kind:"resume_safety"},{sid:snapshot.session.id,runId:snapshot.turn.id});
   if(action==="more-safety")return loadSafety(true);
   const [kind, ...rest] = action.split(":"),
@@ -804,6 +925,40 @@ async function act(action) {
     );
     $("#replicas").min = 0;
     $("#replicas").max = p.binding.maxReplicas;
+    return;
+  }
+  if (kind === "new-model-profile" || kind === "edit-model-profile") {
+    const catalog = await api("/v1/model-providers");
+    const existing = catalog.profiles.find(profile => profile.name === id);
+    if (kind === "edit-model-profile" && !existing) throw Error("This model profile is no longer available.");
+    const connections = modelConnections(catalog);
+    if (!connections.length) throw Error("Configure a model connection before binding a profile.");
+    const oldModel = existing?.model;
+    drawer(
+      existing ? "Change model · " + existing.name : "New model profile",
+      (existing ? "" : field("Profile name", "managed-profile-name", "")) +
+      select("Model connection", "managed-connection", [["", "Choose connection"], ...connections.map(name => [name, name])]) +
+      field("Model ID", "managed-model-id", oldModel?.model || "") +
+      '<p class="small-note">New sessions use the saved model. Running sessions keep their selected model.</p>',
+      async () => {
+        const name = existing?.name || $("#managed-profile-name").value.trim();
+        if (!/^[\w.@-]{1,80}$/.test(name) || name === "." || name.includes("..")) throw Error("Use up to 80 letters, numbers, hyphens, underscores, periods or @ signs.");
+        if (!existing && catalog.profiles.some(profile => profile.name === name)) throw Error("This profile already exists. Use Change model to update it.");
+        const connection = $("#managed-connection").value;
+        if (!connection) throw Error("Choose an active model connection.");
+        const model = $("#managed-model-id").value.trim();
+        const choice = { connection, model };
+        if (oldModel?.connection === connection && oldModel.notify_on_session_state !== undefined) {
+          choice.notify_on_session_state = oldModel.notify_on_session_state;
+        }
+        await mutate("/v1/model-profiles/" + name, "PUT", choice, render);
+      },
+    );
+    const picker = $("#managed-connection");
+    if (picker) {
+      picker.required = true;
+      if (oldModel && connections.includes(oldModel.connection)) picker.value = oldModel.connection;
+    }
     return;
   }
   if (kind === "configuration") {
@@ -908,20 +1063,36 @@ async function act(action) {
     );
     return;
   }
-  if (kind === "issue") {
+  if (kind === "share-app") {
+    const entry=appAgents.find(e=>e.releaseId===id);
+    if(!entry) return;
+    return drawer("Share agent revision",
+      `<p>${esc(entry.owner)} / ${esc(entry.name)} · Revision ${esc(entry.revision)}</p>`+
+      field("App principals (comma separated)", "shared-apps", (entry.sharedWith || []).join(", "), "text", false)+
+      "<p>Each app owns the sessions it starts. Clear this list to make the revision private.</p>",
+      ()=>mutate(`/v1/app-agents/${id}/sharing`, "PUT",{sharedWith:$("#shared-apps").value.split(",").map(s=>s.trim()).filter(Boolean)},render),
+      "Save sharing");
+  }
+  if (kind === "issue" || kind === "rotate-app") {
+    const old=kind==="rotate-app"?visibleCredentials.find(c=>c.id===id):null;
+    if(kind==="rotate-app" && !old)throw Error("Reload the credential page before rotating");
     const value = Array.from(crypto.getRandomValues(new Uint8Array(32)), (x) =>
       x.toString(16).padStart(2, "0"),
     ).join("");
     drawer(
-      "Issue service token",
-      field("Principal", "principal", "") +
+      old?"Rotate app token":"Issue service token",
+      (old ? `<p>Rotate the token for ${esc(old.spec.principal)}. Its assigned grants carry over.</p><pre>${esc(JSON.stringify(old.grants ?? {}, null, 2))}</pre>` : field("Principal", "principal", "") +
         select("Role", "role", [
           ["operator", "Runner"],
+          ...(auth.capabilities.features?.appAgents ? [["app","Application"]] : []),
           ["observer", "Observer"],
           ["publisher", "Publisher"],
           ["release_administrator", "Release administrator"],
           ["service_administrator", "Service administrator"],
+          ...(auth.capabilities.features?.compliance ? [["compliance_reader", "Compliance reader"], ["compliance_auditor", "Compliance auditor"]] : []),
         ]) +
+        `<fieldset id="compliance-grants"><legend>Audit access</legend>${field("Application principals (comma separated)", "compliance-apps", "", "text", false)}</fieldset>` +
+        `<fieldset id="app-grants"><legend>Application grants</legend>${field("Additional tools (comma separated)", "app-tools", "", "text", false)}${field("Model profiles (comma separated)", "app-model-profiles", "", "text", false)}${field("Models (provider/model, comma separated)", "app-models", "", "text", false)}<p>Built-in file and shell tools follow the workspace policy.</p></fieldset>`) +
         select("Lifetime", "lifetime", [
           ["3600", "1 hour"],
           ["86400", "1 day"],
@@ -929,17 +1100,25 @@ async function act(action) {
         ]) +
         `<details><summary>Token — copy before issuing</summary><pre>${value}</pre><p class="small-note">Keep this value private. It is cleared when this drawer closes.</p></details>`,
       async () => {
-        const r = $("#role").value;
+        const r = old?.spec.role ?? $("#role").value;
+        const items=id=>$(id).value.split(",").map(v=>v.trim()).filter(Boolean);
+        const scopedAudit = ["compliance_reader","compliance_auditor"].includes(r);
+        const principals = scopedAudit ? items("#compliance-apps") : [];
+        if (scopedAudit && !principals.length) throw Error("Enter at least one application principal.");
+        const grants=(!old && r==="app")?{
+          tools:items("#app-tools"),modelProfiles:items("#app-model-profiles"),
+          models:items("#app-models").map(v=>{const i=v.indexOf("/");if(i<1||i===v.length-1)throw Error("Use provider/model");return {connection:v.slice(0,i),model:v.slice(i+1)};})
+        }:undefined;
         await mutate(
-          "/v1/credentials",
+          old?`/v1/credentials/${old.id}/rotate`:"/v1/credentials",
           "POST",
           {
-            token: value,
+            token: value, grants,
             spec: {
-              principal: $("#principal").value,
+              principal: old?.spec.principal ?? (r==="app"?"app_"+$("#principal").value.trim():$("#principal").value),
               role: r,
-              scope: {
-                kind: ["operator", "observer"].includes(r) ? "owned" : "all",
+              scope: scopedAudit ? {kind:"apps", principals} : {
+                kind: ["app","operator", "observer"].includes(r) ? "owned" : "all",
               },
               expires_at:
                 Math.floor(Date.now() / 1000) + Number($("#lifetime").value),
@@ -951,8 +1130,16 @@ async function act(action) {
           },
         );
       },
-      "Issue token",
+      old?"Rotate token":"Issue token",
     );
+    if (!old) {
+      const show=()=>{
+        $("#app-grants").hidden=$("#role").value!=="app";
+        $("#compliance-grants").hidden=!["compliance_reader","compliance_auditor"].includes($("#role").value);
+      };
+      $("#role").addEventListener("change",show);
+      show();
+    }
     return;
   }
   if (kind === "revoke")

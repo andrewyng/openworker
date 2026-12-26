@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Build reliable agents · OpenWorker Observe</title>
+<style>
+:root{color-scheme:dark;--bg:#111214;--panel:#1b1d22;--edge:#30333c;--ink:#f2f3fa;--muted:#b2b7c7;--link:#a8b8ff;--good:#6be1bd;--fail:#ff9494}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.62 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;align-items:center;gap:13px;border-bottom:1px solid var(--edge);padding:16px 5%;font-weight:600}header b{color:var(--link);font-size:22px}header span{color:var(--muted);font-size:13px;font-weight:400}
+main{max-width:940px;margin:48px auto;padding:0 5% 70px}h1{font-size:clamp(32px,5vw,46px);letter-spacing:-.04em;line-height:1.06;margin:12px 0 18px}h2{font-size:23px;line-height:1.25;letter-spacing:-.025em}h2 span{font-size:13px;color:var(--link);margin-right:16px;font-variant-numeric:tabular-nums}
+p{color:var(--muted);max-width:72ch}b,strong{color:var(--ink)}nav{display:flex;gap:18px;flex-wrap:wrap;margin-top:28px}a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}
+article{border-top:1px solid var(--edge);margin-top:32px;padding-top:15px;scroll-margin-top:16px}
+pre,details,figure{border:1px solid var(--edge);background:var(--panel);border-radius:10px;padding:16px 20px;margin:18px 0}pre{font-size:13px;overflow:auto;color:var(--ink);line-height:1.7}code{font-family:ui-monospace,monospace;color:var(--link);overflow-wrap:anywhere}summary{cursor:pointer;font-weight:600}summary::marker{color:var(--link)}figure{display:grid;grid-template-columns:1fr 1fr;gap:22px}figure div+div{border-left:1px solid var(--edge);padding-left:22px}figure em{font-size:12px;letter-spacing:.06em;font-style:normal;color:var(--good)}figure div:first-child em{color:var(--fail)}figure p{font-size:14px;margin:7px 0}blockquote{background:var(--panel);border-left:3px solid var(--link);margin:18px 0;padding:16px 20px}small{color:var(--muted)}@media(max-width:550px){figure{grid-template-columns:1fr}figure div+div{border-left:0;border-top:1px solid var(--edge);padding:12px 0 0}header{flex-wrap:wrap}}@media print{body{background:white;color:black}p,code,small,a,h2 span,strong,b{color:black}pre,figure,blockquote{background:#fff;white-space:pre-wrap}nav{display:none}}
+</style>
+<header><b>✶</b> OpenWorker Observe <span>Developer guide &nbsp; / &nbsp; Private preview</span></header>
+<main>
+<small>FIRST RUN &nbsp; · &nbsp; MACOS ARM64 &nbsp; · &nbsp; NODE 20+ &nbsp; · &nbsp; PYTHON 3.10+</small>
+<h1>Did the refund actually happen?</h1>
+<p>Two assistants can both say yes. A test can check whether the application issued a refund, whether it waited for consent and whether it paid twice. Start with an offline example that takes no provider key.</p>
+<figure><div><em>DRAFT &nbsp; / &nbsp; FAIL</em><p>“Your refund is on its way.”</p><strong>No payment tool result</strong></div><div><em>VERIFIED &nbsp; / &nbsp; PASS</em><p>“Issued R-100”</p><strong>One payout after confirmation</strong></div></figure>
+<nav><a href="#install">Install</a><a href="#test">Test</a><a href="#app">Connect your app</a><a href="#monitor">Monitor</a><a href="#handoff">Coding agent</a></nav>
+<article id="install"><h2><span>01</span>Run the offline example</h2>
+<p>Open a terminal in the extracted preview folder. The local npm archives supply the launcher and matching native server. Python dependencies may require a package index. Docker is unnecessary.</p>
+<pre>npm install --offline --ignore-scripts --no-audit --no-fund ./npm/*.tgz
+python3 -m venv .venv
+.venv/bin/python -m pip install ./python/*.whl
+export SERVER_BIN="$PWD/node_modules/.bin/openworker-server"
+.venv/bin/python first_run.py</pre>
+<p>Open the private link printed in the terminal. Keep that terminal running. The example creates a temporary local database and exercises two scripted agents. Use Ctrl+C to stop it. Keep private startup links out of chat and version control.</p>
+</article>
+<article id="test"><h2><span>02</span>Follow one failure to its cause</h2>
+<p>Open <strong>Simulated runs</strong>, select Draft and Verified, and choose Compare runs. The only scenario should be marked Improved. Select the failing grade and inspect turn two. The draft promised payment without a successful tool result. The verified conversation includes the tool response.</p>
+<details><summary>What belongs in a test plan?</summary><p>A plan groups behaviors you expect today. A scenario describes initial conditions, customer messages and expected behavior. Exploratory runs can exist without a plan. A dated run keeps the evidence and settings that applied at the time, even after the plan changes.</p></details>
+<details><summary>Which check should I use?</summary><p>Use a guardrail in your application to prevent an unsafe action. A post-run check evaluates the captured result. For a payout, require a successful tool result on the right turn. Use a separate count to detect retries. A judge can assess the explanation, but its verdict may need review.</p>
+<pre>{"type":"Tool result","name":"Confirm payout",
+ "tool":"issue_refund","turn":2,"text":"Issued"}</pre></details>
+<p>Save a report. Export Markdown and review the included instructions and findings before committing the artifact. A comparison uses only unique, graded matches. Check the excluded count before drawing conclusions.</p>
+</article>
+<article id="app"><h2><span>03</span>Connect an application</h2>
+<p>Start a separate server with <code>"$SERVER_BIN" --capture-content --state-dir "$(mktemp -d)"</code> for authorized synthetic data. Set <code>OW_SERVER_URL</code> to its origin. Give the app only <code>OW_OBSERVE_INGEST_TOKEN</code>. Keep <code>OW_OBSERVE_TOKEN</code> in a separate operator shell.</p>
+<pre>from openworker import observe
+
+observe.init(project="shop", service="shop-support", capture_content=True)
+
+@observe.agent(name="billing")
+def answer(message, session_id):
+    return my_app.reply(message, session_id)</pre>
+<p>Use <code>@observe.tool</code> on real tool functions. Declare <code>tools_complete=True</code> only if you capture every relevant call. Supply a unique session ID and reuse it across turns. Call <code>observe.flush()</code> before shutting down. See the <a href="python/README.md">Python guide</a> for framework integrations.</p>
+<details><summary>Using LangChain or OpenAI Agents SDK</summary>
+<p>Install the corresponding optional dependencies. Set <code>framework="langchain"</code> or <code>framework="openai-agents"</code> on initialization. Wrap each invocation in a session. Let your application manage the conversation history.</p>
+<pre>with observe.session(sid, agent="billing", variation="verified",
+                     tag="refunds", complete=last_turn):
+    result = agent.invoke({"messages": history})</pre>
+<p>For OpenAI Agents SDK, use <code>await Runner.run(agent, history)</code> inside the same context. Avoid duplicate instrumentation.</p></details>
+</article>
+<article id="monitor"><h2><span>04</span>Rehearse monitoring</h2>
+<p>The example project enables two deterministic policies for the <code>refund-monitor</code> tag. Run the following command from the preview folder, then send fresh, approved test traffic using the corresponding project, service and agent IDs.</p>
+<pre>"$SERVER_BIN" validate ./aerovista/qualification/openworker
+"$SERVER_BIN" --monitor --project ./aerovista/qualification/openworker \
+  --state-dir "$(mktemp -d)" --capture-content</pre>
+<p>Select <strong>Monitor → Evaluators</strong>. Continuous scans new sessions. Scheduled checks run at their configured interval. On-demand previews a selected batch and its judge cost before you submit. A session closes on its final marker or first inactivity timeout. Late data stays visible without automatically rerunning grades.</p>
+<p>Inspect flagged conversations in Review queue. Confirm genuine failures, export the customer inputs after privacy review, then add sanitized examples to the plan. Use monitoring reports for trends. Only matched test runs support a case-by-case comparison.</p>
+<p><a href="MONITOR.md">Configure monitoring</a> · <a href="aerovista/qualification/README.md">Run the full airline example</a></p></article>
+<article id="handoff"><h2><span>05</span>Give your coding agent a task</h2>
+<p>Use the bundled Observe skills. Start with this request.</p>
+<blockquote>Inspect my test entry point and propose five scenarios for the billing agent. Include a withdrawal and a repeat request. Tell me which tools and model calls would run. Use only sandbox data. After approval, collect a baseline and one proposed variation, show matching coverage, and give me links to the failures and the comparison. Do not publish anything.</blockquote>
+<p>Follow <a href="TEST.md">the operator workflow</a> to inspect the same results. When you repeat a test, use a fresh run ID. When grading the same evidence against a different rubric, use the original job ID and review any changed grades.</p>
+</article>
+</main></html>

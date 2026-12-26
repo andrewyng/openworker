@@ -200,10 +200,16 @@ async fn portable_history_turn_options_and_builtin_optouts_cross_both_transports
                 "TEST_RESOURCE_GRANTS {}",
                 json!([{"name":name,"arguments":{}}])
             );
-            assert!(matches!(
-                s.run(&request).await.unwrap().status,
-                RunStatus::Failed(_)
-            ));
+            // A built-in tool that is switched off is a tool the agent does not have: the
+            // call is refused, nothing runs, and the run goes on to its end.
+            assert_eq!(s.run(&request).await.unwrap().status, RunStatus::Completed);
+            let page = h
+                .client()
+                .request("history/read", json!({"session_id":s.id(),"after":0}))
+                .await
+                .unwrap()
+                .to_string();
+            assert!(page.contains("tool_unbound"), "{name}: {page}");
         }
         assert_eq!(effects.load(Ordering::SeqCst), 1);
         h.shutdown().await.unwrap();

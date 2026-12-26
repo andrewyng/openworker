@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "A desktop game studio built on the OpenWorker Harness SDK",
+  "description": "A desktop game studio built on the OpenWorker Agent harness SDK",
   "main": "build/electron/main.js",
   "engines": {
     "node": ">=24"

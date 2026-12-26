@@ -23,9 +23,9 @@ const sourceUrl=`${base}/examples/desktop.json`;
   <nav class="design-picker" aria-label="Compare design previews"><span>Preview</span><a href={`${base}/previews/desktop/apple/`} aria-current={design==='apple'?'page':undefined}>A · Studio</a><a href={`${base}/previews/desktop/notion/`} aria-current={design==='notion'?'page':undefined}>B · Editorial</a></nav>
   <a class="repo-link" href="https://github.com/andrewyng/openworker/tree/main/harness">GitHub <span aria-hidden="true">↗</span></a>
  </header>
- <div class="docs-bar"><span>Documentation</span><a href={`${base}/`}>Harness SDK</a></div>
+ <div class="docs-bar"><span>Documentation</span><a href={`${base}/`}>OpenWorker harness SDK</a></div>
  <aside class="sidebar" aria-label="Documentation navigation">
-  <div class="sidebar-title">Harness SDK</div>
+  <div class="sidebar-title">OpenWorker harness SDK</div>
   <label class="guide-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg><input type="search" placeholder="Filter guides" aria-label="Filter documentation guides"/></label>
   <nav>{navigation.map(group=><details class="nav-group" open={group.open} data-initial-open={String(!!group.open)}><summary>{group.title}</summary><div>{group.links.map(([label,slug])=><a href={slug==='desktop'?'#article':`${base}/${slug?slug+'/':''}`} aria-current={slug==='desktop'?'page':undefined} data-guide-link>{label}</a>)}</div></details>)}</nav>
   <p class="no-guides" hidden>No matching guides.</p>
@@ -34,7 +34,7 @@ const sourceUrl=`${base}/examples/desktop.json`;
  <main id="article">
   <section class="page-hero" aria-labelledby="guide-title">
    <div class="hero-inner">
-    <div class="breadcrumb"><a href={`${base}/`}>Harness SDK</a><span aria-hidden="true">/</span><span>Desktop apps</span></div>
+    <div class="breadcrumb"><a href={`${base}/`}>OpenWorker harness SDK</a><span aria-hidden="true">/</span><span>Desktop apps</span></div>
     <div class="page-symbol" aria-hidden="true"><svg viewBox="0 0 48 48"><rect x="6" y="8" width="36" height="26" rx="4"/><path d="M18 41h12M24 34v7"/></svg></div>
     <h1 id="guide-title">{guide.title}</h1>
     <div class="hero-description" set:html={guide.subtitle}/>
@@ -46,7 +46,7 @@ const sourceUrl=`${base}/examples/desktop.json`;
    <article class="guide-prose" set:html={guide.html}/>
    <aside class="contents" aria-label="On this page"><span>On this page</span><nav>{guide.headings.map(heading=><a href={`#${heading.slug}`} data-section-link>{heading.text}</a>)}</nav></aside>
   </div>
-  <footer class="article-footer"><span>OpenWorker Harness SDK</span><a href={`${base}/server/`}>Next: Build a web app <span aria-hidden="true">→</span></a></footer>
+  <footer class="article-footer"><span>OpenWorker harness SDK</span><a href={`${base}/server/`}>Next: Build a web app <span aria-hidden="true">→</span></a></footer>
  </main>
  <SourceDrawer title="Code Atlas"/>
  <script>

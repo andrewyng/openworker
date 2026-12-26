@@ -6,6 +6,11 @@ pub struct ScopedStore {
     pub coworker: String,
 }
 impl StateStore for ScopedStore {
+    fn session_app(&self, sid: &str) -> Result<Option<String>> {
+        self.metadata(sid)?;
+        self.inner.lock().unwrap().session_app(sid)
+    }
+
     fn supports_input_attachments(&self) -> bool {
         self.inner.lock().unwrap().supports_input_attachments()
     }
@@ -54,6 +59,16 @@ impl StateStore for ScopedStore {
         self.inner.lock().unwrap().compliance_delivery_health(sid)
     }
 
+    fn observer_sessions(&self) -> Result<Vec<Session>> {
+        Ok(self
+            .inner
+            .lock()
+            .unwrap()
+            .observer_sessions()?
+            .into_iter()
+            .filter(|s| s.coworker == self.coworker)
+            .collect())
+    }
     fn pending_observers(&self, sid: &str) -> Result<Vec<Value>> {
         self.metadata(sid)?;
         self.inner.lock().unwrap().pending_observers(sid)
@@ -85,6 +100,17 @@ impl StateStore for ScopedStore {
             .lock()
             .unwrap()
             .agent_team(sid, operation, args, call)
+    }
+    fn supports_memory_management(&self) -> bool {
+        self.inner.lock().unwrap().supports_memory_management()
+    }
+    fn manage_memory(
+        &mut self,
+        sid: &str,
+        command: crate::assistant_tools::MemoryCommand,
+    ) -> Result<crate::assistant_tools::MemoryBank> {
+        self.metadata(sid)?;
+        self.inner.lock().unwrap().manage_memory(sid, command)
     }
     fn assistant_call(
         &mut self,

@@ -28,3 +28,26 @@ test('registration conflict diagnostics survive managed-host restart', {
     } finally { await h.shutdown(); }
   }
 });
+
+test("explicitly disabling memory differs from inheriting enabled host memory", {
+  skip: !process.env.OW_TS_TEST_HOST, timeout: 90000,
+}, async t => {
+  const stateDir = await mkdtemp(join(tmpdir(), "ow-inherited-memory-"));
+  let host;
+  t.after(async () => {
+    // Windows keeps the state files locked until the host exits.
+    await host?.shutdown();
+    await rm(stateDir, {recursive:true, force:true});
+  });
+  host = await Harness.start({stateDir, executable:process.env.OW_TS_TEST_HOST, sandbox:"off",
+    memory:true, memoryScope:"project/lead"});
+  await host.setModelProvider({name:"Fixture",api:"responses",baseUrl:"http://127.0.0.1:1/v1",
+    credentials:{apiKey:"local-fixture",storage:"memory"}});
+  const definition = {name:"inherited",instructions:"Answer.",tools:[],defaultModel:{provider:"Fixture",name:"fixture"}};
+  const inherited = await host.createAgent(definition).newSession();
+  assert.deepEqual((await inherited.memory.list()).entries, []);
+  await assert.rejects(host.createAgent({...definition,memory:false}).ready(),
+    e => e.context?.reason === "agent_definition_conflict" && e.context.conflictingFields.includes("data_options"));
+  const off = await host.createAgent({...definition,name:"off",memory:false}).newSession();
+  await assert.rejects(off.memory.list());
+});

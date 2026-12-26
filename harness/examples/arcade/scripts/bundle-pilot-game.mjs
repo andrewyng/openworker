@@ -45,7 +45,7 @@ try {
     join(out, "generation.json"),
     JSON.stringify(
       {
-        generator: "Arcade AgentService through OpenWorker Harness SDK",
+        generator: "Arcade AgentService through OpenWorker Agent harness SDK",
         model: result.model,
         agent: "arcade-studio-builder-v5",
         asset: "pip-robot",

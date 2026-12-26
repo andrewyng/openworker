@@ -274,6 +274,44 @@ fn export_backpressure_leaves_the_connection_available_for_delivery() {
 }
 
 #[test]
+#[ignore = "requires isolated OW_PG_TEST_URL"]
+fn idle_claim_does_not_rewrite_the_checkpoint() {
+    let mut c = Config::new(
+        std::env::var("OW_PG_TEST_URL").unwrap(),
+        format!("ow_cidle_{}", uuid::Uuid::new_v4().simple()),
+    );
+    c.tls = Tls::LoopbackPlaintext;
+    PostgresStore::migrate(&c).unwrap();
+    let mut store = PostgresStore::open(c.clone()).unwrap();
+    let s = session("idle");
+    store.save(&s, "session_created", json!({})).unwrap();
+    let first = store
+        .claim_compliance_export(&s.id, "sink", "binding", "first")
+        .unwrap()
+        .unwrap();
+    store
+        .settle_compliance_export(&s.id, "sink", &first.token, true)
+        .unwrap();
+    let mut db = postgres::Client::connect(&c.connection, postgres::NoTls).unwrap();
+    db.batch_execute(&format!("SET search_path={},pg_catalog; CREATE FUNCTION deny_checkpoint_write() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'idle checkpoint write'; END$$; CREATE TRIGGER deny_checkpoint_write BEFORE UPDATE ON compliance_delivery FOR EACH ROW EXECUTE FUNCTION deny_checkpoint_write()", c.schema)).unwrap();
+    assert!(store
+        .claim_compliance_export(&s.id, "sink", "binding", "idle")
+        .unwrap()
+        .is_none());
+    db.batch_execute("DROP TRIGGER deny_checkpoint_write ON compliance_delivery")
+        .unwrap();
+    store
+        .append_event(&s.id, "tool_finished", json!({}))
+        .unwrap();
+    assert!(store
+        .claim_compliance_export(&s.id, "sink", "binding", "next")
+        .unwrap()
+        .is_some());
+    db.batch_execute(&format!("DROP SCHEMA {} CASCADE", c.schema))
+        .unwrap();
+}
+
+#[test]
 #[cfg(feature = "guardrails")]
 #[ignore = "requires isolated OW_PG_TEST_URL"]
 fn observer_receipts_survive_reconnect_and_reject_stale_owners() {
@@ -286,6 +324,8 @@ fn observer_receipts_survive_reconnect_and_reject_stale_owners() {
     PostgresStore::migrate(&c).unwrap();
     let mut owner = PostgresStore::open(c.clone()).unwrap();
     let mut s = session("observed");
+    s.history
+        .push(json!({"role":"user","content":"HIDDEN_SENTINEL"}));
     s.safety.hooks.push(Hook::new(
         "audit",
         HookPhase::OnEvent,
@@ -297,12 +337,28 @@ fn observer_receipts_survive_reconnect_and_reject_stale_owners() {
     owner
         .save(&s, "session_created", json!({"text":"HIDDEN_SENTINEL"}))
         .unwrap();
+    owner
+        .save(&session("idle"), "session_created", json!({}))
+        .unwrap();
+    owner
+        .append_event(&s.id, "tool_finished", json!({}))
+        .unwrap();
+    let pending = owner.observer_sessions().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, s.id);
+    assert_eq!(
+        pending[0].storage_revision,
+        owner.metadata(&s.id).unwrap().storage_revision
+    );
+    assert!(pending[0].history.is_empty());
     let receipt = owner.pending_observers(&s.id).unwrap().remove(0);
     assert!(!receipt.to_string().contains("HIDDEN_SENTINEL"));
     owner.settle_observer(&s.id, &receipt, false).unwrap();
     owner.release(&s.id).unwrap();
     let mut replacement = PostgresStore::open(c.clone()).unwrap();
     replacement.claim(&s.id).unwrap();
+    assert!(owner.observer_sessions().unwrap().is_empty());
+    assert_eq!(replacement.observer_sessions().unwrap().len(), 1);
     assert!(owner.settle_observer(&s.id, &receipt, true).is_err());
     let resumed = replacement
         .pending_observers(&s.id)
@@ -318,7 +374,32 @@ fn observer_receipts_survive_reconnect_and_reject_stale_owners() {
         .unwrap()
         .iter()
         .any(|v| v["cursor"] == receipt["cursor"]));
+    for remaining in replacement.pending_observers(&s.id).unwrap() {
+        replacement
+            .settle_observer(&s.id, &remaining, true)
+            .unwrap();
+    }
+    assert!(replacement.observer_sessions().unwrap().is_empty());
+
+    // Simulate leases becoming stale between polls while other work remains valid.
+    for id in ["expired", "stale", "active"] {
+        let mut observed = session(id);
+        observed.safety = s.safety.clone();
+        replacement
+            .save(&observed, "session_created", json!({}))
+            .unwrap();
+    }
     let mut db = postgres::Client::connect(&c.connection, postgres::NoTls).unwrap();
+    db.batch_execute(&format!(
+        "SET ow.runtime_schema='7'; SET search_path={},pg_catalog;
+         UPDATE sessions SET expires=clock_timestamp() WHERE id='expired';
+         UPDATE sessions SET epoch=epoch+1 WHERE id='stale';",
+        c.schema
+    ))
+    .unwrap();
+    let pending = replacement.observer_sessions().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, "active");
     db.batch_execute(&format!("DROP SCHEMA {} CASCADE", c.schema))
         .unwrap();
 }

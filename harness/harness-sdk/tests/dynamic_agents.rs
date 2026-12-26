@@ -52,6 +52,8 @@ async fn exercise(postgres: bool, process: bool) {
         scripted: true,
         telemetry: None,
         recording: None,
+        evals: None,
+        session_retention_days: None,
         agents: vec![],
     };
     let h = connect(&config, process).await;
@@ -145,6 +147,7 @@ async fn exercise(postgres: bool, process: bool) {
         .new_session_with_model(
             &work,
             ModelChoice {
+                notify_on_session_state: None,
                 connection: "primary".into(),
                 model: "chosen-fixture".into(),
             },
@@ -246,6 +249,8 @@ async fn live_configuration_requires_explicit_model_without_calling_provider() {
         scripted: false,
         telemetry: None,
         recording: None,
+        evals: None,
+        session_retention_days: None,
     };
     let h = connect(&config, false).await;
     let agent = h
@@ -288,6 +293,8 @@ async fn registering_startup_definition_makes_it_durable_without_replacement() {
         scripted: true,
         telemetry: None,
         recording: None,
+        evals: None,
+        session_retention_days: None,
     };
     let h = connect(&config, false).await;
     h.create_agent(agent.clone()).await.unwrap();

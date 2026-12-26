@@ -1,0 +1,4 @@
+interface:
+  display_name: "Observe · Report"
+  short_description: "Turn saved eval results into a reviewable report"
+  default_prompt: "Use $openworker-observe-report to summarize this comparison and link to its saved revision."

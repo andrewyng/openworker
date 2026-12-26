@@ -38,11 +38,10 @@ git switch -c fix/short-description upstream/main
 bash packaging/setup_dev_env.sh
 ```
 
-On Windows, use WSL for this bootstrap flow. Git Bash currently creates a
-`.venv/Scripts/` layout that the script does not handle (see
-[#9](https://github.com/andrewyng/openworker/issues/9)). The README shows how
-to start the server and browser UI; from `surfaces/gui/`, run `npm ci` before
-GUI tests or development.
+On Windows, run the bootstrap from Git Bash or WSL; under Git Bash the venv's
+executables land in `.venv/Scripts/` instead of `.venv/bin/`. The README shows
+how to start the server and browser UI; from `surfaces/gui/`, run `npm ci`
+before GUI tests or development.
 
 ## Validate the change
 

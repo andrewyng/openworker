@@ -20,6 +20,147 @@ fn fixture() -> (Config, PostgresStore) {
 fn session(id: &str) -> Session {
     serde_json::from_value(json!({"id":id,"name":"Test","workspace":"/work","coworker":"test","bundle_digest":"bundle","schema_digest":null,"interactions":[],"turn":null,"sandbox":null,"closed":false,"resource_policy":openworker_runtime::resource_policy::Resolved::default()})).unwrap()
 }
+
+fn exercise_memory(store: &mut dyn StateStore) {
+    use openworker_runtime::assistant_tools::operate;
+    let command = |v| serde_json::from_value(v).unwrap();
+    for (id, scope) in [("lead", "team"), ("next", "team"), ("worker", "other")] {
+        let mut s = session(id);
+        s.package.memory = true;
+        s.package.memory_scope = Some(scope.into());
+        store.save(&s, "session_created", json!({})).unwrap();
+    }
+    let mut bank = store
+        .manage_memory(
+            "lead",
+            command(json!({"action":"initialize","entries":[
+                {"key":"plan","summary":"Plan","content":"First","alwaysInclude":true}
+            ]})),
+        )
+        .unwrap();
+    let item = bank.entries.values().next().unwrap().clone();
+    let mut s = store.get("lead").unwrap();
+    let call = json!({"name":"memory_update","call_id":"test"});
+    let mut args = json!({"id":item.id,"expected_revision":item.revision,"summary":"Plan","content":"Changed","alwaysInclude":false});
+    assert!(operate(&mut s, &mut bank, &call, &args, 0).is_err());
+    args.as_object_mut().unwrap().remove("alwaysInclude");
+    operate(&mut s, &mut bank, &call, &args, 0).unwrap();
+    assert!(bank.entries[&item.id].always_include);
+    assert_eq!(bank.entries[&item.id].key.as_deref(), Some("plan"));
+    assert!(operate(
+        &mut s,
+        &mut bank,
+        &json!({"name":"memory_remember"}),
+        &json!({"key":"plan","summary":"x","content":"x"}),
+        0
+    )
+    .is_err());
+    let revision = bank.revision;
+    assert!(operate(
+        &mut s,
+        &mut bank,
+        &json!({"name":"memory_forget"}),
+        &json!({"id":item.id,"expected_revision":revision}),
+        0
+    )
+    .is_err());
+    let update =
+        json!({"action":"update","id":item.id,"expectedRevision":item.revision,"content":"Second"});
+    store
+        .manage_memory("next", command(update.clone()))
+        .unwrap();
+    assert!(store.manage_memory("lead", command(update)).is_err());
+    let list = || command(json!({"action":"list"}));
+    assert_eq!(
+        store.manage_memory("lead", list()).unwrap().entries[&item.id].content,
+        "Second"
+    );
+    assert!(store
+        .manage_memory("worker", list())
+        .unwrap()
+        .entries
+        .is_empty());
+    use openworker_runtime::compaction::{outbound, State};
+    let context = openworker_runtime::turn_options::Context::from_request(&json!({
+        "retained_context":{"board:guide":{"label":"Guide","text":"Keep this guide"}}
+    }))
+    .unwrap();
+    let accept = |store: &mut dyn StateStore, key: &str| {
+        store
+            .accept_with_context("lead", key, "Hello", None, None, context.clone())
+            .unwrap()
+    };
+    let finish = |store: &mut dyn StateStore, mut s: Session| {
+        s.turn.as_mut().unwrap().status = "completed".into();
+        store
+            .save(&s, "turn_completed", json!({"status":"completed"}))
+            .unwrap();
+    };
+    let (first, _, _) = accept(store, "first");
+    assert!(json!(outbound(&first.history, None))
+        .to_string()
+        .contains("Second"));
+    finish(store, first);
+    let (same, _, _) = accept(store, "unchanged");
+    assert_eq!(
+        same.history
+            .iter()
+            .filter(|v| v["_context_key"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("memory/")))
+            .count(),
+        1
+    );
+    let change = |store: &mut dyn StateStore, text: &str, include: bool| {
+        let revision = store.manage_memory("next", list()).unwrap().entries[&item.id].revision;
+        store.manage_memory("next",command(json!({"action":"update","id":item.id,"content":text,"alwaysInclude":include,"expectedRevision":revision}))).unwrap();
+    };
+    change(store, "Third", true);
+    let (retry, fresh, _) = accept(store, "unchanged");
+    assert!(!fresh);
+    assert_eq!(same.history, retry.history);
+    finish(store, same);
+    for (key, expected) in [
+        ("edited", true),
+        ("disabled", false),
+        ("restored", true),
+        ("cleared", false),
+    ] {
+        if key != "edited" {
+            change(store, if key == "cleared" { "" } else { "Third" }, expected);
+        }
+        let (s, _, _) = accept(store, key);
+        let compact = State {
+            version: 1,
+            boundary: s.history.len() - 1,
+            source_items: s.history.len(),
+            summary: String::new(),
+            users: vec![],
+            dropped: 0,
+            working_state: String::new(),
+            trimmed: false,
+            model: "test".into(),
+        };
+        for state in [None, Some(&compact)] {
+            let model = json!(outbound(&s.history, state)).to_string();
+            assert_eq!(model.contains("Third"), expected);
+            assert!(!model.contains("Second"));
+            assert!(model.contains("Keep this guide"));
+        }
+        finish(store, s);
+    }
+}
+
+#[test]
+fn sqlite_memory_management() {
+    exercise_memory(&mut Store::memory().unwrap());
+}
+
+#[test]
+#[ignore = "requires isolated OW_PG_TEST_URL"]
+fn postgres_memory_management() {
+    exercise_memory(&mut fixture().1);
+}
 fn admin(c: &Config) -> postgres::Client {
     let mut db = postgres::Client::connect(&c.connection, postgres::NoTls).unwrap();
     db.batch_execute(&format!(
@@ -137,6 +278,7 @@ fn imported_history_and_turn_context_survive_postgres_atomicity_and_takeover() {
     owner.save(&s, "session_created", json!({})).unwrap();
     assert!(owner.get(&s.id).unwrap().turn.is_none());
     let context = Context {
+        retained_context: None,
         content: None,
         instruction_addendum: Some("TURN_PRIVATE_CONTEXT".into()),
         auto_approver_context: Some("TURN_REVIEW_GUIDANCE".into()),

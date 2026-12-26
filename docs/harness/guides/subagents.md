@@ -53,11 +53,48 @@ cancel a running child or close it. A completed child can accept follow-up work;
 explicitly cancelled or closed children do not automatically resume. Creation uses
 normal approval policy and does not approve subsequent child tools.
 
+An app can preapprove a limited number of creations per parent session with
+`creationGrant`. The requested tools must be in both the grant and the parent's
+delegation ceiling. When the grant is exhausted, the normal approval policy
+applies. Retrying the same successful creation uses the existing child.
+
+```typescript
+subagents: {
+  enabled: true,
+  creationGrant: {
+    maxCreations: 3,
+    tools: ["coding.read_file", "coding.write_file"],
+    workspace: { read: ["docs"], write: ["reports/"] },
+  },
+}
+```
+
+In Rust, set `SubagentOptions::creation_grant` to a `SubagentCreationGrant`.
+With `workspace.read`, first-party file reads under the listed directories
+can skip approval for children created through the grant. Use `"."` for the
+workspace root. `workspace.write` preapproves single-file writes and edits
+through the first-party Unix coding runner. Other calls, including shell
+commands, follow the configured approval policy.
+
+A child using OpenShell can request a one-time decision for a file outside
+the workspace when the LLM reviewer is enabled and the app permits outside
+file calls. See [file access outside the workspace](tools.md#file-access-outside-the-workspace).
+
 Children initially share the parent's workspace and sandbox; assign separate
 paths for concurrent edits. Service profiles must allow a shared environment.
-Defaults allow four active children and 32 retained child identities. Shared scope
-budgets count parent and child work; children cannot reset the allowance or spawn
-further descendants. Existing explicit teams remain available separately.
+`maxConcurrent` controls how many children can work at once (default four).
+`maxChildren` controls how many can stay open (default 32). Closing a child
+frees a slot when its work is settled. Closed identities retain their history
+and cannot be reused for different work. The runtime still bounds retained
+definition history.
+
+`subagents.limits`, when supplied, caps the parent and child model calls and
+output tokens for one parent turn. A child that continues in the background
+keeps the budget it started with. Without an aggregate cap, individual turn
+limits still apply. Set `subagents.childLimits` to cap each child's turn.
+Otherwise it inherits the effective limits of the parent turn that created
+it. A child's limit stop is reported as `limitReached` alongside any model
+summary in its result.
 
 See the [complete tool contract and configuration](../../../skills/openworker-harness-builder/references/subagents.md).
 

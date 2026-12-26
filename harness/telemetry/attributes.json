@@ -209,8 +209,36 @@
       "metric_dimension": false
     },
     {
+      "constant": "MODEL_REQUEST_ID",
+      "key": "openworker.request.id",
+      "type": "string",
+      "capture": "identity",
+      "metric_dimension": false
+    },
+    {
+      "constant": "MODEL_ROUTE_LOCUS",
+      "key": "openworker.route.locus",
+      "type": "string",
+      "capture": "metadata",
+      "metric_dimension": false
+    },
+    {
+      "constant": "RESPONSE_MODEL",
+      "key": "gen_ai.response.model",
+      "type": "string",
+      "capture": "metadata",
+      "metric_dimension": false
+    },
+    {
       "constant": "TOOL_NAME",
       "key": "gen_ai.tool.name",
+      "type": "string",
+      "capture": "metadata",
+      "metric_dimension": false
+    },
+    {
+      "constant": "MEMORY_PROVIDER",
+      "key": "openworker.memory.provider",
       "type": "string",
       "capture": "metadata",
       "metric_dimension": false
@@ -227,6 +255,13 @@
       "key": "openworker.sandbox.enforcement",
       "type": "string",
       "capture": "metadata",
+      "metric_dimension": false
+    },
+    {
+      "constant": "GUARDRAILS",
+      "key": "observe.guardrails",
+      "type": "string",
+      "capture": "typed",
       "metric_dimension": false
     },
     {
@@ -269,6 +304,62 @@
       "key": "error.type",
       "type": "string",
       "capture": "typed",
+      "metric_dimension": false
+    },
+    {
+      "constant": "SAFETY_BLOCKED_ITEMS",
+      "key": "openworker.safety.blocked_items",
+      "type": "int",
+      "capture": "typed",
+      "metric_dimension": false
+    },
+    {
+      "constant": "MEMORY_RECALL_COUNT",
+      "key": "openworker.memory.recall.count",
+      "type": "int",
+      "capture": "typed",
+      "metric_dimension": false
+    },
+    {
+      "constant": "MEMORY_RECALL_STATUS",
+      "key": "openworker.memory.recall.status",
+      "type": "string",
+      "capture": "typed",
+      "metric_dimension": false
+    },
+    {
+      "constant": "APPROVAL_ORIGIN",
+      "key": "openworker.approval.origin",
+      "type": "string",
+      "capture": "typed",
+      "metric_dimension": false
+    },
+    {
+      "constant": "APPROVAL_VERDICT",
+      "key": "openworker.approval.verdict",
+      "type": "string",
+      "capture": "typed",
+      "metric_dimension": false
+    },
+    {
+      "constant": "APPROVAL_INTERACTION_ID",
+      "key": "openworker.approval.interaction_id",
+      "type": "string",
+      "capture": "metadata",
+      "metric_dimension": false
+    },
+    {
+      "constant": "TOOL_CALL_ID",
+      "key": "gen_ai.tool.call.id",
+      "type": "string",
+      "capture": "metadata",
+      "metric_dimension": false
+    },
+    {
+      "constant": "SERVICE_METHOD",
+      "key": "openworker.service.method",
+      "type": "string",
+      "capture": "metadata",
       "metric_dimension": false
     }
   ]

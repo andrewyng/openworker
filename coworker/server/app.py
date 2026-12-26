@@ -193,7 +193,8 @@ def create_app(manager: SessionManager) -> FastAPI:
     from ..providers.openrouter_auth import OpenRouterAuth
 
     def openrouter_changed() -> None:
-        manager._refresh_provider("openrouter-account")
+        # Refreshes the router; after a sign-out also re-picks the default (OPE-260).
+        manager.provider_signin_changed("openrouter-account")
         if manager._provider_configured("openrouter-account"):
             from ..providers.registry import get_descriptor
 
@@ -2582,6 +2583,12 @@ def create_app(manager: SessionManager) -> FastAPI:
     def providers_local_models(name: str) -> dict[str, Any]:
         return manager.local_model_facts(name)
 
+    @app.get("/v1/providers/{name}/catalog")
+    async def providers_catalog(name: str, refresh: bool = False) -> dict[str, Any]:
+        # OPE-252: the provider's own model list for the user's key (a network call off
+        # the loop), merged with the curated rows.
+        return await asyncio.to_thread(manager.provider_catalog, name, refresh=refresh)
+
     @app.get("/v1/system")
     def system_get() -> dict[str, Any]:
         return manager.system_facts()
@@ -2681,7 +2688,7 @@ def create_app(manager: SessionManager) -> FastAPI:
 
     @app.post("/v1/settings/models/add")
     def settings_models_add(body: dict) -> dict[str, Any]:
-        return manager.add_model((body or {}).get("model", ""))
+        return manager.add_model((body or {}).get("model", ""), anyway=bool((body or {}).get("anyway")))
 
     @app.post("/v1/settings/models/remove")
     def settings_models_remove(body: dict) -> dict[str, Any]:

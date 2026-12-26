@@ -2,7 +2,7 @@
 function initializeKind(kind: 'language' | 'installer') {
   const storageKey = `openworker-docs-code-${kind}`;
   const groups = [...document.querySelectorAll<HTMLElement>(`[data-sdk-tabs][data-tab-kind="${kind}"]`)];
-  const options = kind === 'language' ? ['typescript', 'rust'] : ['codex', 'claude'];
+  const options = kind === 'language' ? ['typescript', 'rust'] : ['codex', 'claude', 'openworker'];
   let initial = options[0]!;
   try { initial = sessionStorage.getItem(storageKey) ?? initial; } catch { /* storage is optional */ }
   function select(language: string) {

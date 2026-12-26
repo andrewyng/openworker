@@ -1,6 +1,6 @@
 # Arcade Studio
 
-A desktop game builder on the OpenWorker Harness SDK. Describe a game, watch it
+A desktop game builder on the OpenWorker harness SDK. Describe a game, watch it
 take shape, approve a saved version, and play it. Return to your library to edit,
 clone, restore a previous version, or export a complete game project.
 

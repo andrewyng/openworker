@@ -267,3 +267,68 @@ fn local_commit_does_not_wait_for_a_stalled_vendor_exporter() {
         1
     );
 }
+
+#[test]
+fn approval_recording_keeps_origin_and_respects_independent_remote_capture() {
+    use openworker_telemetry::attributes as a;
+    for capture in [Capture::Off, Capture::Metadata] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("obs.db");
+        let (store, done) = Recorder::start(
+            Box::new(Sqlite::open(&path).unwrap()),
+            "deployment".into(),
+            16,
+            30,
+        )
+        .unwrap();
+        let exported = Arc::new(Mutex::new(Vec::new()));
+        let sink = RecordingSink::new(
+            store,
+            "deployment".into(),
+            "worker".into(),
+            Some(Box::new(Collect(exported.clone()))),
+            capture,
+        )
+        .unwrap();
+        let (t, c) = Telemetry::start_with_content(
+            sink,
+            16,
+            ContentPolicy {
+                capture: Capture::Metadata,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut span = t.span(
+            Operation::ApprovalDecision,
+            Some("session"),
+            Some("interaction"),
+        );
+        span.approval_decision("session_grant", "allow");
+        span.metadata(a::TOOL_NAME, "read_file");
+        span.metadata(a::TOOL_CALL_ID, "call_private");
+        span.metadata(a::APPROVAL_INTERACTION_ID, "interaction_private");
+        span.finish(Outcome::Ok);
+        assert!(c.shutdown(Duration::from_secs(2)));
+        assert!(done.shutdown(Duration::from_secs(2)));
+        let rows = Sqlite::open(&path)
+            .unwrap()
+            .list("deployment", None, 0, 10)
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].step.approval_origin.as_deref(),
+            Some("session_grant")
+        );
+        assert_eq!(rows[0].step.tool.as_deref(), Some("read_file"));
+        assert!(!serde_json::to_string(&rows).unwrap().contains("_private"));
+        let mut invalid = rows[0].step.clone();
+        invalid.approval_origin = Some("hostname".into());
+        assert!(invalid.validate().is_err());
+        let records = exported.lock().unwrap();
+        let attrs = &records[0].attributes;
+        assert_eq!(attrs.len(), if capture == Capture::Off { 2 } else { 5 });
+        assert!(attrs.contains(&(a::APPROVAL_ORIGIN, "session_grant".into())));
+        assert!(attrs.contains(&(a::APPROVAL_VERDICT, "allow".into())));
+    }
+}

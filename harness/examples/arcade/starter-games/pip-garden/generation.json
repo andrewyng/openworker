@@ -1,5 +1,5 @@
 {
-  "generator": "Arcade AgentService through OpenWorker Harness SDK",
+  "generator": "Arcade AgentService through OpenWorker Agent harness SDK",
   "model": "claude-opus-5-5",
   "agent": "arcade-studio-builder-v5",
   "asset": "pip-robot",

@@ -117,7 +117,8 @@ exporter credentials in the browser.
 <details><summary>Advanced: evaluation records, delivery and audit evidence</summary>
 
 These APIs store results supplied by your application. They do not run judges
-or provide a cluster evaluation UI.
+or provide a cluster evaluation UI. To compute a result from a finished run, see
+[evaluations](evals.md).
 
 ### Record evaluations
 
@@ -132,11 +133,24 @@ const recorded = await harness.observability.recordEvaluation(query, {
 }, modelSpanId);
 ```
 
+The last argument names one recorded step. Leave it out to score the whole turn: the
+score then goes on the turn's trace, taken from the turn's recorded steps, so it is
+delivered like a score on one step.
+
 Use a stable ID and original timestamp when retrying the same result. Identical
 writes return the existing record; conflicts fail. Corrections append a new ID
 with `supersedes` referencing the old result. `skipped` and `error` have no score.
 Model evaluators may attach their own model/usage; it is not added to agent usage.
 This feature records results; it does not run judges or incur model charges.
+
+Read saved results back with `harness.observability.scores({sessionId, turnId, name, outcome})`
+(Rust `observability().scores(&ScoreQuery)`): each row says its outcome in a word (`pass`,
+`fail`, `skipped`, `error`, `scored`), its reason, and what made it. The store keeps SHA-256
+hashes of the session and turn IDs; the engine hashes the IDs you ask with, and gives the IDs
+back while the journal holds the session. `deleteSession` deletes a session's recorded steps
+and saved results with its journal, delivered or not, and those of the helpers (sub-agents)
+it started; a copy already sent to Langfuse is not
+recalled. See [Follow scores over time](evals.md#follow-scores-over-time).
 
 To deliver results automatically, configure `recording.evaluationSinks`:
 
@@ -155,9 +169,22 @@ A sink name binds to its configuration; use a new name for a different destinati
 `maxPendingEvaluations` defaults to 10,000; delivered retained results do not use
 pending capacity. `evaluationRetentionDays` defaults to 30 and pruning protects
 undelivered rows. Keep the recording database to resume pending delivery. Shutdown
-is bounded and may leave pending scores for the next host start. Scores without a
-recorded trace target and skipped/error results remain local and are explicitly
-counted as not exportable. Explanations are excluded remotely unless opted in.
+is bounded and may leave pending scores for the next host start. Scores on a turn
+with no recorded step and skipped/error results remain local and are explicitly
+counted as not exportable. Explanations are kept in the local store and excluded remotely
+unless opted in (`includeExplanation` for a sink, `includeReasons` for `exportScores`).
+
+Recording options and their limits, refused at start when out of range:
+
+| Option | Default | Range |
+| --- | --- | --- |
+| `retentionDays` | 30 | 1 to 365 days of recorded steps |
+| `evaluationRetentionDays` | 30 | 1 to 3,650 days of saved results |
+| `queueCapacity` | 1,024 | 1 to 2,048 steps waiting to be written; past it the oldest are dropped and counted |
+| `maxPendingEvaluations` | 10,000 | 1 to 1,000,000 results waiting for delivery |
+| `evaluationSinks` | none | At most 8 |
+| `deployment` | `sdk` | 1 to 64 characters; keeps two apps' data apart in a shared store |
+| `evidence` | all off | What run records, checks and judges may read: `userInput`, `assistantOutput`, `toolArguments`, `toolResults`, `maxBytes` |
 
 For caller-controlled one-shot export, import `exportLangfuseScore` from
 `@openworkerai/harness-sdk/evaluation-export`. It does not retry uncertain responses.

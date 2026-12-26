@@ -65,8 +65,8 @@ pub use agent_team::{
 };
 pub use harness::{AgentHandle, Harness, HarnessBuilder};
 pub use session::{
-    Interruption, InterruptionKind, Response, Run, RunEvent, RunResult, RunStatus, RunStream,
-    Session, SessionInput, SessionRef, TeamRef, WorkerRef,
+    Interruption, InterruptionKind, Response, Run, RunCheckpoint, RunEvent, RunResult, RunStatus,
+    RunStream, Session, SessionInput, SessionRef, TeamRef, WorkerRef,
 };
 pub use team::{ItemSpec, ItemStatus, Team};
 
@@ -95,6 +95,13 @@ pub enum Approvals {
     /// No approvals (engine `bypass`). Use only for trusted, sandboxed work.
     Never,
 }
+/// Change how future calls in an existing session are approved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionApprovalMode {
+    Always,
+    Auto(ModelChoice),
+}
+
 impl Approvals {
     pub fn auto(model: ModelChoice) -> Self {
         Self::Auto(model)
@@ -133,6 +140,13 @@ impl Approvals {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Agent {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::conversation::Options::is_empty"
+    )]
+    pub(crate) data_options: crate::conversation::Options,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) integrations: crate::integrations::Preferences,
     pub(crate) id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) name: Option<String>,
@@ -163,6 +177,8 @@ pub struct Agent {
     pub(crate) approvals: Approvals,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) auto_skip_questions: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) never_allow_read_write_outside_workspace: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) auto_approver_context: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -183,10 +199,36 @@ fn default_fallback_model() -> String {
 }
 
 impl Agent {
+    pub fn conversation_sinks(mut self, sinks: Vec<crate::ConversationSinkConfig>) -> Self {
+        self.data_options.conversation_sinks = Some(sinks);
+        self
+    }
+    /// Enable automatic recall from the built-in memory bank.
+    pub fn builtin_auto_recall(mut self, auto_recall: crate::AutoRecall) -> Self {
+        self.memory = true;
+        self.data_options.memory = Some(crate::conversation::Choice::Builtin { auto_recall });
+        self
+    }
+    pub fn memory_provider(mut self, provider: crate::MemoryConfig) -> Self {
+        self.memory = true;
+        self.data_options.memory = Some(crate::conversation::Choice::Provider(provider));
+        self
+    }
+
+    pub fn integration(
+        mut self,
+        id: impl Into<String>,
+        options: impl Into<crate::integrations::Preference>,
+    ) -> Self {
+        self.integrations.insert(id.into(), options.into());
+        self
+    }
     /// `id` is the stable identifier sessions are pinned to: ASCII letters,
     /// digits, `-` or `_`, at most 64 characters.
     pub fn new(id: impl Into<String>) -> Self {
         Self {
+            data_options: Default::default(),
+            integrations: Default::default(),
             id: id.into(),
             name: None,
             description: String::new(),
@@ -203,6 +245,7 @@ impl Agent {
             scheduling: false,
             approvals: Approvals::default(),
             auto_skip_questions: false,
+            never_allow_read_write_outside_workspace: false,
             auto_approver_context: None,
             compaction: None,
             subagents: vec![],
@@ -220,6 +263,13 @@ impl Agent {
     pub fn builtin_tools(mut self, tools: openworker_runtime::package::BuiltinTools) -> Self {
         self.builtin_tools = Some(tools);
         self
+    }
+    /// Copy this configuration under a fresh, immutable agent identity.
+    pub fn variation(&self, id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            ..self.clone()
+        }
     }
     pub fn id(&self) -> &str {
         &self.id
@@ -257,6 +307,7 @@ impl Agent {
     /// Default model through a named model connection (see `connection/set`).
     pub fn model(mut self, connection: impl Into<String>, model: impl Into<String>) -> Self {
         self.model = Some(ModelChoice {
+            notify_on_session_state: None,
             connection: connection.into(),
             model: model.into(),
         });
@@ -304,16 +355,37 @@ impl Agent {
     /// Enable durable memory tools; shared scope IDs are assigned by the app.
     pub fn memory(mut self, enabled: bool) -> Self {
         self.memory = enabled;
+        self.data_options.memory = if enabled {
+            self.memory_scope
+                .as_ref()
+                .map(|_| crate::conversation::Choice::Enabled(true))
+        } else {
+            self.memory_scope = None;
+            Some(crate::conversation::Choice::Enabled(false))
+        };
         self
     }
     pub fn memory_scope(mut self, scope: impl Into<String>) -> Self {
-        self.memory = true;
-        self.memory_scope = Some(scope.into());
+        if self.memory && self.memory_scope.is_none() && self.data_options.memory.is_none() {
+            self.data_options.memory = Some(crate::conversation::Choice::Enabled(true));
+        }
+        if !matches!(
+            self.data_options.memory,
+            Some(crate::conversation::Choice::Enabled(false))
+        ) {
+            self.memory = true;
+            self.memory_scope = Some(scope.into());
+        }
         self
     }
     /// Enable bounded schedules driven by the SDK host while it runs.
     pub fn scheduling(mut self, enabled: bool) -> Self {
         self.scheduling = enabled;
+        self
+    }
+    /// Reject outside-workspace first-party file operations before review.
+    pub fn never_allow_read_write_outside_workspace(mut self, enabled: bool) -> Self {
+        self.never_allow_read_write_outside_workspace = enabled;
         self
     }
     /// Return a recorded "no human answer available" result instead of parking
@@ -361,6 +433,9 @@ impl Agent {
     }
 
     pub(crate) fn validate(&self, nested: bool) -> Result<()> {
+        self.data_options
+            .validate()
+            .map_err(|e| Error::InvalidInput(e.to_string()))?;
         let bad = |m: String| Err(Error::InvalidInput(m));
         if !openworker_runtime::bundle::safe_name(&self.id) || self.id.len() > 64 {
             return bad(format!(
@@ -456,7 +531,10 @@ impl Agent {
 }
 
 /// Configuration for model-created standalone children.
-pub use openworker_runtime::subagents::Config as SubagentOptions;
+pub use openworker_runtime::subagents::{
+    Config as SubagentOptions, CreationGrant as SubagentCreationGrant,
+    WorkspaceGrant as SubagentWorkspaceGrant,
+};
 
 #[cfg(test)]
 mod tool_free_tests {

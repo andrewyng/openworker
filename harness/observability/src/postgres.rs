@@ -137,7 +137,9 @@ impl Postgres {
         }
         tx.batch_execute("CREATE INDEX IF NOT EXISTS observation_turn ON observation_steps(deployment,session_hash,(data->>'turn_hash'),cursor)")?;
         #[cfg(feature="evaluations")]
-        tx.batch_execute("CREATE TABLE IF NOT EXISTS observation_evaluation_delivery(deployment TEXT NOT NULL,sink TEXT NOT NULL,data JSONB NOT NULL,PRIMARY KEY(deployment,sink)); CREATE TABLE IF NOT EXISTS observation_evaluations(cursor BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,deployment TEXT NOT NULL,id TEXT NOT NULL,session_hash TEXT NOT NULL,turn_hash TEXT NOT NULL,data JSONB NOT NULL,recorded_ms BIGINT NOT NULL DEFAULT ((extract(epoch FROM clock_timestamp())*1000)::bigint),UNIQUE(deployment,id)); CREATE INDEX IF NOT EXISTS observation_evaluation_scope ON observation_evaluations(deployment,session_hash,turn_hash,cursor)")?;
+        tx.batch_execute("CREATE TABLE IF NOT EXISTS observation_evaluation_delivery(deployment TEXT NOT NULL,sink TEXT NOT NULL,data JSONB NOT NULL,PRIMARY KEY(deployment,sink)); CREATE TABLE IF NOT EXISTS observation_evaluations(cursor BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,deployment TEXT NOT NULL,id TEXT NOT NULL,session_hash TEXT NOT NULL,turn_hash TEXT NOT NULL,data JSONB NOT NULL,recorded_ms BIGINT NOT NULL DEFAULT ((extract(epoch FROM clock_timestamp())*1000)::bigint),UNIQUE(deployment,id)); CREATE INDEX IF NOT EXISTS observation_evaluation_scope ON observation_evaluations(deployment,session_hash,turn_hash,cursor); CREATE INDEX IF NOT EXISTS observation_evaluation_time ON observation_evaluations(deployment,recorded_ms,cursor)")?;
+        #[cfg(feature = "evaluations")]
+        tx.batch_execute(EXPERIMENT_TABLES)?;
         tx.commit()?;
         Ok(())
     }
@@ -157,7 +159,161 @@ impl Postgres {
         Ok(Self { client })
     }
 }
+/// Saved experiment reports, and the sessions each one's trials ran in.
+#[cfg(feature = "evaluations")]
+const EXPERIMENT_TABLES: &str = "CREATE TABLE IF NOT EXISTS observation_experiment_reports(deployment TEXT NOT NULL,experiment TEXT NOT NULL,saved_ms BIGINT NOT NULL,listed JSONB NOT NULL,report TEXT NOT NULL,PRIMARY KEY(deployment,experiment)); CREATE INDEX IF NOT EXISTS observation_experiment_time ON observation_experiment_reports(deployment,saved_ms,experiment); CREATE TABLE IF NOT EXISTS observation_experiment_sessions(deployment TEXT NOT NULL,experiment TEXT NOT NULL,session_hash TEXT NOT NULL,PRIMARY KEY(deployment,experiment,session_hash)); CREATE INDEX IF NOT EXISTS observation_experiment_session ON observation_experiment_sessions(deployment,session_hash)";
+#[cfg(feature = "evaluations")]
+impl Postgres {
+    /// Saved reports need the tables `migrate` makes. A schema migrated before them has none,
+    /// and is migrated again to have them.
+    fn has_experiments(&mut self) -> Result<bool> {
+        Ok(self
+            .client
+            .query_one(
+                "SELECT to_regclass('observation_experiment_reports') IS NOT NULL",
+                &[],
+            )?
+            .get(0))
+    }
+}
 impl Store for Postgres {
+    #[cfg(feature = "evaluations")]
+    fn save_experiment(
+        &mut self,
+        deployment: &str,
+        listed: &crate::experiment::Listed,
+        session_hashes: &[String],
+        report: &str,
+    ) -> Result<()> {
+        crate::query(deployment, None, 0, 1)?;
+        crate::sqlite::experiment_ok(&listed.experiment)?;
+        ensure!(
+            report.len() <= crate::experiment::MAX_SAVED_REPORT_BYTES
+                && listed.saved_ms <= i64::MAX as u64
+                && session_hashes.iter().all(|h| crate::hex_id(h, 64)),
+            "Invalid experiment report"
+        );
+        ensure!(
+            self.has_experiments()?,
+            "Saved experiment reports need the observation schema migrated again"
+        );
+        let mut tx = self.client.transaction()?;
+        tx.execute(
+            "DELETE FROM observation_experiment_sessions WHERE deployment=$1 AND experiment=$2",
+            &[&deployment, &listed.experiment],
+        )?;
+        tx.execute(
+            "INSERT INTO observation_experiment_reports(deployment,experiment,saved_ms,listed,report) VALUES($1,$2,$3,$4,$5) ON CONFLICT(deployment,experiment) DO UPDATE SET saved_ms=excluded.saved_ms,listed=excluded.listed,report=excluded.report",
+            &[
+                &deployment,
+                &listed.experiment,
+                &(listed.saved_ms as i64),
+                &serde_json::to_value(listed)?,
+                &report,
+            ],
+        )?;
+        for hash in session_hashes {
+            tx.execute(
+                "INSERT INTO observation_experiment_sessions(deployment,experiment,session_hash) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
+                &[&deployment, &listed.experiment, hash],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    #[cfg(feature = "evaluations")]
+    fn experiments(
+        &mut self,
+        deployment: &str,
+        since_ms: u64,
+        before: Option<(u64, String)>,
+        limit: u16,
+    ) -> Result<Vec<crate::experiment::Listed>> {
+        crate::query(deployment, None, 0, limit.max(1))?;
+        let (before_ms, before_name) = before.unwrap_or((i64::MAX as u64, String::new()));
+        ensure!(
+            since_ms <= i64::MAX as u64 && before_ms <= i64::MAX as u64,
+            "Invalid time window"
+        );
+        if !self.has_experiments()? {
+            return Ok(vec![]);
+        }
+        let first = before_name.is_empty();
+        self.client
+            .query(
+                "SELECT listed FROM observation_experiment_reports WHERE deployment=$1 AND saved_ms>=$2 AND (saved_ms<$3 OR (saved_ms=$3 AND ($5 OR experiment<$4))) ORDER BY saved_ms DESC,experiment DESC LIMIT $6",
+                &[
+                    &deployment,
+                    &(since_ms as i64),
+                    &(before_ms as i64),
+                    &before_name,
+                    &first,
+                    &i64::from(limit),
+                ],
+            )?
+            .into_iter()
+            .map(|r| Ok(serde_json::from_value(r.get(0))?))
+            .collect()
+    }
+    #[cfg(feature = "evaluations")]
+    fn experiment_report(&mut self, deployment: &str, experiment: &str) -> Result<Option<String>> {
+        crate::query(deployment, None, 0, 1)?;
+        crate::sqlite::experiment_ok(experiment)?;
+        if !self.has_experiments()? {
+            return Ok(None);
+        }
+        Ok(self
+            .client
+            .query_opt(
+                "SELECT report FROM observation_experiment_reports WHERE deployment=$1 AND experiment=$2",
+                &[&deployment, &experiment],
+            )?
+            .map(|r| r.get(0)))
+    }
+    #[cfg(feature = "evaluations")]
+    fn forget_experiment(&mut self, deployment: &str, experiment: &str) -> Result<bool> {
+        crate::query(deployment, None, 0, 1)?;
+        crate::sqlite::experiment_ok(experiment)?;
+        if !self.has_experiments()? {
+            return Ok(false);
+        }
+        let mut tx = self.client.transaction()?;
+        tx.execute(
+            "DELETE FROM observation_experiment_sessions WHERE deployment=$1 AND experiment=$2",
+            &[&deployment, &experiment],
+        )?;
+        let gone = tx.execute(
+            "DELETE FROM observation_experiment_reports WHERE deployment=$1 AND experiment=$2",
+            &[&deployment, &experiment],
+        )? > 0;
+        tx.commit()?;
+        Ok(gone)
+    }
+    #[cfg(feature = "evaluations")]
+    fn prune_experiments(&mut self, deployment: &str, before_ms: u64, limit: u16) -> Result<u64> {
+        crate::query(deployment, None, 0, limit)?;
+        ensure!(before_ms <= i64::MAX as u64, "Invalid cutoff");
+        if !self.has_experiments()? {
+            return Ok(0);
+        }
+        let mut tx = self.client.transaction()?;
+        let names: Vec<String> = tx
+            .query(
+                "DELETE FROM observation_experiment_reports WHERE (deployment,experiment) IN (SELECT deployment,experiment FROM observation_experiment_reports WHERE deployment=$1 AND saved_ms<$2 ORDER BY saved_ms LIMIT $3) RETURNING experiment",
+                &[&deployment, &(before_ms as i64), &i64::from(limit)],
+            )?
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect();
+        for name in &names {
+            tx.execute(
+                "DELETE FROM observation_experiment_sessions WHERE deployment=$1 AND experiment=$2",
+                &[&deployment, name],
+            )?;
+        }
+        tx.commit()?;
+        Ok(names.len() as u64)
+    }
     #[cfg(feature = "evaluations")]
     fn register_evaluation_sink(
         &mut self,
@@ -375,6 +531,83 @@ impl Store for Postgres {
         crate::evaluations::page(rows, q)
     }
 
+    #[cfg(feature = "evaluations")]
+    fn scores_newest(
+        &mut self,
+        deployment: &str,
+        since_ms: u64,
+        until_ms: u64,
+        before: Option<(u64, u64)>,
+        limit: u16,
+    ) -> Result<Vec<crate::trend::Saved>> {
+        crate::query(deployment, None, 0, limit.max(1))?;
+        ensure!(
+            since_ms <= until_ms && until_ms <= i64::MAX as u64,
+            "Invalid time window"
+        );
+        let (before_ms, before_cursor) = before.unwrap_or((i64::MAX as u64, i64::MAX as u64));
+        ensure!(
+            before_ms <= i64::MAX as u64 && before_cursor <= i64::MAX as u64,
+            "Invalid cursor"
+        );
+        let rows = self.client.query(
+            "SELECT cursor,recorded_ms,data FROM observation_evaluations WHERE deployment=$1 AND recorded_ms>=$2 AND recorded_ms<$3 AND (recorded_ms,cursor)<($4,$5) ORDER BY recorded_ms DESC,cursor DESC LIMIT $6",
+            &[
+                &deployment,
+                &(since_ms as i64),
+                &(until_ms as i64),
+                &(before_ms as i64),
+                &(before_cursor as i64),
+                &i64::from(limit),
+            ],
+        )?;
+        rows.into_iter()
+            .map(|r| {
+                Ok(crate::trend::Saved {
+                    cursor: r.get::<_, i64>(0) as u64,
+                    recorded_ms: r.get::<_, i64>(1).max(0) as u64,
+                    evaluation: serde_json::from_value(r.get(2))?,
+                })
+            })
+            .collect()
+    }
+
+    #[cfg(feature = "evaluations")]
+    fn scores_between(
+        &mut self,
+        deployment: &str,
+        since_ms: u64,
+        until_ms: u64,
+        (after_ms, after_cursor): (u64, u64),
+        limit: u16,
+    ) -> Result<Vec<crate::trend::Saved>> {
+        crate::query(deployment, None, 0, limit.max(1))?;
+        ensure!(
+            since_ms <= until_ms && until_ms <= i64::MAX as u64 && after_ms <= i64::MAX as u64,
+            "Invalid time window"
+        );
+        let rows = self.client.query(
+            "SELECT cursor,recorded_ms,data FROM observation_evaluations WHERE deployment=$1 AND recorded_ms>=$2 AND recorded_ms<$3 AND (recorded_ms,cursor)>($4,$5) ORDER BY recorded_ms,cursor LIMIT $6",
+            &[
+                &deployment,
+                &(since_ms as i64),
+                &(until_ms as i64),
+                &(after_ms as i64),
+                &(after_cursor as i64),
+                &i64::from(limit),
+            ],
+        )?;
+        rows.into_iter()
+            .map(|r| {
+                Ok(crate::trend::Saved {
+                    cursor: r.get::<_, i64>(0) as u64,
+                    recorded_ms: r.get::<_, i64>(1).max(0) as u64,
+                    evaluation: serde_json::from_value(r.get(2))?,
+                })
+            })
+            .collect()
+    }
+
     fn timeline(&mut self, q: &crate::query::Query) -> Result<crate::query::Page> {
         q.validate()?;
         let sessions: Vec<_> = q.scopes.iter().map(|s| s.session_hash.as_str()).collect();
@@ -434,6 +667,48 @@ impl Store for Postgres {
     ) -> Result<Vec<StoredStep>> {
         crate::query(deployment, session, after, limit)?;
         self.client.query("SELECT cursor,data FROM observation_steps WHERE deployment=$1 AND ($2::text IS NULL OR session_hash=$2) AND cursor>$3 ORDER BY cursor LIMIT $4",&[&deployment,&session,&(after as i64),&i64::from(limit)])?.into_iter().map(|r|Ok(StoredStep{cursor:r.get::<_,i64>(0) as u64,step:serde_json::from_value(r.get(1))?})).collect()
+    }
+    fn forget_session(&mut self, deployment: &str, session_hash: &str) -> Result<(u64, u64)> {
+        crate::query(deployment, Some(session_hash), 0, 1)?;
+        let mut tx = self.client.transaction()?;
+        let steps = tx.execute(
+            "DELETE FROM observation_steps WHERE deployment=$1 AND session_hash=$2",
+            &[&deployment, &session_hash],
+        )?;
+        let has_scores: bool = tx
+            .query_one(
+                "SELECT to_regclass('observation_evaluations') IS NOT NULL",
+                &[],
+            )?
+            .get(0);
+        let scores = if has_scores {
+            tx.execute(
+                "DELETE FROM observation_evaluations WHERE deployment=$1 AND session_hash=$2",
+                &[&deployment, &session_hash],
+            )?
+        } else {
+            0
+        };
+        // A saved report names the session and can quote it (a check's reason): it goes too.
+        #[cfg(feature = "evaluations")]
+        if tx
+            .query_one(
+                "SELECT to_regclass('observation_experiment_sessions') IS NOT NULL",
+                &[],
+            )?
+            .get::<_, bool>(0)
+        {
+            tx.execute(
+                "DELETE FROM observation_experiment_reports WHERE deployment=$1 AND experiment IN (SELECT experiment FROM observation_experiment_sessions WHERE deployment=$1 AND session_hash=$2)",
+                &[&deployment, &session_hash],
+            )?;
+            tx.execute(
+                "DELETE FROM observation_experiment_sessions WHERE deployment=$1 AND experiment NOT IN (SELECT experiment FROM observation_experiment_reports WHERE deployment=$1)",
+                &[&deployment],
+            )?;
+        }
+        tx.commit()?;
+        Ok((steps, scores))
     }
     fn prune(&mut self, deployment: &str, cutoff: u64, limit: u16) -> Result<u64> {
         crate::query(deployment, None, 0, limit)?;

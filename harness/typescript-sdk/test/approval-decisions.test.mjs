@@ -100,10 +100,17 @@ test("approval decisions, denial context, human fallback, grants and replay", {
   const session = await human.newSession();
   const denied = await session.send("Read the value.");
   const interruption = (await denied.result()).interruptions[0];
-  await session.send({type:"approval",interactionId:interruption.id,decision:"deny"});
+  await session.respond(interruption,{decision:"deny",reason:"Keep the generated file untouched."});
   assert.equal((await denied.result()).status, "completed");
   const humanEvents = []; for await (const item of denied.events()) humanEvents.push(item);
   assert.equal(humanEvents.find(e => e.approvalDecision)?.approvalDecision.verdict, "deny");
+  assert.equal(JSON.parse(working.at(-1).messages.findLast(m => m.role === "tool").content).reason, "Keep the generated file untouched.");
+  const protectedReason = await session.send("Read with a protected response.", {
+    guardrails:{userInput:[guard.regex({name:"filter-refusal",pattern:"WITHHELD"})]},
+  });
+  const protectedInterruption = (await protectedReason.result()).interruptions[0];
+  await session.respond(protectedInterruption,{decision:"deny",reason:"WITHHELD"});
+  assert.equal((await protectedReason.result()).status, "completed");
   assert.equal(JSON.parse(working.at(-1).messages.findLast(m => m.role === "tool").content).reason, "The user declined this action.");
   const grantRun = await session.send("Read once more.");
   const grantResult = await grantRun.result();
@@ -116,4 +123,37 @@ test("approval decisions, denial context, human fallback, grants and replay", {
   const grantEvents = []; for await (const item of granted.events()) grantEvents.push(item);
   assert.equal(grantEvents.find(e => e.approvalDecision)?.approvalDecision.origin, "session_grant");
   assert.equal(reviews.length, 4);
+
+  // Add another tool in the same namespace. Restart so the expanded catalog
+  // is present when the existing agent's runtime rehydrates.
+  await h.registerTools({namespace:"app",tools:{unrelated:{
+    description:"A tool the existing agent cannot call.",
+    inputSchema:{type:"object", properties:{}, additionalProperties:false},
+    execute:() => assert.fail("ungranted tool executed"),
+  }}});
+  const ref = session.reference();
+  const switching = await human.newSession();
+  const ask = await switching.run("Read the value.");
+  assert.equal(ask.status, "interrupted");
+  await assert.rejects(
+    switching.setApprovalMode({mode:"auto", reviewerModel:{provider:"Fixture",name:"judge"}}),
+    /Finish or cancel the current turn/,
+  );
+  await switching.send({type:"approval",interactionId:ask.interruptions[0].id,decision:"once"});
+  assert.equal((await switching.resume()).status, "completed");
+  await switching.setApprovalMode({mode:"auto", reviewerModel:{provider:"Fixture",name:"judge"}});
+  const switchRef = switching.reference();
+  await h.shutdown();
+  await start();
+  const restored = await h.resume(ref);
+  assert.equal((await restored.run("Read with the saved grant.")).status, "completed");
+  const exposed = working.at(-1).tools.map(tool => tool.function.name);
+  assert.ok(exposed.includes("app__probe"));
+  assert.ok(!exposed.includes("app__unrelated"));
+  const switched = await h.resume(switchRef);
+  verdict = "allow";
+  assert.equal((await switched.run("Read with LLM review.")).status, "completed");
+  assert.equal(reviews.length, 5);
+  await switched.setApprovalMode({mode:"always"});
+  assert.equal((await switched.run("Ask first again.")).status, "interrupted");
 });

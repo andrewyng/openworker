@@ -10,11 +10,16 @@ use serde_json::{json, Value};
 
 fn session() -> Session {
     Session {
+        workspace_id: None,
+        integrations: Default::default(),
         safety_models: Default::default(),
         compliance: None,
         safety: Default::default(),
         agent_team: None,
         environment: None,
+        loop_environment: None,
+        allow_workspace_reads: vec![],
+        allow_workspace_writes: vec![],
         managed_workspace: None,
         storage_revision: 0,
         approval_grants: vec![],
@@ -24,12 +29,15 @@ fn session() -> Session {
         model_provider: Default::default(),
         model_selection: None,
         reviewer_selection: None,
+        review_context_required: false,
         auto_approver_context: None,
         scripted: true,
         workspace: "/workspace".into(),
         coworker: "assistant-example".into(),
         bundle_digest: "bundle".into(),
         schema_digest: Some("schemas".into()),
+        tool_fingerprints: None,
+        tools_requiring_approval: Default::default(),
         history: vec![],
         interactions: vec![],
         turn: None,
@@ -42,12 +50,14 @@ fn session() -> Session {
         provider_blocked: false,
         compaction_action: None,
         permissions: Default::default(),
+        approval_mode_overridden: false,
         execution_backend: Default::default(),
         direct_processes: Default::default(),
         tool_policy: Default::default(),
         package: Default::default(),
         skills: vec![],
         loaded_skills: Default::default(),
+        retained_context: Default::default(),
         plan: None,
         schedules: vec![],
         resource_policy: Default::default(),
@@ -91,6 +101,7 @@ fn imported_history_and_turn_context_are_atomic_and_durable() {
     db.save(&s, "session_created", json!({})).unwrap();
     assert!(db.get(&s.id).unwrap().turn.is_none());
     let context = Context {
+        retained_context: None,
         content: None,
         instruction_addendum: Some("TURN_PRIVATE_CONTEXT".into()),
         auto_approver_context: Some("TURN_REVIEW_GUIDANCE".into()),
@@ -658,6 +669,6 @@ fn safety_schema_upgrade_preserves_existing_sessions_and_fences_old_readers() {
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 9); // Older runtimes accept only 7/8.
+    assert_eq!(version, 11); // Older runtimes accept only up to the version they knew.
     assert_eq!(store.events(&s.id, 0).unwrap().len(), 1);
 }

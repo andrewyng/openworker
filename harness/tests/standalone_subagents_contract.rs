@@ -17,7 +17,10 @@ pub fn create(db: &mut dyn StateStore) {
         .agent_team(&parent.id, "standalone_init", &options, None)
         .is_err());
     parent = db.get(&parent.id).unwrap();
-    parent.package.standalone_subagents = Some(openworker_runtime::subagents::Config::enabled());
+    parent.package.standalone_subagents = Some(openworker_runtime::subagents::Config {
+        limits: Some(serde_json::from_value(options["limits"].clone()).unwrap()),
+        ..openworker_runtime::subagents::Config::enabled()
+    });
     db.save(&parent, "enabled", json!({})).unwrap();
     db.agent_team(&parent.id, "standalone_init", &options, None)
         .unwrap();
@@ -281,8 +284,11 @@ pub fn sync_and_budget(db: &mut dyn StateStore) {
         )
         .unwrap();
     }
-    assert_eq!(snapshot(db).budget.model_calls, 2);
-    assert_eq!(snapshot(db).budget.reported_output_tokens, 20);
+    let parent_turn = db.get("parent-session").unwrap().turn.unwrap().id;
+    let doc = snapshot(db);
+    let shared = &doc.standalone.unwrap().turn_budgets[&parent_turn].budget;
+    assert_eq!(shared.model_calls, 2);
+    assert_eq!(shared.reported_output_tokens, 20);
     finish(db, &child, "completed");
     assert_eq!(
         snapshot(db).sequence,
@@ -316,4 +322,24 @@ pub fn sync_and_budget(db: &mut dyn StateStore) {
         .unwrap()
         .queue
         .is_empty());
+
+    finish(db, "parent-session", "completed");
+    let (next, _, _) = db
+        .accept("parent-session", "next-parent-turn", "Verify a second task")
+        .unwrap();
+    let next_turn = next.turn.unwrap().id;
+    assert_ne!(next_turn, parent_turn);
+    assert_eq!(
+        db.agent_team(
+            "parent-session",
+            "reserve_model",
+            &json!({"attempt_id":"next-attempt","output_tokens":8000}),
+            None,
+        )
+        .unwrap()["allowed"],
+        true
+    );
+    let scopes = snapshot(db).standalone.unwrap().turn_budgets;
+    assert_eq!(scopes[&next_turn].budget.model_calls, 1);
+    assert_eq!(scopes[&next_turn].budget.reported_output_tokens, 0);
 }

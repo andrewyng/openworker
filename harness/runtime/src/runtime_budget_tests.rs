@@ -516,6 +516,9 @@ async fn step_exhaustion_rejects_queued_effect_and_gets_one_summary() {
     assert_eq!(t.budget.model_calls, 1);
     assert!(t.budget.summary_started);
     assert_eq!(t.budget.stop_reason.as_deref(), Some("model_call_limit"));
+    let limit = t.budget.limit_reached().unwrap();
+    assert_eq!(limit.reason, "model_call_limit");
+    assert_eq!(limit.limits.max_model_calls, 1);
     assert_eq!(t.status, "completed");
     let e = rt.store.lock().unwrap().events(&sid, 0).unwrap();
     assert!(e
@@ -527,6 +530,11 @@ async fn step_exhaustion_rejects_queued_effect_and_gets_one_summary() {
             .filter(|e| e.kind == "turn_budget_exceeded")
             .count(),
         1
+    );
+    // Every call that sent a request reported its usage, the summary included.
+    assert_eq!(
+        e.iter().filter(|e| e.kind == "model_request").count(),
+        e.iter().filter(|e| e.kind == "model_usage").count()
     );
 }
 #[tokio::test]
@@ -572,6 +580,120 @@ async fn invalid_arguments_are_corrected_before_any_execution() {
     assert!(events
         .iter()
         .any(|e| e.kind == "tool_validation_failed" && e.data["executed"] == false));
+}
+#[tokio::test]
+async fn an_unknown_tool_is_refused_and_the_turn_goes_on() {
+    let (_tmp, rt, sid) = fixture(
+        model(
+            |n, _| match n {
+                0 => json!({"type":"function_call","call_id":"ghost","name":"files__format_disk","arguments":"{\"drive\":\"C:\"}"}),
+                1 => plan(0),
+                _ => message("Corrected and done"),
+            },
+            1,
+        ),
+        None,
+    )
+    .await;
+    rt.drive(&sid, Default::default(), vec![crate::planning::schema()])
+        .await
+        .unwrap();
+    let s = rt.store.lock().unwrap().get(&sid).unwrap();
+    // The model read the refusal, called a tool it has, and finished.
+    assert_eq!(s.plan.as_ref().unwrap().revision, 1);
+    let t = s.turn.as_ref().unwrap();
+    assert_eq!(t.status, "completed");
+    assert_eq!(t.budget.model_calls, 3);
+    assert_eq!(t.budget.validation_errors, 1);
+    assert_eq!(t.budget.consecutive_validation_errors, 0);
+    let events = rt.store.lock().unwrap().events(&sid, 0).unwrap();
+    let refused = events
+        .iter()
+        .find(|e| e.kind == "tool_finished" && e.data["call_id"] == "ghost")
+        .expect("the call is in the journal");
+    assert_eq!(refused.data["name"], "files__format_disk");
+    assert_eq!(refused.data["executed"], false);
+    assert_eq!(refused.data["result"]["code"], "tool_unbound");
+    // The error names what was asked for and what the agent can call instead.
+    let said = refused.data["result"]["message"].as_str().unwrap();
+    assert!(said.contains("no tool named files__format_disk"), "{said}");
+    assert!(said.contains("Tools it has: update_plan."), "{said}");
+    assert!(events.iter().any(|e| e.kind == "tool_validation_failed"
+        && e.data["code"] == "tool_unbound"
+        && e.data["executed"] == false));
+    // The call has its answer in the history, so the next model call starts from a whole
+    // exchange.
+    assert!(s.history.iter().any(|item| item["call_id"] == "ghost"
+        && item["output"]
+            .as_str()
+            .is_some_and(|o| o.contains("tool_unbound"))));
+}
+#[tokio::test]
+async fn repeated_unknown_tools_stop_with_summary() {
+    let (_tmp, rt, sid) = fixture(
+        model(
+            |n, i| {
+                if n < 5 {
+                    json!({"type":"function_call","call_id":format!("ghost-{n}"),"name":"files__format_disk","arguments":"{}"})
+                } else {
+                    assert!(i.contains("Tool argument correction limit"));
+                    message("Stopped: the tool does not exist.")
+                }
+            },
+            1,
+        ),
+        None,
+    )
+    .await;
+    rt.drive(&sid, Default::default(), vec![crate::planning::schema()])
+        .await
+        .unwrap();
+    let t = rt.store.lock().unwrap().get(&sid).unwrap().turn.unwrap();
+    assert_eq!(t.status, "completed");
+    assert_eq!(t.budget.validation_errors, 5);
+    assert!(t.budget.summary_started);
+    assert_eq!(
+        t.budget.stop_reason.as_deref(),
+        Some("argument_correction_limit")
+    );
+    let events = rt.store.lock().unwrap().events(&sid, 0).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.data["result"]["code"] == "tool_unbound")
+            .count(),
+        5
+    );
+}
+#[test]
+fn the_unknown_tool_error_lists_at_most_forty_names() {
+    let tools: Vec<Value> = (0..45)
+        .map(|n| json!({"name":format!("tool_{n}")}))
+        .collect();
+    let said = super::unbound_tool_message(&"x".repeat(500), &tools);
+    assert!(said.contains(&format!("no tool named {}. ", "x".repeat(120))));
+    assert!(said.contains("tool_39 and 5 more."), "{said}");
+    assert!(!said.contains("tool_40"));
+}
+#[tokio::test]
+async fn an_agent_with_no_tools_shows_no_tool_activity_for_an_unknown_tool() {
+    let (_tmp, rt, sid) = fixture(
+        model(
+            |_, _| json!({"type":"function_call","call_id":"ghost","name":"files__format_disk","arguments":"{}"}),
+            1,
+        ),
+        None,
+    )
+    .await;
+    let error = rt
+        .drive(&sid, Default::default(), vec![])
+        .await
+        .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("Model requested an unbound tool"));
+    let events = rt.store.lock().unwrap().events(&sid, 0).unwrap();
+    assert!(!events.iter().any(|e| e.kind == "tool_finished"));
 }
 #[tokio::test]
 async fn repeated_invalid_arguments_stop_with_summary() {
@@ -840,4 +962,86 @@ async fn resilience_stream_barrier_is_cancellable_before_any_completion() {
         rx.recv().await.is_none(),
         "No complete response after interruption"
     );
+}
+
+#[tokio::test]
+async fn retained_context_tracks_accepted_changes_and_survives_compaction() {
+    let (_tmp, rt, sid) = fixture(model(|_, _| message("Done"), 1), None).await;
+    rt.drive(&sid, Default::default(), vec![]).await.unwrap();
+    let context = |body: Option<&str>| {
+        let entries = body
+            .map(|text| json!({"project:s": {"label":"project skill · s","text":text}}))
+            .unwrap_or(json!({}));
+        crate::turn_options::Context::from_request(&json!({"retained_context": entries})).unwrap()
+    };
+    let accept = |id: &str, body| {
+        rt.store
+            .lock()
+            .unwrap()
+            .accept_with_context(&sid, id, "Hello", None, None, context(body))
+    };
+    let (first, created, _) = accept("one", Some("first")).unwrap();
+    assert!(created);
+    assert_eq!(
+        first.history.last().unwrap(),
+        &json!({"role":"user","content":"Hello"})
+    );
+    assert!(!accept("one", Some("first")).unwrap().1);
+    assert!(accept("one", Some("changed")).is_err());
+    assert!(accept("busy", Some("never delivered")).is_err());
+    for (key, body, expected) in [
+        ("two", Some("first"), 1),
+        ("edit", Some("changed"), 2),
+        ("remove", None, 3),
+        ("restore", Some("changed"), 4),
+    ] {
+        rt.drive(&sid, Default::default(), vec![]).await.unwrap();
+        let (session, _, _) = accept(key, body).unwrap();
+        assert_eq!(
+            session
+                .history
+                .iter()
+                .filter(|v| v["_runtime_notice"] == "retained_context")
+                .count(),
+            expected
+        );
+        let state = crate::compaction::State {
+            version: 1,
+            boundary: session.history.len() - 1,
+            source_items: session.history.len(),
+            summary: String::new(),
+            users: vec![],
+            dropped: 0,
+            working_state: String::new(),
+            trimmed: false,
+            model: "test".into(),
+        };
+        let compact = crate::compaction::outbound(&session.history, Some(&state));
+        let copies = compact
+            .iter()
+            .filter(|v| v["_context_hash"].is_string())
+            .collect::<Vec<_>>();
+        assert_eq!(copies.len(), usize::from(body.is_some()));
+        let early_cut = crate::compaction::State {
+            boundary: 1,
+            ..state
+        };
+        let compact = crate::compaction::outbound(&session.history, Some(&early_cut));
+        assert_eq!(
+            compact
+                .iter()
+                .filter(|v| v["_context_hash"].is_string())
+                .count(),
+            usize::from(body.is_some())
+        );
+        if let Some(body) = body {
+            assert_eq!(
+                copies[0]["_context_hash"],
+                crate::bundle::digest(body.as_bytes())
+            );
+        }
+        assert!(!serde_json::to_string(&session.history)
+            .unwrap()
+            .contains("never delivered"));
+    }
 }

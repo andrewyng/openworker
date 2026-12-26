@@ -102,6 +102,22 @@ def test_build_novita_client_uses_base_url(monkeypatch):
     assert captured["api_key"] == "sk-nov"
 
 
+def test_build_sarvam_client_uses_v2_and_its_own_key(monkeypatch):
+    captured: dict = {}
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr("openai.OpenAI", FakeOpenAI)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-must-not-leak")
+    monkeypatch.setenv("SARVAM_API_KEY", "sk-sarvam-env")
+    client = build_provider_client("sarvam", {}, secrets=None)
+    client._ensure_client()  # type: ignore[attr-defined]
+    assert captured["base_url"] == "https://api.sarvam.ai/v2"
+    assert captured["api_key"] == "sk-sarvam-env"
+
+
 # -- router routing -------------------------------------------------------------
 class _Recorder(ProviderClient):
     def __init__(self, name: str):
@@ -627,6 +643,11 @@ def test_set_provider_auto_adds_recommended_when_pulled(tmp_path, monkeypatch):
     from coworker.server.manager import SessionManager
 
     mgr = SessionManager(data_dir=tmp_path)
+    # This test supplies a pulled model, so also supply the live Ollama that serves it.
+    # Otherwise an ambient provider key keeps the current default and the picker
+    # correctly hides the unreachable Ollama model.
+    monkeypatch.setattr(mgr, "_ollama_alive", lambda: True)
+    monkeypatch.setattr(mgr, "_ollama_models", lambda: [])
     monkeypatch.setattr(  # pretend the recommended model is pulled
         mgr,
         "_suggested_models",

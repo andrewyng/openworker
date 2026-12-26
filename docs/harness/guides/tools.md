@@ -75,6 +75,58 @@ Callbacks use the application's privileges. For scoped filesystem operations,
 see the complete [file-organizer tools](../../../skills/openworker-harness-builder/assets/local-script/file-tools.mjs)
 and [Node example](../../../skills/openworker-harness-builder/references/local-script.md).
 
+**Changing a tool.** A saved session keeps the exact tools it started with, so it can be
+resumed and audited as it ran. When your app registers a tool under a name the state folder
+already has, with another description or input schema, the registration is refused with the
+tool's name, what changed, and the ways out: register it under a new name (and give the agent
+a new name if it must use it), start with a new state folder, or set
+`toolFingerprinting: false` while developing. A new `version` alone does not allow the change.
+The same tool registered twice on one harness is refused by the SDK first.
+
+## Report a failure from an application callback
+
+A callback can fail in two ways, and the harness treats them differently.
+
+| The callback | The model sees | The run |
+|---|---|---|
+| Declares the failure with `ToolFailure` | The message, as the error result of that call | Continues. The model can try something else |
+| Throws or returns any other error, panics, or times out | Nothing from the error | Ends as failed. The harness cannot tell whether the action happened, and never retries it |
+
+Use `ToolFailure` when the tool ran, could not do what was asked, and the reason is safe
+to show: a file that does not exist, a value outside the allowed range. Keep everything
+else as an ordinary error, so a stack trace or a secret in an error text never reaches the
+model.
+
+<!-- sdk-tabs -->
+### TypeScript
+
+```typescript
+import { access } from 'node:fs/promises';
+import { ToolFailure } from '@openworkerai/harness-sdk';
+
+// Call it inside execute(), with the resolved folder and the path the model gave.
+async function requireFolder(folder: string, path: string): Promise<void> {
+  try { await access(folder); } catch { throw new ToolFailure(`Folder not found: ${path}`); }
+}
+```
+
+### Rust
+
+```rust
+use openworker_sdk::ToolFailure;
+// Inside the handler:
+if !folder.exists() {
+    return Err(ToolFailure::new(format!("Folder not found: {path}")).into());
+}
+```
+
+<!-- /sdk-tabs -->
+
+Requires a host advertising `application_tool_failures`; an older host treats a declared
+failure like any other error. The host cuts the message to 500 characters and masks common
+credential shapes. The call is recorded with the error result, so `tool_finished` and the
+run record show a failed call rather than one with no result.
+
 ## Connect an MCP server
 
 Connect a trusted remote server or launch a local executable before creating the
@@ -121,6 +173,23 @@ OpenShell does not move arbitrary Node callbacks into its sandbox.
 For external services, keep endpoints and credentials in trusted registration
 configuration. Guardrails may inspect selected arguments/results, and authorization
 still runs before execution. See [Guardrails guide](guardrails.md).
+
+## File access outside the workspace
+
+Set `neverAllowReadWriteOutsideWorkspace: true` on a TypeScript agent or
+cluster `RuntimeProfile` to reject outside-workspace file calls before approval.
+In Rust, use `Agent::never_allow_read_write_outside_workspace(true)` or the
+matching runtime profile field. The default is `false` with and without OpenShell.
+A child inherits a stricter setting from its parent.
+
+With OpenShell and the LLM reviewer enabled, the first-party
+`coding.read_file`, `coding.write_file` and `coding.edit_file` tools can request
+an exact absolute path. The reviewer sees the path, operation and that it falls
+outside the workspace-relative scope. Approval covers one call and is subject
+to the sandbox filesystem policy. Outside writes require an existing parent
+directory. Unsandboxed built-in file tools and workspace-provider file tools
+continue to use workspace-relative paths. Shell commands use the execution
+environment's filesystem policy.
 
 ## Correlate tool activity in your UI
 

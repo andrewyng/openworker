@@ -53,6 +53,8 @@ pub struct Interaction {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steering: Vec<SteeringNotice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_error: Option<crate::provider::Diagnostic>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -89,6 +91,12 @@ pub struct Turn {
     pub reviewer_denials: u32,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SteeringNotice {
+    pub id: String,
+    pub digest: String,
+    pub text: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TurnObservation {
     pub first_started_at_ms: u64,
     pub last_segment: crate::telemetry::TraceContext,
@@ -103,6 +111,20 @@ pub fn now_ms() -> u64 {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
+    /// Private execution binding selected only by service admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_environment: Option<crate::environment::Binding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_workspace_reads: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_workspace_writes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::integrations::Admission::is_empty"
+    )]
+    pub integrations: crate::integrations::Admission,
     #[serde(default)]
     pub safety_models: std::collections::BTreeMap<String, crate::connections::Selection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -132,6 +154,8 @@ pub struct Session {
     pub model_selection: Option<crate::connections::Selection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer_selection: Option<crate::connections::Selection>,
+    #[serde(default)]
+    pub review_context_required: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_approver_context: Option<String>,
     #[serde(default)]
@@ -140,6 +164,11 @@ pub struct Session {
     pub coworker: String,
     pub bundle_digest: String,
     pub schema_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_fingerprints: Option<std::collections::BTreeMap<String, String>>,
+    /// A changed definition needs a fresh decision before approval shortcuts apply.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub tools_requiring_approval: std::collections::BTreeSet<String>,
     // Canonical items live in append-only rows, never in session metadata.
     #[serde(default, skip_serializing)]
     pub history: Vec<Value>,
@@ -162,6 +191,8 @@ pub struct Session {
     pub compaction_action: Option<String>,
     #[serde(default)]
     pub permissions: crate::permissions::Config,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approval_mode_overridden: bool,
     #[serde(default)]
     pub execution_backend: crate::execution::Backend,
     #[serde(default)]
@@ -172,6 +203,9 @@ pub struct Session {
     pub package: crate::package::Manifest,
     #[serde(default)]
     pub skills: Vec<String>,
+    /// Key to (content digest, display label), committed with the corresponding history entry.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub retained_context: std::collections::BTreeMap<String, (String, String)>,
     #[serde(default)]
     pub loaded_skills: std::collections::BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,6 +257,20 @@ pub struct Event {
 /// the runtime safe for shared workers. `recover` may only touch sessions owned
 /// exclusively by this store instance. No automatic replay of tool effects.
 pub trait StateStore: Send {
+    fn claim_conversation(&mut self, _now: i64) -> Result<Option<crate::conversation::Job>> {
+        Ok(None)
+    }
+    fn settle_conversation(&mut self, _result: crate::conversation::Settlement) -> Result<()> {
+        bail!("Conversation delivery unsupported")
+    }
+    fn conversation_health(&self, _sid: &str) -> Result<Value> {
+        bail!("Conversation delivery unsupported")
+    }
+    /// Stable, store-assigned app owner for cluster policies.
+    fn session_app(&self, _sid: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     fn supports_input_attachments(&self) -> bool {
         false
     }
@@ -240,12 +288,84 @@ pub trait StateStore: Send {
         Ok(self.metadata(sid)?.turn.is_some_and(|t| t.id == tid))
     }
 
+    /// Turns across sessions, newest first: when each started and ended, its status and
+    /// its agent.
+    fn list_runs(&self, _query: &RunQuery) -> Result<Vec<RunRow>> {
+        bail!("Listing runs is not offered by this store")
+    }
+
+    /// Delete a session's journal: its entries, conversation, attempts, submissions and
+    /// attachments, with those of the helpers (sub-agents) it started and its agent team's
+    /// record. Refused, in words, while it or a helper is running, for a helper alone, for
+    /// a member of a team, and under compliance capture.
+    fn delete_session(&mut self, _sid: &str) -> Result<DeletedSession> {
+        bail!("Deleting sessions is not offered by this store")
+    }
+
+    /// The text the user sent to start a turn, as the journal kept it.
+    fn turn_request(&self, _sid: &str, _tid: &str) -> Result<Option<String>> {
+        bail!("Reading a turn's request is not offered by this store")
+    }
+
+    /// Labels: a JSON object of names and values, checked by the caller. A session's labels
+    /// replace its earlier ones.
+    fn set_session_labels(&mut self, _sid: &str, _labels: &str) -> Result<()> {
+        bail!("Labels are not offered by this store")
+    }
+    fn session_labels(&self, _sid: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+    /// The labels of the turn a send starts, kept before the turn is accepted. A send made
+    /// again with the same submission keeps the first.
+    fn put_send_labels(&mut self, _sid: &str, _submission_id: &str, _labels: &str) -> Result<()> {
+        bail!("Labels are not offered by this store")
+    }
+    fn turn_labels(&self, _sid: &str, _tid: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+    /// Replaces a turn's labels. `false` when the journal has no request for the turn.
+    fn set_turn_labels(&mut self, _sid: &str, _tid: &str, _labels: &str) -> Result<bool> {
+        bail!("Labels are not offered by this store")
+    }
+
+    /// Who the app said stopped a turn (`user`, `timeout`), kept when it cancels the turn. The
+    /// first one given is kept. A store without it forgets it: a stop is never refused for it.
+    fn set_turn_stop(&mut self, _sid: &str, _tid: &str, _by: &str) -> Result<()> {
+        Ok(())
+    }
+    fn turn_stop(&self, _sid: &str, _tid: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    /// Sessions whose last journal entry was saved before `cutoff_ms`, oldest first.
+    /// Sessions with no time on their last entry are left out.
+    fn sessions_idle_before(&self, _cutoff_ms: i64, _limit: usize) -> Result<Vec<String>> {
+        bail!("Listing idle sessions is not offered by this store")
+    }
+
+    /// The entries of one turn of these kinds, oldest first, with the time each was saved.
+    /// `span` is the turn's first entry and its last, or `None` while it runs.
+    fn turn_entries(
+        &self,
+        _sid: &str,
+        _tid: &str,
+        _span: (i64, Option<i64>),
+        _kinds: &[&str],
+    ) -> Result<Vec<TimedEntry>> {
+        bail!("Reading a turn's entries by kind is not offered by this store")
+    }
+
     fn observation_children(
         &self,
         _sid: &str,
         _tid: &str,
     ) -> Result<Vec<crate::observation_links::ChildLink>> {
         bail!("Spawn trace queries unsupported")
+    }
+    /// Metadata for sessions that may hold pending observer receipts. Adapters
+    /// with an outbox table should narrow this so idle observer passes stay cheap.
+    fn observer_sessions(&self) -> Result<Vec<Session>> {
+        self.list_metadata()
     }
     fn pending_observers(&self, _sid: &str) -> Result<Vec<Value>> {
         Ok(vec![])
@@ -295,6 +415,16 @@ pub trait StateStore: Send {
         _call: Option<(&str, &Value)>,
     ) -> Result<Value> {
         bail!("Agent team storage unavailable")
+    }
+    fn supports_memory_management(&self) -> bool {
+        false
+    }
+    fn manage_memory(
+        &mut self,
+        _sid: &str,
+        _command: crate::assistant_tools::MemoryCommand,
+    ) -> Result<crate::assistant_tools::MemoryBank> {
+        bail!("This storage adapter does not support application memory management")
     }
     fn assistant_call(
         &mut self,
@@ -460,9 +590,97 @@ pub trait StateStore: Send {
     fn recover(&mut self) -> Result<()>;
 }
 
+/// The most turns one page of [`StateStore::list_runs`] gives.
+pub const MAX_RUN_PAGE: usize = 500;
+/// The most entries [`StateStore::turn_entries`] gives for one turn.
+pub const MAX_TURN_ENTRIES: usize = 20_000;
+
+/// Which turns to list. Every field narrows the list; none lists every turn.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunQuery {
+    /// Only turns started before this cursor (a row's `cursor`): the next page.
+    #[serde(default)]
+    pub before: Option<i64>,
+    /// Only turns started at or after this time, and before `until_ms`. Turns saved before
+    /// the journal kept times have none, and are left out by either.
+    #[serde(default)]
+    pub since_ms: Option<i64>,
+    #[serde(default)]
+    pub until_ms: Option<i64>,
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// `completed`, `failed`, `cancelled`, ..., or `running` for a turn that has not ended.
+    #[serde(default)]
+    pub status: Option<String>,
+    pub limit: usize,
+}
+/// One turn in a list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunRow {
+    /// Pass as `before` for the next page.
+    pub cursor: i64,
+    pub session_id: String,
+    pub turn_id: String,
+    pub agent: Option<String>,
+    pub started_ms: Option<i64>,
+    pub ended_ms: Option<i64>,
+    /// The status the turn ended with; `None` while it runs.
+    pub status: Option<String>,
+    /// The model the session was set to use.
+    pub model: Option<String>,
+    pub workspace: Option<String>,
+    /// The session is a member of an agent team.
+    pub team_member: bool,
+    /// The turn's last entry, once it ended.
+    pub end_cursor: Option<i64>,
+}
+/// What deleting a session did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedSession {
+    pub deleted: bool,
+    /// Journal entries deleted, of every session deleted.
+    pub entries: usize,
+    /// Why the session was kept, when it was.
+    pub refused: Option<String>,
+    /// Every session deleted: the one asked for first, then the helpers (sub-agents) it
+    /// started, which go with it.
+    #[serde(default)]
+    pub sessions: Vec<String>,
+    /// For a helper's session, kept: the conversation that started it. Deleting that one
+    /// deletes the helper too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<String>,
+}
+impl DeletedSession {
+    fn refused(why: impl Into<String>) -> Self {
+        Self {
+            deleted: false,
+            entries: 0,
+            refused: Some(why.into()),
+            sessions: vec![],
+            part_of: None,
+        }
+    }
+}
+
+/// A journal entry with the time it was saved, when the journal kept one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TimedEntry {
+    pub id: i64,
+    pub kind: String,
+    pub data: Value,
+    pub created_ms: Option<i64>,
+}
+
 pub type SharedStore = std::sync::Arc<std::sync::Mutex<Box<dyn StateStore>>>;
 #[path = "scoped_store.rs"]
 mod scoped_store;
+#[cfg(test)]
+#[path = "store_times_tests.rs"]
+mod times_tests;
 pub use scoped_store::ScopedStore;
 
 pub struct Store {
@@ -486,6 +704,99 @@ pub fn terminal(s: &str) -> bool {
     )
 }
 
+/// The milliseconds since 1970 when a journal entry was saved, by the database's clock.
+const NOW_MS: &str =
+    "CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)";
+
+/// Schema 10: each journal entry keeps the time it was saved (`created_ms`), set in the same
+/// commit, so no writer has to name it: by the column's default in a journal made with
+/// times, by a trigger in one that gained the column later. Entries saved before the change
+/// have none. Two partial indexes find turn starts and ends across sessions; they hold only
+/// those entries, so other writes do not pay for them.
+fn journal_times(db: &Connection) -> Result<()> {
+    let has_time: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('events') WHERE name='created_ms')",
+        [],
+        |r| r.get(0),
+    )?;
+    db.execute_batch(&format!(
+        "BEGIN IMMEDIATE;
+        {}
+        CREATE TRIGGER IF NOT EXISTS event_times AFTER INSERT ON events WHEN NEW.created_ms IS NULL
+            BEGIN UPDATE events SET created_ms={NOW_MS} WHERE id=NEW.id; END;
+        CREATE INDEX IF NOT EXISTS turn_starts ON events(id) WHERE kind='turn_accepted';
+        CREATE INDEX IF NOT EXISTS turn_ends ON events(session_id,turn_id) WHERE kind='turn_completed';
+        CREATE TABLE IF NOT EXISTS session_labels(session_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS send_labels(session_id TEXT, submission_id TEXT, data TEXT NOT NULL, PRIMARY KEY(session_id,submission_id));
+        CREATE TABLE IF NOT EXISTS turn_stops(session_id TEXT, turn_id TEXT, by TEXT NOT NULL, PRIMARY KEY(session_id,turn_id));
+        PRAGMA user_version=11;
+        COMMIT;",
+        if has_time { "" } else { "ALTER TABLE events ADD COLUMN created_ms INTEGER;" }
+    ))?;
+    Ok(())
+}
+
+/// Another program holds a state folder's lock: one harness at a time can use a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateInUse {
+    /// The state folder, as the app gave it.
+    pub dir: String,
+    /// The process that holds it, as that process wrote in `runtime.owner`, when it did.
+    pub pid: Option<u32>,
+}
+impl std::fmt::Display for StateInUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let by = self
+            .pid
+            .map(|pid| format!(" (process {pid})"))
+            .unwrap_or_default();
+        write!(
+            f,
+            "The state folder {} is in use by another program{by}: one harness at a time can use a state folder. Close that program, or start this one with another state folder.",
+            self.dir
+        )
+    }
+}
+impl std::error::Error for StateInUse {}
+
+/// Takes the lock of a state folder through its open `runtime.lock`, and notes this
+/// process in `runtime.owner` so a program refused later can say who holds it.
+pub fn lock_state(root: &Path, lock: &std::fs::File) -> Result<()> {
+    let owner = root.join("runtime.owner");
+    if let Err(error) = lock.try_lock_exclusive() {
+        // Only "another program holds it" is in use; a folder whose lock cannot be taken at
+        // all (a network drive without locks, say) says so in its own words.
+        let contended = fs2::lock_contended_error();
+        let same = match (error.raw_os_error(), contended.raw_os_error()) {
+            (Some(a), Some(b)) => a == b,
+            _ => error.kind() == contended.kind(),
+        };
+        if !same {
+            return Err(anyhow::Error::new(error).context(format!(
+                "The state folder {} could not be locked",
+                root.display()
+            )));
+        }
+        let pid = crate::bundle::read_limited(&owner, 64)
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+            .and_then(|v| v["pid"].as_u64())
+            .and_then(|pid| u32::try_from(pid).ok());
+        return Err(StateInUse {
+            dir: root.display().to_string(),
+            pid,
+        }
+        .into());
+    }
+    // Only a note: a folder whose owner cannot be written is still locked. A link in its
+    // place is not followed: the note is written in the folder, or not at all.
+    let linked = std::fs::symlink_metadata(&owner).is_ok_and(|m| crate::platform::linked(&m));
+    if !linked {
+        let _ = std::fs::write(&owner, json!({"pid": std::process::id()}).to_string());
+    }
+    Ok(())
+}
+
 impl Store {
     pub fn open(root: &Path) -> Result<Self> {
         let path = root.join("runtime.sqlite3");
@@ -498,7 +809,7 @@ impl Store {
                 [],
                 |r| r.get(0),
             )?;
-            if !(matches!(version, 7..=9) || version == 0 && tables == 0) {
+            if !(matches!(version, 7..=11) || version == 0 && tables == 0) {
                 bail!("Incompatible runtime state schema {version}; use a fresh state directory. M1 migration is intentionally unsupported; existing data was not reset.");
             }
         }
@@ -509,14 +820,19 @@ impl Store {
             .create(true)
             .truncate(false)
             .open(root.join("runtime.lock"))?;
-        lock.try_lock_exclusive()
-            .context("Another runtime owns this state directory")?;
+        lock_state(root, &lock)?;
         let db = Connection::open(path)?;
         Self::initialize(db, Some(lock))
     }
     /// The identical transactional adapter, with no session data written to disk.
     pub fn memory() -> Result<Self> {
         Self::initialize(Connection::open_in_memory()?, None)
+    }
+    pub fn configure_observer_capture(
+        &self,
+        policies: crate::integrations::Policies,
+    ) -> Result<()> {
+        sqlite_observers::install_hook_selector(&self.db, policies)
     }
     fn initialize(db: Connection, lock: Option<std::fs::File>) -> Result<Self> {
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
@@ -525,10 +841,13 @@ impl Store {
             CREATE TABLE IF NOT EXISTS history(session_id TEXT NOT NULL,seq INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(session_id,seq));
             CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,turn_id TEXT NOT NULL,status TEXT NOT NULL,text TEXT NOT NULL,truncated INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS submissions(session_id TEXT, submission_id TEXT, text TEXT, turn_id TEXT, PRIMARY KEY(session_id,submission_id));
-            CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT NOT NULL, turn_id TEXT,kind TEXT NOT NULL,data TEXT NOT NULL);
-            CREATE INDEX IF NOT EXISTS session_events ON events(session_id,id);
-            PRAGMA user_version=9;
             COMMIT;")?;
+        // A new journal is made with entry times; an older one gains them in `journal_times`.
+        db.execute_batch(&format!(
+            "CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT NOT NULL, turn_id TEXT,kind TEXT NOT NULL,data TEXT NOT NULL,created_ms INTEGER DEFAULT ({NOW_MS}));
+            CREATE INDEX IF NOT EXISTS session_events ON events(session_id,id);"
+        ))?;
+        journal_times(&db)?;
         if cfg!(feature = "attachments") {
             db.execute_batch("CREATE TABLE IF NOT EXISTS input_attachments(session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,id TEXT NOT NULL,metadata TEXT NOT NULL,data BLOB NOT NULL,sealed INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL,referenced INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(session_id,id))")?;
         }
@@ -536,6 +855,7 @@ impl Store {
         sqlite_assistant::migrate(&db)?;
         sqlite_agent_team::migrate(&db)?;
         sqlite_compliance::initialize(&db)?;
+        db.execute_batch(crate::conversation::SCHEMA)?;
         sqlite_observers::initialize(&db)?;
         Ok(Self { db, _lock: lock })
     }
@@ -571,7 +891,7 @@ impl Store {
         rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
     }
     pub fn recent_messages(&self, sid: &str) -> Result<(Vec<Value>, bool)> {
-        let predicate = "session_id=? AND (json_extract(data,'$.role')='user' OR json_extract(data,'$.type')='message')";
+        let predicate = "session_id=? AND json_extract(data,'$._runtime_notice') IS NOT 'retained_context' AND (json_extract(data,'$.role')='user' OR json_extract(data,'$.type')='message')";
         let count: usize = self.db.query_row(
             &format!("SELECT COUNT(*) FROM history WHERE {predicate}"),
             [sid],
@@ -644,6 +964,18 @@ impl Store {
             kind: kind.into(),
             data,
         };
+        for reference in crate::conversation::pending(s, &event)? {
+            tx.execute(
+                crate::conversation::INSERT,
+                params![
+                    s.id,
+                    reference.dest,
+                    event.event_id,
+                    serde_json::to_string(&reference)?,
+                    reference.turn.is_some()
+                ],
+            )?;
+        }
         tx.commit()?;
         Ok(event)
     }
@@ -904,6 +1236,7 @@ impl Store {
             let event: Value = serde_json::from_str(&raw)?;
             // Return the original durable identity without altering current session state.
             s.turn = Some(Turn {
+                steering: vec![],
                 provider_error: None,
                 instruction_addendum: context.instruction_addendum.clone(),
                 auto_approver_context: context.auto_approver_context.clone(),
@@ -960,6 +1293,19 @@ impl Store {
             input["_runtime_notice"] = json!("team_delivery");
             input["_team_delivery"] = delivery;
         }
+        let changes = context
+            .retained_context
+            .as_ref()
+            .map(|entries| crate::turn_options::reconcile(&mut s, entries))
+            .unwrap_or_default();
+        let tx = self.db.transaction()?;
+        if s.package.memory && s.integrations.memory_provider.is_none() {
+            let bank = sqlite_assistant::load_bank(&tx, &crate::assistant_tools::scope(&s))?;
+            crate::turn_options::reconcile_memory(&mut s, &bank);
+        }
+        if !s.integrations.conversation_sinks.is_empty() {
+            s.integrations.capture_start = Some(s.history.len());
+        }
         s.history.push(input);
         // A bookkeeping decision belongs to the old turn, not the next task.
         s.compaction_action = None;
@@ -967,6 +1313,7 @@ impl Store {
             member.waiting = None;
         }
         s.turn = Some(Turn {
+            steering: vec![],
             provider_error: None,
             instruction_addendum: context.instruction_addendum.clone(),
             auto_approver_context: context.auto_approver_context.clone(),
@@ -988,7 +1335,6 @@ impl Store {
             continuations: 0,
             reviewer_denials: 0,
         });
-        let tx = self.db.transaction()?;
         sqlite_agent_team::ensure_admission(&tx, &s)?;
         if let Some(parts) = &context.content {
             for part in parts {
@@ -1013,22 +1359,21 @@ impl Store {
             params![serde_json::to_string(&s)?, sid],
         )?;
         let tid = s.turn.as_ref().unwrap().id.clone();
+        let mut accepted = json!({"limits":limits,"safety":safety,"context_digest":context_digest});
+        if !changes.is_empty() {
+            accepted["context_changes"] = json!(changes);
+            accepted["retained_keys"] = json!(s.retained_context.keys().collect::<Vec<_>>());
+        }
         tx.execute(
             "INSERT INTO events(session_id,turn_id,kind,data) VALUES(?,?,?,?)",
-            params![
-                sid,
-                tid,
-                "turn_accepted",
-                json!({"limits":limits,"safety":safety,"context_digest":context_digest})
-                    .to_string()
-            ],
+            params![sid, tid, "turn_accepted", accepted.to_string()],
         )?;
         let e = Event {
             event_id: tx.last_insert_rowid(),
             session_id: sid.into(),
             turn_id: Some(tid),
             kind: "turn_accepted".into(),
-            data: json!({"limits":limits,"safety":safety,"context_digest":context_digest}),
+            data: accepted,
         };
         tx.commit()?;
         Ok((s, true, Some(e)))
@@ -1128,8 +1473,383 @@ impl Store {
 }
 
 impl StateStore for Store {
+    fn claim_conversation(&mut self, now: i64) -> Result<Option<crate::conversation::Job>> {
+        use crate::conversation::*;
+        let next = self
+            .db
+            .query_row(READY, [now], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i32>(4)?,
+                ))
+            })
+            .optional()?;
+        let Some((sid, dest, seq, raw, attempt)) = next else {
+            return Ok(None);
+        };
+        let Ok(reference) = serde_json::from_str::<Reference>(&raw) else {
+            self.db.execute(GAP, params![sid, dest, seq])?;
+            return Ok(None);
+        };
+        let mut s = self.metadata(&sid)?;
+        s.history = self
+            .db
+            .prepare(HISTORY)?
+            .query_map(
+                params![sid, reference.first as i64, reference.end as i64],
+                |r| r.get::<_, String>(0),
+            )?
+            .map(|r| Ok(serde_json::from_str(&r?)?))
+            .collect::<Result<Vec<_>>>()?;
+        let Ok(job) = reference.job(&s, seq, attempt) else {
+            self.db.execute(GAP, params![sid, dest, seq])?;
+            return Ok(None);
+        };
+        self.db.execute(
+            &CLAIM.replace('$', "?"),
+            params![sid, dest, seq, now + 30000, job.lease],
+        )?;
+        Ok(Some(job))
+    }
+    fn settle_conversation(&mut self, r: crate::conversation::Settlement) -> Result<()> {
+        use crate::conversation::*;
+        let tx = self.db.transaction()?;
+        let changed = tx.execute(
+            &SETTLE.replace('$', "?"),
+            params![r.sid, r.dest, r.seq, r.state, r.due, r.lease],
+        )?;
+        if changed == 1 && r.state == "sent" {
+            tx.execute(PRUNE, params![r.sid, r.dest, r.seq])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    fn conversation_health(&self, sid: &str) -> Result<Value> {
+        let mut q = self.db.prepare(crate::conversation::HEALTH)?;
+        let mut counts = json!({"pending":0,"blocked":0,"sent":0});
+        for row in q.query_map([sid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (state, n) = row?;
+            counts[state] = json!(n);
+        }
+        Ok(counts)
+    }
+    fn supports_memory_management(&self) -> bool {
+        true
+    }
+    fn manage_memory(
+        &mut self,
+        sid: &str,
+        command: crate::assistant_tools::MemoryCommand,
+    ) -> Result<crate::assistant_tools::MemoryBank> {
+        self.manage_session_memory(sid, command)
+    }
     fn supports_input_attachments(&self) -> bool {
         cfg!(feature = "attachments")
+    }
+
+    fn delete_session(&mut self, sid: &str) -> Result<DeletedSession> {
+        let s = self.metadata(sid)?;
+        // A conversation with helpers (sub-agents) is deleted with them: the helpers worked
+        // on what the user asked and were told about it, so nothing of it is left behind.
+        // The team record and its messages go too. A helper alone is not deleted: the team
+        // would point at a conversation that is gone.
+        let mut family = vec![(sid.to_owned(), None::<String>)];
+        let mut team = None;
+        if let Some(member) = &s.agent_team {
+            let raw: Option<String> = self
+                .db
+                .query_row(
+                    "SELECT data FROM agent_teams WHERE id=?",
+                    [&member.team_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let doc: crate::agent_team::Document =
+                serde_json::from_str(&raw.context("The session's agent team record is missing")?)?;
+            if member.agent_id != doc.lead {
+                let lead = doc.roster.instance(&doc.lead).map(|i| i.session_id.clone());
+                let mut kept = DeletedSession::refused(match &lead {
+                    Some(lead) => format!(
+                        "the session is a helper (sub-agent `{}`) of conversation `{lead}`; delete that conversation, and its helpers go with it",
+                        member.agent_id
+                    ),
+                    None => format!(
+                        "the session is a helper (sub-agent `{}`) of another conversation",
+                        member.agent_id
+                    ),
+                });
+                kept.part_of = lead;
+                return Ok(kept);
+            }
+            for helper in doc.roster.instances() {
+                if helper.agent_id == doc.lead {
+                    continue;
+                }
+                if helper.phase == crate::team_coordination::Phase::Reserved {
+                    return Ok(DeletedSession::refused(format!(
+                        "its helper `{}` is still starting",
+                        helper.agent_id
+                    )));
+                }
+                family.push((helper.session_id.clone(), Some(helper.agent_id.clone())));
+            }
+            team = Some(doc.id);
+        }
+        let table = |name: &str| -> Result<bool> {
+            Ok(self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)",
+                [name],
+                |r| r.get(0),
+            )?)
+        };
+        let teams = table("team_members")?;
+        let mut present = vec![];
+        for (id, helper) in &family {
+            let whose = |why: &str| match helper {
+                Some(agent) => format!("its helper `{agent}` {why}"),
+                None => format!("the session {why}"),
+            };
+            // A helper whose session was never made has nothing to delete.
+            let Ok(member) = self.metadata(id) else {
+                continue;
+            };
+            if member.turn.as_ref().is_some_and(|t| !terminal(&t.status)) {
+                return Ok(DeletedSession::refused(whose(
+                    "has a turn that has not ended",
+                )));
+            }
+            let raw: String =
+                self.db
+                    .query_row("SELECT data FROM sessions WHERE id=?", [id], |r| r.get(0))?;
+            let raw: Value = serde_json::from_str(&raw)?;
+            if raw.get("compliance").is_some_and(Value::is_object) {
+                return Ok(DeletedSession::refused(whose(
+                    "is under compliance capture, whose records have their own retention",
+                )));
+            }
+            if teams
+                && self.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM team_members WHERE session_id=?)",
+                    [id],
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
+                return Ok(DeletedSession::refused(whose("belongs to a team")));
+            }
+            present.push(id.clone());
+        }
+        let mut tables = vec!["events", "history", "attempts", "submissions"];
+        for optional in [
+            "safety_observers",
+            "team_cancels",
+            "input_attachments",
+            "session_labels",
+            "send_labels",
+            "turn_stops",
+        ] {
+            if table(optional)? {
+                tables.push(optional);
+            }
+        }
+        let messages = table("agent_team_messages")?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut entries = 0;
+        for id in &present {
+            for name in &tables {
+                let n = tx.execute(&format!("DELETE FROM {name} WHERE session_id=?"), [id])?;
+                if *name == "events" {
+                    entries += n;
+                }
+            }
+            tx.execute("DELETE FROM sessions WHERE id=?", [id])?;
+        }
+        if let Some(team) = &team {
+            tx.execute("DELETE FROM agent_teams WHERE id=?", [team])?;
+            if messages {
+                tx.execute("DELETE FROM agent_team_messages WHERE team=?", [team])?;
+            }
+        }
+        tx.commit()?;
+        Ok(DeletedSession {
+            deleted: true,
+            entries,
+            refused: None,
+            sessions: present,
+            part_of: None,
+        })
+    }
+
+    fn set_session_labels(&mut self, sid: &str, labels: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO session_labels(session_id,data) VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET data=excluded.data",
+            params![sid, labels],
+        )?;
+        Ok(())
+    }
+    fn session_labels(&self, sid: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT data FROM session_labels WHERE session_id=?",
+                params![sid],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+    fn put_send_labels(&mut self, sid: &str, submission_id: &str, labels: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO send_labels(session_id,submission_id,data) VALUES(?,?,?)",
+            params![sid, submission_id, labels],
+        )?;
+        Ok(())
+    }
+    fn turn_labels(&self, sid: &str, tid: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT l.data FROM submissions s JOIN send_labels l ON l.session_id=s.session_id AND l.submission_id=s.submission_id
+                 WHERE s.session_id=? AND s.turn_id=? ORDER BY s.rowid LIMIT 1",
+                params![sid, tid],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+    fn set_turn_stop(&mut self, sid: &str, tid: &str, by: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO turn_stops(session_id,turn_id,by) VALUES(?,?,?)",
+            params![sid, tid, by],
+        )?;
+        Ok(())
+    }
+    fn turn_stop(&self, sid: &str, tid: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT by FROM turn_stops WHERE session_id=? AND turn_id=?",
+                params![sid, tid],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+    fn set_turn_labels(&mut self, sid: &str, tid: &str, labels: &str) -> Result<bool> {
+        let submission: Option<String> = self
+            .db
+            .query_row(
+                "SELECT submission_id FROM submissions WHERE session_id=? AND turn_id=? ORDER BY rowid LIMIT 1",
+                params![sid, tid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(submission) = submission else {
+            return Ok(false);
+        };
+        self.db.execute(
+            "INSERT INTO send_labels(session_id,submission_id,data) VALUES(?,?,?) ON CONFLICT(session_id,submission_id) DO UPDATE SET data=excluded.data",
+            params![sid, submission, labels],
+        )?;
+        Ok(true)
+    }
+
+    fn turn_request(&self, sid: &str, tid: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT text FROM submissions WHERE session_id=? AND turn_id=? ORDER BY rowid LIMIT 1",
+                params![sid, tid],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    fn sessions_idle_before(&self, cutoff_ms: i64, limit: usize) -> Result<Vec<String>> {
+        let mut statement = self.db.prepare(
+            "SELECT id FROM (SELECT s.id, (SELECT e.created_ms FROM events e WHERE e.session_id=s.id ORDER BY e.id DESC LIMIT 1) AS last FROM sessions s)
+             WHERE last IS NOT NULL AND last<?1 ORDER BY last LIMIT ?2",
+        )?;
+        let ids = statement.query_map(params![cutoff_ms, limit as i64], |r| r.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<Vec<String>>>()?)
+    }
+
+    fn list_runs(&self, q: &RunQuery) -> Result<Vec<RunRow>> {
+        let limit = q.limit.clamp(1, MAX_RUN_PAGE) as i64;
+        let mut statement = self.db.prepare(
+            "SELECT a.id,a.session_id,a.turn_id,a.created_ms,json_extract(s.data,'$.coworker'),e.created_ms,json_extract(e.data,'$.status'),
+                    json_extract(s.data,'$.model'),json_extract(s.data,'$.workspace'),COALESCE(json_type(s.data,'$.agent_team'),'null')<>'null',e.id
+             FROM events a JOIN sessions s ON s.id=a.session_id
+             LEFT JOIN events e ON e.id=(SELECT MAX(x.id) FROM events x WHERE x.kind='turn_completed' AND x.session_id=a.session_id AND x.turn_id=a.turn_id)
+             WHERE a.kind='turn_accepted'
+               AND (?1 IS NULL OR a.id<?1)
+               AND (?2 IS NULL OR a.created_ms>=?2)
+               AND (?3 IS NULL OR a.created_ms<?3)
+               AND (?4 IS NULL OR json_extract(s.data,'$.coworker')=?4)
+               AND (?5 IS NULL OR a.session_id=?5)
+               AND (?6 IS NULL OR (?6='running' AND e.id IS NULL) OR json_extract(e.data,'$.status')=?6)
+             ORDER BY a.id DESC LIMIT ?7",
+        )?;
+        let rows = statement.query_map(
+            params![
+                q.before,
+                q.since_ms,
+                q.until_ms,
+                q.agent,
+                q.session_id,
+                q.status,
+                limit
+            ],
+            |r| {
+                Ok(RunRow {
+                    cursor: r.get(0)?,
+                    session_id: r.get(1)?,
+                    turn_id: r.get(2)?,
+                    started_ms: r.get(3)?,
+                    agent: r.get(4)?,
+                    ended_ms: r.get(5)?,
+                    status: r.get(6)?,
+                    model: r.get(7)?,
+                    workspace: r.get(8)?,
+                    team_member: r.get(9)?,
+                    end_cursor: r.get(10)?,
+                })
+            },
+        )?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn turn_entries(
+        &self,
+        sid: &str,
+        tid: &str,
+        (first, last): (i64, Option<i64>),
+        kinds: &[&str],
+    ) -> Result<Vec<TimedEntry>> {
+        // The session's index reads only the turn's own stretch of the journal.
+        let mut statement = self.db.prepare(
+            "SELECT id,kind,data,created_ms FROM events WHERE session_id=?1 AND id>=?3 AND (?4 IS NULL OR id<=?4) AND turn_id=?2 ORDER BY id",
+        )?;
+        let mut out = vec![];
+        let mut rows = statement.query(params![sid, tid, first, last])?;
+        while let Some(row) = rows.next()? {
+            let kind: String = row.get(1)?;
+            if !kinds.contains(&kind.as_str()) {
+                continue;
+            }
+            let data: String = row.get(2)?;
+            out.push(TimedEntry {
+                id: row.get(0)?,
+                kind,
+                data: serde_json::from_str(&data)?,
+                created_ms: row.get(3)?,
+            });
+            if out.len() >= MAX_TURN_ENTRIES {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     fn input_attachment(
@@ -1175,11 +1895,17 @@ impl StateStore for Store {
         Ok(children)
     }
 
+    fn observer_sessions(&self) -> Result<Vec<Session>> {
+        Store::observer_sessions(self)
+    }
     fn pending_observers(&self, sid: &str) -> Result<Vec<Value>> {
         Store::pending_observers(self, sid)
     }
     fn settle_observer(&mut self, sid: &str, receipt: &Value, success: bool) -> Result<()> {
         Store::settle_observer(self, sid, receipt, success)
+    }
+    fn compliance_sessions(&self, after: &str) -> Result<Vec<Session>> {
+        Store::compliance_sessions(self, after)
     }
     fn claim_compliance_export(
         &mut self,
@@ -1441,5 +2167,37 @@ impl Store {
         }
         tx.commit()?;
         Ok(blob)
+    }
+}
+
+#[cfg(test)]
+mod conversation_queue_tests {
+    use super::*;
+    use crate::conversation::INSERT;
+
+    #[test]
+    fn an_unreadable_stream_or_full_backlog_does_not_starve_other_destinations() -> Result<()> {
+        let mut store = Store::memory()?;
+        for seq in 1..=1028 {
+            store
+                .db
+                .execute(INSERT, params!["s", "unavailable", seq, "invalid", true])?;
+        }
+        store
+            .db
+            .execute(INSERT, params!["s", "other", 2000, "invalid", true])?;
+        // An explicit close with no sampled turns has nothing to deliver.
+        store
+            .db
+            .execute(INSERT, params!["s", "empty", 2001, "invalid", false])?;
+        let health = store.conversation_health("s")?;
+        assert_eq!(health["pending"], 1025);
+        assert_eq!(health["gap"], 1);
+        for _ in 0..2 {
+            assert!(store.claim_conversation(1)?.is_none());
+        }
+        // Both invalid heads were isolated, without advancing the first stream.
+        assert_eq!(store.conversation_health("s")?["gap"], 3);
+        Ok(())
     }
 }
