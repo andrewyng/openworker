@@ -100,9 +100,10 @@ class TaskStore:
             self._conn.commit()
 
     # -- tasks ------------------------------------------------------------------
-    def save(self, task: ScheduledTask) -> ScheduledTask:
+    def save(self, task: ScheduledTask, *, reschedule: bool = True) -> ScheduledTask:
         task.updated_at = _epoch_now()
-        task.next_run = compute_next_run(task) if task.enabled else None
+        if reschedule:
+            task.next_run = compute_next_run(task) if task.enabled else None
         with self._lock:
             self._conn.execute(
                 "INSERT OR REPLACE INTO scheduled_tasks (id, enabled, next_run, data) VALUES (?, ?, ?, ?)",

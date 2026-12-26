@@ -9787,7 +9787,8 @@ class SessionManager:
         if task is None:
             return {"ok": False, "error": "not found"}
         task.seen_runs_at = time.time()
-        self.task_store.save(task)
+        # A run may already be due but not yet picked up by the scheduler.
+        self.task_store.save(task, reschedule=False)
         return {"ok": True}
 
     def get_automation(self, task_id: str) -> dict[str, Any]:
