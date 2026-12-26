@@ -27,7 +27,13 @@ export async function openMailroomView(
      * When an agent controls the screen: stops every agent's clicks and keys and returns the way to let them go on.
      * A change asked for on the Board then needs a second step, so an agent that clicks the Board cannot finish one.
      */
-    pauseScreen?():Promise<(()=>Promise<void>)|undefined>;screenRequests?():string[];screenWaiting?():import("./trace.js").ScreenWaitingView[]},
+    pauseScreen?():Promise<(()=>Promise<void>)|undefined>;screenRequests?():string[];screenWaiting?():import("./trace.js").ScreenWaitingView[];
+    /**
+     * The program an agent waits to be allowed, the agent that just got the screen back, and the person's answer.
+     * The answer goes through the second step above like every other change: the agent is paused while it is given.
+     */
+    screenQuestion?():import("./trace.js").ScreenQuestionView|undefined;screenBack?():string|undefined;
+    answerApp?(agent:string,answer:"session"|"always"|"deny"):Promise<boolean>},
   port = 0,
 ): Promise<{ url: string; writeKey?: string; close(): Promise<void> }> {
   await workBoard?.()?.restoreMocks();
@@ -105,7 +111,7 @@ export async function openMailroomView(
     const agentEndpoint = /^api\/agents\/(lead|worker:[a-z][a-z0-9-]{0,39})\/messages$/.exec(path);
     const denialEndpoint=/^api\/cards\/(work-[1-9]\d*)\/denial-watch$/.exec(path);
     const cardEndpoint = /^api\/cards\/(work-[1-9]\d*)\/(assign|completion|resume|respond|plan|preview)$/.exec(path);
-    if (request.method === "POST" && writeKey && (agentEndpoint || denialEndpoint || path==="api/worker-access" || path==="api/model-settings" || path==="api/question-answer" || path==="api/approval-grants/revoke" || path==="api/screen-access/stop" || path==="api/approval-decisions" || path === "api/board-settings" || path === "api/lead-memory" || path === "api/lead-preferences" || path === "api/procedures" || path === "api/procedures/publish" || path === "api/procedures/dismiss" || path === "api/cards" || cardEndpoint)) {
+    if (request.method === "POST" && writeKey && (agentEndpoint || denialEndpoint || path==="api/worker-access" || path==="api/model-settings" || path==="api/question-answer" || path==="api/approval-grants/revoke" || path==="api/screen-access/stop" || path==="api/screen-access/answer" || path==="api/approval-decisions" || path === "api/board-settings" || path === "api/lead-memory" || path === "api/lead-preferences" || path === "api/procedures" || path === "api/procedures/publish" || path === "api/procedures/dismiss" || path === "api/cards" || cardEndpoint)) {
       response.setHeader("Content-Type", "application/json; charset=utf-8");
       if (request.headers.origin !== "http://" + expectedHost || request.headers["x-openworker-write"] !== writeKey) {
         response.writeHead(403).end(JSON.stringify({ error: "Open this session from the CLI to change the Board." }));
@@ -143,10 +149,16 @@ export async function openMailroomView(
               if (confirms.size >= 16) dropConfirm(confirms.keys().next().value!);
               const token = randomBytes(18).toString("base64url");
               confirms.set(proof, { token, asked: Date.now(), release, timer: setTimeout(() => dropConfirm(proof), CONFIRM_OPEN_MS) });
+              const asked = path === "api/screen-access/answer" ? approvalSettings.screenQuestion?.() : undefined;
+              const words = args.answer === "deny" ? "Deny" : args.answer === "always" ? "Always allow" : "Allow for this session";
               response.writeHead(428).end(JSON.stringify({ confirm: token, waitMs: CONFIRM_WAIT_MS,
-                error: "An agent controls the screen and is paused. Confirm this change yourself, or cancel it." }));
+                error: asked && asked.agent === args.agent
+                  ? `${words}: ${asked.program} for ${asked.agent}. ${asked.agent} stays paused until you confirm. Confirm this answer yourself, or cancel it.`
+                  : "An agent is using your computer and is paused until you answer here. Press Confirm to make this change, or Cancel to drop it." }));
               return;
             }
+            // An answer about a program is never one step: with no agent in control, no question is open.
+            if (path === "api/screen-access/answer") { response.writeHead(409).end(JSON.stringify({ error: "No program question is open on this Board." })); return; }
           }
         }
         const board = workBoard?.();
@@ -175,6 +187,17 @@ export async function openMailroomView(
           if(!session || typeof args.id!=="string"){response.writeHead(400).end();return;}
           const revoked=approvalSettings?.revoke?.(args.id) ?? false;
           response.writeHead(revoked?200:409).end(JSON.stringify({revoked}));return;
+        }
+        if(path==="api/screen-access/answer"){
+          // Gives no screen access: it answers, for one program, the agent that already holds the screen.
+          // It reaches here only through the second step above, while every agent is paused.
+          if(!session || !approvalSettings?.answerApp || !approvalSettings.pauseScreen){response.writeHead(409).end(JSON.stringify({error:"No program question is open on this Board."}));return;}
+          if(typeof args.agent!=="string" || args.agent.length>64 || (args.answer!=="session" && args.answer!=="always" && args.answer!=="deny")){response.writeHead(400).end();return;}
+          try{
+            const answered=await approvalSettings.answerApp(args.agent,args.answer);
+            response.writeHead(answered?200:409).end(JSON.stringify(answered?{answered:true}:{error:"That question is no longer open."}));
+          }catch{response.writeHead(409).end(JSON.stringify({error:"That question is no longer open."}));}
+          return;
         }
         if(path==="api/screen-access/stop"){
           if(!session || !approvalSettings?.stopScreen){response.writeHead(409).end(JSON.stringify({error:"Screen access is not in use on this Board."}));return;}
@@ -389,8 +412,9 @@ export async function openMailroomView(
             for (const event of task.trace ?? []) delete (event as TraceEvent).toolDetails;
           }
         }
-        const snapshot: SessionViewSnapshot = { ...mail, approvals: approvals?.() ?? [], sessionTrace: trace.snapshot(), ...(approvalSettings ? {approvalSettings:approvalSettings.read(),approvalGrants:approvalSettings.grants?.() ?? [],screenAccess:approvalSettings.screen?.(),screenRequests:approvalSettings.screenRequests?.(),screenWaiting:approvalSettings.screenWaiting?.(),question:approvalSettings.question?.(),modelSettings:approvalSettings.models?.read()} : {}), ...(board ? { workBoard: board } : {}) };
+        const snapshot: SessionViewSnapshot = { ...mail, approvals: approvals?.() ?? [], sessionTrace: trace.snapshot(), ...(approvalSettings ? {approvalSettings:approvalSettings.read(),approvalGrants:approvalSettings.grants?.() ?? [],screenAccess:approvalSettings.screen?.(),screenRequests:approvalSettings.screenRequests?.(),screenWaiting:approvalSettings.screenWaiting?.(),screenQuestion:approvalSettings.screenQuestion?.(),screenBack:approvalSettings.screenBack?.(),question:approvalSettings.question?.(),modelSettings:approvalSettings.models?.read()} : {}), ...(board ? { workBoard: board } : {}) };
         if (workBoard?.()?.leadMemory) snapshot.leadMemoryAvailable = true;
+        if (snapshot.screenQuestion && (!writeKey || request.headers["x-openworker-write"] !== writeKey)) snapshot.screenQuestion = { agent: snapshot.screenQuestion.agent, program: snapshot.screenQuestion.program };
         response.end(JSON.stringify(snapshot));
         break;
       }

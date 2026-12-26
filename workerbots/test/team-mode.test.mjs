@@ -531,6 +531,16 @@ test("Add agent can switch computer use on or off for one agent, ahead of the ro
 
   team.computerUseSetting=()=>({roles:["researcher"]});
   assert.deepEqual(board.snapshot().staffing.computerUse,{roles:["researcher"]});
+  // The Lead reads who the person gave the screen to, in words, and that its own access is separate.
+  assert.match(board.snapshot().staffing.screen.rule,/only the person gives it, with \/computer-use in the terminal/);
+  assert.deepEqual(board.snapshot().staffing.screen.workers,{});
+  await (await team.workerScreen(room,"plain")).enable({input:true,minutes:15,forSession:true});
+  assert.deepEqual(board.snapshot().staffing.screen.workers,{plain:"may see and control the screen in each of its tasks until the time runs out"});
+  // The same facts reach the Lead's instructions, so it does not have to look at the Board first.
+  assert.match(team.screenNote(room),/do not refuse it because your own access is off: create the ticket and assign it\. The person has given the screen to: plain may see and control the screen in each of its tasks until the time runs out\./);
+  await (await team.workerScreen(room,"plain")).disable();
+  assert.match(team.screenNote(room),/No worker holds screen access for its next task right now\.$/);
+  assert.deepEqual(board.snapshot().staffing.screen.workers,{});
   // Only a choice that differs from the role switch is stored.
   await add("same-on","researcher",{computerUse:true});
   await add("off","researcher",{computerUse:false});
