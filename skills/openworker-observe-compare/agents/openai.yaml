@@ -1,0 +1,4 @@
+interface:
+  display_name: "Observe · Compare"
+  short_description: "Compare variations on matched recorded cases"
+  default_prompt: "Use $openworker-observe-compare to compare variations and link the important regressions."

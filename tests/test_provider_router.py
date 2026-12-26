@@ -102,6 +102,22 @@ def test_build_novita_client_uses_base_url(monkeypatch):
     assert captured["api_key"] == "sk-nov"
 
 
+def test_build_sarvam_client_uses_v2_and_its_own_key(monkeypatch):
+    captured: dict = {}
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr("openai.OpenAI", FakeOpenAI)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-must-not-leak")
+    monkeypatch.setenv("SARVAM_API_KEY", "sk-sarvam-env")
+    client = build_provider_client("sarvam", {}, secrets=None)
+    client._ensure_client()  # type: ignore[attr-defined]
+    assert captured["base_url"] == "https://api.sarvam.ai/v2"
+    assert captured["api_key"] == "sk-sarvam-env"
+
+
 # -- router routing -------------------------------------------------------------
 class _Recorder(ProviderClient):
     def __init__(self, name: str):
@@ -390,7 +406,8 @@ def test_manager_provider_config(tmp_path, monkeypatch):
     from coworker.server.manager import SessionManager
 
     mgr = SessionManager(data_dir=tmp_path)
-    assert isinstance(mgr.provider, ProviderRouter)
+    # The router, wrapped once so every model call is recorded (observability E2).
+    assert isinstance(mgr.provider.inner, ProviderRouter)
 
     res = mgr.set_provider("ollama", {"base_url": "http://localhost:9999"})
     assert res["ok"] is True
@@ -626,6 +643,11 @@ def test_set_provider_auto_adds_recommended_when_pulled(tmp_path, monkeypatch):
     from coworker.server.manager import SessionManager
 
     mgr = SessionManager(data_dir=tmp_path)
+    # This test supplies a pulled model, so also supply the live Ollama that serves it.
+    # Otherwise an ambient provider key keeps the current default and the picker
+    # correctly hides the unreachable Ollama model.
+    monkeypatch.setattr(mgr, "_ollama_alive", lambda: True)
+    monkeypatch.setattr(mgr, "_ollama_models", lambda: [])
     monkeypatch.setattr(  # pretend the recommended model is pulled
         mgr,
         "_suggested_models",
@@ -873,3 +895,29 @@ def test_manager_azure_card_saves_endpoint_and_key_and_verifies_at_the_resource(
     added = mgr.add_model("azure:gpt-5-prod")
     assert added["ok"] and "azure:gpt-5-prod" in added["models"]
     assert mgr._model_provider("azure:gpt-5-prod") == "azure"
+
+
+# -- one spelling per model: the default provider's prefix is dropped ----------------------
+
+
+def test_canonical_model_drops_only_the_default_providers_prefix():
+    from coworker.providers.router import canonical_model, same_model
+
+    assert canonical_model("openai:gpt-test-1") == "gpt-test-1"
+    assert canonical_model(" gpt-test-1 ") == "gpt-test-1"
+    assert canonical_model("anthropic:model-a") == "anthropic:model-a"
+    assert canonical_model("ollama:qwen-test:32b") == "ollama:qwen-test:32b"
+    assert canonical_model("openai-codex:gpt-test-1") == "openai-codex:gpt-test-1"
+    assert canonical_model("openai:") == "openai:"
+    assert canonical_model("") == ""
+    assert same_model("openai:gpt-test-1", "gpt-test-1")
+    assert not same_model("anthropic:gpt-test-1", "gpt-test-1")
+
+
+def test_canonical_model_routes_where_the_original_did():
+    from coworker.providers.router import canonical_model
+
+    router = ProviderRouter()
+    for model in ("openai:gpt-test-1", "anthropic:model-a", "ollama:qwen-test:32b"):
+        assert router._provider_name(canonical_model(model)) == router._provider_name(model)
+        assert router._bare(canonical_model(model)) == router._bare(model)

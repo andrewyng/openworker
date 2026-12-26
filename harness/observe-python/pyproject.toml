@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openworker-observe"
+version = "0.1.0a1"
+requires-python = ">=3.10"
+description = "Record Python agent conversations for OpenWorker Observe"
+dependencies = ["opentelemetry-sdk>=1.30,<2", "opentelemetry-exporter-otlp-proto-common>=1.30,<2", "requests>=2.31,<3"]
+readme = "README.md"
+
+[project.optional-dependencies]
+langchain = ["openinference-instrumentation-langchain>=0.1.94,<0.2", "langchain>=1,<2"]
+openai-agents = ["openinference-instrumentation-openai-agents>=2.9.4,<3", "openai-agents>=0.27,<1"]
+all = ["openworker-observe[langchain,openai-agents]"]

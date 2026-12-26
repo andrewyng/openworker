@@ -62,6 +62,7 @@ export const KEY_HELP: Record<string, { url: string; label: string; labelKey?: s
   atlascloud: { url: "https://www.atlascloud.ai/console/api-keys", label: "atlascloud.ai" },
   groq: { url: "https://console.groq.com/keys", label: "console.groq.com" },
   upstage: { url: "https://console.upstage.ai/api-keys", label: "console.upstage.ai" },
+  sarvam: { url: "https://indus.sarvam.ai/key-management", label: "indus.sarvam.ai" },
   cerebras: { url: "https://cloud.cerebras.ai", label: "cloud.cerebras.ai" },
   huggingface: { url: "https://huggingface.co/settings/tokens", label: "huggingface.co" },
   cohere: { url: "https://dashboard.cohere.com/api-keys", label: "dashboard.cohere.com" },
@@ -102,6 +103,9 @@ export function relTime(epoch?: number | null, t?: TFunction): string | null {
 
 export interface ProviderSetupState {
   providers: ProviderInfo[];
+  /** T3-2: the first /v1/providers answer has not come yet, or it failed. A later refresh
+   * that fails keeps the list it had. */
+  providersState?: "loading" | "ready" | "failed";
   ordered: ProviderInfo[];
   refreshProviders: () => Promise<void>;
   sel: string | null;
@@ -132,6 +136,7 @@ export interface ProviderSetupState {
 export function useProviderSetup(opts?: { onSaved?: () => void }): ProviderSetupState {
   const { t } = useTranslation();
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const [providersState, setProvidersState] = useState<"loading" | "ready" | "failed">("loading");
   // null = the gallery; a provider name = that provider's key form.
   const [sel, setSel] = useState<string | null>(null);
   const [fields, setFields] = useState<Record<string, string>>({});
@@ -150,8 +155,11 @@ export function useProviderSetup(opts?: { onSaved?: () => void }): ProviderSetup
 
   const refreshProviders = () =>
     getProviders()
-      .then(setProviders)
-      .catch(() => {});
+      .then((p) => {
+        setProviders(p);
+        setProvidersState("ready");
+      })
+      .catch(() => setProvidersState((s) => (s === "ready" ? s : "failed")));
   useEffect(() => {
     refreshProviders();
     return () => {
@@ -285,6 +293,7 @@ export function useProviderSetup(opts?: { onSaved?: () => void }): ProviderSetup
 
   return {
     providers,
+    providersState,
     // Alphabetical by display title (owner ruling 2026-08-21: a curated order reads
     // as vendor bias). The old providerRank curation stays only as the tiebreaker
     // for identical titles.

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Observe · Investigate"
+  short_description: "Trace evaluation failures to recorded evidence"
+  default_prompt: "Use $openworker-observe-investigate to investigate this failing case and show the evidence."

@@ -33,19 +33,22 @@ from __future__ import annotations
 import threading
 import time
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 import httpx
 
 from .. import model_config
-from . import local_machine
+from . import local_machine, probe_http
 from .recommended import recommendation_for
 
+# Defaults name 127.0.0.1, not `localhost`: on Windows `localhost` resolves to ::1 first,
+# so a probe of a server that is not running fails twice (OPE-229 did the same for Ollama).
 LOCAL_SERVERS: dict[str, dict[str, str]] = {
-    "llamacpp": {"title": "llama.cpp", "default_base": "http://localhost:8080"},
-    "vllm": {"title": "vLLM", "default_base": "http://localhost:8000"},
-    "lmstudio": {"title": "LM Studio", "default_base": "http://localhost:1234"},
+    "llamacpp": {"title": "llama.cpp", "default_base": "http://127.0.0.1:8080"},
+    "vllm": {"title": "vLLM", "default_base": "http://127.0.0.1:8000"},
+    "lmstudio": {"title": "LM Studio", "default_base": "http://127.0.0.1:1234"},
     "jan": {"title": "Jan", "default_base": "http://127.0.0.1:1337"},
-    "docker": {"title": "Docker Model Runner", "default_base": "http://localhost:12434/engines"},
+    "docker": {"title": "Docker Model Runner", "default_base": "http://127.0.0.1:12434/engines"},
     "mlx": {"title": "mlx-lm", "default_base": "http://127.0.0.1:8080"},
 }
 PLACEHOLDER_KEY = "none"
@@ -65,6 +68,23 @@ def v1_base(name: str, base_url: Optional[str]) -> str:
     return base if base.endswith("/v1") else base + "/v1"
 
 
+LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+LOOPBACK_CONNECT_SECONDS = 0.3
+
+
+def probe_timeout(url: str, read: float) -> httpx.Timeout:
+    """The timeout of a first request to a local model server. On Windows a connection to a
+    loopback port nobody listens on is refused only after about 2 s (and `localhost` tries
+    ::1, then 127.0.0.1), so the Models & Keys page waited 2-15 s on servers that are not
+    running (T3-2). A server on this machine accepts at once, so the connect wait is short
+    for loopback; a server elsewhere keeps the whole `read` budget."""
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        host = ""
+    return httpx.Timeout(read, connect=LOOPBACK_CONNECT_SECONDS) if host in LOOPBACK else httpx.Timeout(read)
+
+
 def _headers(api_key: Optional[str]) -> dict[str, str]:
     key = (api_key or "").strip()
     return {"Authorization": f"Bearer {key}"} if key else {}
@@ -72,7 +92,8 @@ def _headers(api_key: Optional[str]) -> dict[str, str]:
 
 def alive(name: str, base_url: Optional[str], api_key: Optional[str] = None) -> bool:
     try:
-        return httpx.get(v1_base(name, base_url) + "/models", headers=_headers(api_key), timeout=0.8).status_code == 200
+        url = v1_base(name, base_url) + "/models"
+        return probe_http.get(url, headers=_headers(api_key), timeout=probe_timeout(url, 0.8)).status_code == 200
     except Exception:  # noqa: BLE001 - a probe never raises
         return False
 
@@ -135,7 +156,7 @@ def context_window_for(model: str) -> Optional[int]:
 def _fetch(name: str, base: str, api_key: Optional[str]) -> list[dict[str, Any]]:
     headers = _headers(api_key)
     try:
-        listing = httpx.get(base + "/models", headers=headers, timeout=4.0).json()
+        listing = probe_http.get(base + "/models", headers=headers, timeout=probe_timeout(base, 4.0)).json()
     except (httpx.HTTPError, ValueError, OSError):
         return []
     items = listing.get("data") if isinstance(listing, dict) else None
@@ -146,7 +167,7 @@ def _fetch(name: str, base: str, api_key: Optional[str]) -> list[dict[str, Any]]
         props = _lmstudio_catalog(base, headers)
     if name == "llamacpp":
         try:
-            got = httpx.get(base[: -len("/v1")] + "/props", headers=headers, timeout=4.0).json()
+            got = probe_http.get(base[: -len("/v1")] + "/props", headers=headers, timeout=probe_timeout(base, 4.0)).json()
             props = got if isinstance(got, dict) else {}
         except (httpx.HTTPError, ValueError, OSError):
             props = {}
@@ -169,7 +190,7 @@ def _lmstudio_catalog(base: str, headers: dict[str, str]) -> dict[str, Any]:
     (`max_context_length`) and the load state the OpenAI-compatible listing leaves out.
     Empty when the server does not answer it."""
     try:
-        got = httpx.get(base[: -len("/v1")] + "/api/v0/models", headers=headers, timeout=4.0).json()
+        got = probe_http.get(base[: -len("/v1")] + "/api/v0/models", headers=headers, timeout=probe_timeout(base, 4.0)).json()
     except (httpx.HTTPError, ValueError, OSError):
         return {}
     items = got.get("data") if isinstance(got, dict) else None
@@ -188,7 +209,7 @@ def _vllm_tools_on(base: str, headers: dict[str, str], model: str) -> Optional[b
         "tools": [{"type": "function", "function": {"name": "noop", "parameters": {"type": "object", "properties": {}}}}],
     }
     try:
-        resp = httpx.post(base + "/chat/completions", json=probe, headers=headers, timeout=30.0)
+        resp = probe_http.post(base + "/chat/completions", json=probe, headers=headers, timeout=30.0)
     except (httpx.HTTPError, OSError):
         return None
     if resp.status_code == 200:

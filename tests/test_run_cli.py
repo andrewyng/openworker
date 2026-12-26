@@ -197,6 +197,22 @@ def test_windows_session_path_uses_legacy_budget_when_policy_unreadable(monkeypa
         session_folder(Path("C:/w"), "0123456789ab")
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+@pytest.mark.parametrize("explicit_stdin", [False, True])
+def test_piped_prompt_matches_prompt_file_newlines(tmp_path, monkeypatch, newline, explicit_stdin):
+    import io
+
+    from coworker.headless.runner import _read_prompt
+
+    data = f"First line.{newline}Second line.{newline}".encode("utf-8")
+    prompt_file = tmp_path / "task.txt"
+    prompt_file.write_bytes(data)
+    expected = _read_prompt(parse_args(["--prompt-file", str(prompt_file)]))
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data), encoding="utf-8"))
+    args = parse_args(["--prompt-file", "-"] if explicit_stdin else [])
+    assert _read_prompt(args) == expected == "First line.\nSecond line.\n"
+
+
 def test_this_computers_settings_are_read_and_not_changed(tmp_path: Path) -> None:
     machine = tmp_path / "machine"
     machine.mkdir()
@@ -338,7 +354,8 @@ def test_a_command_card_offers_once_this_session_and_no() -> None:
         keys = _Keys(typed)
         got = asyncio.run(keys.terminal(cwd=home / "src" / "project").approve(_request("run_shell", {"command": "npm install"})))
         assert got is outcome
-        assert "Approval needed: run a command\n  npm install\n  in ~/src/project\n" in keys.printed
+        location = os.path.join("~", "src", "project")
+        assert f"Approval needed: run a command\n  npm install\n  in {location}\n" in keys.printed
         assert "[y] yes, once   [s] yes, for this session   [n] no" in keys.printed
         assert "requires approval" not in keys.printed  # the engine's filler reason is not shown
 
@@ -428,7 +445,8 @@ def test_a_folder_request_is_asked_and_yes_gives_the_folder(tmp_path: Path) -> N
     keys = _Keys("y")
     got = asyncio.run(terminal(keys).directory(dict(request)))
     assert got == {"granted": True, "path": str(exports.resolve()), "writable": True}
-    assert f"The coworker asks for a folder to read and write: {exports}" in keys.printed
+    shown_path = Path("~") / exports.relative_to(Path.home()) if exports.is_relative_to(Path.home()) else exports
+    assert f"The coworker asks for a folder to read and write: {shown_path}" in keys.printed
     assert "Reason: the report reads last month's exports" in keys.printed
     assert "[y] yes   [r] yes, read only   [n] no   or type another folder" in keys.printed
 
@@ -618,7 +636,8 @@ FOLDER_THEN_WRITE = [
 
 
 def _folder_script(exports: Path) -> list[dict]:
-    return json.loads(json.dumps(FOLDER_THEN_WRITE).replace("EXPORTS", str(exports)))
+    escaped = json.dumps(str(exports))[1:-1]
+    return json.loads(json.dumps(FOLDER_THEN_WRITE).replace("EXPORTS", escaped))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")

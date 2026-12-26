@@ -59,7 +59,12 @@ export function ProviderGroups({
 
   const cardFor = (p: ProviderInfo) => {
     const connected = providerConnected(p, ps.keylessOk);
-    const count = connected ? modelCountFor(p.name, models, known) : 0;
+    // A keyed provider's card counts the picker's models (what the key is used for). A
+    // local server's card counts what the server holds: its live listing comes with the
+    // row, and counting the picker instead made the card drop to "4 models" the moment
+    // one of five installed models was unticked (OPE-260 feedback).
+    const live = p.kind === "local" ? p.suggested_models?.length || 0 : 0;
+    const count = connected ? live || modelCountFor(p.name, models, known) : 0;
     return (
       <button
         key={p.name}
@@ -85,6 +90,12 @@ export function ProviderGroups({
           ) : (
             ps.statusFor(p, { lastUsed: true })
           )}
+          {connected && (p.new_models || 0) > 0 && (
+            // Models the provider added since the last check of its own list (OPE-252).
+            <span className="block text-meta text-ok font-medium truncate" data-testid={`${tp}-new-${p.name}`}>
+              {t("provider.new_count", { count: p.new_models })}
+            </span>
+          )}
         </span>
         <span className="text-faint text-body">›</span>
       </button>
@@ -103,7 +114,18 @@ export function ProviderGroups({
           data-testid="provider-search"
         />
       </label>
-      {shown.length === 0 && <p className="text-meta text-faint mb-6" data-testid="provider-search-empty">{t("manage.no_providers_match")}</p>}
+      {/* T3-2: while the list is on its way, or when it could not be read, say that, not
+          "No providers match." (which reads as if the search found nothing) */}
+      {ps.providersState === "loading" && ps.providers.length === 0 ? (
+        <p className="text-meta text-faint mb-6" data-testid="provider-loading">{t("manage.providers_loading")}</p>
+      ) : ps.providersState === "failed" && ps.providers.length === 0 ? (
+        <p className="text-meta text-danger mb-6" data-testid="provider-load-failed">
+          {t("manage.providers_failed")}{" "}
+          <button className="underline" data-testid="provider-load-retry" onClick={() => void ps.refreshProviders()}>{t("manage.providers_retry")}</button>
+        </p>
+      ) : (
+        shown.length === 0 && <p className="text-meta text-faint mb-6" data-testid="provider-search-empty">{t("manage.no_providers_match")}</p>
+      )}
       {KINDS.map((kind) => {
         const inKind = shown.filter((p) => providerKind(p) === kind);
         if (inKind.length === 0) return null;
