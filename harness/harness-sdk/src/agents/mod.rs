@@ -50,6 +50,7 @@ mod agent_team;
 mod bundle;
 pub mod coding;
 pub(crate) mod compile;
+mod computer_use;
 mod harness;
 mod session;
 mod team;
@@ -62,6 +63,9 @@ pub use crate::{
 pub use agent_team::{
     AgentTeam, AgentTeamRef, ChildContext, ChildOptions, ChildWorkspace, Communication,
     HistoryPage, HistoryQuery, Instance, RetirementMode, TeamDelegation, TeamOptions, TeamPolicy,
+};
+pub use computer_use::{
+    ComputerAccess, ComputerAppRequest, ComputerStatus, ComputerUse, ComputerUseError,
 };
 pub use harness::{AgentHandle, Harness, HarnessBuilder};
 pub use session::{

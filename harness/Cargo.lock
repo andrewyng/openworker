@@ -523,21 +523,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "computer-tools"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "image",
- "openworker-tools",
- "serde",
- "serde_json",
- "tokio",
- "uuid",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "concurrent-queue"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1918,9 +1903,9 @@ dependencies = [
 name = "native-tools-runtime"
 version = "0.1.0"
 dependencies = [
- "computer-tools",
  "device-tools",
  "notification-tools",
+ "openworker-computer-tools",
  "openworker-sdk",
  "openworker-tools",
 ]
@@ -2238,6 +2223,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "openworker-computer-tools"
+version = "0.1.0-beta.10"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "image",
+ "openworker-tools",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "openworker-git-broker"
 version = "0.1.0"
 dependencies = [
@@ -2357,6 +2357,7 @@ dependencies = [
  "chrono",
  "fs2",
  "futures-util",
+ "openworker-computer-tools",
  "openworker-observability",
  "openworker-runtime",
  "openworker-security-adapters",

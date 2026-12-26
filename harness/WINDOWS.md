@@ -47,7 +47,7 @@ Start with the [Desktop app guide](../docs/harness/guides/desktop.md) or
 
 ```powershell
 cargo test --locked -p openworker-sdk --features test-support --test provider_auth
-cargo test --locked -p notification-tools -p device-tools -p computer-tools --lib
+cargo test --locked -p notification-tools -p device-tools -p openworker-computer-tools --lib
 npm --prefix typescript-sdk ci
 npm --prefix typescript-sdk test
 ```

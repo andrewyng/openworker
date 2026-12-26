@@ -823,6 +823,11 @@ impl Session {
     pub fn reference(&self) -> &SessionRef {
         &self.reference
     }
+    /// Grant, read or end screen access for this session. The agent must list
+    /// `computer.use` in its tools.
+    pub fn computer_use(&self) -> super::ComputerUse {
+        super::ComputerUse::new(self.client.clone(), self.id().to_owned())
+    }
     /// Typed team board access, for sessions whose agent has subagents.
     pub fn team(&self) -> Option<Team> {
         self.reference

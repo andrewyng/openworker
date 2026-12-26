@@ -6,7 +6,7 @@ Rust tool crates into an OpenWorker host. It is not a desktop application.
 ```sh
 cd harness
 cargo build --release --locked -p native-tools-runtime
-cargo test --locked -p notification-tools -p device-tools -p computer-tools --lib
+cargo test --locked -p notification-tools -p device-tools -p openworker-computer-tools --lib
 ```
 
 Use `target/release/native-tools-runtime` (`.exe` on Windows) as the SDK-managed
@@ -18,7 +18,7 @@ passed to `Harness::builder().tools(registry)`.
 - `device-tools`: `device.computer_status`, `device.audio_status`,
   `device.set_volume`, `device.open_settings` use native Windows APIs; other
   platforms return unsupported, not simulated results.
-- `computer-tools`: bounded Windows screenshot/input operations with explicit
+- `openworker-computer-tools` (also in the standard binary): bounded Windows screenshot/input operations with explicit
   access grants, observation identities and expiry. See that crate's source and
   [computer-use boundary](../../partner/COMPUTER-USE.md).
 

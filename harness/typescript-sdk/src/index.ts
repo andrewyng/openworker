@@ -15,6 +15,8 @@ import { LiveChecks, type EvalRule } from "./evaluate.js";
 export * from "./evaluate.js";
 import { SessionMemory } from "./memory.js";
 export * from "./memory.js";
+import { SessionComputerUse } from "./computer-use.js";
+export * from "./computer-use.js";
 export * from "./observability.js";
 export * from "./run-record.js";
 export * from "./scorers.js";
@@ -896,6 +898,17 @@ export class Session {
         throw new HarnessError("Setup", "Update the harness host to manage session memory");
       return this.harness.request("session/memory", { session_id: this.id, command });
     });
+  }
+  /**
+   * Grant, read or end screen access for this session. The agent must list `computer.use` in its tools.
+   * Only these three calls exist: there is no general way to send a tool its own control requests.
+   */
+  get computerUse(): SessionComputerUse {
+    return new SessionComputerUse(
+      () => this.harness.capabilities,
+      ({ tool, request }: { tool?: string; request?: object }) =>
+        this.harness.request("tool/control", { session_id: this.id, tool, request }),
+    );
   }
   constructor(
     private readonly harness: Harness,

@@ -10,4 +10,4 @@ openworker-sdk = { path = "../../harness-sdk" }
 openworker-tools = { path = "../../tools-sdk" }
 notification-tools = { path = "../notification-tools" }
 device-tools = { path = "../device-tools" }
-computer-tools = { path = "../computer-tools" }
+openworker-computer-tools = { path = "../../computer-tools" }

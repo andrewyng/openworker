@@ -116,6 +116,26 @@ pub trait Tool: Send + Sync {
             "This tool has no application controls",
         ))
     }
+    /// What an accepted control change granted or ended, kept in the session
+    /// journal for audit. Fixed, bounded facts only: never screen content, user
+    /// text or anything else private. The engine drops a record over 1000 bytes.
+    /// Whether an image this tool returned, and that the model has not been
+    /// sent yet, stays valid after this control request. The engine drops it
+    /// otherwise, so nothing captured under an earlier grant outlives a change
+    /// to it. Return true only for requests that leave the grant as it was.
+    fn control_keeps_images(&self, _request: &Value) -> bool {
+        false
+    }
+    fn control_record(&self, _request: &Value, _result: &Value) -> Option<Value> {
+        None
+    }
+    /// Access that ended since the last call without a `control` request asking
+    /// for it (a deadline, a stop key, a finished turn): the session, and what to
+    /// keep in its journal for audit. Fixed, bounded facts only, as for
+    /// `control_record`. Each ending is returned once.
+    fn ended_records(&self) -> Vec<(String, Value)> {
+        Vec::new()
+    }
     /// Revoke transient access synchronously on cancel/close. Cannot undo effects.
     fn revoke(&self, _session_id: &str) {}
     /// End-of-turn cleanup. Defaults to revocation. A tool may retain unused,
@@ -129,6 +149,27 @@ pub trait Tool: Send + Sync {
     /// These facts are advisory; execution must independently recheck access.
     fn model_context(&self, _session_id: &str) -> Option<Value> {
         None
+    }
+    /// True while consent the user gave through `control` covers this session's
+    /// calls, so the engine raises no approval question for each one. Hard policy
+    /// checks, and a session that requires fresh approval for the tool, still apply.
+    fn consent_covers_calls(&self, _session_id: &str) -> bool {
+        false
+    }
+    /// True for a tool that runs only with consent given through `control`, and
+    /// refuses every call of a session that has none. The engine then raises no
+    /// approval question while that consent is missing: an answer could not make
+    /// the call run. The call goes to the tool, and its refusal tells the model
+    /// that access is off. Hard policy checks, and a session that requires fresh
+    /// approval for the tool, still apply.
+    fn refuses_without_consent(&self) -> bool {
+        false
+    }
+    /// How long the engine lets one call of this tool run before it ends the
+    /// call as timed out. A tool that waits inside a call for the person to
+    /// answer returns a longer time. The engine allows at most one hour.
+    fn call_time_limit(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(75)
     }
     /// Recheck consent before forwarding ephemeral images to a model.
     fn images_allowed(&self, _session_id: &str) -> bool {
@@ -332,6 +373,16 @@ impl ToolRegistry {
         for tool in self.native.values() {
             tool.implementation.revoke(session_id);
         }
+    }
+    /// Tool name, session and audit record for each access a tool ended itself.
+    pub fn ended_records(&self) -> Vec<(String, String, Value)> {
+        let mut records = Vec::new();
+        for (name, tool) in &self.native {
+            for (session, record) in tool.implementation.ended_records() {
+                records.push((name.clone(), session, record));
+            }
+        }
+        records
     }
     pub fn register(&mut self, tool: impl Tool + 'static) -> Result<()> {
         let descriptor = tool.descriptor();

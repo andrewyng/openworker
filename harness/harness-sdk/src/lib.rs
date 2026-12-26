@@ -109,6 +109,22 @@ pub use openworker_runtime::connections::Choice as ModelChoice;
 pub use openworker_runtime::provider::Kind as ProviderKind;
 pub use openworker_runtime::{execution::Backend as Sandbox, store::Event};
 pub use openworker_tools::ToolRegistry;
+/// The `computer.use` tool for engines that run on the user's own machine.
+///
+/// The standard `openworker-harness` binary registers it for the engine an
+/// application starts locally. An application that embeds the engine calls
+/// [`computer_use::register`] on the registry it passes in. Server engines
+/// must not register it: the screen they would see is the server's.
+pub mod computer_use {
+    /// Qualified name to list in an agent's tools.
+    pub const TOOL: &str = "computer.use";
+    /// Platform the tool can act on in this build, if any.
+    pub const PLATFORM: Option<&str> = if cfg!(windows) { Some("windows") } else { None };
+    #[cfg(feature = "computer-use")]
+    pub fn register(registry: &mut super::ToolRegistry) -> anyhow::Result<()> {
+        openworker_computer_tools::register(registry)
+    }
+}
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::Arc, time::Duration};

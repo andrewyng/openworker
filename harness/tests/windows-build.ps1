@@ -16,7 +16,7 @@ if($Architecture -eq 'x64'){$targetArgs=@('--target','x86_64-pc-windows-msvc')}
 if($Action -eq 'test') {
   cargo +stable test --locked @targetArgs -p openworker-runtime --test windows --test servers --test connections --test model_connections --test session_grants
   if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
-  cargo +stable test --locked @targetArgs -p openworker-tools -p notification-tools -p device-tools -p computer-tools --lib
+  cargo +stable test --locked @targetArgs -p openworker-tools -p notification-tools -p device-tools -p openworker-computer-tools --lib
   if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
   cargo +stable test --locked @targetArgs -p openworker-sdk --features test-support
 } elseif($Action -eq 'clippy') {

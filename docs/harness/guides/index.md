@@ -24,6 +24,7 @@ multiple agents and remote service deployments as your application grows.
 | Conversations that survive restarts | [Sessions and recovery](sessions.md) |
 | PII detection, masking and web search | [Application services](application-services.md) |
 | Images, PDFs and text files | [Attachments](attachments.md) |
+| Let an agent see and use the screen | [Computer use](computer-use.md) |
 | Control over actions and sensitive content | [Approvals](alignment.md) · [Guardrails and hooks](guardrails.md) |
 | Visibility into latency, token usage and failures | [Observability](observability.md) |
 | Test what an agent does: checks on a run, judge models, test cases and a runner, comparing prompts or models, checks on live turns and quality over time | [Evaluations](evals.md) |

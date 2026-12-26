@@ -675,6 +675,17 @@ impl Runtime {
         self.publish(e);
         Ok(())
     }
+    /// Access a tool ended itself (a deadline, a stop key, a finished turn) goes
+    /// in that session's journal, beside what the app granted. A session that
+    /// can no longer be written to is skipped: the ending already happened.
+    fn record_tool_endings(&self) {
+        for (tool, sid, change) in self.bundle.registry.ended_records() {
+            if change.to_string().len() <= 1000 {
+                let record = json!({"tool":tool,"source":"tool","change":change});
+                let _ = self.progress(&sid, "tool_control_updated", record);
+            }
+        }
+    }
     fn reject_unexecuted(
         &self,
         sid: &str,
@@ -2273,6 +2284,11 @@ impl Runtime {
                 info["capabilities"]["compliance"] = json!(cfg!(feature = "compliance"));
                 info["capabilities"]["native_tools_sdk"] = json!(true);
                 info["capabilities"]["durable_plans"] = json!(true);
+                // Present only when this engine holds the tool. A null platform
+                // means it is registered but cannot act on this system.
+                if self.bundle.registry.native("computer.use").is_some() {
+                    info["capabilities"]["computer_use"] = json!({"tool":"computer.use","platform":if cfg!(windows) { Some("windows") } else { None }});
+                }
                 info["capabilities"]["session_compaction"] = json!(true);
                 info["capabilities"]["agent_teams"] =
                     json!(self.store.lock().unwrap().supports_agent_teams());
@@ -2577,8 +2593,13 @@ impl Runtime {
                     bail!("Session closed");
                 }
                 let name = text(&p, "tool", 80)?;
+                // Refusals here carry fixed, safe words and a leading code, so an
+                // application can tell them apart without parsing engine internals.
                 if !self.bundle.tools.bindings.values().any(|b| b.tool == name) {
-                    bail!("Tool not available to this coworker");
+                    return Err(crate::protocol::Refused(
+                        "tool_not_available: Tool not available to this coworker".into(),
+                    )
+                    .into());
                 }
                 let request = p.get("request").context("Missing control request")?.clone();
                 if request.to_string().len() > 4000 {
@@ -2591,20 +2612,29 @@ impl Runtime {
                     .context("Not a native tool")?;
                 let result = tool
                     .implementation
-                    .control(&sid, request)
-                    .map_err(|e| anyhow::anyhow!("{}: {}", e.code, e.message))?;
+                    .control(&sid, request.clone())
+                    .map_err(|e| crate::protocol::Refused(format!("{}: {}", e.code, e.message)))?;
                 // Control requests contain no pixels. Clearing the image on every
                 // mutation prevents old captures surviving a revoked/replaced lease.
                 if p["request"]["action"] != "status" {
-                    self.images.lock().unwrap().clear(&sid);
+                    if !tool.implementation.control_keeps_images(&request) {
+                        self.images.lock().unwrap().clear(&sid);
+                    }
                     // Do not journal arbitrary control payloads: partner controls
-                    // may contain private data. Record only the bound tool identity.
-                    self.progress(
-                        &sid,
-                        "tool_control_updated",
-                        json!({"tool":name,"source":"trusted_app"}),
-                    )?;
+                    // may contain private data. Record the bound tool identity, and
+                    // only what the tool itself declares safe to keep for audit.
+                    let mut record = json!({"tool":name,"source":"trusted_app"});
+                    if let Some(change) = tool
+                        .implementation
+                        .control_record(&request, &result)
+                        .filter(|change| change.to_string().len() <= 1000)
+                    {
+                        record["change"] = change;
+                    }
+                    self.progress(&sid, "tool_control_updated", record)?;
                 }
+                // An app that reads the status learns of an ending; so does the journal.
+                self.record_tool_endings();
                 if result.to_string().len() > 16000 {
                     bail!("Control response too large");
                 }
@@ -2613,6 +2643,7 @@ impl Runtime {
             "turn/cancel" => self.cancel_turn(&sid, text(&p, "turn_id", 80)?, None).await,
             "session/close" => {
                 self.bundle.registry.revoke(&sid);
+                self.record_tool_endings();
                 self.images.lock().unwrap().clear(&sid);
                 let s = self.store.lock().unwrap().get(&sid)?;
                 if s.turn.as_ref().is_some_and(|t| !terminal(&t.status)) {
@@ -2771,6 +2802,7 @@ impl Runtime {
                     rt.bundle
                         .registry
                         .turn_finished(&sid, t.status == "completed");
+                    rt.record_tool_endings();
                 }
                 let _ = rt.finish_job(&sid, &token).await;
             })
@@ -3934,7 +3966,13 @@ impl Runtime {
         })
         .catch_unwind();
         tokio::pin!(future);
-        let timeout = tokio::time::sleep(std::time::Duration::from_secs(75));
+        // 75 seconds, unless the tool waits for the person inside a call.
+        let timeout = tokio::time::sleep(
+            registered
+                .implementation
+                .call_time_limit()
+                .min(std::time::Duration::from_secs(3600)),
+        );
         tokio::pin!(timeout);
         let mut count = 0;
         let mut open = true;
@@ -4048,6 +4086,33 @@ impl Runtime {
             hard_denial = Some(e.to_string());
             i.response = Some("deny".into());
             i.origin = Some("hard_policy".into());
+        } else if let Some(consent) = binding
+            .filter(|_| !needs_fresh_approval)
+            // Only the engine's own tools: a remote tool cannot claim consent.
+            .filter(|b| {
+                self.bundle
+                    .tools
+                    .servers
+                    .get(&b.server)
+                    .is_some_and(|server| server.program == "$NATIVE")
+            })
+            .and_then(|b| self.bundle.registry.native(&b.tool))
+            .and_then(|t| {
+                if t.implementation.consent_covers_calls(sid) {
+                    // The user already answered once, through the app, for this turn or
+                    // session. Asking again for every call would not add consent.
+                    Some("tool_consent")
+                } else if t.implementation.refuses_without_consent() {
+                    // No consent, and the tool refuses without it. A question here
+                    // would have a yes with no effect. The tool's refusal is the answer.
+                    Some("tool_consent_missing")
+                } else {
+                    None
+                }
+            })
+        {
+            i.response = Some("once".into());
+            i.origin = Some(consent.into());
         } else if !needs_fresh_approval
             && s.permissions.mode != Mode::Bypass
             && self.local_policy_allows(sid, alias, &args)
@@ -5465,6 +5530,7 @@ impl Runtime {
             bail!("Turn not current in session");
         }
         self.bundle.registry.revoke(sid);
+        self.record_tool_endings();
         self.images.lock().unwrap().clear(sid);
         if terminal(&t.status) {
             if let Some(c) = control {
@@ -5968,6 +6034,7 @@ impl Runtime {
             // Embedded hosts remain alive after shutdown. Revoke unused transient
             // capabilities too, not just those consumed by an active turn.
             self.bundle.registry.revoke(&s.id);
+            self.record_tool_endings();
             self.images.lock().unwrap().clear(&s.id);
             if s.sandbox.is_some()
                 // Recovery may have no in-memory MCP client, but still owns
