@@ -569,7 +569,10 @@ impl State {
             self.line.retain(|w| w != sid);
             return Ok(());
         }
-        let busy = self.shown().filter(|l| l.at_work()).map(|l| l.session.clone());
+        let busy = self
+            .shown()
+            .filter(|l| l.at_work())
+            .map(|l| l.session.clone());
         let ahead = self.line.first().filter(|w| *w != sid).cloned();
         if let Some(other) = busy.or(ahead) {
             if !self.line.iter().any(|w| w == sid) && self.line.len() < 64 {
@@ -900,11 +903,7 @@ impl Computer {
     /// its), in the order the calls came. The wait ends at once when this
     /// agent's access ends or its turn is cancelled, and after `until` with
     /// the refusal, which says that the access itself is unchanged.
-    async fn await_turn(
-        &self,
-        ctx: &ToolContext,
-        until: Instant,
-    ) -> Result<(), ToolError> {
+    async fn await_turn(&self, ctx: &ToolContext, until: Instant) -> Result<(), ToolError> {
         /// Leaves the line however the wait ends.
         struct InLine(Arc<Mutex<State>>, String);
         impl Drop for InLine {
@@ -1166,16 +1165,10 @@ impl Tool for Computer {
             let _at_work = AtWork(self.state.clone(), ctx.session_id.clone());
             let until = Instant::now() + PERSON_WAIT;
             let (generation, observation) = loop {
-                let prepared = self
-                    .state
-                    .lock()
-                    .unwrap()
-                    .prepare(&ctx.session_id, &action);
+                let prepared = self.state.lock().unwrap().prepare(&ctx.session_id, &action);
                 match prepared {
                     // Another agent is on the screen. Wait in line, then go on.
-                    Err(busy) if busy.code == "screen_busy" => {
-                        self.await_turn(&ctx, until).await?
-                    }
+                    Err(busy) if busy.code == "screen_busy" => self.await_turn(&ctx, until).await?,
                     // Input is paused for the person. Wait for them here, so the
                     // task goes on when they are done.
                     #[cfg(windows)]
@@ -1272,8 +1265,8 @@ mod tests {
                 apps: vec![],
                 denied: vec![],
                 request: None,
-                    calls: 0,
-                    last_call: None,
+                calls: 0,
+                last_call: None,
             }],
             user: Some("s".into()),
             line: vec![],
@@ -1287,10 +1280,14 @@ mod tests {
         let tool = Computer::default();
         assert!(tool.ended_records().is_empty());
         let hold = |sid: &str| {
-            tool.state.lock().unwrap().leases = enabled_state().leases.into_iter().map(|l| Lease {
-                session: sid.into(),
-                ..l
-            }).collect();
+            tool.state.lock().unwrap().leases = enabled_state()
+                .leases
+                .into_iter()
+                .map(|l| Lease {
+                    session: sid.into(),
+                    ..l
+                })
+                .collect();
         };
         let ended = |reason: &str| json!({"action":"ended","reason":reason});
         // The stop shortcut, a locked screen and sleep end it from the watcher.
@@ -1448,13 +1445,7 @@ mod tests {
         };
         let (result, ()) = tokio::join!(tool.call(ctx, json!({"action":"observe"})), cancel);
         assert_eq!(result.unwrap_err().code, "cancelled");
-        assert!(tool
-            .state
-            .lock()
-            .unwrap()
-            .leases[0]
-            .observation
-            .is_none());
+        assert!(tool.state.lock().unwrap().leases[0].observation.is_none());
         tool.revoke("s");
         assert!(!tool.images_allowed("s"));
         assert_eq!(
@@ -1555,8 +1546,8 @@ mod tests {
             apps: vec![],
             denied: vec![],
             request: None,
-                    calls: 0,
-                    last_call: None,
+            calls: 0,
+            last_call: None,
         });
         assert!(s.prepare("other", &Action::Observe).is_err());
         assert!(s.prepare("s", &Action::Observe).is_ok());
@@ -1582,8 +1573,7 @@ mod tests {
             image_height: 100,
         });
         assert!(s.prepare("s", &a).is_ok());
-        s.leases[0].observation.as_mut().unwrap().at =
-            Instant::now() - Duration::from_secs(31);
+        s.leases[0].observation.as_mut().unwrap().at = Instant::now() - Duration::from_secs(31);
         assert_eq!(s.prepare("s", &a).err().unwrap().code, "stale_observation");
         s.leases[0].expires = Instant::now() - Duration::from_secs(1);
         assert!(!s.status("s", false)["enabled"].as_bool().unwrap());
@@ -1946,7 +1936,11 @@ mod tests {
         s.at_work("bob", true);
         let busy = s.prepare("bob", &Action::Observe).err().unwrap();
         assert_eq!(busy.code, "screen_busy");
-        assert!(busy.message.starts_with("ada is using the screen"), "{}", busy.message);
+        assert!(
+            busy.message.starts_with("ada is using the screen"),
+            "{}",
+            busy.message
+        );
         assert!(busy.message.contains("Your own screen access is unchanged"));
         assert_eq!(s.line, ["bob"]);
         assert_eq!(s.status("bob", false)["waiting"], true);
@@ -2012,7 +2006,11 @@ mod tests {
         s.turn_finished("ada", true);
         // The Lead came second: it does not get ahead of bob.
         let ahead = s.take("lead").unwrap_err();
-        assert!(ahead.message.starts_with("bob is using the screen"), "{}", ahead.message);
+        assert!(
+            ahead.message.starts_with("bob is using the screen"),
+            "{}",
+            ahead.message
+        );
         s.take("bob").unwrap();
         s.at_work("bob", false);
         s.turn_finished("bob", true);
@@ -2059,10 +2057,17 @@ mod tests {
     #[test]
     fn giving_a_second_agent_the_screen_is_not_refused() {
         let tool = Computer::default();
-        let grant = json!({"action":"enable","share_with_model":true,"allow_input":true,"scope":"session"});
-        assert_eq!(tool.control("lead", grant.clone()).unwrap()["enabled"], true);
+        let grant =
+            json!({"action":"enable","share_with_model":true,"allow_input":true,"scope":"session"});
+        assert_eq!(
+            tool.control("lead", grant.clone()).unwrap()["enabled"],
+            true
+        );
         assert_eq!(tool.control("ada", grant.clone()).unwrap()["enabled"], true);
-        assert_eq!(tool.control("lead", json!({"action":"status"})).unwrap()["enabled"], true);
+        assert_eq!(
+            tool.control("lead", json!({"action":"status"})).unwrap()["enabled"],
+            true
+        );
         // A new answer for the same agent replaces its old one.
         tool.control("ada", grant).unwrap();
         assert_eq!(tool.state.lock().unwrap().leases.len(), 2);
@@ -2093,11 +2098,17 @@ mod tests {
         let (result, ()) = tokio::join!(tool.await_turn(&ctx, long()), free);
         result.unwrap();
         assert_eq!(tool.state.lock().unwrap().user.as_deref(), Some("s"));
-        assert_eq!(progress.try_recv().unwrap().data["waiting_for_screen"], true);
+        assert_eq!(
+            progress.try_recv().unwrap().data["waiting_for_screen"],
+            true
+        );
         // The wait runs out: the call is told who has the screen, and leaves the line.
         let tool = waiter(team());
         let (ctx, _token, _progress) = waiting_call();
-        let busy = tool.await_turn(&ctx, Instant::now() + SOON).await.unwrap_err();
+        let busy = tool
+            .await_turn(&ctx, Instant::now() + SOON)
+            .await
+            .unwrap_err();
         assert_eq!(busy.code, "screen_busy");
         assert!(tool.state.lock().unwrap().line.is_empty());
         // sam's own access ends while it waits: that is the answer.
@@ -2193,7 +2204,13 @@ mod tests {
             x: 1,
             y: 1,
         };
-        let refusal = tool.state.lock().unwrap().prepare("s", &click).err().unwrap();
+        let refusal = tool
+            .state
+            .lock()
+            .unwrap()
+            .prepare("s", &click)
+            .err()
+            .unwrap();
         assert_eq!(refusal.code, "waiting_for_person");
         let (ctx, _token, mut progress) = waiting_call();
         let release = async {
@@ -2212,7 +2229,13 @@ mod tests {
         // answer, and a refusal of that program is not reported as its own.
         let notepad = app("c:\\windows\\notepad.exe");
         let (tool, _) = tool_asking_for(&notepad);
-        let refusal = tool.state.lock().unwrap().prepare("s", &click).err().unwrap();
+        let refusal = tool
+            .state
+            .lock()
+            .unwrap()
+            .prepare("s", &click)
+            .err()
+            .unwrap();
         assert_eq!(refusal.code, "waiting_for_person");
         let (ctx, _token, _progress) = waiting_call();
         let answer = async {
@@ -2243,7 +2266,11 @@ mod tests {
             };
             let started = Instant::now();
             let (result, ()) = tokio::join!(tool.await_person(&ctx, refusal, long()), end);
-            assert_eq!(result.unwrap_err().code, "computer_access_disabled", "{ending}");
+            assert_eq!(
+                result.unwrap_err().code,
+                "computer_access_disabled",
+                "{ending}"
+            );
             assert!(started.elapsed() < Duration::from_secs(5), "{ending}");
         }
         // A cancelled turn.
@@ -2258,7 +2285,9 @@ mod tests {
         // Nobody answered in time: the first refusal, and the question stays open.
         let (tool, refusal) = tool_asking_for(&notepad);
         let (ctx, _token, _progress) = waiting_call();
-        let result = tool.await_person(&ctx, refusal, Instant::now() + SOON).await;
+        let result = tool
+            .await_person(&ctx, refusal, Instant::now() + SOON)
+            .await;
         assert_eq!(result.unwrap_err().code, "app_not_approved");
         assert_eq!(
             tool.control("s", json!({"action":"status"})).unwrap()["app_request"]["app"],
@@ -2296,11 +2325,23 @@ mod tests {
         let name = |tool: &Computer| tool.state.lock().unwrap().leases[0].agent.clone();
         assert_eq!(name(&tool).as_deref(), Some("implementer-1"));
         // The name goes on the person's screen: one short line, or the grant is refused.
-        for bad in [json!(""), json!("two\nlines"), json!("x".repeat(41)), json!(7)] {
-            assert_eq!(grant(bad.clone()).unwrap_err().code, "invalid_control", "{bad}");
+        for bad in [
+            json!(""),
+            json!("two\nlines"),
+            json!("x".repeat(41)),
+            json!(7),
+        ] {
+            assert_eq!(
+                grant(bad.clone()).unwrap_err().code,
+                "invalid_control",
+                "{bad}"
+            );
         }
-        tool.control("s", json!({"action":"enable","share_with_model":true,"allow_input":false}))
-            .unwrap();
+        tool.control(
+            "s",
+            json!({"action":"enable","share_with_model":true,"allow_input":false}),
+        )
+        .unwrap();
         assert_eq!(name(&tool), None);
     }
     #[test]
@@ -2356,10 +2397,7 @@ mod tests {
         let tool = Computer::default();
         tool.state.lock().unwrap().leases = enabled_state().leases;
         let notepad = app("c:\\windows\\notepad.exe");
-        tool.state
-            .lock()
-            .unwrap()
-            .leases[0]
+        tool.state.lock().unwrap().leases[0]
             .apps
             .push(notepad.id.clone());
         // Another conversation's question pauses the holder too.

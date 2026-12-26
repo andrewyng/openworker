@@ -52,10 +52,19 @@ pub(crate) fn words(sign: Sign, agent: Option<&str>, asks: Option<&str>) -> (Str
     let who = agent.unwrap_or("An AI agent");
     let (main, hint) = match (sign, asks) {
         (Sign::None, _) => ("".into(), ""),
-        (Sign::View, _) => (format!("{who} can see your screen now"), "Ctrl+Alt+Esc stops"),
-        (Sign::Control, _) => (format!("{who} is using your computer now"), "Ctrl+Alt+Esc stops"),
+        (Sign::View, _) => (
+            format!("{who} can see your screen now"),
+            "Ctrl+Alt+Esc stops",
+        ),
+        (Sign::Control, _) => (
+            format!("{who} is using your computer now"),
+            "Ctrl+Alt+Esc stops",
+        ),
         (Sign::Paused, Some(program)) => (
-            format!("Paused: {} asks to use {program}", agent.unwrap_or("the agent")),
+            format!(
+                "Paused: {} asks to use {program}",
+                agent.unwrap_or("the agent")
+            ),
             "answer to continue",
         ),
         (Sign::Paused, None) => (
@@ -88,7 +97,9 @@ fn scale(pixels: i32, dpi: i32) -> i32 {
 /// a little below the top edge, never wider than the display.
 pub(crate) fn pill(w: i32, dpi: i32, text_w: i32) -> (i32, i32, i32, i32) {
     let height = scale(30, dpi);
-    let width = (text_w + 2 * inset(height)).min(w - scale(40, dpi)).max(height);
+    let width = (text_w + 2 * inset(height))
+        .min(w - scale(40, dpi))
+        .max(height);
     ((w - width) / 2, scale(10, dpi), width, height)
 }
 /// Space between the pill's end and its content.
@@ -111,7 +122,22 @@ pub(crate) fn layout(w: i32, h: i32, dpi: i32) -> [(i32, i32, i32, i32); 5] {
 unsafe fn font(height: i32) -> HFONT {
     let face: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
     // Regular weight, any character set, ClearType.
-    CreateFontW(-(height * 13 / 30), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr())
+    CreateFontW(
+        -(height * 13 / 30),
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        5,
+        0,
+        face.as_ptr(),
+    )
 }
 unsafe fn width_of(dc: HDC, text: &str) -> i32 {
     let text: Vec<u16> = text.encode_utf16().collect();
@@ -122,7 +148,11 @@ unsafe fn width_of(dc: HDC, text: &str) -> i32 {
 /// Widths of the dot, the gap after it, the main words and the hint.
 unsafe fn parts(dc: HDC, height: i32, main: &str, hint: &str) -> (i32, i32, i32, i32) {
     let (dot, gap) = (height * 8 / 30, height * 8 / 30);
-    let hint_w = if hint.is_empty() { 0 } else { gap + width_of(dc, hint) };
+    let hint_w = if hint.is_empty() {
+        0
+    } else {
+        gap + width_of(dc, hint)
+    };
     (dot, gap, width_of(dc, main), hint_w)
 }
 /// How wide the pill's content is, for a pill `height` pixels high.
@@ -167,7 +197,10 @@ unsafe extern "system" fn paint(
                 // The dot carries the state's colour.
                 let (left, top) = (inset(height), (height - dot) / 2);
                 let fill = CreateSolidBrush(colour);
-                let (brush, pen) = (SelectObject(dc, fill), SelectObject(dc, GetStockObject(NULL_PEN)));
+                let (brush, pen) = (
+                    SelectObject(dc, fill),
+                    SelectObject(dc, GetStockObject(NULL_PEN)),
+                );
                 Ellipse(dc, left, top, left + dot + 1, top + dot + 1);
                 SelectObject(dc, brush);
                 SelectObject(dc, pen);
@@ -277,9 +310,21 @@ fn fit(label: HWND, w: i32, main: &str, hint: &str) {
     let height = scale(30, dpi);
     let (x, y, width, height) = pill(w, dpi, content_width(height, main, hint));
     unsafe {
-        SetWindowPos(label, null_mut(), x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(
+            label,
+            null_mut(),
+            x,
+            y,
+            width,
+            height,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
         // Windows owns the region from here on.
-        SetWindowRgn(label, CreateRoundRectRgn(0, 0, width + 1, height + 1, height, height), 1);
+        SetWindowRgn(
+            label,
+            CreateRoundRectRgn(0, 0, width + 1, height + 1, height, height),
+            1,
+        );
     }
 }
 fn raise(windows: &[HWND]) {
@@ -315,7 +360,10 @@ pub fn show(state: Weak<Mutex<State>>) {
                 let lease = state.shown();
                 let agent = lease.and_then(|lease| lease.agent.as_deref());
                 let asks = lease.and_then(|lease| lease.request.as_ref());
-                (sign, words(sign, agent, asks.map(|(_, name)| name.as_str())))
+                (
+                    sign,
+                    words(sign, agent, asks.map(|(_, name)| name.as_str())),
+                )
             };
             drop(state);
             looks = looks.wrapping_add(1);
@@ -411,21 +459,33 @@ pub(crate) mod tests {
         assert_eq!(words(Sign::View, None, None).1, "Ctrl+Alt+Esc stops");
         // The agent is named as the person knows it, when the app said its name.
         let named = |sign, asks| words(sign, Some("implementer-1"), asks).0;
-        assert_eq!(named(Sign::Control, None), "implementer-1 is using your computer now");
-        assert_eq!(named(Sign::View, None), "implementer-1 can see your screen now");
+        assert_eq!(
+            named(Sign::Control, None),
+            "implementer-1 is using your computer now"
+        );
+        assert_eq!(
+            named(Sign::View, None),
+            "implementer-1 can see your screen now"
+        );
         assert_eq!(named(Sign::Paused, None), "implementer-1 is paused");
         assert_eq!(
             named(Sign::Paused, Some("Notepad.exe")),
             "Paused: implementer-1 asks to use Notepad.exe"
         );
-        assert_eq!(words(Sign::Control, None, None).0, "An AI agent is using your computer now");
+        assert_eq!(
+            words(Sign::Control, None, None).0,
+            "An AI agent is using your computer now"
+        );
         // A question names the program, so the person knows why it stopped.
         assert_eq!(
             words(Sign::Paused, None, Some("Notepad.exe")).0,
             "Paused: the agent asks to use Notepad.exe"
         );
         assert_eq!(words(Sign::Paused, None, None).0, "The agent is paused");
-        assert_eq!(words(Sign::None, None, None), (String::new(), String::new()));
+        assert_eq!(
+            words(Sign::None, None, None),
+            (String::new(), String::new())
+        );
         assert_eq!(sign_of(number_of(Sign::None)), Sign::None);
     }
     /// The model must never see the mark, and a click must never hit it.
@@ -460,7 +520,10 @@ pub(crate) mod tests {
             // Clicks go to whatever is below: the mark is never what a point hits.
             let mut place: RECT = std::mem::zeroed();
             GetWindowRect(label as HWND, &mut place);
-            let middle = ((place.left + place.right) / 2, (place.top + place.bottom) / 2);
+            let middle = (
+                (place.left + place.right) / 2,
+                (place.top + place.bottom) / 2,
+            );
             // The pill is as wide as its words, not a bar across the display.
             assert!(place.right - place.left < w / 2);
             for point in [(1, 1), middle, (w - 1, h / 2), (w / 2, h - 1)] {
@@ -492,7 +555,11 @@ pub(crate) mod tests {
             DeleteObject(bitmap);
             DeleteDC(memory);
             ReleaseDC(null_mut(), screen);
-            assert!(blue < w / 7 / 4, "{blue} blue pixels of {} in the capture", w / 7);
+            assert!(
+                blue < w / 7 / 4,
+                "{blue} blue pixels of {} in the capture",
+                w / 7
+            );
         }
         // Paused while it works, then ended: the mark changes and goes away.
         state.lock().unwrap().holds.push("s".into());

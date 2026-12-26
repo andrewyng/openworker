@@ -512,7 +512,10 @@ async fn a_real_desktop_is_observed_clicked_typed_and_stopped() {
     )
     .await;
     person.await.unwrap();
-    assert!(began.elapsed() >= Duration::from_secs(8), "the call did not wait");
+    assert!(
+        began.elapsed() >= Duration::from_secs(8),
+        "the call did not wait"
+    );
     assert!(
         steps[1].image.is_some(),
         "looking is still allowed while paused"
