@@ -60,3 +60,35 @@ def test_load_skips_a_corrupt_middle_line(tmp_path):
     loaded = store.load(sid)
     assert loaded is not None
     assert [m["content"] for m in loaded.messages] == ["first", "third"]
+
+
+def test_load_preserves_unicode_separators_inside_a_jsonl_record(tmp_path):
+    import json
+
+    store = ConversationStore(tmp_path / "state")
+    sid = "unicode123"
+    _seed(store, sid, 1)
+    # A JSONL writer can emit these characters literally inside a JSON string.
+    msg = {"role": "user", "content": "first\u2028second\u2029third\u0085last"}
+    path = store._file(sid)
+    path.write_bytes((json.dumps(msg, ensure_ascii=False) + "\r\n\r\n").encode())
+    loaded = store.load(sid)
+    assert loaded.messages == [msg]
+    assert store._count(sid) == 1
+    loaded.messages.append({"role": "assistant", "content": "done"})
+    store.save(loaded)
+    assert store.load(sid).messages == loaded.messages
+
+
+def test_cold_save_compares_the_entire_jsonl_prefix(tmp_path):
+    store = ConversationStore(tmp_path / "state")
+    sid = "cold123"
+    _seed(store, sid, 2)
+    loaded = store.load(sid)
+    store.close()
+
+    store = ConversationStore(tmp_path / "state")
+    loaded.messages[1] = {"role": "user", "content": "replaced"}
+    loaded.messages.append({"role": "assistant", "content": "done"})
+    store.save(loaded)
+    assert store.load(sid).messages == loaded.messages
