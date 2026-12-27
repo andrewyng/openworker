@@ -422,6 +422,27 @@ def test_sarvam_reads_type_window_and_what_the_key_may_call():
     assert emb.kind == "embedding"
 
 
+def test_nodecode_reads_kind_window_and_output_cap():
+    """Nodecode's /v1/models (fixture read 2026-12-10) declares per row its kind (chat,
+    image), context_length, and max_output_tokens."""
+    rows = _parsed("nodecode")
+    cyber = rows["nodecode-cyber-v1"]
+    assert (cyber.kind, cyber.kind_source, cyber.offered, cyber.context, cyber.max_output) == (
+        "chat", "provider", True, 1_048_576, 131_072
+    )
+    assert cyber.label == "Cyber v1 (security model)"
+    decide = rows["nodecode-decide-v1"]
+    assert (decide.kind, decide.kind_source, decide.context, decide.max_output) == (
+        "chat", "provider", 32_768, 8_192
+    )
+    img = rows["nodecode-image-v1"]
+    assert (img.kind, img.kind_source, img.offered) == ("image", "provider", False)
+    assert live_models.as_dict(img)["reason"] == "Built for image generation"
+    assert sorted(r.id for r in rows.values() if r.offered) == [
+        "nodecode-cyber-v1", "nodecode-decide-v1",
+    ]
+
+
 def test_garbage_is_tolerated():
     assert live_models.parse_listing("openai", {"data": "nope"}) == []
     assert live_models.parse_listing("openai", {"data": [1, "x", {"id": ""}, {"name": 5}]}) == []

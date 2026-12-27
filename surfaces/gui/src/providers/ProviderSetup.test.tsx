@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { KEY_HELP, ProviderForm, ProviderMark, type ProviderSetupState } from "./ProviderSetup";
-import type { ProviderInfo } from "../api";
+import { detectProvider, type ProviderInfo } from "../api";
 
 vi.mock("../tauri", () => ({ openExternal: vi.fn() }));
 
@@ -177,5 +177,17 @@ describe("Azure OpenAI provider presentation", () => {
     expect(KEY_HELP.azure.url).toMatch(/^https:\/\/portal\.azure\.com\//);
     const { container } = render(<ProviderMark name="azure" title="Azure OpenAI" />);
     expect(container.querySelector("img")).not.toBeNull();
+  });
+});
+
+describe("Nodecode provider setup", () => {
+  it("detects sk-nc- keys, links to nodecode.ai key setup, and renders its brand mark", () => {
+    expect(detectProvider("sk-nc-test-key")).toBe("nodecode");
+    expect(KEY_HELP.nodecode).toEqual({
+      url: "https://nodecode.ai/account/keys",
+      label: "nodecode.ai",
+    });
+    const { container } = render(<ProviderMark name="nodecode" title="Nodecode" />);
+    expect(container.querySelector("img")).toBeTruthy();
   });
 });
