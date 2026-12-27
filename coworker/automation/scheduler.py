@@ -86,12 +86,19 @@ class Scheduler:
                 continue
             spawned = asyncio.create_task(self._run_claimed(task, trigger=trigger))
             self._spawned.add(spawned)
-            spawned.add_done_callback(self._spawned.discard)
+            # A task cancelled before its coroutine starts still runs its done callback.
+            spawned.add_done_callback(
+                lambda done, task_id=task.id: self._release_spawned(task_id, done)
+            )
         if self.extra_tick is not None:
             try:
                 await self.extra_tick()
             except Exception:
                 logger.exception("scheduler extra_tick (wake resume) failed")
+
+    def _release_spawned(self, task_id: str, task: asyncio.Task) -> None:
+        self._spawned.discard(task)
+        self._running_ids.discard(task_id)
 
     def _claim(self, task_id: str) -> bool:
         if task_id in self._running_ids:  # skip-on-overlap
@@ -103,7 +110,10 @@ class Scheduler:
     async def run_task(self, task: ScheduledTask, *, trigger: str) -> Optional[TaskRun]:
         if not self._claim(task.id):
             return None
-        return await self._run_claimed(task, trigger=trigger)
+        try:
+            return await self._run_claimed(task, trigger=trigger)
+        finally:
+            self._running_ids.discard(task.id)
 
     async def _run_claimed(
         self, task: ScheduledTask, *, trigger: str
@@ -116,8 +126,6 @@ class Scheduler:
                 task_id=task.id, status="error", error=str(exc), trigger=trigger
             )
             self.store.add_run(run)
-        finally:
-            self._running_ids.discard(task.id)
         # advance the task (run_count/last_run) → save recomputes next_run.
         fresh = self.store.get(task.id)
         if fresh is not None:
