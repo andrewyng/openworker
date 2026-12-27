@@ -235,20 +235,29 @@ class LocalExecutor(Executor):
             argv = [self._shell_path]
             spawn_kwargs = {"start_new_session": True}
 
-        self._proc = subprocess.Popen(
-            argv,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            cwd=self.cwd,
-            text=True,
-            # Never let one non-UTF-8 byte in a command's output (a binary dump, a
-            # Latin-1 log line) kill the reader thread; keep the rest of the output.
-            errors="replace",
-            bufsize=1,
-            env=self._env,
-            **spawn_kwargs,
-        )
+        # Retry only process creation: once the shell exists a command must
+        # never be replayed. Preserve the original access error if it persists.
+        for attempt in range(2):
+            try:
+                self._proc = subprocess.Popen(
+                    argv,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    cwd=self.cwd,
+                    text=True,
+                    # Never let one non-UTF-8 byte in a command's output (a binary dump, a
+                    # Latin-1 log line) kill the reader thread; keep the rest of the output.
+                    errors="replace",
+                    bufsize=1,
+                    env=self._env,
+                    **spawn_kwargs,
+                )
+                break
+            except PermissionError as exc:
+                if attempt or not self._is_windows or getattr(exc, "winerror", None) != 5:
+                    raise
+                time.sleep(0.1)
         self._queue: "queue.Queue[Optional[str]]" = queue.Queue()
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
         self._reader.start()
