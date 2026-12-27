@@ -1,8 +1,8 @@
-# The only image built from this repository is packaging/openshell/Dockerfile, and it
-# needs the CLI's source and nothing else.
+# Keep both OpenShell and dedicated bot image contexts limited to build inputs.
 *
 !pyproject.toml
 !README.md
 !LICENSE
 !coworker
+!deploy/bots/entrypoint.sh
 **/__pycache__
