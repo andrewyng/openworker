@@ -611,6 +611,9 @@ export async function mockApi(page: import("@playwright/test").Page) {
     channel: null,
     target: "",
   };
+  // The session that handles incoming DMs (Inbox ▸ Configure). Mutable: the picker saves its
+  // choice and then re-reads it, so a mock that forgot the save would reset the picker to empty.
+  let dmSession: string | null = null;
   // Session roots — the primary (writable, non-removable) scratch plus any added folders. Mutable so
   // the RO/RW add/toggle round-trips through the real UI. POST upserts by path (a toggle re-adds).
   const roots: any[] = [{ ...PRIMARY_ROOT }];
@@ -2228,6 +2231,13 @@ export async function mockApi(page: import("@playwright/test").Page) {
       return json({ ok: true, bindings: [{ ...routing }] });
     }
     if (p.endsWith("/v1/inbox/routing")) return json({ bindings: [{ ...routing }] });
+    if (p.endsWith("/v1/messaging/dm-route")) {
+      if (m === "POST") {
+        dmSession = String(req.postDataJSON()?.session_id ?? "").trim() || null;
+        return json({ ok: true, dm_session: dmSession });
+      }
+      return json({ dm_session: dmSession });
+    }
     if (p.endsWith("/v1/inbox")) {
       const q = new URL(req.url()).searchParams;
       const sid = q.get("session_id");
