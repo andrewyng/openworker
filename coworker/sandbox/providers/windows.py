@@ -179,6 +179,8 @@ class WindowsProvider:
         Path(env_file).write_text(json.dumps(self._environment()), encoding="utf-8")
         serve = serve_arguments(self.socket_path, self._dir, also_sids=[sid])
         argv = [*runner_command(self._runner_inside), "serve", *serve, "--env-file", env_file, "--cwd", self.cwd, "--exit-with-parent"]
+        Path(log).touch()  # ours: a log the account creates may be unreadable to us
+        winsec.grant_write(log, sid, inherit=False)
         self._daemon = winsec.spawn_as_account(argv, account=name, password=password, desktop=self._desktop, cwd=self.cwd, stderr_path=log)
         try:
             wait_for_runner(self.socket_path, self._daemon)
