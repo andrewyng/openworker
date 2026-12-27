@@ -102,6 +102,16 @@ def test_two_big_fields_are_both_bounded(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["0007-run_shell-stderr.txt", "0007-run_shell-stdout.txt"]
 
 
+def test_small_budget_never_overwrites_full_spills_with_previews(tmp_path):
+    # Two minimum-sized previews plus their markers cannot fit in 2 KiB.
+    result = {"stdout": "a" * 20_000, "stderr": "b" * 20_000}
+    out = _bounded(result, max_bytes=2048, spill=tmp_path)
+    for key, original in result.items():
+        path = tmp_path / f"0007-run_shell-{key}.txt"
+        assert path.read_text(encoding="utf-8") == original
+        assert "this result was 20000 bytes" in out[key]
+
+
 def test_without_spill_dir_marker_says_so(tmp_path):
     out = _bounded({"output": "q" * 30_000}, spill=None)
     assert "full text not saved" in out["output"]
