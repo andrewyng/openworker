@@ -34,7 +34,7 @@ export async function sendAppEvent(page: Page, obj: unknown): Promise<void> {
 
 const HEALTH = { status: "ok", default_workspace: null, model: "anthropic:claude-opus-4-8" };
 
-const SETTINGS = {
+export const SETTINGS = {
   provider: "openai",
   auto_approve: true, // surfaces the Auto-approve mode entry (reviewer feature flag)
   model: "anthropic:claude-opus-4-8",
