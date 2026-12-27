@@ -20,6 +20,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            harness/typescript-sdk/package-lock.json
+            harness/examples/arcade/package-lock.json
       - name: Public layout and retained transport tests
         run: node --test harness/tests/release-layout.test.mjs harness/tests/stdio-client.test.mjs harness/desktop-starters/test.mjs harness/service-ui/test/observability.test.mjs harness/service-ui/test/server.test.mjs
       - name: Build SDK and flagship app without launching Electron
@@ -52,6 +56,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            harness/typescript-sdk/package-lock.json
+            workerbots/package-lock.json
       - name: Find Windows Clang
         if: runner.os == 'Windows'
         shell: pwsh
@@ -59,6 +67,13 @@ jobs:
           $clang = Get-ChildItem 'C:\Program Files\LLVM\bin\clang.exe','C:\Program Files (x86)\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin\clang.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
           if (!$clang) { throw 'Clang is required for the native Rust dependencies' }
           $clang.DirectoryName >> $env:GITHUB_PATH
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            harness/target
+          key: rust-sdk-v2-native-desktop-${{ runner.os }}-${{ hashFiles('harness/Cargo.lock', 'harness/rust-toolchain.toml') }}
       - name: Compile and test the native Rust desktop host
         timeout-minutes: 25
         run: |
