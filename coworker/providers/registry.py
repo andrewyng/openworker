@@ -927,6 +927,16 @@ DESCRIPTORS: list[ProviderDescriptor] = [
         recommended_model="anthropic/claude-sonnet-5",
         env_key="ORCAROUTER_API_KEY",
     ),
+    # Morse: private inference for open-weight models under their labs' `vendor/model`
+    # ids, zero data retention on every model. Its /v1/models answers 200 without a key
+    # but 401 to a wrong one, so the generic list-models probe tells a typo from a key.
+    _compat(
+        "morse",
+        "Morse",
+        base_url="https://inference.trymorse.ai/v1",
+        recommended_model="deepseek/deepseek-v4.1-flash",
+        env_key="MORSE_API_KEY",
+    ),
     # NVIDIA NIM: NVIDIA's own Nemotron line plus other labs' models, all under NVIDIA's
     # `vendor/model` namespace (hence a routed id like `nvidia:nvidia/nemotron-…`). Same
     # reseller shape as Together/Fireworks; the endpoint also fronts self-hosted NIM

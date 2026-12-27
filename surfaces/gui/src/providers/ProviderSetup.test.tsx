@@ -159,6 +159,17 @@ describe("Atlas Cloud provider presentation", () => {
   });
 });
 
+describe("Morse provider presentation", () => {
+  it("links to the Morse console for a key and wears the bundled mark", () => {
+    expect(KEY_HELP.morse).toEqual({
+      url: "https://console.trymorse.ai",
+      label: "console.trymorse.ai",
+    });
+    const { container } = render(<ProviderMark name="morse" title="Morse" />);
+    expect(container.querySelector("img")).not.toBeNull();
+  });
+});
+
 describe("Azure OpenAI provider presentation", () => {
   it("renders the endpoint as a plain required row, not the custom-endpoint disclosure", () => {
     render(<ProviderForm ps={makePs({}, vi.fn(), AZURE)} tp="t" />);
