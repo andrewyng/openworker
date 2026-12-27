@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from .models import ScheduledTask, TaskRun
+from .models import Schedule, ScheduledTask, TaskRun
 
 
 def compute_next_run(
@@ -26,11 +26,8 @@ def compute_next_run(
     sched = task.schedule
     now = after if after is not None else _epoch_now()
     if sched.kind == "once":
-        if not sched.fire_at:
-            return None
-        try:
-            dt = datetime.fromisoformat(sched.fire_at)
-        except ValueError:
+        dt = _parse_fire_at(sched.fire_at)
+        if dt is None:
             return None
         tz = _tz(sched.timezone)
         if dt.tzinfo is None and tz is not None:
@@ -52,6 +49,47 @@ def compute_next_run(
     # the correct DST offset per occurrence. A named zone anchors the base in that zone.
     base = datetime.fromtimestamp(now) if tz is None else datetime.fromtimestamp(now, tz=tz)
     return croniter(sched.cron, base).get_next(datetime).timestamp()
+
+
+def schedule_error(schedule: Schedule, *, now: Optional[float] = None) -> Optional[str]:
+    """Why a NEW schedule can never fire as written, or None if it can.
+
+    `compute_next_run` is deliberately lenient: a stored task with an unparseable
+    `fire_at` simply has no next run, and an unknown timezone falls back to the machine's
+    clock, so one bad record cannot take the scheduler down. At creation that leniency
+    hides the mistake: the caller is told the automation exists, and it then never runs
+    or runs in the wrong zone. Creation paths call this first and refuse instead.
+    """
+    name = (schedule.timezone or "").strip()
+    if name and name.lower() != "local" and _tz(name) is None:
+        return (
+            f"unknown timezone: {name} (use an IANA name such as 'America/New_York', "
+            "or omit it for the machine's local time)"
+        )
+    if schedule.kind != "once":
+        return None
+    dt = _parse_fire_at(schedule.fire_at)
+    if dt is None:
+        return (
+            f"invalid fire_at: {schedule.fire_at} (expected an ISO 8601 datetime such "
+            "as '2026-07-01T09:00:00')"
+        )
+    tz = _tz(schedule.timezone)
+    if dt.tzinfo is None and tz is not None:
+        dt = dt.replace(tzinfo=tz)
+    if dt.timestamp() <= (now if now is not None else _epoch_now()):
+        return f"fire_at is in the past: {schedule.fire_at}"
+    return None
+
+
+def _parse_fire_at(value: Optional[str]) -> Optional[datetime]:
+    """An ISO 8601 `fire_at` as a datetime, or None if it is missing or unparseable."""
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
 
 
 def _tz(name: str):
