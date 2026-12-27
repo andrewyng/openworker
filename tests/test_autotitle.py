@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
 
 from coworker.providers import AssistantTurn, ModelCapabilities, ProviderClient
 from coworker.server.manager import SessionManager
@@ -236,6 +237,50 @@ async def test_a_model_that_cannot_turn_reasoning_off_still_gets_a_title(tmp_pat
     assert "reasoning_effort" not in second
     assert second["max_tokens"] == SessionManager._AUTOTITLE_REASONING_MAX_TOKENS
     assert mgr.session_store.title_state("s20")["auto_title"] == "Release Notes Draft"
+
+
+async def test_codex_unsupported_none_still_saves_the_auto_title(tmp_path):
+    from coworker.providers.codex_provider import CodexProvider
+
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        if kwargs.get("reasoning", {}).get("effort") == "none":
+            error = RuntimeError(
+                "Unsupported value: 'none' is not supported with the 'gpt-6.2-sol' model"
+            )
+            error.status_code = 400
+            raise error
+        return iter([
+            SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(
+                    output=[{
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": "Release Notes Draft"}],
+                    }],
+                    status="completed",
+                    incomplete_details=None,
+                ),
+            )
+        ])
+
+    codex = CodexProvider(client=SimpleNamespace(responses=SimpleNamespace(create=create)))
+
+    class ChatAndCodexTitle(TitleAwareProvider):
+        def complete(self, *, model, messages, tools=None, **settings):
+            if messages and "title chat sessions" in str(messages[0].get("content", "")):
+                return codex.complete(model=model, messages=messages, tools=tools, **settings)
+            return super().complete(model=model, messages=messages, tools=tools, **settings)
+
+    mgr = SessionManager(workspace=tmp_path, provider=ChatAndCodexTitle([_text("sure")], []))
+    mgr.get_engine("codex-title", agent="chat").model = "gpt-6.2-sol"
+    await _turn(mgr, "codex-title", "draft the release notes")
+
+    assert len(calls) == 2
+    assert mgr.session_store.title_state("codex-title")["auto_title"] == "Release Notes Draft"
 
 
 async def test_other_title_failures_are_not_retried(tmp_path):

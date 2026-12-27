@@ -25,6 +25,7 @@ from .codex_auth import (
     CodexTokenStore,
     backend_headers,
 )
+from .effort import NO_EFFORT
 from .openai_responses import OpenAIResponsesProvider
 
 
@@ -104,20 +105,40 @@ class CodexProvider(OpenAIResponsesProvider):
         return kwargs
 
     def _create(self, client: Any, kwargs: dict[str, Any]) -> Any:
-        try:
-            return super()._create(client, kwargs)
-        except Exception as exc:
-            status = _status_code(exc)
-            if status == 401 and not self._injected:
-                # The bearer died mid-flight: force one refresh and retry once.
-                # A rejected refresh raises CodexSignInRequired out of the store.
-                self._store.refresh()
-                self._client = None
-                self._client_token = None
-                return super()._create(self._ensure_client(), kwargs)
-            if status == 429:
-                raise RuntimeError(PLAN_LIMIT_ERROR) from exc
-            raise
+        refreshed = False
+        while True:
+            try:
+                return super()._create(client, kwargs)
+            except Exception as exc:
+                status = _status_code(exc)
+                reasoning = kwargs.get("reasoning")
+                if (
+                    status == 400
+                    and isinstance(reasoning, dict)
+                    and reasoning.get("effort") == NO_EFFORT
+                    and "unsupported value: 'none' is not supported with the" in str(exc).lower()
+                ):
+                    # Some subscription models require reasoning. Retry once
+                    # using the model default, keeping other reasoning options.
+                    kwargs = dict(kwargs)
+                    retry_reasoning = {k: v for k, v in reasoning.items() if k != "effort"}
+                    if retry_reasoning:
+                        kwargs["reasoning"] = retry_reasoning
+                    else:
+                        kwargs.pop("reasoning", None)
+                    continue
+                if status == 401 and not self._injected and not refreshed:
+                    # The bearer died mid-flight: force one refresh and retry once.
+                    # A rejected refresh raises CodexSignInRequired out of the store.
+                    refreshed = True
+                    self._store.refresh()
+                    self._client = None
+                    self._client_token = None
+                    client = self._ensure_client()
+                    continue
+                if status == 429:
+                    raise RuntimeError(PLAN_LIMIT_ERROR) from exc
+                raise
 
     def complete(
         self,
