@@ -159,6 +159,15 @@ describe("Atlas Cloud provider presentation", () => {
   });
 });
 
+describe("Anubis Router provider presentation", () => {
+  it("links to the Anubis Router API key page", () => {
+    expect(KEY_HELP.anubisrouter).toEqual({
+      url: "https://anubisrouter.com/console/keys",
+      label: "anubisrouter.com",
+    });
+  });
+});
+
 describe("Azure OpenAI provider presentation", () => {
   it("renders the endpoint as a plain required row, not the custom-endpoint disclosure", () => {
     render(<ProviderForm ps={makePs({}, vi.fn(), AZURE)} tp="t" />);

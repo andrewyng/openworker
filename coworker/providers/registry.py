@@ -850,6 +850,13 @@ DESCRIPTORS: list[ProviderDescriptor] = [
         env_key="ATLASCLOUD_API_KEY",
     ),
     _compat(
+        "anubisrouter",
+        "Anubis Router",
+        base_url="https://api.anubisrouter.com/v1",
+        recommended_model="anthropic/claude-sonnet-5.5",
+        env_key="ANUBIS_ROUTER_API_KEY",
+    ),
+    _compat(
         "novita",
         "Novita AI",
         base_url="https://api.novita.ai/openai/v1",
