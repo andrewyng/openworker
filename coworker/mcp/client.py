@@ -13,17 +13,19 @@ Tool execution from the (sync) ToolRegistry bridges back here via
 from __future__ import annotations
 
 import asyncio
+import logging
 import tempfile
 from contextlib import AsyncExitStack
 from typing import Any, IO, Optional
 
-from mcp import ClientSession, StdioServerParameters
+from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamablehttp_client
 
 from .config import MCPServerDef
 
 
+logger = logging.getLogger(__name__)
 _STDERR_TAIL_LINES = 20
 _STDERR_TAIL_CHARS = 1500
 
@@ -48,6 +50,26 @@ class _Conn:
         self.session = session
         self.tools = tools  # list[mcp.types.Tool]
         self.shutdown = asyncio.Event()
+        self._next_refresh = 0
+        self._last_applied_refresh = 0
+
+    async def refresh_tools(self) -> None:
+        self._next_refresh += 1
+        request = self._next_refresh
+        listed = await asyncio.wait_for(self.session.list_tools(), timeout=20)
+        # An explicit Test can finish before an older background request.
+        if request > self._last_applied_refresh:
+            self.tools = list(listed.tools)
+            self._last_applied_refresh = request
+
+    async def watch_tools(self, changed: asyncio.Event, name: str) -> None:
+        while True:
+            await changed.wait()
+            changed.clear()
+            try:
+                await self.refresh_tools()
+            except Exception:
+                logger.warning("Could not refresh tools for MCP server %s", name, exc_info=True)
 
 
 class MCPManager:
@@ -94,8 +116,7 @@ class MCPManager:
         conn = self._conns.get(server.name)
         if conn is not None:
             try:
-                listed = await asyncio.wait_for(conn.session.list_tools(), timeout=20)
-                conn.tools = list(listed.tools)
+                await conn.refresh_tools()
                 return conn
             except Exception:
                 conn.shutdown.set()
@@ -181,14 +202,30 @@ class MCPManager:
                     read, write = await stack.enter_async_context(
                         stdio_client(params, errlog=errfile)
                     )
-                session = await stack.enter_async_context(ClientSession(read, write))
+                tools_changed = asyncio.Event()
+
+                async def on_message(message: Any) -> None:
+                    if isinstance(message, types.ServerNotification) and isinstance(
+                        message.root, types.ToolListChangedNotification
+                    ):
+                        # Let the SDK's receive loop dispatch the tools/list reply.
+                        tools_changed.set()
+
+                session = await stack.enter_async_context(
+                    ClientSession(read, write, message_handler=on_message)
+                )
                 await session.initialize()
                 listed = await session.list_tools()
                 conn = _Conn(session, list(listed.tools))
                 self._stderr_tails.pop(server.name, None)
                 if not ready.done():
                     ready.set_result(conn)
-                await conn.shutdown.wait()
+                watcher = asyncio.create_task(conn.watch_tools(tools_changed, server.name))
+                try:
+                    await conn.shutdown.wait()
+                finally:
+                    watcher.cancel()
+                    await asyncio.gather(watcher, return_exceptions=True)
         except Exception as exc:  # connection / init failure
             tail = _read_tail(errfile)
             if tail:
