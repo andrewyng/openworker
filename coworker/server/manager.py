@@ -1500,6 +1500,14 @@ class SessionManager:
             return
         self._drop_engine(session_id)
 
+    def refresh_connector_tools(self, connector: str) -> None:
+        """A connect done outside a turn (Settings) reaches the live sessions that can use
+        the connector on their next turn — an engine builds its tool registry once, when
+        it is created."""
+        for session_id in list(self._engines):
+            if connector in self.effective_connectors(session_id):
+                self._refresh_session_tools(session_id)
+
     def note_worker_waiting(self, session_id: str, tool_name: str, *, prompt_id: str = "", preview: str = "") -> None:
         """A team worker parked on a tool approval (the lead is Manual): tell the lead
         through the board — `worker_waiting` is on its wake allowlist (§11.6). The wake
@@ -1997,7 +2005,24 @@ class SessionManager:
             kind = "grant" if worker else "connect"
             connected = {c["name"] for c in connector_list(self.secrets) if c.get("connected")}
             if kind == "connect" and connector in connected:
-                return {"approved": True, "connected": True, "note": f"{connector} is already connected"}
+                engine = self._engines.get(session_id)
+                tools = {
+                    tool["name"]
+                    for c in connector_list(self.secrets)
+                    if c["name"] == connector
+                    for tool in c.get("tools", [])
+                    if tool.get("enabled")
+                }
+                if engine is None or tools & set(engine.registry.names()):
+                    return {"approved": True, "connected": True, "note": f"{connector} is already connected"}
+                # Connected after this engine was built (e.g. from Settings): rebuild it on
+                # the next turn, or the agent retries against the same tool-less registry.
+                self._refresh_session_tools(session_id)
+                return {
+                    "approved": True,
+                    "connected": True,
+                    "note": f"{connector} is connected; its tools are available from your next turn",
+                }
             title = f"Give {worker} access to {connector}?" if kind == "grant" else f"Connect {connector}?"
             item = self.inbox.add_connector_request(
                 session_id,
@@ -2676,7 +2701,11 @@ class SessionManager:
         self, name: str, fields: dict[str, Any], *, acknowledged: bool = False
     ) -> dict[str, Any]:
         # validates the token by a live API call (sync httpx) — run off the event loop
-        return connect_connector(self.secrets, name, fields, acknowledged=acknowledged)
+        result = connect_connector(self.secrets, name, fields, acknowledged=acknowledged)
+        # Open sessions built before this connect must pick the tools up (Settings connect, #987).
+        if result.get("ok"):
+            self.refresh_connector_tools(name)
+        return result
 
     def set_experimental_connectors(self, value: bool) -> dict[str, Any]:
         return set_experimental_enabled(self.secrets, value)
