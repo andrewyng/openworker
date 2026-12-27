@@ -176,8 +176,12 @@ class _BrowserController:
         with self._lock:
             if self._error:
                 return None, {"error": self._error}
-            if self._page is not None:
+            if self._page is not None and not self._page.is_closed():
                 return self._page, None
+            # Closing the last window leaves a sync driver running on this thread.
+            # Stop it before starting another Playwright event loop.
+            if self._playwright is not None:
+                self._close_locked()
             try:
                 from playwright.sync_api import sync_playwright
 
@@ -211,12 +215,14 @@ class _BrowserController:
     def _close_locked(self) -> dict[str, Any]:
         with self._lock:
             try:
-                if self._context is not None:
-                    self._context.close()
-                if self._browser is not None:
-                    self._browser.close()
-                if self._playwright is not None:
-                    self._playwright.stop()
+                try:
+                    if self._context is not None:
+                        self._context.close()
+                    if self._browser is not None:
+                        self._browser.close()
+                finally:
+                    if self._playwright is not None:
+                        self._playwright.stop()
             except Exception as exc:
                 return {"error": str(exc)}
             finally:

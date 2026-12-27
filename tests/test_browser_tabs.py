@@ -129,3 +129,25 @@ def test_browser_tab_tools_are_exposed_with_selection_schema():
     schema = tools["browser_switch_tab"].__coworker_schema__["function"]["parameters"]
     assert schema["properties"]["index"]["type"] == "integer"
     assert schema["required"] == ["index"]
+
+
+def test_last_tab_close_releases_old_driver_before_relaunch(monkeypatch):
+    import sys
+    from unittest.mock import MagicMock
+
+    page = _FakePage("about:blank", "Original")
+    controller = _controller_with_pages(page)
+    old_driver = controller._playwright = MagicMock()
+    controller._browser = MagicMock()
+    controller._context.close = MagicMock(side_effect=RuntimeError("already closed"))
+    page.close()
+    api = MagicMock()
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", api)
+    fresh = _FakePage("about:blank", "Fresh")
+    browser = api.sync_playwright.return_value.start.return_value.chromium.launch.return_value
+    browser.new_context.return_value.new_page.return_value = fresh
+
+    assert controller.page() == (fresh, None)
+    old_driver.stop.assert_called_once_with()
+    assert controller.page() == (fresh, None)
+    api.sync_playwright.assert_called_once_with()
