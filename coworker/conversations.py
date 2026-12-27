@@ -155,9 +155,11 @@ class ConversationStore:
             if not line.strip():
                 continue
             try:
-                messages.append(json.loads(line))
+                message = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if isinstance(message, dict):
+                messages.append(message)
         return messages
 
     # -- tool-call/result pairing repair ---------------------------------------
