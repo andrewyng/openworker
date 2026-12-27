@@ -724,3 +724,152 @@ def test_complete_with_a_small_cap_leaves_the_sdk_timeout_alone():
         max_tokens=400,
     )
     assert "timeout" not in fake.kwargs
+
+
+# -- thinking that no longer matches the conversation before it ------------------------
+
+_MISMATCH = (
+    "Error code: 400 - messages.1.content.0: Invalid `signature` in `thinking` block. "
+    "The block is bound to a different conversation. Remove the block, or set "
+    '`thinking.block_binding.prefix_mismatch_behavior` to "drop_block".'
+)
+
+
+class _RejectingClient:
+    """Rejects a request that sends thinking back without the drop setting, the way the
+    API does once earlier content changed; records every request."""
+
+    def __init__(self, error=_MISMATCH, events=None, response=None):
+        self.calls: list[tuple[str, dict]] = []
+
+        def handle(endpoint, kwargs):
+            self.calls.append((endpoint, kwargs))
+            thinking = kwargs.get("thinking") or {}
+            sends_thinking = any(
+                isinstance(block, dict) and block.get("type") == "thinking"
+                for message in kwargs["messages"]
+                if isinstance(message.get("content"), list)
+                for block in message["content"]
+            )
+            if sends_thinking and "block_binding" not in thinking:
+                raise RuntimeError(error)
+
+        def endpoint(name):
+            def create(**kwargs):
+                handle(name, kwargs)
+                return iter(events or []) if kwargs.get("stream") else response
+
+            @contextmanager
+            def stream(**kwargs):
+                handle(name, kwargs)
+                yield SimpleNamespace(get_final_message=lambda: response)
+
+            return SimpleNamespace(create=create, stream=stream)
+
+        self.messages = endpoint("messages")
+        self.beta = SimpleNamespace(messages=endpoint("beta"))
+
+
+def _history_with_thinking(signature="sig-1"):
+    return [
+        {"role": "user", "content": "what is in notes.txt"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": "t1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+            ],
+            "_anthropic": {
+                "blocks": [{"type": "thinking", "thinking": "hm", "signature": signature}]
+            },
+        },
+        {"role": "tool", "tool_call_id": "t1", "content": "three lines"},
+    ]
+
+
+def test_mismatched_thinking_is_resent_once_with_the_drop_setting_and_kept_for_the_conversation():
+    client = _RejectingClient(events=[])
+    provider = AnthropicProvider(client=client)
+    list(provider.stream(model="claude-sonnet-5-6", messages=_history_with_thinking()))
+    (first_at, first), (second_at, second) = client.calls
+    assert first_at == "messages" and "betas" not in first
+    assert second_at == "beta"
+    assert second["betas"] == ["thinking-binding-controls-2026-08-01"]
+    assert second["thinking"] == {
+        "type": "adaptive",
+        "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+    }
+    # The thinking is still sent: the API drops what fails, the history is untouched.
+    assert second["messages"] == first["messages"]
+
+    # The next request of the same conversation carries the setting straight away...
+    list(provider.stream(model="claude-sonnet-5-6", messages=_history_with_thinking()))
+    assert len(client.calls) == 3 and client.calls[2][0] == "beta"
+    # ...and another conversation is not touched by it.
+    other = _RejectingClient(events=[])
+    provider._client = other
+    list(provider.stream(model="claude-sonnet-5-6", messages=[{"role": "user", "content": "hi"}]))
+    assert other.calls[0][0] == "messages"
+    assert "block_binding" not in (other.calls[0][1].get("thinking") or {})
+
+
+def test_mismatched_thinking_recovery_joins_the_other_betas_on_fable():
+    client = _RejectingClient(response=_text_response("ok"))
+    AnthropicProvider(client=client).complete(
+        model="claude-fable-5-2", messages=_history_with_thinking()
+    )
+    assert client.calls[1][1]["betas"] == [
+        "server-side-fallback-2026-06-01",
+        "thinking-binding-controls-2026-08-01",
+    ]
+    assert client.calls[1][1]["fallbacks"] == [{"model": "claude-opus-4-8"}]
+
+
+def test_with_a_fixed_thinking_budget_the_thinking_blocks_are_left_out_instead():
+    client = _RejectingClient(events=[])
+    provider = AnthropicProvider(client=client, thinking_budget=4096)
+    list(provider.stream(model="claude-haiku-4-5", messages=_history_with_thinking()))
+    endpoint, resent = client.calls[1]
+    assert endpoint == "messages" and "betas" not in resent
+    assert resent["thinking"] == {"type": "enabled", "budget_tokens": 4096}
+    assert [b["type"] for b in resent["messages"][1]["content"]] == ["tool_use"]
+
+
+def test_another_error_and_a_repeated_rejection_are_not_retried():
+    client = _RejectingClient(error="Error code: 400 - max_tokens: too large", events=[])
+    with pytest.raises(RuntimeError, match="max_tokens"):
+        list(AnthropicProvider(client=client).stream(
+            model="claude-sonnet-5-6", messages=_history_with_thinking()
+        ))
+    assert len(client.calls) == 1
+
+    always = _RejectingClient(events=[])
+
+    def refuse(**kwargs):
+        always.calls.append(("beta", kwargs))
+        raise RuntimeError(_MISMATCH)
+
+    always.beta.messages.create = refuse
+    with pytest.raises(RuntimeError, match="bound to a different conversation"):
+        list(AnthropicProvider(client=always).stream(
+            model="claude-sonnet-5-6", messages=_history_with_thinking()
+        ))
+    assert len(always.calls) == 2
+
+
+def test_the_dropped_thinking_memory_is_capped_and_forgets_the_one_used_longest_ago(monkeypatch):
+    monkeypatch.setattr("coworker.providers.anthropic_provider._THINKING_DROPPED_MAX", 2)
+    client = _RejectingClient(events=[])
+    provider = AnthropicProvider(client=client)
+
+    def turn(signature):
+        before = len(client.calls)
+        list(provider.stream(model="claude-sonnet-5-6", messages=_history_with_thinking(signature)))
+        return len(client.calls) - before
+
+    assert turn("a") == 2 and turn("b") == 2  # each rejected once, then resent
+    assert turn("a") == 1  # remembered, and now the most recently used
+    assert turn("c") == 2  # a third conversation pushes out "b", not "a"
+    assert len(provider._thinking_dropped) == 2
+    assert turn("a") == 1
+    assert turn("b") == 2  # forgotten: one more rejected request, then it works again
