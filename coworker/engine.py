@@ -1021,6 +1021,13 @@ class TurnEngine:
             self.messages.append(message)
         else:
             self.messages.insert(at, message)
+            # The compaction boundary is an index into this list: an insert at or before
+            # it moves the message it points at down by one, so the boundary moves too.
+            # Left alone, the verbatim tail would start one message early, often on a
+            # tool result whose call was summarized away, and providers reject that (#655).
+            state = getattr(self, "compaction_state", None)
+            if state is not None and 0 < state.boundary_index and at <= state.boundary_index:
+                state.boundary_index += 1
         obs = getattr(self, "_obs", None)
         if obs is not None:
             obs.note_message(message)
