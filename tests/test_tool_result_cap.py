@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 
 import aisuite as ai
+import pytest
 
 from coworker import toolresult
 from coworker.engine import TurnEngine
@@ -183,3 +184,86 @@ def test_multibyte_cut_fits_at_any_spill_path_length(tmp_path):
         assert len(out.encode()) <= 10_000, n
         result = {"command": "x", "exit_code": 0, "output": text, "truncated": False}
         assert _size(_bounded(result, spill=spill)) <= 10_000, n
+
+
+# Serialize non-ASCII text literally so tool messages are directly readable and
+# the byte cap counts UTF-8 (3 bytes per Hangul syllable instead of 6 when escaped).
+
+
+def test_non_ascii_is_serialized_literally():
+    result = {"path": "회의록.md", "content": "출시일은 다음 주 전체 회의에서 결정"}
+    text = toolresult.serialize_result(result)
+    assert "회의록.md" in text and "\\u" not in text
+    assert json.loads(text) == result
+
+
+def test_engine_tool_message_matches_serialize_result_for_non_ascii():
+    from coworker.engine import _tool_result_message
+
+    result = {"content": "한글 日本語 Ελληνικά"}
+    msg = _tool_result_message(ToolCall(id="c1", name="read_file"), result)
+    assert msg["content"] == toolresult.serialize_result(result)
+    assert "한글" in msg["content"]
+
+
+def test_non_ascii_result_is_measured_by_its_utf8_size(tmp_path):
+    # 2,000 Hangul syllables: 6,000 bytes as UTF-8, ~12,000 if escaped. Under a
+    # 10,000-byte cap it fits and must pass through untouched.
+    result = {"path": "notes.md", "content": "가" * 2_000}
+    out = _bounded(result, spill=tmp_path)
+    assert out is result
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("result", [
+    {"content": "한글\ud800"},
+    {"content": "한글\udcff"},
+    ["한글", {"name": "\udfff"}],
+    {"\ud800": "한글"},
+])
+def test_structured_result_with_surrogates_stays_utf8_safe(tmp_path, result):
+    # External JSON or surrogateescaped filenames can contain lone surrogates.
+    # Small results accepted before the non-ASCII fix must still pass the cap.
+    out = _bounded(result, spill=tmp_path)
+    assert out is result
+    text = toolresult.serialize_result(out)
+    assert len(text.encode("utf-8")) <= 10_000
+    assert json.loads(text) == result
+    assert not list(tmp_path.iterdir())
+
+
+def test_engine_completes_after_tool_result_with_surrogates(tmp_path):
+    result = {"content": "한글\ud800"}
+
+    def external_result():
+        """Return structured data containing a lone surrogate."""
+        return result
+
+    registry = ToolRegistry()
+    registry.register(
+        external_result,
+        metadata=ai.ToolMetadata(category="search", risk_level="low", requires_approval=False),
+    )
+    engine = TurnEngine(
+        provider=_Scripted([
+            AssistantTurn(
+                tool_calls=[ToolCall(id="c1", name="external_result", arguments={})],
+                finish_reason="tool_calls",
+            ),
+            AssistantTurn(text="done", finish_reason="stop"),
+        ]),
+        registry=registry,
+        permissions=PermissionEngine(workspace_root=tmp_path),
+        model="gpt-5.5",
+        approver=None,
+    )
+    events = _run(engine, "go")
+    finished = [e for e in events if e.type == EventType.TOOL_FINISHED]
+    assert len(finished) == 1 and finished[0].data["status"] == "ok"
+    tool_messages = [m for m in engine.messages if m.get("role") == "tool"]
+    assert len(tool_messages) == 1
+    content = tool_messages[0]["content"]
+    content.encode("utf-8")
+    assert json.loads(content) == result
+    assert engine.messages[-1]["role"] == "assistant"
+    assert engine.messages[-1]["content"] == "done"
