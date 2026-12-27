@@ -4930,6 +4930,7 @@ class SessionManager:
                 ),
             }
         self.secrets.delete(f"provider:{name}")
+        left_route = False
         if is_custom_provider(name, self.secrets):
             index = dict(self.secrets.get(CUSTOM_PROVIDERS_PROFILE) or {})
             providers = dict(index.get("providers") or {})
@@ -4951,7 +4952,12 @@ class SessionManager:
                 for m in self._prefs.get("hidden_models", [])
                 if not str(m).startswith(prefix)
             ]
+            # The default leaves the deleted route at once, persisted before anything else
+            # can fail; the re-pick below then moves it to a runnable model. The route's id
+            # still resolves to a disabled descriptor that reads as configured, so
+            # `_repick_default_after_removal` would not move it.
             if str(self.model).startswith(prefix):
+                left_route = True
                 self.model = "gpt-5.6-sol"
                 self._prefs["default_model"] = self.model
             self._save_prefs()
@@ -4961,7 +4967,17 @@ class SessionManager:
             # The stored key is gone but the variable still configures the provider.
             out["env_key"] = env_var
             out["configured"] = True
-        moved = self._repick_default_after_removal(name)
+        if left_route:
+            # Like Remove key: the built-in id stays when it can run and is not unticked;
+            # otherwise the first other model this machine can still run.
+            moved = None
+            hidden = self._prefs.get("hidden_models") or []
+            if self.model in hidden or not self.model_selectable(self.model):
+                moved = self._first_runnable_model()
+                if moved:
+                    self.set_default_model(moved)
+        else:
+            moved = self._repick_default_after_removal(name)
         if moved:
             out["default_model"] = moved
         return out
@@ -4975,9 +4991,19 @@ class SessionManager:
         when nothing can run, the default stays and the composer's chip is honest."""
         if self._model_provider(self.model) != name or self.model_selectable(self.model):
             return None
+        candidate = self._first_runnable_model()
+        if candidate:
+            self.set_default_model(candidate)
+        return candidate
+
+    def _first_runnable_model(self) -> Optional[str]:
+        """The first model other than the default that this machine can run, in picker
+        order; None when nothing can. A removed custom route's ids read as configured (they
+        keep a disabled descriptor) but can never run, so they are skipped."""
         for candidate in self._selectable_models():
-            if candidate != self.model and self.model_selectable(candidate):
-                self.set_default_model(candidate)
+            if candidate == self.model or not self.model_selectable(candidate):
+                continue
+            if not is_removed_custom_provider(self._model_provider(candidate), self.secrets):
                 return candidate
         return None
 

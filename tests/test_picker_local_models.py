@@ -191,6 +191,98 @@ def test_when_nothing_can_run_the_default_stays_and_the_chip_is_honest(tmp_path,
     assert settings["any_model_ready"] is False
 
 
+def _custom_default(manager) -> str:
+    """A user-defined OpenAI-compatible route whose model is the default."""
+    created = manager.create_custom_provider(
+        "acme", "Acme Gateway", {"api_key": "acme-key", "base_url": "https://llm.acme.example/v1"}
+    )
+    assert created["ok"] is True
+    manager.add_model("acme:acme-large")
+    manager.set_default_model("acme:acme-large")
+    assert manager.get_settings()["model_ready"] is True
+    return "acme:acme-large"
+
+
+def test_removing_a_custom_provider_behind_the_default_moves_it_like_remove_key(
+    tmp_path, monkeypatch
+):
+    """Removing a custom route used to pin the default to the built-in id even with
+    Ollama models runnable; it now moves to the first runnable model, as Remove key does."""
+    manager, _ = _manager(tmp_path, monkeypatch)
+    _custom_default(manager)
+
+    out = manager.remove_provider("acme")
+    assert out["ok"] is True
+    assert out["default_model"] == "ollama:qwen3:0.6b"
+    settings = manager.get_settings()
+    assert settings["model"] == "ollama:qwen3:0.6b"
+    assert settings["model_ready"] is True
+    assert manager._prefs["default_model"] == "ollama:qwen3:0.6b"
+
+
+def test_removing_a_custom_provider_prefers_another_keyed_provider(tmp_path, monkeypatch):
+    manager, _ = _manager(tmp_path, monkeypatch)
+    _store_key(manager, "anthropic")
+    _custom_default(manager)
+    out = manager.remove_provider("acme")
+    assert out["default_model"].startswith("anthropic:")
+    assert manager.get_settings()["model_ready"] is True
+
+
+def test_removing_a_custom_provider_with_nothing_runnable_leaves_its_route(
+    tmp_path, monkeypatch
+):
+    """With nothing runnable the default still has to leave the deleted route, whose
+    ids would otherwise fall through to OpenAI as an unknown `prefix:model`."""
+    manager, _ = _manager(tmp_path, monkeypatch, ollama=())
+    _custom_default(manager)
+    out = manager.remove_provider("acme")
+    assert out["ok"] is True
+    settings = manager.get_settings()
+    assert not settings["model"].startswith("acme:")
+    assert settings["model_ready"] is False
+
+
+def test_removing_a_custom_provider_skips_an_unticked_builtin_default(tmp_path, monkeypatch):
+    """The built-in id the default leaves the route for is not a pick when unticked."""
+    manager, _ = _manager(tmp_path, monkeypatch)
+    _store_key(manager, "openai")
+    manager.remove_model("gpt-5.6-sol")
+    _custom_default(manager)
+    out = manager.remove_provider("acme")
+    assert out["default_model"] != "gpt-5.6-sol"
+    assert manager.get_settings()["model_ready"] is True
+
+
+def test_removing_a_custom_provider_keeps_a_runnable_builtin_default(tmp_path, monkeypatch):
+    """With an OpenAI key the built-in id can run, so it stays (as before), Ollama or not."""
+    manager, _ = _manager(tmp_path, monkeypatch)
+    _store_key(manager, "openai")
+    _custom_default(manager)
+    out = manager.remove_provider("acme")
+    assert "default_model" not in out
+    assert manager.get_settings()["model"] == "gpt-5.6-sol"
+
+
+def test_removing_a_custom_provider_never_picks_an_earlier_removed_route(tmp_path, monkeypatch):
+    """A removed route's ids keep a disabled descriptor that reads as configured."""
+    manager, _ = _manager(tmp_path, monkeypatch)
+    keyed = SessionManager._provider_configured
+    # what the disabled descriptor of a removed route answers: configured
+    monkeypatch.setattr(
+        SessionManager, "_provider_configured", lambda self, name: name == "old" or keyed(self, name)
+    )
+    manager.create_custom_provider(
+        "old", "Old Gateway", {"api_key": "old-key", "base_url": "https://old.example/v1"}
+    )
+    manager.remove_provider("old")
+    manager.add_model("old:old-model")
+    _custom_default(manager)
+    out = manager.remove_provider("acme")
+    assert not out.get("default_model", "").startswith("old:")
+    assert not manager.get_settings()["model"].startswith("old:")
+
+
 def test_signing_out_of_the_openrouter_account_moves_the_default_too(tmp_path, monkeypatch):
     """Seen 2026-11-09: the account providers sign out through their own routes, not
     Remove key, so the default stayed on a model nobody could run."""
