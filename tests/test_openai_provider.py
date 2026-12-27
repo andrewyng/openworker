@@ -263,6 +263,29 @@ def test_stream_bad_tool_args_surface_raw():
     ]
 
 
+@pytest.mark.parametrize("raw", ['"{\\"path\\": \\"a.py\\"}"', '["a.py"]', '"a.py"', "7"])
+def test_tool_args_that_are_json_but_not_an_object_surface_raw(raw):
+    # Valid JSON that is not an object (an object encoded twice, an array, a bare value)
+    # used to reach the engine as a str / list in ToolCall.arguments, where a write tool's
+    # permission check raised AttributeError and ended the turn.
+    tc = SimpleNamespace(index=0, id="call_1", function=SimpleNamespace(name="f", arguments=raw))
+    provider = OpenAIProvider(client=_StreamClient([_chunk(tool_call=tc), _chunk(finish="tool_calls")]))
+    streamed = list(provider.stream(model="gpt-5.5", messages=[]))[-1].turn
+    assert streamed.tool_calls == [ToolCall(id="call_1", name="f", arguments={"_raw": raw})]
+
+    provider = OpenAIProvider(client=_FakeClient(_response(tool_calls=[tc])))
+    turn = provider.complete(model="gpt-5.5", messages=[])
+    assert turn.tool_calls == [ToolCall(id="call_1", name="f", arguments={"_raw": raw})]
+
+
+def test_null_tool_args_mean_no_arguments():
+    tc = SimpleNamespace(index=0, id="call_1", function=SimpleNamespace(name="f", arguments="null"))
+    provider = OpenAIProvider(client=_StreamClient([_chunk(tool_call=tc), _chunk(finish="tool_calls")]))
+    assert list(provider.stream(model="gpt-5.5", messages=[]))[-1].turn.tool_calls[0].arguments == {}
+    provider = OpenAIProvider(client=_FakeClient(_response(tool_calls=[tc])))
+    assert provider.complete(model="gpt-5.5", messages=[]).tool_calls[0].arguments == {}
+
+
 def test_stream_orders_parallel_tool_calls_by_index():
     # Chunks may interleave; the final list is ordered by tool-call index.
     second = SimpleNamespace(
