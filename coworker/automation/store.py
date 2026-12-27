@@ -39,7 +39,9 @@ def compute_next_run(
         # DST-aware for the actual fire DATE (via the C library), so a "once" task set in
         # summer for a winter date fires at the right wall-clock instead of an hour off.
         ts = dt.timestamp()
-        return ts if (task.run_count == 0 and ts > now) else None
+        # Used up once its time has passed, not once it has any run: "Run now" before the
+        # fire time is a manual run, and counting it here dropped the scheduled one.
+        return ts if ts > now else None
     # cron
     from croniter import croniter
 
