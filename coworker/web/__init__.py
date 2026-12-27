@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .providers import (
     BraveProvider,
+    ContextProvider,
     DuckDuckGoProvider,
     ExaProvider,
     FirecrawlProvider,
@@ -34,6 +35,7 @@ __all__ = [
     "SerperProvider",
     "ExaProvider",
     "FirecrawlProvider",
+    "ContextProvider",
     "YouProvider",
     "build_provider",
     "provider_names",

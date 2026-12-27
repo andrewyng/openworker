@@ -379,6 +379,60 @@ class FirecrawlProvider(WebSearchProvider):
         return str(text)
 
 
+class ContextProvider(WebSearchProvider):
+    """Context.dev web search & scrape (https://docs.context.dev)."""
+
+    name = "context"
+    display_name = "Context.dev"
+    key_url = "https://context.dev"
+    key_mode = "required"
+    requires_key = True
+    supports_fetch = True
+
+    def __init__(self, api_key: str) -> None:
+        self.api_key = api_key
+
+    def search(self, query: str, max_results: int = 5) -> list[SearchResult]:
+        import httpx
+
+        resp = httpx.post(
+            "https://api.context.dev/v1/search",
+            headers={"Authorization": f"Bearer {self.api_key}"},
+            json={"query": query[:500], "index": {"id": "web"}, "limit": max_results},
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return [
+            SearchResult(
+                title=r.get("title") or "",
+                url=r.get("url") or "",
+                snippet=r.get("description") or "",
+            )
+            for r in (data.get("results") or [])
+        ]
+
+    def fetch_page(self, url: str) -> str:
+        import httpx
+
+        resp = httpx.post(
+            "https://api.context.dev/v1/web/scrape",
+            headers={"Authorization": f"Bearer {self.api_key}"},
+            json={"url": url, "formats": {"markdown": True}, "sharedParams": {"mainContentOnly": True}},
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        md = data.get("markdown") if isinstance(data, dict) else None
+        text = md.get("data") if isinstance(md, dict) else None
+        if not text:
+            detail = md.get("error_code") if isinstance(md, dict) else None
+            raise RuntimeError(
+                f"Context.dev could not scrape the page: {detail or 'no content returned'}"
+            )
+        return str(text)
+
+
 _PROVIDERS = {
     "duckduckgo": DuckDuckGoProvider,
     "you": YouProvider,
@@ -387,6 +441,7 @@ _PROVIDERS = {
     "serper": SerperProvider,
     "exa": ExaProvider,
     "firecrawl": FirecrawlProvider,
+    "context": ContextProvider,
 }
 
 

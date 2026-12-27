@@ -17,6 +17,7 @@ from coworker.web.fetch import make_web_fetch_tool
 from coworker.web.providers import (
     _PROVIDERS,
     BraveProvider,
+    ContextProvider,
     ExaProvider,
     FirecrawlProvider,
     TavilyProvider,
@@ -31,10 +32,23 @@ def _post_stub(monkeypatch, status, payload, captured):
     monkeypatch.setattr(httpx, "post", fake_post)
 
 
-def test_only_exa_firecrawl_and_tavily_fetch_pages():
-    assert {n for n, c in _PROVIDERS.items() if c.supports_fetch} == {"exa", "firecrawl", "tavily"}
+def test_only_exa_firecrawl_tavily_and_context_fetch_pages():
+    assert {n for n, c in _PROVIDERS.items() if c.supports_fetch} == {"context", "exa", "firecrawl", "tavily"}
     with pytest.raises(NotImplementedError):
         BraveProvider("k").fetch_page("https://example.com")
+
+
+def test_context_fetch_page_request_and_response(monkeypatch):
+    got = {}
+    _post_stub(monkeypatch, 200, {"markdown": {"data": "# Context"}}, got)
+    assert ContextProvider("ctxt-k").fetch_page("https://example.com") == "# Context"
+    assert got["url"] == "https://api.context.dev/v1/web/scrape"
+    assert got["headers"]["Authorization"] == "Bearer ctxt-k"
+    assert got["json"] == {
+        "url": "https://example.com",
+        "formats": {"markdown": True},
+        "sharedParams": {"mainContentOnly": True},
+    }
 
 
 def test_exa_fetch_page_request_and_response(monkeypatch):
