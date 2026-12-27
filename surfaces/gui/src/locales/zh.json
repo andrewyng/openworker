@@ -184,6 +184,7 @@
     "answer_for_me": "无人时替我作答",
     "answer_for_me_help": "问题使用安全的默认回答，请求按规则处理；只有你能批准的事项会被拒绝。",
     "listening_sr": "正在聆听，{{time}}",
+    "attach_unsupported": "无法附加 {{name}}。支持：10 MB 以内的图片、PDF 和文本文件。",
     "pdf_could_not_read": "无法读取该 PDF。",
     "pdf_too_big": "已跳过 {{name}} —— {{mb}} MB 超过 {{limit}} MB 上限（设置 → Token 节省）",
     "pdf_too_many_pages": "已跳过 {{name}} —— {{pages}} 页超过 {{limit}} 页上限（设置 → Token 节省）",

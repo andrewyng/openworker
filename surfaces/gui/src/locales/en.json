@@ -186,6 +186,7 @@
     "answer_for_me": "Answer for me while I'm away",
     "answer_for_me_help": "Questions get a safe default answer and requests are answered by rule; anything only you could approve is refused.",
     "listening_sr": "Listening, {{time}}",
+    "attach_unsupported": "{{name}} couldn't be attached. Supported: images, PDFs and text files up to 10 MB.",
     "pdf_could_not_read": "Couldn't read that PDF.",
     "pdf_too_big": "{{name}} skipped — {{mb}} MB is over your {{limit}} MB limit (Settings → Token savings)",
     "pdf_too_many_pages": "{{name}} skipped — {{pages}} pages is over your {{limit}}-page limit (Settings → Token savings)",
