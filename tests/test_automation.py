@@ -43,6 +43,11 @@ def test_schedule_human():
     assert Schedule("once", fire_at="2026-07-01T09:00:00").human().startswith("Once at")
 
 
+@pytest.mark.parametrize("cron", ["0 9 * 1 *", "0 9 * 1-3 1", "0 9 1 1 *"])
+def test_month_restricted_schedule_keeps_raw_cron(cron):
+    assert Schedule("cron", cron=cron).human() == cron
+
+
 def test_weekly_label_matches_croniter_fire_day():
     """The rendered weekday must equal the day croniter actually fires on (regression: a
     Monday-first name list indexed by cron dow labelled every weekly schedule a day late)."""

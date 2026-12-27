@@ -84,6 +84,8 @@ class Schedule:
         if len(parts) != 5:
             return self.cron or "?"
         minute, hour, dom, month, dow = parts
+        if month != "*":
+            return self.cron  # The labels below all imply a year-round schedule.
         try:
             t = _human_time(int(hour), int(minute))
         except ValueError:
