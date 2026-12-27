@@ -53,7 +53,7 @@ def validate_name(name: str) -> str:
 def _frontmatter_source(md: Path) -> str:
     """Read the optional ``source:`` frontmatter key (``uploaded`` etc.). Absent → created here."""
     try:
-        text = md.read_text(encoding="utf-8")
+        text = md.read_text(encoding="utf-8-sig")
     except OSError:
         return ""
     if not text.startswith("---"):

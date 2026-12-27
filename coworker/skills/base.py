@@ -83,7 +83,7 @@ class SkillLoader:
 
 
 def _parse_skill(md: Path) -> Skill:
-    text = md.read_text(encoding="utf-8")
+    text = md.read_text(encoding="utf-8-sig")
     name, description, allowed, body = md.parent.name, "", [], text
     if text.startswith("---"):
         end = text.find("\n---", 3)
@@ -95,6 +95,8 @@ def _parse_skill(md: Path) -> Skill:
                     continue
                 key, value = line.split(":", 1)
                 key, value = key.strip().lower(), value.strip()
+                if len(value) >= 2 and value[0] in ("'", '"') and value[-1] == value[0]:
+                    value = value[1:-1]
                 if key == "name" and value:
                     name = value
                 elif key == "description":
