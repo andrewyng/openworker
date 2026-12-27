@@ -316,7 +316,7 @@ class WindowsProvider:
         from .. import winsec
 
         try:
-            winsec.revoke(folder, self.session_sid)
+            winsec.revoke(folder, self.session_sid, propagate=kind != "traverse")
         except OSError:
             pass  # a folder that is gone has no entry to remove
         self._granted.remove((folder, kind))
