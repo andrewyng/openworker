@@ -19,6 +19,7 @@ import {
   type ObservabilitySettings,
   type ObservabilityStatus,
 } from "../api";
+import { intlLocale } from "../i18n";
 import { Toggle } from "./Toggle";
 import { PanelHead } from "./IntegrationsView";
 
@@ -214,14 +215,14 @@ export function ObservabilitySection({ machine }: { machine?: Machine | null }) 
   // -- Status --------------------------------------------------------------------------------
   const relative = (sec: number) => {
     const diff = Math.round(sec - now / 1000);
-    const rtf = new Intl.RelativeTimeFormat(i18n.language === "zh" ? "zh" : "en", { numeric: "auto" });
+    const rtf = new Intl.RelativeTimeFormat(intlLocale(i18n.language), { numeric: "auto" });
     const abs = Math.abs(diff);
     if (abs < 60) return rtf.format(diff, "second");
     if (abs < 3600) return rtf.format(Math.round(diff / 60), "minute");
     if (abs < 86400) return rtf.format(Math.round(diff / 3600), "hour");
     return rtf.format(Math.round(diff / 86400), "day");
   };
-  const fmt = (n: number) => n.toLocaleString(i18n.language === "zh" ? "zh-CN" : "en-US");
+  const fmt = (n: number) => n.toLocaleString(intlLocale(i18n.language));
   const statusCard = (
     <div className={CARD} data-testid="obs-status">
       <div className={ROW}>
