@@ -464,6 +464,7 @@
     "language_aria": "Language",
     "language_zh": "中文",
     "language_en": "English",
+    "language_vi": "Tiếng Việt",
     "language_system": "System",
     "language_help": "Switch the interface language — takes effect immediately.",
     "always_on": "Always-on",

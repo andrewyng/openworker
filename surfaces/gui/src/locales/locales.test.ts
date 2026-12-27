@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import en from "./en.json";
 import zh from "./zh.json";
+import vi from "./vi.json";
 
 // OPE-136 test plan #23: every UI string must exist in BOTH locales, or the Chinese
 // UI silently falls back to English one key at a time. Flattens both trees and
@@ -28,12 +29,16 @@ function baseKeys(keys: string[]): string[] {
 }
 
 describe("locale completeness", () => {
-  it("en.json and zh.json declare the same key set", () => {
+  // Chinese and Vietnamese both have a single plural category (`_other` only).
+  it.each([
+    ["zh", zh],
+    ["vi", vi],
+  ] as const)("en.json and %s.json declare the same key set", (lang, other) => {
     const enKeys = baseKeys(flatten(en as Record<string, unknown>));
-    const zhKeys = baseKeys(flatten(zh as Record<string, unknown>));
-    const missingInZh = enKeys.filter((k) => !zhKeys.includes(k));
-    const missingInEn = zhKeys.filter((k) => !enKeys.includes(k));
-    expect(missingInZh, `keys missing in zh.json: ${missingInZh.join(", ")}`).toEqual([]);
+    const otherKeys = baseKeys(flatten(other as Record<string, unknown>));
+    const missingInOther = enKeys.filter((k) => !otherKeys.includes(k));
+    const missingInEn = otherKeys.filter((k) => !enKeys.includes(k));
+    expect(missingInOther, `keys missing in ${lang}.json: ${missingInOther.join(", ")}`).toEqual([]);
     expect(missingInEn, `keys missing in en.json: ${missingInEn.join(", ")}`).toEqual([]);
   });
 });
