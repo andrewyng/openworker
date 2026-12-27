@@ -305,8 +305,10 @@ impl Decoder {
             // empty delta, unlike OpenAI's choices:[] accounting chunk. It is not
             // a second completion and cannot append text or tool arguments.
             // https://openrouter.ai/docs/api_reference/streaming
+            // vLLM deployments can send the same empty delta with no finish reason.
             if usage.is_none()
-                || choice["finish_reason"].as_str() != Some(reason.as_str())
+                || !(choice["finish_reason"].is_null()
+                    || choice["finish_reason"].as_str() == Some(reason.as_str()))
                 || choice.get("error").is_some()
                 || event["id"]
                     .as_str()
@@ -809,6 +811,39 @@ mod tests {
         assert_eq!(result.output[0]["call_id"], "t1");
         assert_eq!(result.output[0]["arguments"], "{\"title\":\"hello\"}");
         assert_eq!(result.usage.unwrap().input_tokens, 100);
+    }
+    #[test]
+    fn usage_tail_without_a_finish_reason_is_accounting() {
+        // Seen from vLLM: choices:[{"index":0,"delta":{}}] beside the usage.
+        for finish_reason in [None, Some(Value::Null)] {
+            let mut decoder = stopped_text();
+            let mut tail = usage_tail("stop");
+            tail["choices"] = json!([{"index":0,"delta":{}}]);
+            if let Some(value) = finish_reason {
+                tail["choices"][0]["finish_reason"] = value;
+            }
+            assert_eq!(decoder.event(&tail).unwrap(), None);
+            // Still accounting only: nothing may follow it.
+            assert!(decoder.event(&tail).is_err());
+            let mut decoder = stopped_text();
+            decoder.event(&tail).unwrap();
+            decoder.done().unwrap();
+            let result = decoder.finish().unwrap();
+            assert_eq!(result.output[0]["content"][0]["text"], "Hello");
+            assert_eq!(result.usage.unwrap().output_tokens, 20);
+        }
+    }
+    #[test]
+    fn usage_tail_without_a_finish_reason_cannot_add_content() {
+        for delta in [
+            json!({"content":"late text"}),
+            json!({"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]}),
+            json!({"reasoning_content":"late reasoning"}),
+        ] {
+            let mut tail = usage_tail("stop");
+            tail["choices"] = json!([{"index":0,"delta":delta}]);
+            assert!(stopped_text().event(&tail).is_err(), "Accepted {tail}");
+        }
     }
     #[test]
     fn openai_empty_choices_usage_tail_remains_supported() {
