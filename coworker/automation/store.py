@@ -151,9 +151,11 @@ class TaskStore:
     # -- runs -------------------------------------------------------------------
     def add_run(self, run: TaskRun) -> TaskRun:
         with self._lock:
+            # A run can finish after delete() has removed its task and run history.
             self._conn.execute(
-                "INSERT OR REPLACE INTO task_runs (run_id, task_id, started_at, data) VALUES (?, ?, ?, ?)",
-                (run.run_id, run.task_id, run.started_at, json.dumps(run.to_dict())),
+                "INSERT OR REPLACE INTO task_runs (run_id, task_id, started_at, data) "
+                "SELECT ?, id, ?, ? FROM scheduled_tasks WHERE id=?",
+                (run.run_id, run.started_at, json.dumps(run.to_dict()), run.task_id),
             )
             self._conn.commit()
         return run
