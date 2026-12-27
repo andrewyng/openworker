@@ -78,6 +78,18 @@ def test_only_one_model_is_the_default():
     assert model_config.get("a") == {}
 
 
+def test_fallback_model_round_trips_and_rejects_itself():
+    record, error = model_config.set("gpt-5.6-sol", {"fallback_model": "kimi:kimi-k2.6"})
+    assert error is None and record["fallback_model"] == "kimi:kimi-k2.6"
+    assert model_config.get("gpt-5.6-sol")["fallback_model"] == "kimi:kimi-k2.6"
+    assert model_config.effective("gpt-5.6-sol")["fallback_model"] == {"value": "kimi:kimi-k2.6", "from": "user"}
+    assert "fallback_model" not in model_config.model_settings_for("gpt-5.6-sol")
+    _, error = model_config.set("gpt-5.6-sol", {"fallback_model": "gpt-5.6-sol"})
+    assert error and "different" in error
+    record, _ = model_config.set("gpt-5.6-sol", {"fallback_model": None})
+    assert "fallback_model" not in record
+
+
 def test_effective_settings_say_where_each_value_came_from():
     model_config.set("ollama:nemotron-3.5-lightning:30b", {"max_output_tokens": 8000})
     eff = model_config.effective("ollama:nemotron-3.5-lightning:30b")

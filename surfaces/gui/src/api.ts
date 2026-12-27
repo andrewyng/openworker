@@ -2803,6 +2803,7 @@ export interface ModelConfigRecord {
   temperature?: number;
   top_p?: number;
   compaction_threshold_pct?: number;
+  fallback_model?: string;
   default?: boolean;
 }
 
@@ -2832,6 +2833,7 @@ export interface ModelConfigView {
   temperature?: ModelSettingValue;
   top_p?: ModelSettingValue;
   compaction_threshold_pct?: ModelSettingValue;
+  fallback_model?: ModelSettingValue;
   default: ModelSettingValue;
   recommendation?: ModelRecommendation;
 }
