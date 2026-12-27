@@ -158,6 +158,23 @@ class TaskStore:
             self._conn.commit()
         return run
 
+    def finish_interrupted_runs(self, *, before: float) -> int:
+        """Close headless runs left open by the previous engine, without rescheduling.
+
+        Manual runs have separate turn-based recovery. The startup cutoff excludes
+        new runs even if the scheduler starts before this background check finishes.
+        """
+        with self._lock, self._conn:
+            return self._conn.execute(
+                """UPDATE task_runs
+                   SET data = json_set(data, '$.status', 'error', '$.finished_at', ?,
+                                       '$.error', 'The app stopped before the run finished')
+                   WHERE started_at < ? AND json_valid(data)
+                     AND json_extract(data, '$.status') = 'running'
+                     AND json_extract(data, '$.trigger') IN ('schedule', 'catchup')""",
+                (before, before),
+            ).rowcount
+
     def find_run(self, run_id: str) -> Optional[TaskRun]:
         with self._lock:
             row = self._conn.execute(

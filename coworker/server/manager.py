@@ -10036,10 +10036,16 @@ class SessionManager:
             time.sleep(0.05)
 
     def start_background_checks(self) -> threading.Thread:
-        """At start, after the open turns are closed: close stale manual runs and re-check
-        Issues, in a background thread so the app is usable at once (P3-3, P3-4)."""
+        """At engine-locked startup, recover interrupted runs and re-check Issues
+        in a background thread so the app is usable at once (P3-3, P3-4)."""
+        startup = _epoch()
+
+        def recover_scheduled_runs() -> None:
+            self.task_store.finish_interrupted_runs(before=startup)
+
         def work() -> None:
-            for job in (self.finish_stale_manual_runs, self.recheck_issues, self.backfill_usage):
+            for job in (recover_scheduled_runs, self.finish_stale_manual_runs,
+                        self.recheck_issues, self.backfill_usage):
                 try:
                     job()
                 except Exception:  # noqa: BLE001

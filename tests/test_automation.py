@@ -136,6 +136,18 @@ def test_store_runs_history(tmp_path):
     assert len(runs) == 2 and runs[0].status in ("ok", "error")
 
 
+def test_interrupted_run_recovery_respects_startup_cutoff_and_is_idempotent(tmp_path):
+    store = TaskStore(tmp_path / "auto.db")
+    old = store.add_run(TaskRun(task_id="t", started_at=1))
+    live = store.add_run(TaskRun(task_id="t", started_at=2, trigger="catchup"))
+    newer = store.add_run(TaskRun(task_id="t", started_at=3))
+    assert store.finish_interrupted_runs(before=2) == 1
+    assert store.finish_interrupted_runs(before=2) == 0
+    assert store.find_run(old.run_id).finished_at == 2
+    assert store.find_run(live.run_id) == live
+    assert store.find_run(newer.run_id) == newer
+
+
 # -- scheduler loop ------------------------------------------------------------
 async def test_scheduler_runs_due_task_and_advances(tmp_path):
     store = TaskStore(tmp_path / "auto.db")

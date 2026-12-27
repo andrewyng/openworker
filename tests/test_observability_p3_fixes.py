@@ -139,3 +139,28 @@ def test_today_is_the_viewers_day(tmp_path, monkeypatch):
     obs.status(day_start_ms=-5)  # nonsense: the same
     assert seen[0] == 1_700_000_000_000
     assert seen[1] == seen[2] != seen[0]
+
+
+def test_startup_closes_only_interrupted_scheduled_runs(tmp_path, monkeypatch):
+    from coworker.automation.models import TaskRun
+
+    manager, ws = _manager(tmp_path, monkeypatch)
+    store = manager.task_store
+    task = store.save(auto._task(workspace=str(ws), agent="cowork"))
+    before = store.get(task.id).to_dict()
+    scheduled = store.add_run(TaskRun(task_id=task.id, trigger="schedule"))
+    catchup = store.add_run(TaskRun(task_id=task.id, trigger="catchup"))
+    manual = store.add_run(TaskRun(task_id=task.id, trigger="manual"))
+    done = store.add_run(TaskRun(task_id=task.id, status="ok", result_text="done"))
+    checks = manager.start_background_checks()
+    checks.join(timeout=10)
+    assert not checks.is_alive()
+
+    for old in (scheduled, catchup):
+        recovered = store.find_run(old.run_id)
+        assert recovered.status == "error"
+        assert recovered.finished_at >= old.started_at
+        assert recovered.error
+    assert store.find_run(manual.run_id) == manual
+    assert store.find_run(done.run_id) == done
+    assert store.get(task.id).to_dict() == before
