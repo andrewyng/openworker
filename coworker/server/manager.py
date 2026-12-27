@@ -58,6 +58,7 @@ from ..remote.audit_export import load_policy
 from ..config import load_config, workspace_allowed_commands
 from ..conversations import ConversationStore, title_from
 from ..engine import ApprovalOutcome, Approver, TurnEngine
+from ..events import EventType
 from ..basedir import OutsideBaseDir, base_dir, ensure_under_base
 from ..roots import RootDir
 from ..workspace_trust import WorkspaceTrustStore
@@ -9696,13 +9697,17 @@ class SessionManager:
             # 1.3 (E26a): the run's own trigger (`catch_up` was recorded as `schedule`
             # before), on the run's own turn and as its wake reason.
             run_trigger = "catch_up" if trigger in ("catchup", "catch_up") else "schedule"
-            async for _event in engine.run(opening, trigger="schedule", wake={"reason": run_trigger},
-                                           automation={"task_id": task.id, "run_id": run.run_id,
-                                                       "trigger": run_trigger}):
-                pass
+            async for event in engine.run(
+                opening,
+                trigger="schedule",
+                wake={"reason": run_trigger},
+                automation={"task_id": task.id, "run_id": run.run_id, "trigger": run_trigger},
+            ):
+                if event.type is EventType.ERROR:
+                    run.error = event.data.get("error") or "Scheduled turn failed"
             run.result_text = _last_assistant_text(engine.messages)
             run.artifacts = _recent_files(task.workspace, since=run.started_at)
-            run.status = "ok"
+            run.status = "error" if run.error is not None else "ok"
         except asyncio.CancelledError:
             if engine is not None:
                 engine.request_interrupt()
