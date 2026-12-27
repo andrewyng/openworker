@@ -16,6 +16,8 @@ from coworker import toolchain
 
 
 def _make_exe(path, body: str = "#!/bin/sh\necho hi\n"):
+    if os.name == "nt" and not path.suffix:
+        path = path.with_suffix(".exe")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body)
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
@@ -158,5 +160,16 @@ def test_install_writes_a_verified_binary(tmp_path, monkeypatch):
     assert toolchain.resolve("osv-scanner") == path
     # And linked under the stable bin dir, so a shell with that dir on PATH picks the
     # tool up by name the moment the install finishes — no respawn, no full paths.
-    linked = toolchain.bin_dir() / "osv-scanner"
+    linked = toolchain.bin_dir() / os.path.basename(path)
     assert linked.exists() and open(linked, "rb").read() == payload
+
+
+def test_windows_known_dir_finds_exe_outside_path(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    exe = _make_exe(tmp_path / "bin" / "scanner.exe")
+    monkeypatch.setattr(toolchain, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(toolchain, "_KNOWN_DIRS", (str(exe.parent),))
+    monkeypatch.setattr(toolchain.shutil, "which", lambda name: None)
+    assert toolchain.resolve("scanner") == str(exe.resolve())
+    assert toolchain.resolve("scanner.exe") == str(exe.resolve())
