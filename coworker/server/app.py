@@ -361,7 +361,7 @@ def create_app(manager: SessionManager) -> FastAPI:
         out: list[dict[str, Any]] = []
         for i in items:
             d = asdict(i)
-            rec = manager.session_store.load(i.session_id)
+            rec = manager.session_store.inbox_context(i.session_id)
             if (
                 rec is None
                 and not session_id
@@ -374,9 +374,9 @@ def create_app(manager: SessionManager) -> FastAPI:
                 # running) is NOT an orphan — hence the engine guard.
                 manager.inbox.resolve_session(i.session_id)
                 continue
-            d["session_title"] = (rec.title if rec else None) or i.session_id
-            d["session_agent"] = rec.agent if rec else None
-            d["session_workspace"] = rec.workspace if rec else None
+            d["session_title"] = (rec["title"] if rec else None) or i.session_id
+            d["session_agent"] = rec["agent"] if rec else None
+            d["session_workspace"] = rec["workspace"] if rec else None
             d["session_exists"] = rec is not None
             out.append(d)
         return {"items": out}

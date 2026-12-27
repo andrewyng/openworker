@@ -1320,3 +1320,23 @@ def test_connect_banners_a_session_already_in_auto_approve(tmp_path):
     engine = manager._engines["modes2"]
     kinds = [m.get("kind") for m in engine.messages if m.get("role") == "notice"]
     assert kinds.count("mode_notice") == 1
+
+
+def test_inbox_metadata_does_not_read_conversation_files(tmp_path, monkeypatch):
+    manager = SessionManager(workspace=tmp_path, data_dir=tmp_path / "data")
+    store = manager.session_store
+    store.save(SessionRecord(
+        session_id="topic", workspace=str(tmp_path), model="m", mode="interactive",
+        messages=[{"role": "user", "content": "first message"}],
+    ))
+    store.rename("topic", "Renamed")
+    manager.inbox.add_approval("topic", "Proceed?")
+    client = TestClient(create_app(manager))
+
+    def fail_read(_sid):
+        pytest.fail("Inbox metadata should not load the transcript")
+
+    monkeypatch.setattr(store, "_read_jsonl", fail_read)
+    (row,) = client.get("/v1/inbox", params={"session_id": "topic"}).json()["items"]
+    assert row["session_exists"] and row["session_title"] == "Renamed"
+    assert row["session_workspace"] == str(tmp_path)

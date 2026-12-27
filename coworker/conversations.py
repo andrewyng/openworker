@@ -652,6 +652,17 @@ class ConversationStore:
             self._conn.commit()
         return cur.rowcount > 0
 
+    def inbox_context(self, session_id: str) -> Optional[dict]:
+        """The Inbox needs the session label and destination, not its transcript."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT title, auto_title, renamed, agent, workspace FROM sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {"title": _display_title(row), "agent": row["agent"] or "code", "workspace": row["workspace"]}
+
     def display_title(self, session_id: str) -> Optional[str]:
         """The title the sidebar shows, or None when the session has no row yet."""
         with self._lock:
