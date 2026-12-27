@@ -379,7 +379,9 @@ body {
 /* Conversation column — mock's `max-w-3xl mx-auto space-y-5` (the px-6/py-6 gutter is supplied by
    .main-scroll). The user bubble is restyled inline with Tailwind utilities on the element. */
 .transcript { max-width: 768px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
-.bubble-assistant { font-size: var(--fs-body); line-height: 1.6; white-space: pre-wrap; }
+.bubble-assistant { font-size: var(--fs-body); line-height: 1.6; white-space: pre-wrap; overflow-wrap: break-word; }
+/* Include breaks in min-content sizing so long URLs fit the right-aligned flex item. */
+.bubble-user { overflow-wrap: anywhere; }
 .bubble-assistant .who { font-size: var(--fs-label); font-weight: 500; color: var(--faint); margin-bottom: 4px; opacity: 0; transition: opacity .12s; }
 .bubble-assistant:hover .who, .bubble-assistant:focus-within .who { opacity: 1; }  /* UX-048: metadata on request */
 
@@ -1273,9 +1275,11 @@ button.btn.sm { padding: 5px 13px; font-size: var(--fs-ui); }
 
 /* -- Scheduled view (page shell + head are Tailwind, §28) -------------------- */
 .sched-detail { display: flex; flex-direction: column; gap: 10px; }
-.sched-detail-head { display: flex; align-items: center; justify-content: space-between; }
+.sched-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.sched-detail-head > h2 { min-width: 0; overflow-wrap: anywhere; }
+.sched-detail-head > .sched-actions { flex: none; }
 .sched-actions { display: flex; align-items: center; gap: 12px; }
-.sched-instructions { font-size: var(--fs-ui); color: var(--ink); white-space: pre-wrap; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; line-height: 1.5; }
+.sched-instructions { font-size: var(--fs-ui); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; line-height: 1.5; }
 /* "Allowed without asking" — the automation's standing-approval revoke list (§25). */
 .sched-grants { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .sched-grant { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 13px; border-bottom: 1px solid var(--line); font-size: var(--fs-ui); }
