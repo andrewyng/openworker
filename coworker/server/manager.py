@@ -9660,6 +9660,9 @@ class SessionManager:
             task_id=task.id, trigger=trigger
         )  # __post_init__ sets run.session_id
         self.task_store.add_run(run)  # mark "running"
+        # While a scheduled approval is parked, the live engine is still waiting.
+        # resolve_inbox must not also start a durable resume for the same session.
+        self.mark_running(run.session_id)
         engine = None
         try:
             # UX-026: tell every open app window a SCHEDULED run just started (the 5s
@@ -9720,6 +9723,7 @@ class SessionManager:
                     self._engines[run.session_id] = engine
                 except Exception:
                     pass
+            self.mark_idle(run.session_id)
             self.task_store.add_run(run)
         if task.notify_on_completion and run.status == "ok":
             try:
