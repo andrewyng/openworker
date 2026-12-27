@@ -16,6 +16,7 @@ import logging
 from copy import deepcopy
 
 import asyncio
+import difflib
 import inspect
 import functools
 import hashlib
@@ -373,6 +374,49 @@ def _args_fit(spec: Any, arguments: Any) -> bool:
     except ValueError:  # no signature to read
         return True
     return True
+
+
+# Common model aliases for built-in tool names (#1068).
+# Resolved only when the called name is absent from the registry, the target is
+# registered, and the call's arguments fit the target's signature.
+_TOOL_ALIASES: dict[str, str] = {
+    "shell": "run_shell",
+    "bash": "run_shell",
+    "shell_command": "run_shell",
+}
+
+
+def _resolve_tool_alias(registry: ToolRegistry, tool_call: ToolCall) -> ToolCall:
+    """Resolve a known alias to its registered target when arguments fit.
+
+    Never shadows a real registered tool and never bypasses schema checks.
+    """
+    if registry.get(tool_call.name) is not None or _is_mangled(tool_call):
+        return tool_call
+    target = _TOOL_ALIASES.get(tool_call.name)
+    if not target:
+        return tool_call
+    spec = registry.get(target)
+    if spec is None or not isinstance(tool_call.arguments, dict):
+        return tool_call
+    if not _args_fit(spec, tool_call.arguments):
+        return tool_call
+    return ToolCall(id=tool_call.id, name=target, arguments=tool_call.arguments)
+
+
+def _unknown_tool_message(name: str, available: list[str]) -> str:
+    """Build an unknown-tool error that lists available tools and suggests a close match."""
+    msg = f"unknown tool: {name}"
+    if not available:
+        return msg
+    msg += f". Available tools: {', '.join(available)}"
+    suggestion = _TOOL_ALIASES.get(name)
+    if suggestion not in available:
+        matches = difflib.get_close_matches(name, available, n=1, cutoff=0.5)
+        suggestion = matches[0] if matches else None
+    if suggestion:
+        msg += f". Did you mean {suggestion}?"
+    return msg
 
 
 class TurnEngine:
@@ -1965,6 +2009,7 @@ class TurnEngine:
         )
         order = [tc.get("id") for tc in listed] or [tc.id for tc in tool_calls]
         self._call_index = {cid: i for i, cid in enumerate(order) if cid}
+        tool_calls = [_resolve_tool_alias(self.registry, tc) for tc in tool_calls]
         await self._preconsult_reviewer(tool_calls)
         cleared: list[ToolCall] = []
         for tool_call in tool_calls:
@@ -3052,7 +3097,7 @@ class TurnEngine:
 
         if not allowed:
             if spec is None:
-                reason = f"unknown tool: {tool_call.name}"
+                reason = _unknown_tool_message(tool_call.name, self.registry.names())
             err_msg = _tool_error_message(tool_call, reason)
             if tool_call.id in self._tool_timings:
                 err_msg["timing"] = self._tool_timings.pop(tool_call.id)
@@ -3074,7 +3119,7 @@ class TurnEngine:
 
         if spec is None:
             self._add_message(
-                _tool_error_message(tool_call, f"unknown tool: {tool_call.name}")
+                _tool_error_message(tool_call, _unknown_tool_message(tool_call.name, self.registry.names()))
             )
             yield Event(
                 EventType.TOOL_FINISHED,
