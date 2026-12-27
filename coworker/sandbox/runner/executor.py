@@ -88,6 +88,17 @@ def _child_pids_darwin(parent: int) -> list[int]:
         return []
 
 
+def _configure_shell_output(proc: subprocess.Popen[str]) -> None:
+    # PowerShell inherits the console output code page, which can be UTF-8
+    # even when Python defaults to a legacy locale. Stdin can use a different
+    # code page, so leave it alone. A detached process may have no console.
+    if _IS_WINDOWS and proc.stdout is not None:
+        import ctypes
+
+        if ctypes.windll.kernel32.GetConsoleOutputCP() == 65001:
+            proc.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+
 class _BackgroundTask:
     """One detached background command: its own process (not the persistent shell), a
     reader thread draining output into a buffer, and an incremental-read cursor."""
@@ -117,6 +128,7 @@ class _BackgroundTask:
             env=env,
             **spawn_kwargs,
         )
+        _configure_shell_output(self.proc)
         self._lock = threading.Lock()
         self._lines: list[str] = []
         self._cursor = 0
@@ -249,6 +261,7 @@ class LocalExecutor(Executor):
             env=self._env,
             **spawn_kwargs,
         )
+        _configure_shell_output(self._proc)
         self._queue: "queue.Queue[Optional[str]]" = queue.Queue()
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
         self._reader.start()
