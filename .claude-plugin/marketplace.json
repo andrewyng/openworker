@@ -1,0 +1,23 @@
+{
+  "name": "openworker",
+  "description": "OpenWorker skills for building with the Harness SDK, developing the Desktop App from source, and contributing to this repository",
+  "owner": {
+    "name": "OpenWorker"
+  },
+  "plugins": [
+    {
+      "name": "openworker",
+      "displayName": "OpenWorker",
+      "source": "./plugins/openworker",
+      "description": "Skills that teach coding agents to use the OpenWorker Harness SDK, run the Desktop App from source, and contribute following project conventions.",
+      "category": "development",
+      "keywords": [
+        "openworker",
+        "harness-sdk",
+        "agents",
+        "desktop",
+        "contribute"
+      ]
+    }
+  ]
+}
