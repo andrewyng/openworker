@@ -270,6 +270,11 @@ class _MetadataSeededProvider(OAuthClientProvider):
 
     async def _initialize(self) -> None:
         await super()._initialize()
+        # Storage reports the remaining lifetime at load. Keep the same refresh
+        # window when the connection stays open beyond that initial check.
+        tokens = self.context.current_tokens
+        if tokens and tokens.refresh_token and tokens.expires_in is not None:
+            self.context.token_expiry_time = time.time() + tokens.expires_in - 60
         raw = self._ocw_storage._data().get("oauth_metadata")
         if raw and self.context.oauth_metadata is None:
             try:
