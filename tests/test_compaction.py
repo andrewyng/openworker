@@ -370,6 +370,7 @@ def test_is_context_overflow():
     assert is_context_overflow(Exception("Error 400: maximum context length is 128000 tokens"))
     assert is_context_overflow(Exception("context_length_exceeded"))
     assert is_context_overflow(Exception("Prompt is too long: 210000 tokens > limit"))
+    assert is_context_overflow(Exception("Input tokens exceed the configured limit of 128000 tokens"))
     assert not is_context_overflow(Exception("rate limit exceeded"))
     assert not is_context_overflow(Exception("connection reset"))
 
