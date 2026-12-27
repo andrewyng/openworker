@@ -29,7 +29,11 @@ def compute_next_run(
         if not sched.fire_at:
             return None
         try:
-            dt = datetime.fromisoformat(sched.fire_at)
+            # Python 3.10 needs an explicit UTC offset for a trailing Z.
+            fire_at = sched.fire_at
+            if fire_at.endswith("Z"):
+                fire_at = fire_at[:-1] + "+00:00"
+            dt = datetime.fromisoformat(fire_at)
         except ValueError:
             return None
         tz = _tz(sched.timezone)
