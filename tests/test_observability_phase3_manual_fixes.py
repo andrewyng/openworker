@@ -26,6 +26,37 @@ def _step(tid, sid, n, at, kind, attrs):
             "content": {}}
 
 
+def test_usage_rollup_rejects_overlapping_days_before_counting_turns(tmp_path):
+    import json
+
+    from fastapi.testclient import TestClient
+
+    from coworker.server import SessionManager, create_app
+
+    manager = SessionManager(data_dir=tmp_path / "data")
+    store = manager.recordings_store
+    store.write_turn(_turn("activity", "fixture", 1, RECENT))
+    store.write_step(_step("activity", "fixture", 1, RECENT, "model", {
+        "purpose": "main",
+        "model": "fixture-model",
+        "usage": {"reported": True, "input_fresh": 40, "output": 2},
+    }))
+    store.refresh_usage("activity")
+    client = TestClient(create_app(manager))
+
+    overlapping = [["a", RECENT - 1000, RECENT + 1000], ["b", RECENT, RECENT + 2000]]
+    result = client.get("/v1/observability/rollup", params={"days": json.dumps(overlapping)})
+    assert result.status_code == 400, result.json()
+    assert result.json()["error"] == "day ranges must not overlap"
+
+    adjacent = [["a", RECENT - 1000, RECENT], ["b", RECENT, RECENT + 2000]]
+    result = client.get("/v1/observability/rollup", params={"days": json.dumps(adjacent)})
+    assert result.status_code == 200, result.json()
+    (group,) = result.json()["groups"]
+    assert group["turns"] == 1
+    assert group["total"] == 42
+
+
 def _check(result, kind):
     return {"result": result, "reviewer": {"kind": kind}}
 
