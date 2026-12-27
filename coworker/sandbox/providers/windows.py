@@ -10,7 +10,7 @@ documents, OpenWorker's own state and keys cannot be read. The session's folders
 inheritable entry each for the account (Modify for writable, Read for read-only); the
 sandbox's private folder lives under `C:\\ProgramData\\OpenWorker\\sandbox\\sandboxes`. For the
 closed account a firewall rule from setup blocks every outbound connection and WFP filters
-close loopback except the proxy's port range (netproxy.WINDOWS_PORTS), so the internet is
+close loopback except the proxy's port range (windows_setup.proxy_ports), so the internet is
 reachable only through our allow-list proxy; `verify()` proves both from inside before the
 session starts. The open account has no rules: any host, any local port, files still
 confined. Folders outside the profile (`C:\\work`) are readable by any local account by
@@ -273,7 +273,7 @@ class WindowsProvider:
             probe.bind(("127.0.0.1", 0))
             probe.listen(1)
             port = probe.getsockname()[1]
-            if port in netproxy.WINDOWS_PORTS:
+            if port in windows_setup.proxy_ports():
                 return  # the kernel picked a port inside the proxy's range; nothing to prove
             reached = client.call("net.probe", {"host": "127.0.0.1", "port": port}, timeout=15)
         finally:

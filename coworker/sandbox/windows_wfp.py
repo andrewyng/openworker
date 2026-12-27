@@ -6,8 +6,8 @@ a database, another app's control port, another sandbox's proxy. These filters c
 hole in the kernel, once, at setup (design doc `sandbox-windows-design.md`, 3b and 3d):
 
   layer ALE_AUTH_CONNECT (IPv4 and IPv6), our own sublayer, for that account only:
-    PERMIT  loopback, remote port in the proxy's range (netproxy.WINDOWS_PORTS)  weight 15
-    BLOCK   loopback, any port                                                    weight 5
+    PERMIT  loopback, remote port in the proxy's range (--port-low, --port-high)  weight 15
+    BLOCK   loopback, any port                                                   weight 5
 
 Listening is not touched (`vite`, `next dev` still work; your browser reaches them), and
 the open account (`OWSandboxOpenNet`) has no filters at all. The filters are persistent

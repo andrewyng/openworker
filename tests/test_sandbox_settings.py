@@ -281,3 +281,124 @@ def test_with_openshell_there_is_no_allow_everything(config_file, monkeypatch):
     assert refused["ok"] is False and "cannot allow every site" in refused["error"]
     assert 'sandbox_network_profile = "allowlist"' in config_file.read_text()
 
+
+def test_the_proxy_ports_are_the_ones_setup_recorded(monkeypatch):
+    from coworker.sandbox import netproxy
+    from coworker.sandbox.providers import windows_setup
+
+    for recorded, expected in [
+        ({"wfp": {"ports": [37800, 37899]}}, range(37800, 37900)),
+        (None, netproxy.WINDOWS_PORTS),  # setup has not run
+        ({"version": 1}, netproxy.WINDOWS_PORTS),
+        ({"wfp": {"ports": ["x", None]}}, netproxy.WINDOWS_PORTS),
+        ({"wfp": {"ports": [2, 1]}}, netproxy.WINDOWS_PORTS),
+    ]:
+        monkeypatch.setattr(windows_setup, "state", lambda recorded=recorded: recorded)
+        assert windows_setup.proxy_ports() == expected, recorded
+
+
+def test_setup_moves_the_proxy_off_ports_that_cannot_be_bound(monkeypatch):
+    """Issue 1067: WSL2 with mirrored networking held all of 47800-47899."""
+    from coworker.sandbox import netproxy
+    from coworker.sandbox.providers import windows_setup
+
+    default, second, third = windows_setup.PORT_RANGES
+    held: list[range] = []
+    monkeypatch.setattr(windows_setup, "_free_ports", lambda ports: 0 if ports in held else len(ports))
+    monkeypatch.setattr(windows_setup, "state", lambda: None)
+    assert windows_setup.choose_proxy_ports() == default == netproxy.WINDOWS_PORTS
+    held.append(default)
+    assert windows_setup.choose_proxy_ports() == second
+    held.append(second)
+    assert windows_setup.choose_proxy_ports() == third
+    held.append(third)
+    assert windows_setup.choose_proxy_ports() == default  # nothing is free: the check after setup says so
+
+
+def test_a_later_setup_keeps_the_recorded_ports_while_one_is_free(monkeypatch):
+    """Running sandboxes have their proxies there; new filters would cut them off."""
+    from coworker.sandbox.providers import windows_setup
+
+    default, second, _ = windows_setup.PORT_RANGES
+    free = {default: 100, second: 1}
+    monkeypatch.setattr(windows_setup, "_free_ports", lambda ports: free.get(ports, 100))
+    monkeypatch.setattr(windows_setup, "state", lambda: {"wfp": {"ports": [second.start, second.stop - 1]}})
+    assert windows_setup.choose_proxy_ports() == second
+    free[second] = 0  # no new proxy can start there
+    assert windows_setup.choose_proxy_ports() == default
+
+    # Without a recorded range one free port is not enough.
+    monkeypatch.setattr(windows_setup, "state", lambda: None)
+    free.update({default: 1, second: 100})
+    assert windows_setup.choose_proxy_ports() == second
+
+
+def test_a_port_is_free_only_when_it_can_be_bound():
+    import socket
+
+    from coworker.sandbox.providers import windows_setup
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as taken:
+        taken.bind(("127.0.0.1", 0))
+        port = taken.getsockname()[1]
+        assert windows_setup._free_ports(range(port, port + 1)) == 0
+    assert windows_setup._free_ports(range(port, port + 1)) == 1
+
+
+def test_the_windows_proxy_listens_on_a_recorded_port(monkeypatch):
+    import socket
+
+    from coworker.sandbox import netproxy
+    from coworker.sandbox.providers import windows_setup
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setattr(netproxy.sys, "platform", "win32")
+    monkeypatch.setattr(windows_setup, "state", lambda: {"wfp": {"ports": [port, port]}})
+    with netproxy._listen() as server:
+        assert server.getsockname()[1] == port
+        with pytest.raises(OSError, match=f"no free port for the sandbox proxy in {port}-{port}.*WSL2"):
+            netproxy._listen()
+
+
+def test_setup_hands_the_chosen_ports_to_the_elevated_script(monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    from coworker.sandbox import setup_cmd
+    from coworker.sandbox.providers import windows_setup
+
+    calls = []
+
+    def powershell(script, arguments, *, elevate):
+        calls.append(arguments)
+        return subprocess.CompletedProcess([], 0, "ok S-1 S-2", "")
+
+    # Off Windows winsec cannot import; run_setup needs only the user's SID from it.
+    monkeypatch.setitem(sys.modules, "coworker.sandbox.winsec", SimpleNamespace(current_user_sid=lambda: "S-1-5-21-1"))
+    monkeypatch.setattr(windows_setup, "is_elevated", lambda: False)
+    monkeypatch.setattr(windows_setup, "_powershell", powershell)
+    monkeypatch.setattr(windows_setup, "state", lambda: None)
+    held = {47800}
+    monkeypatch.setattr(windows_setup, "_free_ports", lambda ports: 0 if held & set(ports) else len(ports))
+
+    def installed():
+        options = dict(zip(calls[-1][::2], calls[-1][1::2]))
+        return options["-PortLow"], options["-PortHigh"]
+
+    assert windows_setup.run_setup()[0]
+    assert installed() == ("37800", "37899")
+
+    # The command installs the range it showed, even when the free ports change at the prompt.
+    monkeypatch.setattr(setup_cmd, "status", lambda print_fn: None)
+    monkeypatch.setattr(setup_cmd.app_config, "load_config", lambda: SimpleNamespace(sandbox_provider="windows"))
+    shown = []
+
+    def confirm(question):
+        held.add(37800)
+        return True
+
+    assert setup_cmd.windows_setup_command(confirm=confirm, print_fn=shown.append) == 0
+    assert "the proxy's ports 37800-37899" in shown[0]
+    assert installed() == ("37800", "37899")
