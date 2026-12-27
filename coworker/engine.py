@@ -21,6 +21,7 @@ import functools
 import hashlib
 import json
 import time
+from itertools import groupby
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -2029,31 +2030,29 @@ class TurnEngine:
                 if tool_call.name == "run_shell":
                     self._shell_cleared_in_batch = True
 
-        concurrent = (
-            [tc for tc in cleared if self._parallel_safe(tc)]
-            if len(cleared) > 1
-            else []
-        )
-        serial = [tc for tc in cleared if tc not in concurrent]
+        # A read can depend on the preceding write or command. Only adjacent
+        # parallel-safe calls can share a batch, even when every call is approved.
+        for parallel, group in groupby(cleared, key=self._parallel_safe):
+            calls = list(group)
+            if parallel and len(calls) > 1 and not self._cancel.is_set():
+                for tool_call in calls:
+                    yield Event(EventType.TOOL_STARTED, {"name": tool_call.name, "tool_call_id": tool_call.id})
+                    self._audit(tool_call, stage="started")
+                outcomes = await asyncio.gather(
+                    *[asyncio.to_thread(self._execute_sync, tc) for tc in calls]
+                )
+                for tool_call, (result, status) in zip(calls, outcomes):
+                    yield self._record_result(tool_call, result, status)
+                continue
 
-        if concurrent:
-            for tool_call in concurrent:
+            for tool_call in calls:
+                if self._cancel.is_set():
+                    yield self._interrupted_tool(tool_call)
+                    continue
                 yield Event(EventType.TOOL_STARTED, {"name": tool_call.name, "tool_call_id": tool_call.id})
                 self._audit(tool_call, stage="started")
-            outcomes = await asyncio.gather(
-                *[asyncio.to_thread(self._execute_sync, tc) for tc in concurrent]
-            )
-            for tool_call, (result, status) in zip(concurrent, outcomes):
+                result, status = await asyncio.to_thread(self._execute_sync, tool_call)
                 yield self._record_result(tool_call, result, status)
-
-        for tool_call in serial:
-            if self._cancel.is_set():
-                yield self._interrupted_tool(tool_call)
-                continue
-            yield Event(EventType.TOOL_STARTED, {"name": tool_call.name, "tool_call_id": tool_call.id})
-            self._audit(tool_call, stage="started")
-            result, status = await asyncio.to_thread(self._execute_sync, tool_call)
-            yield self._record_result(tool_call, result, status)
 
     def _mangled_tool(self, tool_call: ToolCall) -> Event:
         """Answer a tool call whose arguments never parsed, with the real diagnosis.

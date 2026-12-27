@@ -259,6 +259,32 @@ def test_low_risk_tool_calls_run_concurrently(tmp_path):
     assert tool_ids == {"call_0", "call_1"}
 
 
+def test_reads_do_not_cross_a_write_in_the_same_turn(tmp_path):
+    observed = []
+    target = tmp_path / "result.txt"
+
+    def read_result():
+        """Read the latest version of the result."""
+        observed.append(target.read_text() if target.exists() else None)
+        return "ok"
+
+    def write_result():
+        """Publish a new result."""
+        target.write_text("ready")
+        return "ok"
+
+    calls = [("read_result", {}), ("write_result", {}), ("read_result", {})]
+    engine, registry = _bare_engine(tmp_path, [_multi_tool_turn(calls), _text_turn("done")])
+    for tool, risk in [(read_result, "low"), (write_result, "medium")]:
+        registry.register(
+            tool,
+            metadata=ai.ToolMetadata(category="filesystem", risk_level=risk, requires_approval=False),
+        )
+
+    _collect(engine, "go")
+    assert observed == [None, "ready"]
+
+
 def test_non_low_risk_tool_calls_stay_sequential(tmp_path):
     order = []
     medium = ai.ToolMetadata(
