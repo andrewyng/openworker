@@ -246,25 +246,57 @@ def reap_private_folders() -> list[str]:
     return removed
 
 
+def _ps_quote(value: str) -> str:
+    """One PowerShell single-quoted string: nothing inside expands, and a quote is doubled."""
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _elevated_wrapper(script: str, arguments: list[str], out: str) -> str:
+    """The script the elevated process runs: it calls `script` and writes what it said, or
+    the error that stopped it, to `out`. `arguments` alternates names and values, as for
+    `-File`; a name stays bare, because a quoted one would bind as a value."""
+    named = " ".join(f"{name} {_ps_quote(value)}" for name, value in zip(arguments[::2], arguments[1::2], strict=True))
+    # `-Encoding utf8` because Windows PowerShell's own redirection (`*>`) writes UTF-16.
+    return (
+        f"$out = {_ps_quote(out)}\n"
+        "try {\n"
+        f"  & {_ps_quote(script)} {named} | Out-File -FilePath $out -Encoding utf8\n"
+        "  exit 0\n"
+        "} catch {\n"
+        "  $_ | Out-String | Out-File -FilePath $out -Encoding utf8 -Append\n"
+        "  exit 1\n"
+        "}\n"
+    )
+
+
+def _elevated_starter(wrapper: str) -> str:
+    """The command that asks for administrator rights, runs `wrapper` and passes on its exit
+    code. Start-Process joins its arguments with spaces and quotes none of them, so they go
+    as one string with the only path in it quoted. A declined prompt is an error here."""
+    inner = f'-NoProfile -ExecutionPolicy Bypass -File "{wrapper}"'
+    return (
+        "$ErrorActionPreference = 'Stop'; "
+        "$p = Start-Process -FilePath powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden "
+        f"-ArgumentList {_ps_quote(inner)}; exit $p.ExitCode"
+    )
+
+
 def _powershell(script: str, arguments: list[str], *, elevate: bool) -> subprocess.CompletedProcess:
     """Run a script file with PowerShell; `elevate` asks for administrator rights (the UAC
     prompt) and waits. Output comes back through a file, because an elevated process has
     no pipes to us."""
     folder = tempfile.mkdtemp(prefix="ow-setup-")
     path = os.path.join(folder, "setup.ps1")
-    out = os.path.join(folder, "out.txt")
     Path(path).write_text(script, encoding="utf-8-sig")
-    inner = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path, *arguments]
     try:
         if not elevate:
+            inner = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path, *arguments]
             return subprocess.run(["powershell.exe", *inner], capture_output=True, text=True, timeout=600)
-        quoted = " ".join(f"'{a}'" for a in inner)
-        starter = (
-            f"$p = Start-Process -FilePath powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden "
-            f"-ArgumentList @({quoted}, '*>', '{out}'); exit $p.ExitCode"
-        )
-        done = subprocess.run(["powershell.exe", "-NoProfile", "-Command", starter], capture_output=True, text=True, timeout=900)
-        said = Path(out).read_text(encoding="utf-8", errors="replace") if os.path.exists(out) else ""
+        out = os.path.join(folder, "out.txt")
+        wrapper = os.path.join(folder, "elevated.ps1")
+        Path(wrapper).write_text(_elevated_wrapper(path, arguments, out), encoding="utf-8-sig")
+        done = subprocess.run(["powershell.exe", "-NoProfile", "-Command", _elevated_starter(wrapper)], capture_output=True, text=True, timeout=900)
+        said = Path(out).read_text(encoding="utf-8-sig", errors="replace") if os.path.exists(out) else ""
         return subprocess.CompletedProcess(done.args, done.returncode, said, done.stderr)
     finally:
         import shutil
