@@ -608,3 +608,50 @@ class _StubProvider:
         from coworker.providers.base import StreamChunk
 
         yield StreamChunk(turn=self.complete())
+
+
+def test_search_retries_only_a_connection_timeout_once():
+    import httpx
+
+    class SlowConnect(FakeProvider):
+        def search(self, query, max_results=5):
+            if not self.calls:
+                self.calls.append((query, max_results))
+                raise httpx.ConnectTimeout("")
+            return super().search(query, max_results)
+
+    provider = SlowConnect()
+    result = make_web_search_tool(provider=provider)("q", max_results=2)
+    assert provider.calls == [("q", 2), ("q", 2)]
+    assert len(result["results"]) == 2
+
+
+@pytest.mark.parametrize("failure, attempts", [("ConnectTimeout", 2), ("ReadTimeout", 1)])
+def test_search_timeout_has_a_diagnostic_and_bounded_attempts(failure, attempts):
+    import httpx
+
+    class Timeout(FakeProvider):
+        def search(self, query, max_results=5):
+            self.calls.append(query)
+            raise getattr(httpx, failure)("")
+
+    provider = Timeout()
+    result = make_web_search_tool(provider=provider)("q")
+    assert provider.calls == ["q"] * attempts
+    assert failure in result["error"]
+    assert result["provider"] == provider.name
+
+
+def test_search_does_not_replay_an_http_error():
+    import httpx
+
+    class Unavailable(FakeProvider):
+        def search(self, query, max_results=5):
+            self.calls.append(query)
+            request = httpx.Request("POST", "https://example.invalid/search")
+            httpx.Response(503, request=request).raise_for_status()
+
+    provider = Unavailable()
+    result = make_web_search_tool(provider=provider)("q")
+    assert provider.calls == ["q"]
+    assert "503" in result["error"]
