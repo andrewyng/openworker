@@ -805,7 +805,6 @@ _LIMIT_PATTERNS = tuple(
         r"maximum context length is (\d[\d,]*) tokens",  # OpenAI and compatible
         r"\d[\d,]* tokens > (\d[\d,]*) maximum",  # Anthropic: "213456 tokens > 200000 maximum"
         r"context length of (?:only )?(\d[\d,]*)",  # vLLM / llama.cpp
-        r"available context size \((\d[\d,]*) tokens\)",  # llama.cpp's llama-server
         r"maximum (?:context|input)(?: length| size| tokens)? (?:of|is) (\d[\d,]*)",
         r"exceeds the (?:model's )?maximum (?:context length|input length|number of tokens)(?: of)? (\d[\d,]*)",
         r"limit(?: of|:)? (\d[\d,]*) tokens",

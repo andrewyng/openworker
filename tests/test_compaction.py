@@ -377,11 +377,6 @@ def test_llamacpp_overflow_is_recognized():
     assert is_context_overflow(Exception(LLAMACPP_OVERFLOW))
 
 
-def test_overflow_limit_reads_the_llamacpp_window():
-    # The window, not the size of the refused request.
-    assert overflow_limit(Exception(LLAMACPP_OVERFLOW)) == 65536
-
-
 def test_is_context_overflow():
     assert is_context_overflow(Exception("Error 400: maximum context length is 128000 tokens"))
     assert is_context_overflow(Exception("context_length_exceeded"))
