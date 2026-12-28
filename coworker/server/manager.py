@@ -8827,6 +8827,9 @@ class SessionManager:
         self._note_persona_version(engine)
         engine.resolver_of = lambda call_id, _sid=session_id: self.inbox.resolver_of(_sid, call_id)
         self._seed_task_permissions(engine, task)
+        # Same live getter as a chat (get_engine). Without it a scheduled run ignores the
+        # user's compaction threshold, cap and summarizer model.
+        engine.compaction_settings = self.compaction_settings
         return engine
 
     # -- mirroring inbox items to a bound channel -------------------------------

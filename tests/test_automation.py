@@ -332,6 +332,35 @@ def test_task_engine_has_no_scheduling_tools(tmp_path, monkeypatch):
     assert "write_file" in names  # the deliverable tools are still there
 
 
+def test_scheduled_run_follows_the_compaction_settings(tmp_path, monkeypatch):
+    """A scheduled run reads the same live auto-compaction settings as a chat."""
+    from coworker.providers import ModelCapabilities, ProviderClient
+    from coworker.server.manager import SessionManager
+
+    class _Provider(ProviderClient):
+        def complete(self, *, model, messages, tools=None, **settings):
+            raise AssertionError("no model call expected")
+
+        def capabilities(self, model):
+            return ModelCapabilities()
+
+    monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "state"))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    manager = SessionManager(data_dir=tmp_path / "data", provider=_Provider())
+    manager.set_compaction_settings(threshold_pct=0.5, cap_tokens=48_000, model="gpt-4o-mini")
+    task = _task(workspace=str(ws), agent="cowork")
+    manager.task_store.save(task)
+
+    engine = manager._build_task_engine(task, session_id="__run__compaction")
+    cfg = engine._compaction_config()
+    assert (cfg["threshold_pct"], cfg["cap_tokens"], cfg["model"]) == (0.5, 48_000, "gpt-4o-mini")
+
+    # Read live, as in a chat: a change in Settings needs no rebuild.
+    manager.set_compaction_settings(cap_tokens=32_000)
+    assert engine._compaction_config()["cap_tokens"] == 32_000
+
+
 async def test_manual_run_prepare_and_finalize(tmp_path, monkeypatch):
     from coworker.providers import AssistantTurn, ModelCapabilities, ProviderClient
     from coworker.server.manager import SessionManager
