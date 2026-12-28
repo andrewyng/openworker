@@ -777,6 +777,9 @@ _OVERFLOW_MARKERS = (
     "maximum context length",
     "context window",
     "prompt is too long",
+    # llama.cpp's llama-server: "request (68002 tokens) exceeds the available context size
+    # (65536 tokens), try increasing it".
+    "exceeds the available context size",
     # Ollama, when context shift is disabled: "the prompt is longer than the context
     # length currently available to the model".
     "longer than the context length",
