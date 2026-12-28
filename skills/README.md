@@ -7,18 +7,28 @@ shared `SKILL.md` format. It includes version-matched SDK
 snippets, a scoped file-organizer example, a complete streaming approval loop and separate track references. No OpenWorker checkout is required
 for the packaged skill, and installing it does not install the SDK or a runtime.
 
-This skill release targets SDK `0.1.0-beta.10`, including provider caching,
+The skill in this checkout targets SDK `0.1.0-beta.10`, including provider caching,
 attempt-aware streaming, per-turn session options, and auto-approver/compaction guidance.
 The [agent memory guide](openworker-harness-builder/references/memory.md) shows
 how to save and recall facts across turns and when to share them across sessions.
 
 ## Install the skill
 
-From an existing app project, install the latest published skill for your agent:
+From your app project, install the skill tagged `latest` on npm:
 
 ```sh
 npx @openworkerai/openworker-harness-builder --agent claude --project .
 ```
+
+The `beta` tag can point to a newer skill than `latest`. To install the current beta, run
+
+```sh
+npx @openworkerai/openworker-harness-builder@beta --agent claude --project .
+```
+
+To pin a specific skill release, replace `@beta` with `@<version>`.
+The skill on `main` may be ahead of both npm tags. To use it, follow
+[Try the local candidate](#try-the-local-candidate).
 
 Choose the agent with `--agent`:
 
@@ -57,8 +67,8 @@ The installer supports quoted project paths
 on Windows and macOS and leaves global settings alone. If a skill already exists,
 an interactive terminal asks before replacing it and saves the old copy as a backup.
 `references/installation.json` records the matching SDK version, without local
-checkout paths or credentials. Use `sdkVersion` from that file for the SDK. Skill and SDK package versions may
-differ; this skill release targets SDK `0.1.0-beta.6`.
+checkout paths or credentials. Skill and SDK versions can differ. Use `sdkVersion`
+from that file to select the SDK for the installed skill.
 
 ### Across your projects
 
@@ -136,10 +146,6 @@ backups are never automatically deleted.
 Skill and SDK publications are independent: updating this Skill does not replace
 the README inside an already-installed SDK package. Use the bundled version-matched
 references for these examples and `installation.json` for the exact SDK pin.
-
-Unversioned commands select npm's `latest` release. To pin an installation for
-reproducibility, append `@<version>` to the package name. The installer records
-the compatible SDK version separately; the skill and SDK versions may differ.
 
 The skill is discoverable in the selected scope. Restart the coding-agent session if it
 does not appear. Invoke `$openworker-harness-builder` in Codex or `/openworker-harness-builder` in Claude
