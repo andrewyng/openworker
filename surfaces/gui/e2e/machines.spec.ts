@@ -1,4 +1,4 @@
-import { test, expect, seedMachines } from "./fixtures";
+import { test, expect, seedMachines, SETTINGS } from "./fixtures";
 
 // Remote homes P1b (UX-045 frames C/D): Settings ▸ Machines — rows with
 // presence, rename/remove round trips, and the enrollment card (arming, the
@@ -150,6 +150,14 @@ test("offline machines are listed but not selectable in the runs-on menu", async
 
 test("remote sessions wear the ⌂ badge and group under their machine", async ({ page }) => {
   await seedMachines(page, [HETZNER], { m1: [REMOTE_SESSION] });
+  // Start in the flat layout this test is about. The shared mock's saved layout is "grouped":
+  // the sidebar opens flat, then regroups once settings load, and the remote row is no longer
+  // listed. Without this the row was on screen for a moment only.
+  await page.route("**/v1/settings", (route) =>
+    route.request().method() === "GET"
+      ? route.fulfill({ json: { ...SETTINGS, nav_layout: "flat" } })
+      : route.fallback(),
+  );
   await page.goto("/");
 
   // Flat list: the remote row is present with its quiet badge.

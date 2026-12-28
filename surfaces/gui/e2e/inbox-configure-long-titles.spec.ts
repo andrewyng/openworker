@@ -1,4 +1,8 @@
+import type { Response } from "@playwright/test";
 import { test, expect } from "./fixtures";
+
+const isDmRoute = (r: Response, method: string) =>
+  r.url().endsWith("/v1/messaging/dm-route") && r.request().method() === method;
 
 const longTitle = "Quarterly planning and launch readiness ".repeat(6).trim();
 
@@ -21,7 +25,7 @@ for (const width of [1000, 1280]) {
       .filter({ has: page.locator('option[value="wp-3"]') });
     await expect(pickers).toHaveCount(2);
 
-    for (const picker of await pickers.all()) {
+    for (const [index, picker] of (await pickers.all()).entries()) {
       await expect(picker).toBeVisible();
       const bounds = await picker.evaluate((el) => {
         const field = el.getBoundingClientRect();
@@ -30,7 +34,16 @@ for (const width of [1000, 1280]) {
       });
       expect.soft(bounds.left).toBeGreaterThanOrEqual(bounds.cardLeft);
       expect.soft(bounds.right).toBeLessThanOrEqual(bounds.cardRight);
+      // Only the DM picker (the first one) saves: it stores the choice, then re-reads it from the
+      // server. Wait for both so the checks below see the settled value, not the moment before
+      // the re-read (which is what made this test pass or fail by machine speed).
+      const saves = index === 0;
+      const saved = saves
+        ? page.waitForResponse((r) => isDmRoute(r, "POST")).then(() =>
+            page.waitForResponse((r) => isDmRoute(r, "GET")))
+        : null;
       await picker.selectOption("wp-3");
+      await saved;
       await expect(picker).toHaveValue("wp-3");
       await expect(picker.locator("option:checked")).toHaveText(longTitle);
     }
