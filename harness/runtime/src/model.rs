@@ -720,10 +720,15 @@ impl Model {
             return Ok(());
         }
         if api == crate::model_api::Api::Anthropic {
+            let thinking = match &self.connection {
+                Some((manager, selection)) => manager.thinking(selection)?,
+                None => None,
+            };
+            let history = crate::anthropic::current_thinking(history, thinking.as_ref());
             let mut body = crate::anthropic::body(
                 &self.name,
                 instructions,
-                history,
+                &history,
                 tools,
                 max_tokens,
                 format.as_ref(),
@@ -741,13 +746,11 @@ impl Model {
                     .as_ref()
                     .is_some_and(|c| c.purpose == crate::telemetry::ModelPurpose::Main)
             {
-                if let Some((manager, selection)) = &self.connection {
-                    if let Some(thinking) = manager.thinking(selection)? {
-                        if let Some(request) =
-                            thinking.request(max_tokens).map_err(|e| e.with_api(api))?
-                        {
-                            body["thinking"] = request;
-                        }
+                if let Some(thinking) = &thinking {
+                    if let Some(request) =
+                        thinking.request(max_tokens).map_err(|e| e.with_api(api))?
+                    {
+                        body["thinking"] = request;
                     }
                 }
             }

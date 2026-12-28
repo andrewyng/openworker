@@ -382,7 +382,15 @@ pub fn outbound(raw: &[Value], state: Option<&State>) -> Vec<Value> {
             if row["role"] == "user" && row["_runtime_notice"].is_null() {
                 before_input = Some(result.len());
             }
-            result.push(row.clone());
+            let mut row = row.clone();
+            // The summary replaced what this thinking was produced after.
+            if compact.is_some_and(|s| i < s.source_items)
+                && row["type"] == "reasoning"
+                && row["provider"] == "anthropic"
+            {
+                row[crate::anthropic::STALE_THINKING] = json!(true);
+            }
+            result.push(row);
         }
     }
     result

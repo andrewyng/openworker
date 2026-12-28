@@ -1045,3 +1045,109 @@ async fn retained_context_tracks_accepted_changes_and_survives_compaction() {
             .contains("never delivered"));
     }
 }
+
+/// The thinking in the next request to Claude, for a session compacted between
+/// its second and third tool calls. The first call is summarized away.
+async fn thinking_sent_after_compaction(thinking: Value) -> Vec<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut raw = vec![];
+        let mut chunk = [0; 4096];
+        let body: Value = loop {
+            let n = socket.read(&mut chunk).await.unwrap();
+            assert!(n > 0);
+            raw.extend_from_slice(&chunk[..n]);
+            if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                if let Ok(body) = serde_json::from_slice(&raw[end + 4..]) {
+                    break body;
+                }
+            }
+        };
+        // The request is all this checks; a refusal is not retried.
+        socket
+            .write_all(
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+            )
+            .await
+            .unwrap();
+        body
+    });
+    let (_tmp, rt, sid) = fixture(
+        Model::new("claude-fixture".into(), false).with_provider(crate::provider::Kind::Anthropic),
+        None,
+    )
+    .await;
+    let mut provider = json!({"name":"Fixture","api":"anthropic","base_url":endpoint,"credentials":{"api_key":"fixture-key","storage":"memory"}});
+    if !thinking.is_null() {
+        provider["thinking"] = thinking;
+    }
+    rt.connections.set_provider(provider).unwrap();
+    let selection = rt
+        .connections
+        .resolve(&crate::connections::Choice::new(
+            "Fixture",
+            "claude-fixture",
+        ))
+        .unwrap();
+    let mut history = rt.store.lock().unwrap().get(&sid).unwrap().history;
+    history.push(json!({"role":"user","content":"Read the parts"}));
+    let mut starts = vec![];
+    for id in ["summarized", "kept", "new"] {
+        starts.push(history.len());
+        history.extend([
+            json!({"type":"reasoning","provider":"anthropic","block":{"type":"thinking","thinking":id,"signature":format!("signature-{id}")}}),
+            json!({"type":"function_call","call_id":id,"name":"read","arguments":"{}"}),
+            json!({"type":"function_call_output","call_id":id,"output":"part"}),
+        ]);
+    }
+    let state = crate::compaction::State {
+        version: 1,
+        boundary: starts[1],
+        source_items: starts[2],
+        summary: "Read the first part".into(),
+        users: vec!["Read the parts".into()],
+        dropped: 0,
+        working_state: String::new(),
+        trimmed: false,
+        model: "fixture".into(),
+    };
+    rt.update(&sid, "compacted_fixture", json!({}), |s| {
+        s.model_selection = Some(selection);
+        s.history = history;
+        s.compaction = Some(state);
+        Ok(())
+    })
+    .unwrap();
+    let s = rt.store.lock().unwrap().get(&sid).unwrap();
+    let view = crate::compaction::outbound(&s.history, s.compaction.as_ref());
+    assert!(rt.sample(&sid, &view, &[]).await.is_err());
+    let body = server.await.unwrap();
+    assert!(!body.to_string().contains("_stale_thinking"), "{body}");
+    let blocks: Vec<_> = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|m| m["content"].as_array().into_iter().flatten())
+        .collect();
+    let calls: Vec<_> = blocks.iter().filter_map(|b| b["id"].as_str()).collect();
+    assert_eq!(calls, ["kept", "new"], "Tool calls stay: {body}");
+    blocks
+        .iter()
+        .filter_map(|b| b["thinking"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[tokio::test]
+async fn claude_requests_after_compaction_leave_out_thinking_from_before_it() {
+    for thinking in [Value::Null, json!({"type":"adaptive"})] {
+        assert_eq!(thinking_sent_after_compaction(thinking).await, ["new"]);
+    }
+    // Only models that do not bind thinking to its conversation accept a budget.
+    assert_eq!(
+        thinking_sent_after_compaction(json!({"type":"enabled","budgetTokens":4096})).await,
+        ["kept", "new"]
+    );
+}

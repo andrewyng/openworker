@@ -48,6 +48,32 @@ impl Thinking {
     }
 }
 
+/// Set on an outbound row whose thinking predates the latest compaction.
+pub(crate) const STALE_THINKING: &str = "_stale_thinking";
+
+/// History for a request to Claude. Newer models bind a thinking block to the
+/// conversation before it and refuse it once that has changed, as it has for the
+/// turns kept after a compaction. Anthropic's guidance for a summary the client
+/// writes is to remove those turns' thinking and keep their other blocks. A fixed
+/// thinking budget keeps them: only models without that check accept one, and an
+/// open tool call can need its thinking there.
+pub(crate) fn current_thinking<'a>(
+    history: &'a [Value],
+    thinking: Option<&Thinking>,
+) -> std::borrow::Cow<'a, [Value]> {
+    if matches!(thinking, Some(Thinking::Enabled { .. }))
+        || !history.iter().any(|row| row[STALE_THINKING] == true)
+    {
+        return history.into();
+    }
+    history
+        .iter()
+        .filter(|row| row[STALE_THINKING] != true)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into()
+}
+
 fn invalid() -> Error {
     Error::new(Failure::InvalidResponse).with_code("invalid_anthropic_message")
 }
