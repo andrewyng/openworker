@@ -105,7 +105,7 @@ from ..providers import (
 )
 from ..providers.local_server import LOCAL_SERVERS
 from ..providers.router import DEFAULT_PROVIDER, canonical_model
-from ..providers.registry import CUSTOM_PROVIDERS_PROFILE, DEFAULT_OLLAMA_URL
+from ..providers.registry import CUSTOM_PROVIDERS_PROFILE, DEFAULT_OLLAMA_URL, shadowed_builtins
 from ..secrets import SecretStore, state_dir
 from ..sessions import SessionRecord, usage_totals
 from ..teams import Actor as TeamActor
@@ -4631,7 +4631,9 @@ class SessionManager:
                 "env_key": env_var,
                 # A local server that does not answer is not asked for its models (OPE-250:
                 # that was a second wait, per server, on a port nobody listens on).
-                "suggested_models": self._suggested_models(d.name) if alive is not False else [],
+                "suggested_models": (
+                    self._suggested_models(d.name) if alive is not False and not d.is_custom else []
+                ),
                 # Key hygiene for the Settings pane: when the key was saved (date, stamped
                 # by set_provider) and when the provider last served a completion (epoch,
                 # stamped by the router's on_use hook). Absent for env-only config.
@@ -4639,7 +4641,7 @@ class SessionManager:
                 "last_used_at": (self._prefs.get("provider_last_used") or {}).get(
                     d.name
                 ),
-                "is_custom": is_custom_provider(d.name, self.secrets),
+                "is_custom": d.is_custom,
                 # Models the provider added since the last check of its own list (OPE-252):
                 # the card shows the count; the provider page lists them.
                 "new_models": self.provider_new_models(d.name),
@@ -4684,7 +4686,9 @@ class SessionManager:
             }
         if not title or len(title) > 80:
             return {"ok": False, "error": "Enter a provider name (up to 80 characters)."}
-        if get_descriptor(name) is not None or is_custom_provider(name, self.secrets):
+        if is_custom_provider(name, self.secrets) or (
+            get_descriptor(name) is not None and not is_removed_custom_provider(name, self.secrets)
+        ):
             return {"ok": False, "error": "That route prefix is already in use."}
         fields = fields or {}
         base_url = str(fields.get("base_url") or "").strip()
@@ -4786,6 +4790,7 @@ class SessionManager:
             "nvidia/nemotron-3-ultra-550b-a55b",
         ],
         "atlascloud": ["zai-org/glm-5.2"],
+        "xindu": ["gpt-6.3-astra", "claude-opus-5-6", "gemini-4-argon"],
         "upstage": ["solar-pro4", "solar-mini4"],
         "sarvam": ["sarvam-105b"],
         # Verified 2026-10-26 (sources in providers/matrix.py).
@@ -5074,6 +5079,8 @@ class SessionManager:
         d = get_descriptor(name, self.secrets)
         if d is None:
             return {"ok": False, "error": f"unknown provider: {name}"}
+        if is_removed_custom_provider(name, self.secrets):
+            return {"ok": False, "error": "provider was removed; create it again first"}
         if d.auth == "oauth":
             # No key form — verify from the stored token set (signed-out / expired / OK).
             from ..providers import codex_auth
@@ -5555,7 +5562,8 @@ class SessionManager:
             # a model the free check refused leaves the picker, unless the user chose "Use anyway"
             return full in anyway or split_id(full)[1].lower() not in refused.get(self._model_provider(full), set())
 
-        catalog = [m for m in MATRIX if on_the_list(m)]
+        shadowed = shadowed_builtins(self.secrets)
+        catalog = [m for m in MATRIX if split_id(m)[0] not in shadowed and on_the_list(m)]
         models = [m for m in [*catalog, *user] if m not in hidden and usable(m)]
         return list(dict.fromkeys([self.model, *models]))
 
@@ -5602,7 +5610,9 @@ class SessionManager:
             self._prefs.pop("hidden_models", None)
         models = self._prefs.get("models")
         models = models if isinstance(models, list) else []
-        if model not in models and model not in MATRIX:
+        if model not in models and (
+            model not in MATRIX or is_custom_provider(self._model_provider(model), self.secrets)
+        ):
             models.append(model)
         self._prefs["models"] = models
         self._save_prefs()
@@ -5760,11 +5770,13 @@ class SessionManager:
         same way; the descriptor's title when the provider has no reviewed row."""
         from ..providers.matrix import MATRIX, full_id, models_for_provider
 
+        d = get_descriptor(name, self.secrets)
+        if d and d.is_custom:
+            return d.title
         for bare in models_for_provider(name):
             label = MATRIX[full_id(name, bare)].label
             if " · " in label:
                 return label.split(" · ", 1)[1]
-        d = get_descriptor(name, self.secrets)
         return d.title if d else name
 
     @staticmethod
@@ -5805,13 +5817,14 @@ class SessionManager:
 
         d = get_descriptor(name, self.secrets)
         rec = d.recommended_model if d else None
+        custom = bool(d and d.is_custom)
         suffix = self._label_suffix(name)
         picker = set(self._curated_models())
         anyway = set(self._prefs.get("picked_anyway") or [])
         live: dict[str, dict[str, Any]] = {str(k): v for k, v in (entry.get("models") or {}).items() if isinstance(v, dict)}
         refusals = {str(k).lower(): str(v) for k, v in (entry.get("unavailable") or {}).items()}
         new = set(entry.get("new") or [])
-        curated = {c.lower(): c for c in models_for_provider(name)}
+        curated = {} if custom else {c.lower(): c for c in models_for_provider(name)}
 
         def catalog_bare(lm: dict[str, Any]) -> Optional[str]:
             for cand in (lm.get("id"), *(lm.get("aliases") or [])):
@@ -5824,7 +5837,7 @@ class SessionManager:
             lm = live.get(lid) or {"id": lid}
             bare = catalog_bare(lm) or lid
             full = full_id(name, bare)
-            cat = MATRIX.get(full)
+            cat = None if custom else MATRIX.get(full)
             kind, source = str(lm.get("kind") or "chat"), str(lm.get("kind_source") or "none")
             if kind != "chat" and source == "name" and cat is not None:
                 kind, source = "chat", "catalog"  # a reviewed row is a coworker model by definition
@@ -5869,7 +5882,7 @@ class SessionManager:
             if full in listed_models or self._model_provider(full) != name:
                 continue
             _prov, bare = split_id(full)
-            cat = MATRIX.get(full)
+            cat = None if custom else MATRIX.get(full)
             offered.append({
                 "id": bare,
                 "model": full,
@@ -5895,6 +5908,8 @@ class SessionManager:
         from ..providers.matrix import MATRIX, full_id, models_for_provider
 
         d = get_descriptor(name, self.secrets)
+        if (d and d.is_custom) or is_removed_custom_provider(name, self.secrets):
+            return []
         rec = d.recommended_model if d else None
         picker = set(self._curated_models())
         anyway = set(self._prefs.get("picked_anyway") or [])
@@ -6111,6 +6126,12 @@ class SessionManager:
 
         labels = model_labels()
         windows = model_context_windows()
+        shadowed = shadowed_builtins(self.secrets)
+        if shadowed:
+            for mid in list(labels):
+                if mid.partition(":")[0] in shadowed:
+                    labels.pop(mid)
+                    windows.pop(mid, None)
         live_facts = live_models.all_facts()
         verification: dict[str, str] = {}
         for mid in selectable:
@@ -6122,7 +6143,7 @@ class SessionManager:
             provider = self._model_provider(mid)
             if provider == "ollama" or provider in LOCAL_SERVERS:
                 verification[mid] = "local"
-            elif mid in MATRIX:
+            elif mid in MATRIX and provider not in shadowed:
                 verification[mid] = "catalog"
             elif facts.get("context") or facts.get("tools") is not None:
                 verification[mid] = "provider"

@@ -40,6 +40,7 @@ REPO = Path(__file__).resolve().parents[1]
         ("anthropic:claude-sonnet-5", 1_000_000),
         ("anthropic:claude-fable-5", 1_000_000),
         ("anthropic:claude-haiku-4-5", 200_000),
+        ("xindu:gpt-6.3-astra", 1_050_000),
         # Together /v1/models `context_length`, read 2026-09-08 (exact per model).
         ("together:moonshotai/Kimi-K3", 1_048_576),
         ("openrouter:moonshotai/kimi-k3", 1_048_576),  # openrouter.ai models API, 2026-09-09

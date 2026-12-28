@@ -7,6 +7,7 @@
 
 import anthropic from "./logos/anthropic.svg";
 import openai from "./logos/openai.svg";
+import xindu from "./logos/xindu.svg";
 // Azure: a simplified "A" mark drawn in-house in Azure blues (no vendored asset).
 import azure from "./logos/azure.svg";
 
@@ -44,6 +45,7 @@ import upstage from "./logos/upstage.svg";
 export const PROVIDER_LOGOS: Record<string, string> = {
   anthropic,
   openai,
+  xindu,
   // The subscription provider wears the same vendor mark — it's the same models,
   // different billing (owner call 2026-08-21: no bare-letter monogram).
   "openai-codex": openai,
@@ -117,6 +119,7 @@ export const PROVIDER_ORDER = [
   "nvidia",
   "sambanova",
   "atlascloud",
+  "xindu",
   "novita",
   "groq",
   "upstage",

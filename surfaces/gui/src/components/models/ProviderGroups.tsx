@@ -72,7 +72,7 @@ export function ProviderGroups({
         data-testid={`${tp}-provider-${p.name}`}
         onClick={() => ps.openProvider(p.name)}
       >
-        <ProviderMark name={p.name} title={p.title} />
+        <ProviderMark name={p.name} title={p.title} custom={p.is_custom} />
         <span className="min-w-0 flex-1">
           <span className={"block text-ui font-semibold leading-tight truncate" + (connected ? "" : " text-muted")}>{p.title}</span>
           {p.managed?.phase === "running" && p.managed.model ? (

@@ -31,6 +31,7 @@ from .local_server import LOCAL_SERVERS
 from .openai_provider import OpenAIProvider
 from .openai_responses import OpenAIResponsesProvider
 from .vertex_provider import VertexProvider
+from .xindu_provider import XinduProvider
 
 # 127.0.0.1, not localhost: on Windows `localhost` tries ::1 first, where Ollama does not
 # listen, and every new connection waits about 2 s before falling back (OPE-229). An
@@ -102,6 +103,7 @@ class ProviderDescriptor:
     # How the GUI groups it: "local" (a server on the user's own hardware), "subscription"
     # (a plan signed into), or "api_key" (everything else).
     kind: str = "api_key"
+    is_custom: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -309,6 +311,26 @@ def _build_openrouter_account(profile: dict[str, Any], secrets: Any) -> Provider
     return OpenAIProvider(api_key=api_key, base_url=OPENROUTER_BASE_URL)
 
 
+XINDU_BASE_URL = "https://xindu.xyz/v1"
+XINDU_ENV_KEY = "XINDU_API_KEY"
+
+
+def _build_xindu(profile: dict[str, Any], secrets: Any) -> ProviderClient:
+    p = profile or {}
+    base_url = (p.get("base_url") or "").strip() or XINDU_BASE_URL
+    api_key = (p.get("api_key") or "").strip() or os.environ.get(
+        XINDU_ENV_KEY, ""
+    ).strip()
+    if not api_key:
+        raise RuntimeError(
+            "No Xindu API key configured — add it in Settings ▸ Models."
+        )
+    return XinduProvider(
+        responses=OpenAIResponsesProvider(api_key=api_key, base_url=base_url),
+        chat=OpenAIProvider(api_key=api_key, base_url=base_url),
+    )
+
+
 def _openai_compat(vendor: str, default_base_url: str, env_key: Optional[str] = None):
     """Builder factory for vendors reached through their OpenAI-compatible API (Z AI, DeepSeek,
     Kimi, MiniMax, Qwen, xAI, Mistral, Novita, Upstage, Sarvam). The key is resolved from the vendor's OWN
@@ -465,6 +487,7 @@ def _custom_provider_descriptor(name: str, title: str) -> ProviderDescriptor:
             ),
         ],
         build=_openai_compat(title, ""),
+        is_custom=True,
         blurb="Uses the standard OpenAI Chat Completions API. Add model IDs manually below.",
     )
 
@@ -842,6 +865,26 @@ DESCRIPTORS: list[ProviderDescriptor] = [
         env_key="SAMBANOVA_API_KEY",
         endpoint_help="Prefilled with SambaNova's official OpenAI-compatible endpoint.",
     ),
+    ProviderDescriptor(
+        name="xindu",
+        title="Xindu",
+        needs_key=True,
+        fields=[
+            ProviderField("api_key", "Xindu API key", secret=True),
+            ProviderField(
+                "base_url",
+                "Endpoint",
+                required=False,
+                default=XINDU_BASE_URL,
+                placeholder=XINDU_BASE_URL,
+                help="Use the default Xindu endpoint or enter your own proxy URL.",
+            ),
+        ],
+        build=_build_xindu,
+        recommended_model="gpt-6.3-astra",
+        env_key=XINDU_ENV_KEY,
+        blurb="GPT-6.3 Astra uses Responses. Other models use Chat Completions.",
+    ),
     _compat(
         "atlascloud",
         "Atlas Cloud",
@@ -1163,6 +1206,11 @@ DESCRIPTORS: list[ProviderDescriptor] = [
 
 _BY_NAME = {d.name: d for d in DESCRIPTORS}
 
+# These prefixes were available in Add custom before the built-in shipped.
+# Honor existing routes and deletion markers only. New names are always checked
+# against the full built-in registry, independent of the user's SecretStore.
+_PREVIOUSLY_CUSTOM = frozenset({"xindu"})
+
 
 def _custom_provider_titles(secrets: Any = None) -> dict[str, str]:
     """Return the validated custom-provider index without exposing credentials."""
@@ -1177,7 +1225,7 @@ def _custom_provider_titles(secrets: Any = None) -> dict[str, str]:
         for name, title in providers.items()
         if isinstance(name, str)
         and isinstance(title, str)
-        and name not in _BY_NAME
+        and (name not in _BY_NAME or name in _PREVIOUSLY_CUSTOM)
         and title.strip()
     }
 
@@ -1195,7 +1243,7 @@ def _removed_custom_provider_titles(secrets: Any = None) -> dict[str, str]:
         for name, title in removed.items()
         if isinstance(name, str)
         and isinstance(title, str)
-        and name not in _BY_NAME
+        and (name not in _BY_NAME or name in _PREVIOUSLY_CUSTOM)
         and title.strip()
     }
 
@@ -1208,12 +1256,21 @@ def is_removed_custom_provider(name: str, secrets: Any = None) -> bool:
     return name in _removed_custom_provider_titles(secrets)
 
 
+def shadowed_builtins(secrets: Any) -> frozenset[str]:
+    """Catalog prefixes still owned by a custom route or its deletion marker."""
+    return _PREVIOUSLY_CUSTOM.intersection(
+        _custom_provider_titles(secrets).keys() | _removed_custom_provider_titles(secrets).keys()
+    )
+
+
 def provider_descriptors(secrets: Any = None) -> list[ProviderDescriptor]:
+    titles = _custom_provider_titles(secrets)
+    removed = _removed_custom_provider_titles(secrets)
     custom = [
         _custom_provider_descriptor(name, title)
-        for name, title in _custom_provider_titles(secrets).items()
+        for name, title in titles.items()
     ]
-    return [*DESCRIPTORS, *custom]
+    return [d for d in DESCRIPTORS if d.name not in titles and d.name not in removed] + custom
 
 
 def provider_names(secrets: Any = None) -> list[str]:
@@ -1222,13 +1279,13 @@ def provider_names(secrets: Any = None) -> list[str]:
 
 def get_descriptor(name: str, secrets: Any = None) -> Optional[ProviderDescriptor]:
     builtin = _BY_NAME.get(name)
-    if builtin is not None:
+    if builtin is not None and name not in _PREVIOUSLY_CUSTOM:
         return builtin
     title = _custom_provider_titles(secrets).get(name)
     if title:
         return _custom_provider_descriptor(name, title)
     title = _removed_custom_provider_titles(secrets).get(name)
-    return _disabled_custom_provider_descriptor(name, title) if title else None
+    return _disabled_custom_provider_descriptor(name, title) if title else builtin
 
 
 def build_provider_client(
@@ -1250,6 +1307,8 @@ def descriptor_configured(d: ProviderDescriptor, profile: dict[str, Any]) -> boo
         return bool(profile.get("tokens") or profile.get("api_key"))
     if not d.needs_key:
         return True  # keyless (Ollama) — usable out of the box
+    if not d.fields:
+        return False  # a removed custom route has no credentials to configure
     profile = profile or {}
     if any(f.key == "api_key" for f in d.fields):
         has_key = bool(profile.get("api_key")) or bool(
@@ -1531,6 +1590,11 @@ def verify_provider_key(
         return _verify_bedrock(fields or {}, timeout)
     if name == "vertex":
         return _verify_vertex(fields or {}, timeout)
+    required_api_key = any(
+        field.key == "api_key" and field.required for field in d.fields
+    )
+    if required_api_key and not key:
+        return {"ok": False, "error": "Enter an API key to test."}
     try:
         if name == "anthropic":
             resp = httpx.get(
@@ -1681,7 +1745,7 @@ def verify_provider_key(
 
     if resp.status_code < 300:
         return {"ok": True}
-    if resp.status_code in (404, 405) and d.name not in _BY_NAME:
+    if resp.status_code in (404, 405) and d.is_custom:
         # Chat Completions compatibility does not require the optional model-list
         # endpoint. The gateway was reached, so do not call a usable custom route
         # invalid merely because it cannot provide a catalog.

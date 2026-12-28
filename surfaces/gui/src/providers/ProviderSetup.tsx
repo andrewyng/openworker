@@ -37,6 +37,7 @@ const LOCAL_HELP: Record<string, { desc: string; link: string; url: string }> = 
 export const KEY_HELP: Record<string, { url: string; label: string; labelKey?: string }> = {
   anthropic: { url: "https://console.anthropic.com/settings/keys", label: "console.anthropic.com" },
   openai: { url: "https://platform.openai.com/api-keys", label: "platform.openai.com" },
+  xindu: { url: "https://xindu.xyz", label: "xindu.xyz" },
   // The Azure portal's Azure OpenAI hub: pick the resource, then Keys and Endpoint.
   azure: { url: "https://portal.azure.com/#view/Microsoft_Azure_ProjectOxford/CognitiveServicesHub/~/OpenAI", label: "portal.azure.com" },
 
@@ -72,8 +73,8 @@ export const KEY_HELP: Record<string, { url: string; label: string; labelKey?: s
 export type Verify = { state: "idle" | "testing" | "ok" | "error"; msg?: string };
 
 /** Brand chip: always a light plate so multicolor marks read on any theme. */
-export function ProviderMark({ name, title, size = 32 }: { name: string; title: string; size?: number }) {
-  const url = PROVIDER_LOGOS[name];
+export function ProviderMark({ name, title, size = 32, custom }: { name: string; title: string; size?: number; custom?: boolean }) {
+  const url = custom ? undefined : PROVIDER_LOGOS[name];
   return (
     <span
       className="rounded-lg border border-line grid place-items-center shrink-0"
@@ -459,7 +460,7 @@ export function ProviderCards({
           data-testid={`${tp}-provider-${p.name}`}
           onClick={() => ps.openProvider(p.name)}
         >
-          <ProviderMark name={p.name} title={p.title} />
+          <ProviderMark name={p.name} title={p.title} custom={p.is_custom} />
           <span className="min-w-0 flex-1">
             <span className="block text-ui font-semibold leading-tight truncate">{p.title}</span>
             {ps.statusFor(p, { lastUsed })}
@@ -582,7 +583,7 @@ export function ProviderForm({
         {t("provider.all_providers")}
       </button>
       <div className="flex items-center gap-3 mt-3 mb-1">
-        <ProviderMark name={info?.name || ""} title={info?.title || ""} size={36} />
+        <ProviderMark name={info?.name || ""} title={info?.title || ""} size={36} custom={info?.is_custom} />
         <span className="min-w-0">
           <span className="block text-body font-semibold leading-tight">{info?.title}</span>
           {status ?? (info ? ps.statusFor(info) : null)}
@@ -680,7 +681,7 @@ export function ProviderForm({
         </div>
       )}
 
-      {info?.needs_key && KEY_HELP[sel] && (
+      {info?.needs_key && !info.is_custom && KEY_HELP[sel] && (
         <p className="text-meta text-faint mt-2">
           {t("provider.no_key_yet")}{" "}
           <button
