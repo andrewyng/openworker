@@ -31,6 +31,7 @@ from .local_server import LOCAL_SERVERS
 from .openai_provider import OpenAIProvider
 from .openai_responses import OpenAIResponsesProvider
 from .vertex_provider import VertexProvider
+from .xindu_provider import XinduProvider
 
 # 127.0.0.1, not localhost: on Windows `localhost` tries ::1 first, where Ollama does not
 # listen, and every new connection waits about 2 s before falling back (OPE-229). An
@@ -307,6 +308,26 @@ def _build_openrouter_account(profile: dict[str, Any], secrets: Any) -> Provider
     if not api_key:
         raise RuntimeError("OpenRouter account not signed in — sign in under Models & Keys.")
     return OpenAIProvider(api_key=api_key, base_url=OPENROUTER_BASE_URL)
+
+
+XINDU_BASE_URL = "https://xindu.xyz/v1"
+XINDU_ENV_KEY = "XINDU_API_KEY"
+
+
+def _build_xindu(profile: dict[str, Any], secrets: Any) -> ProviderClient:
+    p = profile or {}
+    base_url = (p.get("base_url") or "").strip() or XINDU_BASE_URL
+    api_key = (p.get("api_key") or "").strip() or os.environ.get(
+        XINDU_ENV_KEY, ""
+    ).strip()
+    if not api_key:
+        raise RuntimeError(
+            "No Xindu API key configured — add it in Settings ▸ Models."
+        )
+    return XinduProvider(
+        responses=OpenAIResponsesProvider(api_key=api_key, base_url=base_url),
+        chat=OpenAIProvider(api_key=api_key, base_url=base_url),
+    )
 
 
 def _openai_compat(vendor: str, default_base_url: str, env_key: Optional[str] = None):
@@ -841,6 +862,26 @@ DESCRIPTORS: list[ProviderDescriptor] = [
         recommended_model="Meta-Llama-3.3-70B-Instruct",
         env_key="SAMBANOVA_API_KEY",
         endpoint_help="Prefilled with SambaNova's official OpenAI-compatible endpoint.",
+    ),
+    ProviderDescriptor(
+        name="xindu",
+        title="Xindu",
+        needs_key=True,
+        fields=[
+            ProviderField("api_key", "Xindu API key", secret=True),
+            ProviderField(
+                "base_url",
+                "Endpoint",
+                required=False,
+                default=XINDU_BASE_URL,
+                placeholder=XINDU_BASE_URL,
+                help="Use the default Xindu endpoint or enter your own proxy URL.",
+            ),
+        ],
+        build=_build_xindu,
+        recommended_model="gpt-6.3-astra",
+        env_key=XINDU_ENV_KEY,
+        blurb="GPT-6.3 Astra uses Responses. Other models use Chat Completions.",
     ),
     _compat(
         "atlascloud",
@@ -1531,6 +1572,11 @@ def verify_provider_key(
         return _verify_bedrock(fields or {}, timeout)
     if name == "vertex":
         return _verify_vertex(fields or {}, timeout)
+    required_api_key = any(
+        field.key == "api_key" and field.required for field in d.fields
+    )
+    if required_api_key and not key:
+        return {"ok": False, "error": "Enter an API key to test."}
     try:
         if name == "anthropic":
             resp = httpx.get(

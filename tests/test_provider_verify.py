@@ -75,6 +75,31 @@ def test_verify_openai_ok(monkeypatch):
     assert [c["url"] for c in cap["calls"]] == ["https://api.openai.com/v1/models"]
 
 
+def test_verify_missing_required_api_key_does_not_make_a_request(monkeypatch):
+    calls = []
+
+    def unexpected(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise AssertionError("network request made without an API key")
+
+    monkeypatch.setattr("httpx.get", unexpected)
+    monkeypatch.setattr("httpx.post", unexpected)
+
+    assert verify_provider_key("openai", api_key="   ") == {
+        "ok": False,
+        "error": "Enter an API key to test.",
+    }
+    assert calls == []
+
+
+def test_verify_xindu_lists_models_without_starting_inference(monkeypatch):
+    cap: dict = {}
+    _patch_get(monkeypatch, capture=cap)
+    assert verify_provider_key("xindu", api_key="x-key") == {"ok": True}
+    assert [c["url"] for c in cap["calls"]] == ["https://xindu.xyz/v1/models"]
+    assert cap["headers"] == {"Authorization": "Bearer x-key"}
+
+
 def test_verify_openai_custom_endpoint(monkeypatch):
     cap: dict = {}
     _patch_get(monkeypatch, status=200, capture=cap)

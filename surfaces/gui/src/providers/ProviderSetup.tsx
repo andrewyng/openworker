@@ -37,6 +37,7 @@ const LOCAL_HELP: Record<string, { desc: string; link: string; url: string }> = 
 export const KEY_HELP: Record<string, { url: string; label: string; labelKey?: string }> = {
   anthropic: { url: "https://console.anthropic.com/settings/keys", label: "console.anthropic.com" },
   openai: { url: "https://platform.openai.com/api-keys", label: "platform.openai.com" },
+  xindu: { url: "https://xindu.xyz", label: "xindu.xyz" },
   // The Azure portal's Azure OpenAI hub: pick the resource, then Keys and Endpoint.
   azure: { url: "https://portal.azure.com/#view/Microsoft_Azure_ProjectOxford/CognitiveServicesHub/~/OpenAI", label: "portal.azure.com" },
 

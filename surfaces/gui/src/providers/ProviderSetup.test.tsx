@@ -159,6 +159,20 @@ describe("Atlas Cloud provider presentation", () => {
   });
 });
 
+describe("Xindu provider presentation", () => {
+  it("links directly to Xindu for an API key", () => {
+    expect(KEY_HELP.xindu).toEqual({
+      url: "https://xindu.xyz",
+      label: "xindu.xyz",
+    });
+  });
+
+  it("wears the bundled Xindu mark", () => {
+    const { container } = render(<ProviderMark name="xindu" title="Xindu" />);
+    expect(container.querySelector("img")).not.toBeNull();
+  });
+});
+
 describe("Azure OpenAI provider presentation", () => {
   it("renders the endpoint as a plain required row, not the custom-endpoint disclosure", () => {
     render(<ProviderForm ps={makePs({}, vi.fn(), AZURE)} tp="t" />);

@@ -27,6 +27,7 @@ from .registry import (
 )
 from .router import ProviderRouter
 from .vertex_provider import VertexProvider
+from .xindu_provider import XinduProvider
 
 __all__ = [
     "AssistantTurn",
@@ -41,6 +42,7 @@ __all__ = [
     "OpenAIProvider",
     "OpenAIResponsesProvider",
     "VertexProvider",
+    "XinduProvider",
     "resolve_api_key",
     "capabilities_for",
     "ProviderRouter",
