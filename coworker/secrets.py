@@ -125,7 +125,16 @@ def _atomic_private_write(target: Path, content: str) -> Path:
         _restrict_to_user(tmp, is_dir=False)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
-        os.replace(tmp, target)
+        # A Windows reader can briefly hold the destination without delete sharing.
+        # Retry only the atomic rename, keeping the same private temporary file.
+        for attempt in range(6):
+            try:
+                os.replace(tmp, target)
+                break
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) not in (5, 32) or attempt == 5:
+                    raise
+                time.sleep(0.05 * 2**attempt)
     except BaseException:
         try:
             tmp.unlink()

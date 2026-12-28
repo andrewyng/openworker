@@ -107,3 +107,57 @@ def test_a_hostile_preexisting_temp_name_cannot_redirect_the_write(tmp_path):
 
     SecretStore(tmp_path / "secrets.json").put("openai", {"api_key": "sk-live"})
     assert victim.read_text() == "do not clobber"
+
+
+@pytest.mark.parametrize("code", [5, 32])
+def test_private_write_retries_windows_replace(tmp_path, monkeypatch, code):
+    target = tmp_path / "settings.json"
+    replace = os.replace
+    calls = []
+
+    def busy_once(src, dst):
+        calls.append(src)
+        if len(calls) == 1:
+            exc = PermissionError("busy")
+            exc.winerror = code
+            raise exc
+        replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", busy_once)
+    write_private_text(target, "updated")
+    assert target.read_text() == "updated"
+    assert len(calls) == 2 and calls[0] == calls[1]
+
+
+def test_private_write_does_not_retry_other_errors(tmp_path, monkeypatch):
+    attempts = []
+
+    def fail(src, dst):
+        attempts.append(src)
+        raise PermissionError("permanent")
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(PermissionError, match="permanent"):
+        write_private_text(tmp_path / "settings.json", "updated")
+    assert len(attempts) == 1 and not attempts[0].exists()
+
+
+def test_persistent_sharing_violation_keeps_previous_file(tmp_path, monkeypatch):
+    target = tmp_path / "settings.json"
+    target.write_text("previous")
+    attempts = []
+    delays = []
+
+    def busy(src, dst):
+        attempts.append(src)
+        exc = PermissionError("still busy")
+        exc.winerror = 32
+        raise exc
+
+    monkeypatch.setattr(os, "replace", busy)
+    monkeypatch.setattr(secrets_mod.time, "sleep", delays.append)
+    with pytest.raises(PermissionError, match="still busy"):
+        write_private_text(target, "updated")
+    assert target.read_text() == "previous"
+    assert len(attempts) == 6 and not attempts[0].exists()
+    assert len(delays) == 5 and sum(delays) < 2
