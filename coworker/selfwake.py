@@ -263,6 +263,9 @@ def selfwake_tools(store: WakeStore, session_id: str) -> list:
         This is an idle check-in deadline, not a persistent appointment. End your turn
         right after this call: say anything the user needs to know in the same message,
         then stop — the wake-up starts a new turn (see sleep_for)."""
+        # Python 3.10 needs an explicit offset for the UTC suffix returned by current_time.
+        if when_iso.endswith("Z"):
+            when_iso = when_iso[:-1] + "+00:00"
         when = datetime.fromisoformat(when_iso)
         if when.tzinfo is None:
             when = when.replace(tzinfo=timezone.utc)
