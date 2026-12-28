@@ -74,3 +74,40 @@ def test_build_engine_injects_environment(tmp_path):
         assert str(tmp_path.resolve()) in system["content"]
     finally:
         engine.executor.close()
+
+
+def test_git_subject_survives_non_utf8_locale(tmp_path, monkeypatch):
+    from coworker.connectors.integration_tools import _run_git
+    from coworker.sandbox.runner.tools_git import git_log
+
+    ws = _git_repo(tmp_path)
+    subject = "한글 — ✓"
+    subprocess.run(["git", "-C", str(ws), "commit", "--allow-empty", "-qm", subject], check=True)
+    # Simulate the default text encoding on Korean Windows even on UTF-8 CI.
+    run = subprocess.run
+
+    def local_run(*args, **kwargs):
+        if kwargs.get("text"):
+            kwargs.setdefault("encoding", "cp949")
+            kwargs.setdefault("errors", "replace")
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", local_run)
+    assert subject in environment_context(ws)
+    assert git_log(str(ws))["commits"][0]["subject"] == subject
+    assert _run_git(["log", "-1", "--format=%s"], cwd=ws) == (subject, "")
+
+
+def test_ripgrep_preserves_utf8_text(tmp_path, monkeypatch):
+    from coworker.sandbox.runner import tools_grep
+
+    output = "./sample.txt\0" + "1:한글 — ✓\n"
+    monkeypatch.setattr(tools_grep.shutil, "which", lambda name: "rg")
+
+    def local_run(cmd, **kwargs):
+        text = output.encode().decode(kwargs.get("encoding", "cp949"), errors="replace")
+        return subprocess.CompletedProcess(cmd, 0, text, "")
+
+    monkeypatch.setattr(subprocess, "run", local_run)
+    result = tools_grep.grep(str(tmp_path), "한글")
+    assert result["matches"][0]["text"] == "한글 — ✓"

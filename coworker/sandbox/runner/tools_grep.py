@@ -94,7 +94,7 @@ def grep(
         # search root and "." as the target, only directory names inside the workspace can match.
         cmd.append(".")
         try:
-            out = subprocess.run(cmd, capture_output=True, text=True, timeout=30, cwd=str(base))
+            out = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=30, cwd=str(base))
         except Exception as exc:
             return {"error": f"grep failed: {exc}"}
         if out.returncode not in (0, 1):  # 1 = no matches
