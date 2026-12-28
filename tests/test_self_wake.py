@@ -52,6 +52,15 @@ def test_event_due_only_after_event_fires(tmp_path):
     assert w.id in {x.id for x in store.due()}
 
 
+def test_sleep_until_accepts_utc_z_timestamp():
+    store = WakeStore()
+    _, sleep_until, _, _ = selfwake_tools(store, "s1")
+    wake = sleep_until("2027-01-02T03:04:05Z")
+    deadline = datetime(2027, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    assert store.due(deadline - timedelta(seconds=1)) == []
+    assert [w.id for w in store.due(deadline)] == [wake["wake_id"]]
+
+
 def test_selfwake_tools(tmp_path):
     store = WakeStore(tmp_path / "wakes.json")
     sleep_for, sleep_until, wake_on, wake_on_event = selfwake_tools(store, "s1")
