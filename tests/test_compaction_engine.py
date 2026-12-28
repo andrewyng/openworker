@@ -208,6 +208,33 @@ def test_raw_overflow_routes_into_compaction_and_retries(tmp_path):
     assert provider.main_calls == 2
 
 
+def test_llamacpp_overflow_compacts_and_retries(tmp_path, monkeypatch):
+    monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "state"))
+
+    class LlamaCpp(CompactingProvider):
+        def complete(self, *, model, messages, tools=None, **settings):
+            if self.main_overflows > 0 and "compacting an AI coworker" not in str(
+                messages[0].get("content", "")
+            ):
+                self.main_overflows -= 1
+                self.main_calls += 1
+                raise RuntimeError(
+                    "Error code: 400 - request (68002 tokens) exceeds the available "
+                    "context size (65536 tokens), try increasing it"
+                )
+            return super().complete(model=model, messages=messages, tools=tools, **settings)
+
+    provider = LlamaCpp(
+        [AssistantTurn(text="recovered", finish_reason="stop")], main_overflows=1
+    )
+    engine = make_engine(tmp_path, provider, messages=long_history(), cap=1_000_000)
+    events = collect(engine)
+
+    assert any(e.type == EventType.COMPACTED for e in events)
+    assert not any(e.type == EventType.ERROR for e in events)
+    assert provider.main_calls == 2
+
+
 def test_non_overflow_provider_errors_still_surface(tmp_path):
     class FailingProvider(CompactingProvider):
         def complete(self, *, model, messages, tools=None, **settings):

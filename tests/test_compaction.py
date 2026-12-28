@@ -366,6 +366,22 @@ def test_apply_to_outbound_noop_on_stale_or_missing_state():
     assert apply_to_outbound(msgs, stale) is msgs
 
 
+# What the OpenAI SDK raises for llama.cpp's llama-server (tools/server/server-context.cpp).
+LLAMACPP_OVERFLOW = (
+    "Error code: 400 - request (68002 tokens) exceeds the available context size "
+    "(65536 tokens), try increasing it"
+)
+
+
+def test_llamacpp_overflow_is_recognized():
+    assert is_context_overflow(Exception(LLAMACPP_OVERFLOW))
+
+
+def test_overflow_limit_reads_the_llamacpp_window():
+    # The window, not the size of the refused request.
+    assert overflow_limit(Exception(LLAMACPP_OVERFLOW)) == 65536
+
+
 def test_is_context_overflow():
     assert is_context_overflow(Exception("Error 400: maximum context length is 128000 tokens"))
     assert is_context_overflow(Exception("context_length_exceeded"))
