@@ -9,6 +9,7 @@ lazy-imported.
 
 from __future__ import annotations
 
+import random
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Optional
@@ -65,9 +66,17 @@ class DuckDuckGoProvider(WebSearchProvider):
 
     def search(self, query: str, max_results: int = 5) -> list[SearchResult]:
         from ddgs import DDGS
+        from ddgs.engines import ENGINES
 
-        rows = DDGS().text(query, max_results=max_results) or []
-        return [
+        # Brave's search site hides its result addresses from programs since November 2026
+        # (https://brave.com/blog/google-goto-anti-scraping/). ddgs still counts them as
+        # results and stops, so leave that site out. `BraveProvider` uses Brave's API instead.
+        sites = [site for site in ENGINES["text"] if site != "brave"]
+        random.shuffle(sites)  # as ddgs does when it picks the sites itself
+        rows = (
+            DDGS().text(query, max_results=max_results, backend=",".join(sites)) or []
+        )
+        results = [
             SearchResult(
                 title=r.get("title", ""),
                 url=r.get("href", "") or r.get("url", ""),
@@ -75,6 +84,10 @@ class DuckDuckGoProvider(WebSearchProvider):
             )
             for r in rows
         ]
+        usable = [r for r in results if r.url.startswith(("http://", "https://"))]
+        if results and not usable:
+            raise RuntimeError("no result had a web address")
+        return usable
 
 
 class YouProvider(WebSearchProvider):
