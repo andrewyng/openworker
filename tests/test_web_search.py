@@ -608,3 +608,59 @@ class _StubProvider:
         from coworker.providers.base import StreamChunk
 
         yield StreamChunk(turn=self.complete())
+
+
+@pytest.fixture
+def pretend_sites(monkeypatch):
+    """The real `ddgs` over pretend search sites, so nothing goes to the network."""
+    from ddgs.engines import ENGINES
+    from ddgs.results import TextResult
+
+    asked, answers = [], {}
+
+    def site(site_name):
+        class Site:
+            name = provider = site_name
+            priority = 1
+
+            def __init__(self, **_):
+                pass
+
+            def search(self, query, **_):
+                asked.append(site_name)
+                return [
+                    TextResult(title=f"{query} {url}", href=url, body=query)
+                    for url in answers.get(site_name, [])
+                ]
+
+        return Site
+
+    monkeypatch.setitem(ENGINES, "text", {n: site(n) for n in ENGINES["text"]})
+    return asked, answers
+
+
+def test_keyless_search_does_not_ask_braves_site(pretend_sites):
+    # Brave's site hides its result addresses from programs. ddgs counts them as results
+    # and stops, so whenever Brave came first every result was unusable.
+    asked, answers = pretend_sites
+    answers["brave"] = [f"/go/v1/{i}" for i in range(20)]
+    answers["yahoo"] = [f"https://site{i}.example/x" for i in range(7)]
+    for _ in range(8):  # the order changes each time
+        out = make_web_search_tool(provider=DuckDuckGoProvider())(query="q")
+        assert len(out["results"]) == 5
+        assert all(r["url"].startswith("https://site") for r in out["results"])
+    assert "yahoo" in asked and "brave" not in asked
+
+
+def test_keyless_search_drops_results_without_a_web_address(pretend_sites):
+    _, answers = pretend_sites
+    answers["yahoo"] = ["/relative", "https://a.example/1", "javascript:1"]
+    out = make_web_search_tool(provider=DuckDuckGoProvider())(query="q")
+    assert [r["url"] for r in out["results"]] == ["https://a.example/1"]
+
+
+def test_keyless_search_with_only_unusable_results_is_an_error(pretend_sites):
+    _, answers = pretend_sites
+    answers["yahoo"] = ["/relative"]
+    out = make_web_search_tool(provider=DuckDuckGoProvider())(query="q")
+    assert "no result had a web address" in out["error"]
