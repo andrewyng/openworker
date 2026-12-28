@@ -115,6 +115,8 @@ Connect OpenAI, Anthropic, Google Gemini, OpenRouter, [Xindu](https://xindu.xyz)
 
 For Xindu, add `XINDU_API_KEY` or paste a key in Settings. The default endpoint is `https://xindu.xyz/v1`. Select `gpt-6.3-astra` for Responses, or `claude-opus-5-6` and `gemini-4-argon` for Chat Completions. The model page refreshes the available list from `/v1/models`. [Get API Key](https://xindu.xyz).
 
+If an older installation used `xindu` as a custom provider prefix, that connection keeps its own endpoint, key and Chat Completions route. Removing it leaves the prefix disabled for old sessions. Use **Add an OpenAI-compatible provider** to recreate a removed custom connection.
+
 See [Desktop App model setup](docs/desktop-models.md) for provider options, account connections and custom endpoints. SDK developers can use the separate [models and credentials guide](docs/harness/guides/providers.md).
 
 <a id="privacy"></a>

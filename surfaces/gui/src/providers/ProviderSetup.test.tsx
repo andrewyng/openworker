@@ -193,3 +193,11 @@ describe("Azure OpenAI provider presentation", () => {
     expect(container.querySelector("img")).not.toBeNull();
   });
 });
+
+it("keeps an existing custom route's identity when its name becomes a built-in", () => {
+  const info = { ...AZURE, name: "xindu", title: "My gateway", is_custom: true, blurb: "" };
+  const { container } = render(<ProviderForm ps={makePs({}, vi.fn(), info)} tp="t" />);
+  expect(screen.getByText("My gateway")).toBeTruthy();
+  expect(container.querySelector("img")).toBeNull();
+  expect(container.textContent).not.toContain("xindu.xyz");
+});

@@ -103,6 +103,7 @@ class ProviderDescriptor:
     # How the GUI groups it: "local" (a server on the user's own hardware), "subscription"
     # (a plan signed into), or "api_key" (everything else).
     kind: str = "api_key"
+    is_custom: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -486,6 +487,7 @@ def _custom_provider_descriptor(name: str, title: str) -> ProviderDescriptor:
             ),
         ],
         build=_openai_compat(title, ""),
+        is_custom=True,
         blurb="Uses the standard OpenAI Chat Completions API. Add model IDs manually below.",
     )
 
@@ -1204,6 +1206,11 @@ DESCRIPTORS: list[ProviderDescriptor] = [
 
 _BY_NAME = {d.name: d for d in DESCRIPTORS}
 
+# These prefixes were available in Add custom before the built-in shipped.
+# Honor existing routes and deletion markers only. New names are always checked
+# against the full built-in registry, independent of the user's SecretStore.
+_PREVIOUSLY_CUSTOM = frozenset({"xindu"})
+
 
 def _custom_provider_titles(secrets: Any = None) -> dict[str, str]:
     """Return the validated custom-provider index without exposing credentials."""
@@ -1218,7 +1225,7 @@ def _custom_provider_titles(secrets: Any = None) -> dict[str, str]:
         for name, title in providers.items()
         if isinstance(name, str)
         and isinstance(title, str)
-        and name not in _BY_NAME
+        and (name not in _BY_NAME or name in _PREVIOUSLY_CUSTOM)
         and title.strip()
     }
 
@@ -1236,7 +1243,7 @@ def _removed_custom_provider_titles(secrets: Any = None) -> dict[str, str]:
         for name, title in removed.items()
         if isinstance(name, str)
         and isinstance(title, str)
-        and name not in _BY_NAME
+        and (name not in _BY_NAME or name in _PREVIOUSLY_CUSTOM)
         and title.strip()
     }
 
@@ -1249,12 +1256,21 @@ def is_removed_custom_provider(name: str, secrets: Any = None) -> bool:
     return name in _removed_custom_provider_titles(secrets)
 
 
+def shadowed_builtins(secrets: Any) -> frozenset[str]:
+    """Catalog prefixes still owned by a custom route or its deletion marker."""
+    return _PREVIOUSLY_CUSTOM.intersection(
+        _custom_provider_titles(secrets).keys() | _removed_custom_provider_titles(secrets).keys()
+    )
+
+
 def provider_descriptors(secrets: Any = None) -> list[ProviderDescriptor]:
+    titles = _custom_provider_titles(secrets)
+    removed = _removed_custom_provider_titles(secrets)
     custom = [
         _custom_provider_descriptor(name, title)
-        for name, title in _custom_provider_titles(secrets).items()
+        for name, title in titles.items()
     ]
-    return [*DESCRIPTORS, *custom]
+    return [d for d in DESCRIPTORS if d.name not in titles and d.name not in removed] + custom
 
 
 def provider_names(secrets: Any = None) -> list[str]:
@@ -1263,13 +1279,13 @@ def provider_names(secrets: Any = None) -> list[str]:
 
 def get_descriptor(name: str, secrets: Any = None) -> Optional[ProviderDescriptor]:
     builtin = _BY_NAME.get(name)
-    if builtin is not None:
+    if builtin is not None and name not in _PREVIOUSLY_CUSTOM:
         return builtin
     title = _custom_provider_titles(secrets).get(name)
     if title:
         return _custom_provider_descriptor(name, title)
     title = _removed_custom_provider_titles(secrets).get(name)
-    return _disabled_custom_provider_descriptor(name, title) if title else None
+    return _disabled_custom_provider_descriptor(name, title) if title else builtin
 
 
 def build_provider_client(
@@ -1291,6 +1307,8 @@ def descriptor_configured(d: ProviderDescriptor, profile: dict[str, Any]) -> boo
         return bool(profile.get("tokens") or profile.get("api_key"))
     if not d.needs_key:
         return True  # keyless (Ollama) — usable out of the box
+    if not d.fields:
+        return False  # a removed custom route has no credentials to configure
     profile = profile or {}
     if any(f.key == "api_key" for f in d.fields):
         has_key = bool(profile.get("api_key")) or bool(
@@ -1727,7 +1745,7 @@ def verify_provider_key(
 
     if resp.status_code < 300:
         return {"ok": True}
-    if resp.status_code in (404, 405) and d.name not in _BY_NAME:
+    if resp.status_code in (404, 405) and d.is_custom:
         # Chat Completions compatibility does not require the optional model-list
         # endpoint. The gateway was reached, so do not call a usable custom route
         # invalid merely because it cannot provide a catalog.

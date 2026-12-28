@@ -138,3 +138,81 @@ def test_xindu_descriptor_models_and_key_are_isolated(monkeypatch):
     monkeypatch.delenv("XINDU_API_KEY", raising=False)
     with pytest.raises(RuntimeError, match="Xindu API key"):
         build_provider_client("xindu", {}, None)
+
+
+def test_xindu_upgrade_keeps_custom_route_and_credentials(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from coworker.providers import OpenAIProvider
+    from coworker.providers.registry import CUSTOM_PROVIDERS_PROFILE
+    from coworker.server.manager import SessionManager
+
+    monkeypatch.setenv("XINDU_API_KEY", "builtin-only")
+    manager = SessionManager(data_dir=tmp_path)
+    # The exact two records written by Add custom before this slug was bundled.
+    index = {"providers": {"xindu": "My gateway"}, "removed": {}}
+    profile = {"api_key": "custom-only", "base_url": "https://gateway.example/v1"}
+    manager.secrets.put(CUSTOM_PROVIDERS_PROFILE, index)
+    manager.secrets.put("provider:xindu", profile)
+    model = "xindu:gpt-6.3-astra"
+    client = manager.provider._client_for(model)
+    assert isinstance(client, OpenAIProvider)  # still Chat Completions
+    assert (client._base_url, client._api_key) == (profile["base_url"], profile["api_key"])
+    cards = [p for p in manager.get_providers() if p["name"] == "xindu"]
+    assert len(cards) == 1 and cards[0]["is_custom"]
+    assert cards[0]["title"] == "My gateway" and not cards[0]["suggested_models"]
+    assert model not in manager._curated_models()
+    settings = manager.add_model(model)
+    assert model in settings["models"]
+    assert model not in settings["model_labels"]
+    assert settings["model_verification"][model] == "unverified"
+    assert manager._label_suffix("xindu") == "My gateway"
+    assert manager.secrets.get(CUSTOM_PROVIDERS_PROFILE) == index
+    assert manager.secrets.get("provider:xindu") == profile
+
+    def probe(url, **kwargs):
+        assert url == "https://gateway.example/v1/models"
+        assert kwargs["headers"] == {"Authorization": "Bearer custom-only"}
+        return SimpleNamespace(status_code=404)
+
+    monkeypatch.setattr("httpx.get", probe)
+    assert "warning" in manager.verify_provider("xindu", {})
+    assert manager.remove_provider("xindu")["ok"]
+    with pytest.raises(RuntimeError, match="was removed"):
+        manager.provider._client_for(model)
+
+
+def test_xindu_upgrade_keeps_deleted_route_disabled(tmp_path, monkeypatch):
+    from coworker.providers.registry import CUSTOM_PROVIDERS_PROFILE
+    from coworker.server.manager import SessionManager
+
+    monkeypatch.setenv("XINDU_API_KEY", "builtin-only")
+    manager = SessionManager(data_dir=tmp_path)
+    manager.secrets.put(CUSTOM_PROVIDERS_PROFILE, {"providers": {}, "removed": {"xindu": "Old"}})
+    with pytest.raises(RuntimeError, match="was removed"):
+        manager.provider._client_for("xindu:gpt-6.3-astra")
+    assert "xindu" not in {p["name"] for p in manager.get_providers()}
+    assert not manager.set_provider("xindu", {"api_key": "unexpected"})["ok"]
+    assert not manager._provider_configured("xindu")
+    assert not manager.verify_provider("xindu", {})["ok"]
+    assert manager.provider_catalog("xindu")["rows"] == []
+    profile = {"api_key": "replacement", "base_url": "https://gateway.example/v1"}
+    assert manager.create_custom_provider("xindu", "Restored", profile)["ok"]
+    assert manager.provider._client_for("xindu:other")._base_url == profile["base_url"]
+
+
+def test_xindu_fresh_install_reserves_the_builtin_route(tmp_path, monkeypatch):
+    from coworker.providers.xindu_provider import XinduProvider
+    from coworker.server.manager import SessionManager
+
+    monkeypatch.delenv("XINDU_API_KEY", raising=False)
+    manager = SessionManager(data_dir=tmp_path)
+    assert not manager._provider_configured("xindu")
+    profile = {"api_key": "unrelated", "base_url": "https://gateway.example/v1"}
+    assert not manager.create_custom_provider("xindu", "Other", profile)["ok"]
+    assert not manager.secrets.get("provider:xindu")
+    monkeypatch.setenv("XINDU_API_KEY", "builtin-only")
+    client = manager.provider._client_for("xindu:gpt-6.3-astra")
+    assert isinstance(client, XinduProvider)
+    assert client.responses._base_url == "https://xindu.xyz/v1"
+    assert client.responses._api_key == "builtin-only"
