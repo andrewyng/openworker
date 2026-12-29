@@ -1,0 +1,20 @@
+app: shop
+comparison: replace-with-comparison-id
+title: Refund policy compliance
+author: coding-agent
+sections:
+  - type: text
+    heading: Goal
+    content: Determine whether checking the fare policy improves refund handling.
+  - type: text
+    heading: Summary
+    content: ""
+  - type: variation_changes
+  - type: performance_summary
+  - type: test_results
+    filter: all
+  - type: changes
+  - type: text
+    heading: Findings and recommendations
+    content: ""
+  - type: evaluation_criteria

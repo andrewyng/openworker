@@ -1,0 +1,10 @@
+{
+  "id": "case-first",
+  "agent": "support-assistant",
+  "name": "Case first",
+  "hypothesis": "Giving the assistant a case tool should reduce handoffs that leave the customer without a tracking number.",
+  "appendInstructions": "For a verified duplicate over $100, open a billing case after checking policy. Return the exact case ID from the tool. If the call fails, say so and give the Billing contact path.",
+  "addTools": [
+    "billing.open_case"
+  ]
+}

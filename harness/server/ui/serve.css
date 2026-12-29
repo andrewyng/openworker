@@ -1,0 +1,126 @@
+.testing .inner{max-width:1180px}
+.top .serve-label{display:inline-flex;align-items:center;gap:7px;font-weight:550;color:var(--second)}
+.top .serve-label svg{color:var(--blue)}
+.pagehead p:empty{display:none}
+.pagehead{gap:12px}
+.navfoot{padding-top:16px}
+.navfoot .active{color:var(--blue)}
+.sinfo{display:grid;grid-template-columns:145px minmax(0,1fr);padding:13px 18px;gap:10px;align-items:baseline;line-height:1.6;overflow-wrap:anywhere}
+.sinfo+.sinfo{border-top:1px solid var(--line)}
+.sinfo> :first-child{color:var(--muted);font-size:12px}
+.sinfo .row{flex-wrap:wrap}
+.sinfo code{overflow-wrap:anywhere}
+.smono{position:relative}
+.smono pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.65;background:var(--plate);border:1px solid var(--line);padding:14px 40px 14px 14px;border-radius:7px;color:var(--second);margin:0}
+.smono .iconbutton{position:absolute;top:5px;right:5px}
+.metrics.panel{margin-bottom:19px;border:1px solid var(--line)}
+.metric-data{gap:7px}
+.metric-data small{font-weight:400}
+.metric .icon{color:var(--muted)}
+.metric-name{color:var(--second)}
+.metric-data b{font-size:24px}
+.agentRow{display:grid;grid-template-columns:minmax(183px,2.1fr) 1fr 1fr 1.15fr 1.2fr 1fr;align-items:center;padding:0 18px;text-align:right;gap:6px;min-height:78px;font-size:13.5px}
+.agentRow>span:first-child{text-align:left}
+.labels{font-size:12px;font-weight:500;line-height:1.3;min-height:48px;background:var(--plate);color:var(--muted)}
+.registration{border-top:1px solid var(--line)}
+.registration>.agentRow{cursor:pointer}
+.registration>.agentRow:hover{background:var(--hover)}
+.registration.open>.agentRow{background:var(--tint)}
+.who{gap:11px;text-align:left;justify-content:flex-start;align-self:stretch;color:var(--ink)}
+.who:hover{background:none}
+.who .type-icon{width:32px;height:32px;border-radius:8px}
+.who .type-icon .icon{width:18px;height:18px}
+.who .dot{width:6px;height:6px;margin-right:6px;vertical-align:1px}
+.who small{display:block;margin-top:4px;font-size:11.5px;font-weight:400}
+.who b{font-size:14px}
+.twist{width:14px;height:14px;color:var(--muted)}
+.open .who .twist,details[open]>summary>.twist{transform:rotate(90deg)}
+.num{min-width:29px;justify-content:flex-end;padding:6px 7px;margin-right:-7px}
+.num:hover{color:var(--ink);background:var(--active);text-decoration:underline}
+.footnote{margin-top:13px;gap:4px}
+.footnote .link{color:var(--muted);font-size:12px}
+.inspector{background:var(--plate);padding:16px 20px 18px 42px;border-top:1px solid var(--line)}
+.inspector .sinfo{padding:9px 0;grid-template-columns:95px minmax(0,1fr);color:var(--second)}
+.inspector .sinfo+.sinfo{border:0}
+.definition{padding:8px 0}
+.resources{background:var(--surface);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+details+details,.entry{border-top:1px solid var(--line)}
+details>summary{cursor:pointer;list-style:none;display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-weight:500}
+summary::-webkit-details-marker{display:none}
+.resources summary{padding:12px 14px}
+.resources summary:hover{background:var(--hover)}
+.entry{background:var(--plate);padding-left:20px}
+.entry summary{padding:11px 16px 11px 14px}
+.entry summary b{font-weight:500}
+.bodyText{padding:3px 16px 14px 38px;color:var(--second);line-height:1.55}
+.schemaTitle{margin:14px 0 6px;color:var(--muted);font-size:12px}
+.push{margin-left:auto}
+.offline{display:flex;align-items:center;gap:8px;color:var(--muted);margin:0 0 15px;font-size:12.5px}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.controls .field{flex:1;min-width:176px}
+.controls select{height:34px;max-width:171px}
+.controls .link{margin:0 6px}
+.sessionHeader{margin:18px 0 9px}
+.sessionRow{display:flex;align-items:center;justify-content:flex-start;gap:14px;text-align:left;width:100%;padding:14px 17px;border-radius:0}
+.sessionRow+.sessionRow{border-top:1px solid var(--line)}
+.sessionRow .type-icon{width:28px;height:28px}
+.sessionRow .grow{overflow-wrap:anywhere}
+.sessionRow b{font-size:13.5px;color:var(--ink);font-weight:500}
+.sessionRow small{display:block;margin-top:4px;font-weight:400}
+.sessionRow .stamp{width:70px;text-align:right;flex:none;margin:0}
+.sessionRow .state{width:80px;text-align:right;flex:none}
+.smono pre{max-height:340px;overflow:auto}
+@media(max-width:1120px){
+  .agentRow{padding:0 15px;gap:4px;grid-template-columns:minmax(175px,2fr) 1fr 1fr 1.18fr 1fr 1.08fr}
+  .controls select{padding:0 6px;max-width:145px}
+  .metric{padding:15px}
+  .sessionRow{gap:10px}
+}
+@media(min-width:800px) and (max-width:940px){
+  body:not(.compact){--navw:177px}
+  .top .mobile{display:none}
+  aside{display:flex;box-shadow:none;width:var(--navw);padding-inline:8px}
+  main,.compact main{margin-left:var(--navw);padding-inline:17px}
+  .compact .navlink>span,.compact .navtitle,.compact .navfoot small{display:none}
+  .compact .navlink{justify-content:center;padding:0}
+  .navfoot .iconbutton{display:inline-flex}
+  .top .divider{display:block}
+}
+@media(max-width:985px){
+  .nvar{display:none}
+  .agentRow{grid-template-columns:minmax(175px,2fr) 1fr 1.12fr 1fr 1fr}
+  .metric-name{font-size:11.5px}
+  .metric-data b{font-size:22px}
+  .controls .field{flex-basis:100%}
+  .inspector{padding:14px 16px}
+}
+@media(max-width:700px){
+  .top .toptools .copyurl,.top .divider{display:none}
+  .metrics{grid-template-columns:1fr 1fr}
+  .metric{padding:12px}
+  .agentRow{padding:0 10px;grid-template-columns:minmax(148px,1.7fr) 1fr 1fr 1fr 1fr}
+  .who{gap:7px}.who small{font-size:11px}
+  .sessionRow{padding:12px;flex-wrap:wrap;gap:6px 8px}
+  .sessionRow .grow{min-width:calc(100% - 52px)}
+  .sessionRow .stamp{margin-left:auto}
+  .sessionRow .state{width:auto}
+  .sinfo{grid-template-columns:1fr;gap:2px}
+  .entry{padding:0}
+  .entry summary{padding:10px}
+  .bodyText{padding:8px}
+  .inspector .sinfo{grid-template-columns:1fr}
+  .inspector{padding:10px}
+}
+@media(max-width:540px){
+  .top .brand strong,.who .type-icon{display:none}
+  .top .brand{display:flex}
+  .agentRow{grid-template-columns:minmax(0,1fr) 48px 44px 43px 47px;gap:3px;padding:0 8px;font-size:12px}
+  .labels{font-size:10px;overflow-wrap:anywhere}
+  .who .twist{width:11px}
+  .who{gap:3px}
+  .who b{font-size:12px}
+  .who small{font-size:10px}
+  .footnote .link,.footnote small{font-size:11px}
+  .smono pre{font-size:11px}
+  .controls select{max-width:46%;flex-grow:1}
+}

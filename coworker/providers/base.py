@@ -1,8 +1,9 @@
 """Provider-agnostic model access layer.
 
 The runtime never imports a provider SDK directly — it talks to a `ProviderClient`.
-v1 ships `OpenAIProvider` (OpenAI SDK, `chat.completions` only); an `AISuiteProvider`
-slots in later (P12) without touching the engine, since aisuite is OpenAI-API-shaped.
+Implementations: `OpenAIResponsesProvider` (native OpenAI via `/v1/responses`),
+`OpenAIProvider` (Chat Completions — the compat world), and the native
+Anthropic/Gemini/Bedrock/Vertex providers, all selected by the registry/router.
 """
 
 from __future__ import annotations
@@ -22,6 +23,44 @@ class ToolCall:
 
 
 @dataclass
+class TokenUsage:
+    """Normalized token counts for one model round-trip.
+
+    `input` counts only fresh (uncached) prompt tokens; cached prompt tokens are
+    split into `cache_read`/`cache_write`. Providers that don't report a cache
+    split (Ollama, most compat vendors) leave the cache fields at 0. `output`
+    includes thinking tokens where the vendor bills them as output (Gemini).
+
+    For observability (E3) a count the provider did not send must read as unknown, not
+    0: `cache_read_reported` / `cache_write_reported` say whether it was sent, and
+    `reasoning` (thinking tokens within `output`) is None when not sent. The int fields
+    stay ints, so existing sums are unchanged.
+    """
+
+    input: int = 0
+    output: int = 0
+    cache_read: int = 0
+    cache_write: int = 0
+    # Not part of equality: two usages with the same counts are equal, as before.
+    reasoning: Optional[int] = field(default=None, compare=False)
+    cache_read_reported: bool = field(default=True, compare=False)
+    cache_write_reported: bool = field(default=True, compare=False)
+
+    @property
+    def context_tokens(self) -> int:
+        """Prompt-side total — what actually occupied the context window."""
+        return self.input + self.cache_read + self.cache_write
+
+    def as_dict(self) -> dict[str, int]:
+        return {
+            "input": self.input,
+            "output": self.output,
+            "cache_read": self.cache_read,
+            "cache_write": self.cache_write,
+        }
+
+
+@dataclass
 class AssistantTurn:
     """One assistant response: free text and/or a set of tool calls."""
 
@@ -38,6 +77,24 @@ class AssistantTurn:
     # owning provider consumes its own key when converting history; every other
     # provider must strip or ignore foreign underscore keys before its wire call.
     extras: dict[str, Any] = field(default_factory=dict)
+    # Token counts for this round-trip, normalized across providers. None when the
+    # backend didn't report usage (some compat servers) — never guessed.
+    usage: Optional[TokenUsage] = None
+    # The per-reply output-token ceiling the provider actually sent on this request
+    # (`max_tokens` / `max_completion_tokens` / `max_output_tokens`), after any
+    # provider-side adjustment (Anthropic budget floor, OpenAI rename). None when the
+    # provider left it to the server. Persisted on the assistant message as the
+    # `max_output_tokens` sidecar so a run record states its ceiling (OPE-177).
+    output_limit: Optional[int] = None
+    # The reasoning-effort mapping used for this request (OPE-176):
+    # {requested, effective, param?, note?} — see providers/effort.py. None when no
+    # level was configured or the provider has no such knob. Persisted on the
+    # assistant message as the `reasoning_effort` sidecar.
+    effort: Optional[dict[str, Any]] = None
+    # The upstream host that served this reply, when a router names it (OpenRouter's
+    # top-level `provider`, e.g. "Together"). Persisted as the `served_by` sidecar so a
+    # run pinned to one host can prove the pin held on every reply.
+    served_by: Optional[str] = None
 
     @property
     def has_tool_calls(self) -> bool:

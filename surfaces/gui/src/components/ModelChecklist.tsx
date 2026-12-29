@@ -1,5 +1,22 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { addModel, getSettings, removeModel, setDefaultModel } from "../api";
+
+// Cloud-account providers dispatch by a family segment baked into the model id
+// (`bedrock:claude/…`, `vertex:openweight/…`). The add-model row shows a dropdown so
+// users pick the family instead of memorizing the prefix; curated matrix ids already
+// carry theirs.
+const MODEL_FAMILIES: Record<string, { value: string; label: string }[]> = {
+  bedrock: [
+    { value: "claude", label: "Claude family" },
+    { value: "other", label: "Other models" },
+  ],
+  vertex: [
+    { value: "gemini", label: "Gemini family" },
+    { value: "claude", label: "Claude family" },
+    { value: "openweight", label: "Open-weight" },
+  ],
+};
 
 // One provider's models as a checklist: tick = shown in the composer's model picker (the
 // curated list), the black "default" badge marks the model new sessions use, and hovering any
@@ -22,7 +39,14 @@ export function ModelChecklist({
   labels?: Record<string, string>; // curated display names (full id → label); raw id when absent
   onChanged: (next: { models: string[]; model: string }) => void;
 }) {
+  const { t } = useTranslation();
   const [draft, setDraft] = useState("");
+  // The Add button shows it is working and says why a save failed (OPE-250: a click
+  // that did nothing visible for seconds, and a failure that said nothing at all).
+  const [adding, setAdding] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
+  const families = MODEL_FAMILIES[provider];
+  const [family, setFamily] = useState(families?.[0]?.value || "");
 
   const provOf = (id: string) => {
     const i = id.indexOf(":");
@@ -52,12 +76,26 @@ export function ModelChecklist({
     await refresh();
   };
   const add = async () => {
-    const typed = draft.trim();
-    if (!typed) return;
-    const res = await addModel(prefixed(typed));
-    if (res.ok) {
-      setDraft("");
-      onChanged({ models: res.models, model: res.model });
+    let typed = draft.trim();
+    if (!typed || adding) return;
+    // Fold the family choice into the id unless the user already typed one.
+    if (families && !families.some((f) => typed.startsWith(`${f.value}/`))) {
+      typed = `${family}/${typed}`;
+    }
+    setAdding(true);
+    setAddError(null);
+    try {
+      const res = await addModel(prefixed(typed));
+      if (res.ok) {
+        setDraft("");
+        onChanged({ models: res.models, model: res.model });
+      } else {
+        setAddError(res.error || t("models.add_failed"));
+      }
+    } catch {
+      setAddError(t("models.add_failed"));
+    } finally {
+      setAdding(false);
     }
   };
 
@@ -72,7 +110,7 @@ export function ModelChecklist({
                 type="checkbox"
                 checked={checked(id)}
                 disabled={isDefault}
-                title={isDefault ? "The default model is always shown — make another model default first" : undefined}
+                title={isDefault ? t("models.default_locked") : undefined}
                 onChange={(e) => tick(id, e.target.checked)}
               />
               <span className="mlist-name" title={id}>
@@ -80,28 +118,47 @@ export function ModelChecklist({
               </span>
             </label>
             {isDefault ? (
-              <span className="mlist-default">default</span>
+              <span className="mlist-default">{t("models.default_badge")}</span>
             ) : (
               <button className="mlist-make" onClick={() => makeDefault(id)}>
-                Make default
+                {t("models.make_default")}
               </button>
             )}
           </div>
         );
       })}
       <div className="mlist-add">
+        {families && (
+          <select
+            value={family}
+            onChange={(e) => setFamily(e.target.value)}
+            aria-label="Model family"
+            data-testid="mlist-family"
+          >
+            {families.map((f) => (
+              <option key={f.value} value={f.value}>
+                {f.label}
+              </option>
+            ))}
+          </select>
+        )}
         <input
-          placeholder="Add another model…"
+          placeholder={t("models.add_placeholder")}
           value={draft}
           spellCheck={false}
           autoComplete="off"
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && add()}
         />
-        <button className="btn-primary sm" onClick={add} disabled={!draft.trim()}>
-          Add
+        <button className="btn-primary sm" onClick={add} disabled={!draft.trim() || adding} aria-busy={adding}>
+          {adding ? t("models.adding") : t("models.add_btn")}
         </button>
       </div>
+      {addError && (
+        <p className="text-meta text-danger" role="alert" data-testid="mlist-add-error">
+          {addError}
+        </p>
+      )}
     </div>
   );
 }

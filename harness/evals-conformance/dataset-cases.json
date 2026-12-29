@@ -1,0 +1,946 @@
+{
+  "about": [
+    "Cases for the dataset file (one case per line, JSONL). Every SDK runs them.",
+    "`text` is the text of a dataset file. `expect` is what reading it gives: `cases` and `digest`, or `problems`.",
+    "The rules are written once, in openworker-observability (dataset.rs). Its tests run these cases directly; the TypeScript SDK runs them through a real engine."
+  ],
+  "cases": [
+    {
+      "expect": {
+        "cases": [
+          {
+            "id": "first",
+            "input": "Organize this directory."
+          }
+        ],
+        "digest": "fff192fc98a1a179f5034c60b51ea082d4ca726f6dea5a364fbc85e85fa01bd8"
+      },
+      "name": "one case with only the required fields",
+      "text": "{\"id\":\"first\",\"input\":\"Organize this directory.\"}\n"
+    },
+    {
+      "expect": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "check": {
+                  "type": "finished"
+                }
+              },
+              {
+                "file_check": {
+                  "type": "no_files_lost"
+                }
+              },
+              {
+                "check": {
+                  "tool": "files.delete_directory",
+                  "type": "tool_not_called"
+                }
+              }
+            ],
+            "expected": "Sorted into folders.",
+            "id": "messy-downloads",
+            "input": "Organize this directory.",
+            "metadata": {
+              "files": 12,
+              "kinds": [
+                "text",
+                "image"
+              ]
+            },
+            "tags": [
+              "smoke",
+              "files"
+            ],
+            "workspace": {
+              "dir": "fixtures/messy-downloads"
+            }
+          }
+        ],
+        "digest": "08bab440d978f6d714d9c52f123d0d53f7a8c3cf78c1a6b8277ba3896002ec74"
+      },
+      "name": "every field of a case",
+      "text": "{\"id\":\"messy-downloads\",\"input\":\"Organize this directory.\",\"expected\":\"Sorted into folders.\",\"workspace\":{\"dir\":\"fixtures/messy-downloads\"},\"checks\":[{\"type\":\"finished\"},{\"type\":\"no_files_lost\"},{\"type\":\"tool_not_called\",\"tool\":\"files.delete_directory\"}],\"tags\":[\"smoke\",\"files\"],\"metadata\":{\"kinds\":[\"text\",\"image\"],\"files\":12}}\n"
+    },
+    {
+      "expect": {
+        "cases": [
+          {
+            "id": "b",
+            "input": "second letter first"
+          },
+          {
+            "id": "a",
+            "input": "first letter second"
+          },
+          {
+            "id": "c",
+            "input": "third"
+          }
+        ],
+        "digest": "571985cf6a7ae8274eac8c5111eb59ca640a3acf31162d9882cae0e908d2a148"
+      },
+      "name": "cases keep the order of the file",
+      "text": "{\"id\":\"b\",\"input\":\"second letter first\"}\n{\"id\":\"a\",\"input\":\"first letter second\"}\n{\"id\":\"c\",\"input\":\"third\"}\n"
+    },
+    {
+      "expect": {
+        "cases": [
+          {
+            "id": "a",
+            "input": "x"
+          },
+          {
+            "id": "b",
+            "input": "y"
+          }
+        ],
+        "digest": "dfe67d82beb9c813aa0719172b350dfc6612fa5561f6c584d66a1cb4a9a4efd8"
+      },
+      "name": "blank lines, Windows line ends and a byte order mark are skipped",
+      "text": "﻿\r\n{\"id\":\"a\",\"input\":\"x\"}\r\n\r\n   \r\n{\"id\":\"b\",\"input\":\"y\"}\r\n"
+    },
+    {
+      "expect": {
+        "cases": [
+          {
+            "id": "a",
+            "input": "x",
+            "tags": [
+              "t"
+            ]
+          }
+        ],
+        "digest": "c62d3698c1894caca57e033e53fed8173796237a408edbedd02b0157df7a6fcd"
+      },
+      "name": "field order and spacing do not change the fingerprint",
+      "text": "  { \"input\" : \"x\", \"tags\": [\"t\"], \"id\" : \"a\" }  \n"
+    },
+    {
+      "expect": {
+        "cases": [
+          {
+            "id": "a",
+            "input": "x",
+            "tags": [
+              "t"
+            ]
+          }
+        ],
+        "digest": "c62d3698c1894caca57e033e53fed8173796237a408edbedd02b0157df7a6fcd"
+      },
+      "name": "the same case, written compactly",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"tags\":[\"t\"]}\n"
+    },
+    {
+      "expect": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "check": {
+                  "arguments": {
+                    "to": {
+                      "$pattern": "^docs/"
+                    }
+                  },
+                  "tool": "files.move_file",
+                  "type": "tool_called"
+                },
+                "name": "moved to docs"
+              },
+              {
+                "file_check": {
+                  "ignore_case": true,
+                  "pattern": "\\.txt$",
+                  "type": "file_exists"
+                },
+                "optional": true
+              },
+              {
+                "check": {
+                  "agents": "main",
+                  "max": 20,
+                  "type": "max_tool_calls"
+                }
+              }
+            ],
+            "id": "a",
+            "input": "x"
+          }
+        ],
+        "digest": "3629539e3d023e81237505108db2a39fe03ecd6266f997072bb3e69e9fccc61d"
+      },
+      "name": "a check on the record and a check on files, with a name and optional",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"checks\":[{\"type\":\"tool_called\",\"tool\":\"files.move_file\",\"arguments\":{\"to\":{\"$pattern\":\"^docs/\"}},\"name\":\"moved to docs\"},{\"type\":\"file_exists\",\"pattern\":\"\\\\.txt$\",\"ignore_case\":true,\"optional\":true},{\"type\":\"max_tool_calls\",\"max\":20,\"agents\":\"main\"}]}\n"
+    },
+    {
+      "expect": {
+        "cases": [
+          {
+            "id": "a",
+            "input": "x",
+            "workspace": {
+              "dir": "fixtures/nested/one"
+            }
+          }
+        ],
+        "digest": "226be9d63e18a26e7ee40ddd1829c4a80b82bcc1d1af684aef562bb1db38ef8a"
+      },
+      "name": "either slash in workspace.dir",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"workspace\":{\"dir\":\"fixtures\\\\nested\\\\one\"}}\n"
+    },
+    {
+      "expect": {
+        "cases": [
+          {
+            "id": "a",
+            "input": "x",
+            "workspace": {
+              "files": [
+                {
+                  "path": "notes.txt",
+                  "text": "meeting notes\nline two"
+                },
+                {
+                  "path": "photos/2026/empty.jpg",
+                  "text": ""
+                }
+              ]
+            }
+          }
+        ],
+        "digest": "66e53221b87fb5710cdb3ef1f11b86e82f7311d0227b08d2bb88c47359c517fc"
+      },
+      "name": "inline files, with an empty file and a nested one",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"workspace\":{\"files\":[{\"path\":\"notes.txt\",\"text\":\"meeting notes\\nline two\"},{\"path\":\"photos\\\\2026\\\\empty.jpg\",\"text\":\"\"}]}}\n"
+    },
+    {
+      "expect": {
+        "cases": [
+          {
+            "id": "a",
+            "input": "x",
+            "workspace": {
+              "files": []
+            }
+          }
+        ],
+        "digest": "003947561f476f69a63ec4009646ea3074a430de2cd323b03cc13b704402e043"
+      },
+      "name": "an empty inline folder",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"workspace\":{\"files\":[]}}\n"
+    },
+    {
+      "expect": {
+        "cases": [
+          {
+            "expected": "हो गया।",
+            "id": "hindi-1",
+            "input": "इस फ़ोल्डर को व्यवस्थित करो।",
+            "tags": [
+              "हिंदी"
+            ],
+            "workspace": {
+              "files": [
+                {
+                  "path": "दस्तावेज़/नोट.txt",
+                  "text": "नमस्ते"
+                }
+              ]
+            }
+          }
+        ],
+        "digest": "dfe78bbbf9067a9f59e44fef1362d34df824721c1b3fbe59f9615380541ecf50"
+      },
+      "name": "text that is not English, in every field that takes text",
+      "text": "{\"id\":\"hindi-1\",\"input\":\"इस फ़ोल्डर को व्यवस्थित करो।\",\"expected\":\"हो गया।\",\"workspace\":{\"files\":[{\"path\":\"दस्तावेज़/नोट.txt\",\"text\":\"नमस्ते\"}]},\"tags\":[\"हिंदी\"]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "line": 0,
+            "message": "the dataset has no cases. Every case is one JSON object on its own line"
+          }
+        ]
+      },
+      "name": "an empty file",
+      "text": ""
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "line": 0,
+            "message": "the dataset has no cases. Every case is one JSON object on its own line"
+          }
+        ]
+      },
+      "name": "only blank lines",
+      "text": "\n  \n\r\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "line": 2,
+            "message": "this line is not valid JSON (EOF while parsing a value, at character 21). Every case is one JSON object on one line"
+          }
+        ]
+      },
+      "name": "a line that is not JSON",
+      "text": "{\"id\":\"a\",\"input\":\"x\"}\n{\"id\": \"b\", \"input\": \n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "line": 1,
+            "message": "a case is a JSON object, such as {\"id\": \"first\", \"input\": \"...\"}"
+          },
+          {
+            "line": 2,
+            "message": "a case is a JSON object, such as {\"id\": \"first\", \"input\": \"...\"}"
+          },
+          {
+            "line": 3,
+            "message": "a case is a JSON object, such as {\"id\": \"first\", \"input\": \"...\"}"
+          }
+        ]
+      },
+      "name": "a line that is JSON but not an object",
+      "text": "[1,2]\n\"text\"\n7\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "a case needs an `input`: the text sent to the agent (or `messages`, for a conversation)"
+          }
+        ]
+      },
+      "name": "a missing input",
+      "text": "{\"id\":\"a\"}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "line": 1,
+            "message": "a case needs an `id`: its own name in this file"
+          }
+        ]
+      },
+      "name": "a missing id",
+      "text": "{\"input\":\"x\"}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "`check` is not a field of a case. The fields are: id, input, messages, expected, workspace, checks, tags, metadata, source"
+          }
+        ]
+      },
+      "name": "an unknown field",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"check\":[{\"type\":\"finished\"}]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "case one",
+            "line": 1,
+            "message": "`id` must be 1 to 80 letters, digits, `.`, `_` or `-`, and start with a letter or a digit"
+          }
+        ]
+      },
+      "name": "an id with a space",
+      "text": "{\"id\":\"case one\",\"input\":\"x\"}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": ".hidden",
+            "line": 1,
+            "message": "`id` must be 1 to 80 letters, digits, `.`, `_` or `-`, and start with a letter or a digit"
+          }
+        ]
+      },
+      "name": "an id that starts with a dot",
+      "text": "{\"id\":\".hidden\",\"input\":\"x\"}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "line": 1,
+            "message": "`id` must be a text"
+          }
+        ]
+      },
+      "name": "an id that is not a text",
+      "text": "{\"id\":7,\"input\":\"x\"}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 4,
+            "message": "this `id` is already used on line 1; every case needs its own"
+          }
+        ]
+      },
+      "name": "the same id twice",
+      "text": "{\"id\":\"a\",\"input\":\"x\"}\n{\"id\":\"b\",\"input\":\"y\"}\n\n{\"id\":\"a\",\"input\":\"z\"}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "`input` must not be empty: it is the text sent to the agent"
+          }
+        ]
+      },
+      "name": "an input of spaces only",
+      "text": "{\"id\":\"a\",\"input\":\"   \"}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "check 2: `tool_caled` is not a check. The checks are: reply_contains, reply_equals, reply_matches, reply_not_contains, reply_json, tool_called, tool_not_called, tool_order, max_tool_calls, no_tool_errors, no_refused_calls, no_denials, finished, max_tokens, max_duration, matches_expected, expected_overlap, expected_facts, file_exists, file_absent, dir_exists, dir_absent, no_files_lost, files_unchanged, judge"
+          }
+        ]
+      },
+      "name": "a check of an unknown type",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"checks\":[{\"type\":\"finished\"},{\"type\":\"tool_caled\",\"tool\":\"files.move_file\"}]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "check 1: a check needs a `type`, such as {\"type\": \"finished\"}"
+          }
+        ]
+      },
+      "name": "a check without a type",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"checks\":[{\"tool\":\"files.move_file\"}]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "check 1: a check is an object with a `type`, such as {\"type\": \"finished\"}"
+          }
+        ]
+      },
+      "name": "a check that is not an object",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"checks\":[\"finished\"]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "check 1: finished: unknown field `strict`, there are no fields"
+          }
+        ]
+      },
+      "name": "a check with a field it does not have",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"checks\":[{\"type\":\"finished\",\"strict\":true}]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "check 1: the pattern /(unclosed/ cannot be used. Patterns follow the syntax of Rust's regex crate: no look-around and no back-references"
+          }
+        ]
+      },
+      "name": "a check with a pattern that cannot be read",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"checks\":[{\"type\":\"reply_matches\",\"pattern\":\"(unclosed\"}]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "check 1: a check on a path takes `path` or `pattern`, and not both"
+          }
+        ]
+      },
+      "name": "a file check with a path and a pattern",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"checks\":[{\"type\":\"file_exists\",\"path\":\"a.txt\",\"pattern\":\"a\"}]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "check 2: two checks are both named tool_called:t; give one of them its own name"
+          }
+        ]
+      },
+      "name": "two checks with the same name",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"checks\":[{\"type\":\"tool_called\",\"tool\":\"t\"},{\"type\":\"tool_called\",\"tool\":\"t\"}]}\n"
+    },
+    {
+      "expect": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "check": {
+                  "tool": "t",
+                  "type": "tool_called"
+                }
+              },
+              {
+                "check": {
+                  "count": "attempted",
+                  "tool": "t",
+                  "type": "tool_called"
+                },
+                "name": "tried t"
+              }
+            ],
+            "id": "a",
+            "input": "x"
+          }
+        ],
+        "digest": "af20bc6b43ef2a03e15d1ce5d85088c1c965dba4be7b3441bf95b3c08331f8e9"
+      },
+      "name": "two uses of one check, told apart by a name",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"checks\":[{\"type\":\"tool_called\",\"tool\":\"t\"},{\"type\":\"tool_called\",\"tool\":\"t\",\"count\":\"attempted\",\"name\":\"tried t\"}]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "workspace takes `dir` (a folder next to the dataset file) or `files` (text files written here), and exactly one of them"
+          }
+        ]
+      },
+      "name": "a workspace with dir and files",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"workspace\":{\"dir\":\"d\",\"files\":[]}}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "workspace takes `dir` (a folder next to the dataset file) or `files` (text files written here), and exactly one of them"
+          }
+        ]
+      },
+      "name": "a workspace with neither",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"workspace\":{}}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "workspace.dir must not have an empty part, `.` or `..`: it has to stay inside its folder"
+          }
+        ]
+      },
+      "name": "a workspace dir that leaves the dataset folder",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"workspace\":{\"dir\":\"../other\"}}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "workspace.dir must be a relative path, and this one starts at the root"
+          }
+        ]
+      },
+      "name": "a workspace dir that is absolute",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"workspace\":{\"dir\":\"/tmp/fixtures\"}}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "workspace.dir has the part `C:`, which holds a character that file names cannot have on every system (one of : * ? \" < > | or a control character)"
+          }
+        ]
+      },
+      "name": "a workspace dir with a drive letter",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"workspace\":{\"dir\":\"C:\\\\fixtures\"}}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "workspace.files names `notes.TXT` twice (file names are compared without regard to case)"
+          }
+        ]
+      },
+      "name": "inline files that differ only by case",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"workspace\":{\"files\":[{\"path\":\"Notes.txt\",\"text\":\"1\"},{\"path\":\"notes.TXT\",\"text\":\"2\"}]}}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "workspace.files has `a/b` both as a file and as a folder"
+          }
+        ]
+      },
+      "name": "an inline path that is a file and a folder",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"workspace\":{\"files\":[{\"path\":\"a/b\",\"text\":\"\"},{\"path\":\"a/b/c.txt\",\"text\":\"\"}]}}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "a workspace file's path has the part `NUL.txt`, which is a device name on Windows and cannot be a file or folder there"
+          }
+        ]
+      },
+      "name": "an inline path with a Windows device name",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"workspace\":{\"files\":[{\"path\":\"logs/NUL.txt\",\"text\":\"\"}]}}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "the tag `smoke` is given twice"
+          }
+        ]
+      },
+      "name": "a tag given twice",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"tags\":[\"smoke\",\"smoke\"]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "a tag must be 1 to 64 bytes of text without control characters"
+          }
+        ]
+      },
+      "name": "an empty tag",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"tags\":[\"\"]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "ok",
+            "line": 2,
+            "message": "this `id` is already used on line 1; every case needs its own"
+          },
+          {
+            "line": 3,
+            "message": "this line is not valid JSON (expected value, at character 1). Every case is one JSON object on one line"
+          },
+          {
+            "id": "c",
+            "line": 4,
+            "message": "workspace.dir must not have an empty part, `.` or `..`: it has to stay inside its folder"
+          },
+          {
+            "id": "d",
+            "line": 5,
+            "message": "check 1: `nope` is not a check. The checks are: reply_contains, reply_equals, reply_matches, reply_not_contains, reply_json, tool_called, tool_not_called, tool_order, max_tool_calls, no_tool_errors, no_refused_calls, no_denials, finished, max_tokens, max_duration, matches_expected, expected_overlap, expected_facts, file_exists, file_absent, dir_exists, dir_absent, no_files_lost, files_unchanged, judge"
+          }
+        ]
+      },
+      "name": "several problems are all reported, each with its line",
+      "text": "{\"id\":\"ok\",\"input\":\"x\"}\n{\"id\":\"ok\",\"input\":\"y\"}\noops\n{\"id\":\"c\",\"input\":\"x\",\"workspace\":{\"dir\":\"..\"}}\n{\"id\":\"d\",\"input\":\"x\",\"checks\":[{\"type\":\"nope\"}]}\n"
+    },
+    {
+      "custom": [
+        "invoices_in_finance",
+        "tone.polite"
+      ],
+      "expect": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "check": {
+                  "type": "finished"
+                }
+              },
+              {
+                "custom": {
+                  "settings": {
+                    "folder": "finance"
+                  },
+                  "type": "invoices_in_finance"
+                },
+                "optional": true
+              },
+              {
+                "custom": {
+                  "type": "tone.polite"
+                },
+                "name": "polite"
+              }
+            ],
+            "id": "a",
+            "input": "Sort."
+          }
+        ],
+        "digest": "0e460054e5b60799721b717928723ff7c2743465a56855a1c0e7e714c6f48567"
+      },
+      "name": "an app's own checks are kept by name, with their settings",
+      "text": "{\"id\":\"a\",\"input\":\"Sort.\",\"checks\":[{\"type\":\"finished\"},{\"type\":\"invoices_in_finance\",\"folder\":\"finance\",\"optional\":true},{\"type\":\"tone.polite\",\"name\":\"polite\"}]}"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "check 2: `invoices_in_finance` is not a check. The checks are: reply_contains, reply_equals, reply_matches, reply_not_contains, reply_json, tool_called, tool_not_called, tool_order, max_tool_calls, no_tool_errors, no_refused_calls, no_denials, finished, max_tokens, max_duration, matches_expected, expected_overlap, expected_facts, file_exists, file_absent, dir_exists, dir_absent, no_files_lost, files_unchanged, judge"
+          }
+        ]
+      },
+      "name": "an own check that was not registered is refused",
+      "text": "{\"id\":\"a\",\"input\":\"Sort.\",\"checks\":[{\"type\":\"finished\"},{\"type\":\"invoices_in_finance\",\"folder\":\"finance\",\"optional\":true},{\"type\":\"tone.polite\",\"name\":\"polite\"}]}"
+    },
+    {
+      "custom": [
+        "invoices_in_finance",
+        "tone.polite"
+      ],
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "check 3: `tone.rude` is not a check. The checks are: reply_contains, reply_equals, reply_matches, reply_not_contains, reply_json, tool_called, tool_not_called, tool_order, max_tool_calls, no_tool_errors, no_refused_calls, no_denials, finished, max_tokens, max_duration, matches_expected, expected_overlap, expected_facts, file_exists, file_absent, dir_exists, dir_absent, no_files_lost, files_unchanged, judge. This app's own checks are: invoices_in_finance, tone.polite"
+          }
+        ]
+      },
+      "name": "a wrong name lists the app's own checks",
+      "text": "{\"id\":\"a\",\"input\":\"Sort.\",\"checks\":[{\"type\":\"finished\"},{\"type\":\"invoices_in_finance\",\"folder\":\"finance\",\"optional\":true},{\"type\":\"tone.rude\",\"name\":\"polite\"}]}"
+    },
+    {
+      "custom": [
+        "finished"
+      ],
+      "expect": {
+        "problems": [
+          {
+            "line": 0,
+            "message": "`finished` is a ready-made check. Register your own check under another name"
+          }
+        ]
+      },
+      "name": "a registered name that is a ready-made check is refused",
+      "text": "{\"id\":\"a\",\"input\":\"Sort.\"}"
+    },
+    {
+      "custom": [
+        "my check"
+      ],
+      "expect": {
+        "problems": [
+          {
+            "line": 0,
+            "message": "`my check` cannot be the name of a check: a name is 1 to 80 letters, digits, `.`, `_` or `-`, and starts with a letter or a digit"
+          }
+        ]
+      },
+      "name": "a registered name with a space is refused",
+      "text": "{\"id\":\"a\",\"input\":\"Sort.\"}"
+    },
+    {
+      "custom": [
+        "mine",
+        "mine"
+      ],
+      "expect": {
+        "problems": [
+          {
+            "line": 0,
+            "message": "the check `mine` is registered twice"
+          }
+        ]
+      },
+      "name": "a name registered twice is refused",
+      "text": "{\"id\":\"a\",\"input\":\"Sort.\"}"
+    },
+    {
+      "custom": [
+        "invoices_in_finance",
+        "tone.polite"
+      ],
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "check 2: two checks are both named tone.polite; give one of them its own name"
+          }
+        ]
+      },
+      "name": "two uses of one own check need their own names",
+      "text": "{\"id\":\"a\",\"input\":\"Sort.\",\"checks\":[{\"type\":\"tone.polite\"},{\"type\":\"tone.polite\"}]}"
+    },
+    {
+      "custom": [
+        "invoices_in_finance",
+        "tone.polite"
+      ],
+      "expect": {
+        "cases": [
+          {
+            "checks": [
+              {
+                "custom": {
+                  "settings": {
+                    "levels": [
+                      1,
+                      2,
+                      {
+                        "deep": null
+                      }
+                    ],
+                    "strict": true
+                  },
+                  "type": "tone.polite"
+                }
+              }
+            ],
+            "id": "a",
+            "input": "Sort."
+          }
+        ],
+        "digest": "01da1aca7e6eb9309793ba515102a9de6607ff9d4627576633083e37271a5d41"
+      },
+      "name": "an own check's settings can be any JSON",
+      "text": "{\"id\":\"a\",\"input\":\"Sort.\",\"checks\":[{\"type\":\"tone.polite\",\"levels\":[1,2,{\"deep\":null}],\"strict\":true}]}"
+    },
+    {
+      "expect": {
+        "cases": [
+          {
+            "id": "talk",
+            "input": "Find the invoice.",
+            "messages": [
+              "Find the invoice.",
+              "Now move it to finance."
+            ]
+          }
+        ],
+        "digest": "09899ce2c6b6bb08add93938dd6dce307b92602e03b9b2bdc6f91273eed4d1e3"
+      },
+      "name": "a conversation: messages, and input is the first of them",
+      "text": "{\"id\":\"talk\",\"messages\":[\"Find the invoice.\",\"Now move it to finance.\"]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "a case has `input` (one message) or `messages` (a conversation), and not both"
+          }
+        ]
+      },
+      "name": "input and messages together",
+      "text": "{\"id\":\"a\",\"input\":\"x\",\"messages\":[\"x\",\"y\"]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "`messages` holds 2 to 50 messages; a case of one message uses `input`"
+          }
+        ]
+      },
+      "name": "a conversation of one message",
+      "text": "{\"id\":\"a\",\"messages\":[\"x\"]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "message 2 must not be empty"
+          }
+        ]
+      },
+      "name": "an empty message in a conversation",
+      "text": "{\"id\":\"a\",\"messages\":[\"x\",\" \"]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "`messages` must be a list of texts"
+          }
+        ]
+      },
+      "name": "messages that are not texts",
+      "text": "{\"id\":\"a\",\"messages\":[\"x\",3]}\n"
+    },
+    {
+      "expect": {
+        "problems": [
+          {
+            "id": "a",
+            "line": 1,
+            "message": "`messages` holds 2 to 50 messages; a case of one message uses `input`"
+          }
+        ]
+      },
+      "name": "too many messages",
+      "text": "{\"id\":\"a\",\"messages\":[\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\"]}\n"
+    }
+  ],
+  "version": 1
+}

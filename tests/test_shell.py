@@ -24,6 +24,7 @@ ECHO_ENV = "echo $env:GREETING" if _WIN else "echo $GREETING"
 EXIT_OK = "cmd /c exit 0" if _WIN else "true"
 EXIT_FAIL = "cmd /c exit 1" if _WIN else "false"
 SLEEP_5 = "Start-Sleep -Seconds 5" if _WIN else "sleep 5"
+PWD = "(Get-Location).Path" if _WIN else "pwd"  # PowerShell's `pwd` is a table that cuts long paths
 PRINT_1000 = (
     'foreach ($i in 1..1000) { "line$i" }'
     if _WIN
@@ -31,17 +32,52 @@ PRINT_1000 = (
 )
 
 
-@pytest.fixture
-def executor(tmp_path):
-    ex = LocalExecutor(cwd=tmp_path, default_timeout=10)
-    yield ex
-    ex.close()
+# Every behaviour below is checked twice: on the in-process executor (direct mode) and on
+# the same contract served by a tool runner in another process (the sandbox path, over a
+# Unix socket or a Windows named pipe). The two must not drift apart.
+_EXECUTORS = ["direct", "runner"]
+if sys.platform == "darwin":
+    _EXECUTORS.append("seatbelt")  # the same runner, inside the macOS sandbox
+
+
+@pytest.fixture(params=_EXECUTORS)
+def executor(request, tmp_path):
+    if request.param == "direct":
+        ex = LocalExecutor(cwd=tmp_path, default_timeout=10)
+        yield ex
+        ex.close()
+        return
+    from coworker.sandbox.providers.runner_local import RunnerLocalProvider
+    from coworker.sandbox.workspace import RunnerWorkspace
+
+    if request.param == "seatbelt":
+        from coworker.sandbox.providers import seatbelt
+
+        try:
+            seatbelt.preflight()
+        except seatbelt.SeatbeltUnavailable as exc:
+            pytest.skip(str(exc))
+        provider = seatbelt.SeatbeltProvider(
+            roots=[{"path": str(tmp_path), "writable": True}], cwd=tmp_path, runner_path=_runner_zipapp(tmp_path), network=False
+        )
+    else:
+        provider = RunnerLocalProvider(cwd=tmp_path, runner_path=_runner_zipapp(tmp_path))
+    ws = RunnerWorkspace(provider, cwd=tmp_path)
+    ws.executor.default_timeout = 10
+    yield ws.executor
+    ws.close()
+
+
+def _runner_zipapp(tmp_path):
+    from coworker.sandbox.bundle import build_runner_zipapp
+
+    return build_runner_zipapp(tmp_path.parent / "runner-dist")
 
 
 def test_cwd_persists_across_calls(executor, tmp_path):
     (tmp_path / "sub").mkdir()
     executor.run("cd sub")
-    result = executor.run("pwd")
+    result = executor.run(PWD)
     assert result["exit_code"] == 0
     assert "sub" in result["output"]
     assert executor.cwd.endswith("sub")
@@ -53,9 +89,118 @@ def test_env_persists_across_calls(executor):
     assert "hello_world" in result["output"]
 
 
+def test_managed_bin_dir_is_on_path_from_spawn(tmp_path, monkeypatch):
+    """A tool the user approves mid-session must work by name in the ALREADY-running
+    shell (owner-hit 2026-08-14: freshly installed trivy needed a full-path retry). The
+    stable bin dir goes on PATH at spawn, before anything exists in it."""
+    import os as _os
+
+    from coworker import toolchain
+
+    monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "state"))
+    ex = LocalExecutor(cwd=tmp_path, default_timeout=10)
+    try:
+        assert str(toolchain.bin_dir()) in ex._env["PATH"].split(_os.pathsep)
+        # User's own PATH entries stay ahead — their copies always win.
+        assert not ex._env["PATH"].startswith(str(toolchain.bin_dir()))
+    finally:
+        ex.close()
+
+
 def test_exit_code_captured(executor):
     assert executor.run(EXIT_OK)["exit_code"] == 0
     assert executor.run(EXIT_FAIL)["exit_code"] == 1
+
+
+@pytest.mark.skipif(not _WIN, reason="PowerShell's REPL skips a line it cannot parse")
+@pytest.mark.parametrize(
+    "command, error_id",
+    [
+        # Round-2 F-8: `@notes.txt` (curl's upload syntax) is splatting to PowerShell.
+        ("Write-Output @notes.txt", "SplattingNotPermitted"),
+        ("if (1 {", "MissingEndParenthesisAfterStatement"),
+        # An unclosed quote used to swallow the trailer and hang until the timeout.
+        ("Write-Output 'unclosed", "TerminatorExpectedAtEndOfString"),
+    ],
+)
+def test_powershell_parse_error_is_a_failure(executor, command, error_id):
+    # ScriptBlock.Create supplies the native diagnostic, including the source position,
+    # in this session's language. Parser error IDs are independent of that language.
+    quoted = command.replace("'", "''")
+    native = executor.run(
+        f"try {{ [void][scriptblock]::Create('{quoted}') }} catch {{ "
+        "$_.Exception.InnerException.Errors.ErrorId -join ','; "
+        "$_.Exception.InnerException.Message }"
+    )
+    assert native["exit_code"] == 0
+    ids, _, diagnostic = native["output"].strip().partition("\n")
+    assert error_id in ids.split(",")
+    assert f"+ {command}\n" in diagnostic
+
+    start = time.monotonic()
+    result = executor.run("Write-Output before")  # a success first: `$?` was left true
+    assert result["exit_code"] == 0
+    result = executor.run(command)
+    assert result["exit_code"] == 1
+    assert result["timed_out"] is False
+    assert result["output"].strip() == diagnostic
+    assert time.monotonic() - start < 8.0
+    # Nothing of the check is left in the session, and the shell carries on.
+    after = executor.run("Get-Variable __cw* -ErrorAction SilentlyContinue | Measure-Object | % Count")
+    assert after["exit_code"] == 0
+    assert after["output"].strip() == "0"
+
+
+@pytest.mark.skipif(not _WIN, reason="PowerShell parse check")
+def test_powershell_parse_check_leaves_valid_commands_alone(executor, tmp_path):
+    # Quotes and `$` travel through the check unchanged; state persists.
+    result = executor.run("$cwValue = \"it's $(1+1) ok\"; Write-Output $cwValue")
+    assert result["exit_code"] == 0
+    assert "it's 2 ok" in result["output"]
+    assert "it's 2 ok" in executor.run("Write-Output $cwValue")["output"]
+    assert executor.run("cmd /c exit 3")["exit_code"] == 3
+
+
+@pytest.mark.skipif(not _WIN, reason="PowerShell's REPL waits for an empty line after a block")
+@pytest.mark.parametrize(
+    "command, expected",
+    [
+        ('foreach ($i in 1..2) {\n  Write-Output "n$i"\n}', ["n1", "n2"]),
+        ('foreach ($i in 1..2) {\n\n  Write-Output "n$i"\n}', ["n1", "n2"]),  # empty line inside
+        ("if ($true) {\n  Write-Output yes\n} else {\n  Write-Output no\n}", ["yes"]),
+        ("Write-Output a\nWrite-Output b\n", ["a", "b"]),
+    ],
+)
+def test_powershell_multi_line_command_finishes(executor, command, expected):
+    # Used to hang until the timeout: the trailer was read into the open block.
+    start = time.monotonic()
+    result = executor.run(command, timeout=8)
+    assert result["timed_out"] is False
+    assert result["exit_code"] == 0
+    assert result["output"].split() == expected
+    assert time.monotonic() - start < 6.0
+
+
+@pytest.mark.skipif(not _WIN, reason="PowerShell multi-line commands")
+def test_powershell_multi_line_keeps_exit_codes_and_state(executor):
+    assert executor.run("Write-Output a\ncmd /c exit 4")["exit_code"] == 4  # last line decides
+    assert executor.run("cmd /c exit 4\nWrite-Output a")["exit_code"] == 0
+    defined = executor.run("$cwMulti = 7\nfunction Get-CwMulti {\n  'from-function'\n}")
+    assert defined["exit_code"] == 0
+    used = executor.run("Get-CwMulti; $cwMulti")
+    assert used["output"].split() == ["from-function", "7"]
+
+
+@pytest.mark.skipif(not _WIN, reason="PowerShell's $LASTEXITCODE")
+def test_powershell_failed_cmdlet_does_not_report_an_earlier_programs_code(executor, tmp_path):
+    missing = str(tmp_path / "missing.invalid")
+    assert executor.run("cmd /c exit 3")["exit_code"] == 3
+    # Used to say 3: `$LASTEXITCODE` still held the earlier call's native program.
+    assert executor.run(f"Get-Item '{missing}'")["exit_code"] == 1
+    assert executor.run("Write-Output ok")["exit_code"] == 0
+    assert executor.run(f"Get-Item '{missing}'")["exit_code"] == 1
+    # A native program in the same command still gives its own code.
+    assert executor.run(f"Get-Item '{missing}'; cmd /c exit 6")["exit_code"] == 6
 
 
 def test_timeout_kills_command(executor):
@@ -132,6 +277,25 @@ def _poll_output(reg, task_id, *, until_status=None, deadline=10.0):
             if until_status is None and not acc:
                 time.sleep(0.1)
                 continue
+            if until_status is not None:
+                # Output reads are incremental and the status can flip to its
+                # terminal value on the same tick the final chunk is still being
+                # drained into the task buffer. Drain the tail: consume anything
+                # already buffered greedily (no sleep), and only wait between
+                # *empty* reads, stopping once two consecutive reads yield nothing
+                # (robust to a one-tick gap between chunks). Bounded and cheap —
+                # the common case is a couple of reads, not a tight 2s poll.
+                grace_end = time.monotonic() + 0.5
+                empty_reads = 0
+                while empty_reads < 2 and time.monotonic() < grace_end:
+                    extra = reg.execute("shell_task_output", {"task_id": task_id})
+                    if extra["output"]:
+                        acc += extra["output"]
+                        res = extra
+                        empty_reads = 0
+                        continue  # more available now — keep draining, no sleep
+                    empty_reads += 1
+                    time.sleep(0.02)
             return acc, res
         time.sleep(0.1)
     return acc, res
@@ -169,6 +333,87 @@ def test_background_task_kill(executor):
 
     res = reg.execute("shell_task_output", {"task_id": started["task_id"]})
     assert res["status"] == "exited"
+
+
+DELAYED_ECHO = (
+    "Start-Sleep -Seconds 1; Write-Output later_line" if _WIN else "sleep 1; echo later_line"
+)
+
+
+def test_background_wait_returns_as_soon_as_the_task_exits(executor):
+    reg = ToolRegistry()
+    reg.register_all(shell_tools(executor))
+    # A printing command can wake the wait before the process has exited.
+    command = "Start-Sleep -Seconds 1" if _WIN else "sleep 1"
+    started = reg.execute(
+        "run_shell", {"command": command, "run_in_background": True}
+    )
+    t0 = time.monotonic()
+    res = reg.execute(
+        "shell_task_output", {"task_id": started["task_id"], "wait_seconds": 10}
+    )
+    elapsed = time.monotonic() - t0
+    assert res["status"] == "exited" and res["exit_code"] == 0, res
+    assert res["output"] == "", res
+    assert elapsed < 5, elapsed
+    assert res["waited_seconds"] <= 5
+
+
+def test_background_wait_returns_when_new_output_arrives(executor):
+    reg = ToolRegistry()
+    reg.register_all(shell_tools(executor))
+    started = reg.execute("run_shell", {"command": DELAYED_ECHO, "run_in_background": True})
+    t0 = time.monotonic()
+    res = reg.execute("shell_task_output", {"task_id": started["task_id"], "wait_seconds": 10})
+    elapsed = time.monotonic() - t0
+    # Nothing is printed for ~1 s; the wait ends on the first line, not at 10 s.
+    assert "later_line" in res["output"], res
+    assert elapsed < 8, elapsed
+
+
+def test_background_wait_gives_up_at_the_deadline_while_still_running(executor):
+    reg = ToolRegistry()
+    reg.register_all(shell_tools(executor))
+    started = reg.execute("run_shell", {"command": ECHO_THEN_SLEEP, "run_in_background": True})
+    _poll_output(reg, started["task_id"])  # consume the initial "started" line
+    t0 = time.monotonic()
+    res = reg.execute("shell_task_output", {"task_id": started["task_id"], "wait_seconds": 1})
+    elapsed = time.monotonic() - t0
+    assert res["status"] == "running" and res["output"] == "", res
+    assert 0.8 <= elapsed < 4, elapsed
+    assert 0.8 <= res["waited_seconds"] <= 4
+    reg.execute("shell_task_kill", {"task_id": started["task_id"]})
+
+
+def test_background_read_without_wait_is_unchanged(executor):
+    reg = ToolRegistry()
+    reg.register_all(shell_tools(executor))
+    started = reg.execute("run_shell", {"command": ECHO_THEN_SLEEP, "run_in_background": True})
+    _poll_output(reg, started["task_id"])
+    for args in ({"task_id": started["task_id"]}, {"task_id": started["task_id"], "wait_seconds": 0},
+                 {"task_id": started["task_id"], "wait_seconds": -3}):
+        t0 = time.monotonic()
+        res = reg.execute("shell_task_output", args)
+        assert res["status"] == "running" and time.monotonic() - t0 < 0.5, (args, res)
+        assert res["waited_seconds"] == 0.0
+    reg.execute("shell_task_kill", {"task_id": started["task_id"]})
+
+
+def test_wait_is_capped_at_the_shell_maximum(executor):
+    from coworker.tools.shell import _TASK_OUTPUT_SCHEMA, _MAX_TIMEOUT
+
+    desc = _TASK_OUTPUT_SCHEMA["function"]["parameters"]["properties"]["wait_seconds"]["description"]
+    assert f"max {int(_MAX_TIMEOUT)}" in desc
+    # The wrapper clamps before the executor sees it: a huge wait on an exited task is instant.
+    # The task prints nothing, so only its exit can end the wait. With a printing command the
+    # wait may legitimately return on the new line a moment before the process exits, still
+    # "running" - the early return on new output tested above.
+    reg = ToolRegistry()
+    reg.register_all(shell_tools(executor))
+    started = reg.execute("run_shell", {"command": EXIT_OK, "run_in_background": True})
+    t0 = time.monotonic()
+    res = reg.execute("shell_task_output", {"task_id": started["task_id"], "wait_seconds": 10 ** 6})
+    assert res["status"] == "exited" and time.monotonic() - t0 < 5
 
 
 def test_background_unknown_task_errors(executor):

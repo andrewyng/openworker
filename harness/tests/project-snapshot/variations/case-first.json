@@ -1,0 +1,4 @@
+{
+  "id":"case-first","name":"Policy first","hypothesis":"Read policy before escalation.","agent":"support-assistant","appendInstructions":"","addTools":[],
+  "snapshot":{"instructions":"Read the policy first.","tools":["billing.get_refund_policy"],"model":null,"skills":[],"rules":["Redact card numbers"]}
+}

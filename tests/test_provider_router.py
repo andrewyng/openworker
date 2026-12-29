@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from coworker.providers import (
     AssistantTurn,
     ModelCapabilities,
@@ -15,7 +17,10 @@ from coworker.providers import (
     capabilities_for,
 )
 from coworker.providers.registry import _normalize_ollama_url, build_provider_client
-from coworker.providers.openai_provider import _salvage_tool_calls_from_text
+from coworker.providers.openai_provider import (
+    _salvage_tool_calls_from_text,
+    looks_like_unparsed_tool_call,
+)
 
 
 # -- base_url passthrough -------------------------------------------------------
@@ -47,12 +52,24 @@ def test_base_url_omitted_when_none(monkeypatch):
 
 # -- ollama URL normalization ---------------------------------------------------
 def test_normalize_ollama_url():
-    assert _normalize_ollama_url(None) == "http://localhost:11434/v1"
+    # The default is 127.0.0.1 (OPE-229); an address the user typed is kept as typed.
+    assert _normalize_ollama_url(None) == "http://127.0.0.1:11434/v1"
     assert (
         _normalize_ollama_url("http://localhost:11434") == "http://localhost:11434/v1"
     )
     assert _normalize_ollama_url("http://h:1/v1/") == "http://h:1/v1"
-    assert _normalize_ollama_url("  ") == "http://localhost:11434/v1"
+    assert _normalize_ollama_url("  ") == "http://127.0.0.1:11434/v1"
+
+
+def test_ollama_defaults_never_use_localhost():
+    """OPE-229: on Windows `localhost` tries ::1 first and every new Ollama connection
+    waits about 2 s. Every built-in default must be 127.0.0.1."""
+    from coworker.providers import ollama_facts
+    from coworker.providers.registry import DEFAULT_OLLAMA_URL
+
+    assert DEFAULT_OLLAMA_URL == "http://127.0.0.1:11434"
+    assert ollama_facts.native_base(None) == "http://127.0.0.1:11434"
+    assert ollama_facts.native_base("http://localhost:11434/v1") == "http://localhost:11434"
 
 
 def test_build_ollama_client_uses_base_url(monkeypatch):
@@ -69,6 +86,36 @@ def test_build_ollama_client_uses_base_url(monkeypatch):
     client._ensure_client()  # type: ignore[attr-defined]
     assert captured["base_url"] == "http://box:11434/v1"
     assert captured["api_key"] == "ollama"  # placeholder, Ollama ignores it
+
+
+def test_build_novita_client_uses_base_url(monkeypatch):
+    captured: dict = {}
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr("openai.OpenAI", FakeOpenAI)
+    client = build_provider_client("novita", {"api_key": "sk-nov"}, secrets=None)
+    client._ensure_client()  # type: ignore[attr-defined]
+    assert captured["base_url"] == "https://api.novita.ai/openai/v1"
+    assert captured["api_key"] == "sk-nov"
+
+
+def test_build_sarvam_client_uses_v2_and_its_own_key(monkeypatch):
+    captured: dict = {}
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr("openai.OpenAI", FakeOpenAI)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-must-not-leak")
+    monkeypatch.setenv("SARVAM_API_KEY", "sk-sarvam-env")
+    client = build_provider_client("sarvam", {}, secrets=None)
+    client._ensure_client()  # type: ignore[attr-defined]
+    assert captured["base_url"] == "https://api.sarvam.ai/v2"
+    assert captured["api_key"] == "sk-sarvam-env"
 
 
 # -- router routing -------------------------------------------------------------
@@ -219,6 +266,21 @@ _TODO_TOOLS = [
 ]
 
 
+_GREP_TOOL = [
+    {
+        "type": "function",
+        "function": {
+            "name": "grep",
+            "parameters": {
+                "type": "object",
+                "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}},
+                "required": ["pattern"],
+            },
+        },
+    }
+]
+
+
 def test_salvage_mixed_prose_and_object():
     # The model wrote prose THEN a bare-JSON tool call in one message.
     text = 'It seems the workspace is empty. {"name": "list_files", "arguments": {"recursive": true}}'
@@ -252,6 +314,55 @@ def test_salvage_filters_unknown_tool_name():
     # A {name,arguments} object whose name isn't an offered tool must NOT be salvaged.
     text = '{"name": "rm_rf", "arguments": {"path": "/"}}'
     assert _salvage_tool_calls_from_text(text, _TODO_TOOLS) == []
+
+
+def test_salvage_truncated_xml_call_keeps_only_complete_parameters():
+    """A local model that runs out of tokens mid-call leaves `<function=…>` unclosed. Take the
+    name and every parameter that DID close; NEVER the half-written trailing one — a truncated
+    path or file body reaching a tool is worse than no call at all."""
+    text = "<tool_call>\n<function=grep>\n<parameter=pattern>TODO</parameter>\n<parameter=path>sr"
+    calls = _salvage_tool_calls_from_text(text, _TODO_TOOLS + _GREP_TOOL)
+    assert len(calls) == 1 and calls[0].name == "grep"
+    assert calls[0].arguments == {"pattern": "TODO"}  # the partial `path` is gone
+
+
+def test_salvage_truncated_xml_prefers_a_complete_call_and_filters_unknown_names():
+    complete_then_cut = (
+        "<tool_call><function=list_files><parameter=recursive>true</parameter>"
+        "</function></tool_call>\n<tool_call>\n<function=grep>"
+    )
+    calls = _salvage_tool_calls_from_text(complete_then_cut, _TODO_TOOLS + _GREP_TOOL)
+    assert [c.name for c in calls] == ["list_files"]  # the finished one wins
+    # An unfinished call naming something we never offered stays text (no false positives).
+    assert _salvage_tool_calls_from_text("<function=rm_rf>\n<parameter=p>/", _TODO_TOOLS) == []
+
+
+def test_a_stray_tool_tag_at_the_end_of_a_finished_answer_is_dropped():
+    from coworker.providers.openai_provider import strip_dangling_tool_tag
+
+    # Seen live on qwen3-coder:30b: a complete answer, then `<tool_call>` and nothing.
+    assert strip_dangling_tool_tag("10 squared is 100<tool_call>") == ("10 squared is 100", True)
+    assert strip_dangling_tool_tag("Done.\n\n</tool_call>\n") == ("Done.", True)
+    # A tag with anything after it is a call that did not parse: left alone.
+    leaked = 'Sure.<tool_call>{"name": "todo_write"'
+    assert strip_dangling_tool_tag(leaked) == (leaked, False)
+    assert looks_like_unparsed_tool_call(leaked, _TODO_TOOLS) is True
+    # Nothing to drop, or nothing left: unchanged.
+    assert strip_dangling_tool_tag("Plain answer.") == ("Plain answer.", False)
+    assert strip_dangling_tool_tag("<tool_call>") == ("<tool_call>", False)
+    assert strip_dangling_tool_tag(None) == (None, False)
+
+
+def test_looks_like_unparsed_tool_call_ignores_code_and_needs_tools():
+    """Distinguishes a leaked call from a model *explaining* tool syntax — the latter is a real
+    answer and must not be turned into an error."""
+    leaked = "Let me read the files.\n</parameter>\n</function>\n</tool_call>"
+    assert looks_like_unparsed_tool_call(leaked, _TODO_TOOLS) is True
+    assert looks_like_unparsed_tool_call("A CLI that greets people.", _TODO_TOOLS) is False
+    fenced = "Qwen writes calls like:\n```\n<tool_call><function=x>\n```\nThat's the shape."
+    assert looks_like_unparsed_tool_call(fenced, _TODO_TOOLS) is False
+    assert looks_like_unparsed_tool_call("The `<tool_call>` wrapper.", _TODO_TOOLS) is False
+    assert looks_like_unparsed_tool_call(leaked, None) is False  # no tools offered → not a call
 
 
 def test_salvage_nested_braces_in_tag():
@@ -295,7 +406,8 @@ def test_manager_provider_config(tmp_path, monkeypatch):
     from coworker.server.manager import SessionManager
 
     mgr = SessionManager(data_dir=tmp_path)
-    assert isinstance(mgr.provider, ProviderRouter)
+    # The router, wrapped once so every model call is recorded (observability E2).
+    assert isinstance(mgr.provider.inner, ProviderRouter)
 
     res = mgr.set_provider("ollama", {"base_url": "http://localhost:9999"})
     assert res["ok"] is True
@@ -308,6 +420,166 @@ def test_manager_provider_config(tmp_path, monkeypatch):
     assert "api_key" not in provs["openai"].get("values", {})
 
     assert mgr.set_provider("nope", {})["ok"] is False  # unknown provider rejected
+
+
+def test_custom_openai_compatible_provider_routes_and_persists(tmp_path, monkeypatch):
+    """A custom route owns its key/endpoint and strips only its own prefix. The slug
+    must not be a built-in provider's name (openrouter is one now), so a neutral one."""
+    monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "state"))
+    from coworker.server.manager import SessionManager
+
+    mgr = SessionManager(data_dir=tmp_path)
+    created = mgr.create_custom_provider(
+        "acme",
+        "Acme Gateway",
+        {"api_key": "acme-test", "base_url": "https://llm.acme.example/v1"},
+    )
+    assert created["ok"] is True and created["provider"] == "acme"
+
+    providers = {p["name"]: p for p in mgr.get_providers()}
+    assert providers["acme"]["is_custom"] is True
+    assert providers["acme"]["values"] == {
+        "base_url": "https://llm.acme.example/v1"
+    }
+    assert "acme-test" not in str(providers)
+
+    router = mgr.provider
+    assert router._provider_name("acme:anthropic/claude-example") == "acme"
+    assert (
+        router._bare("acme:anthropic/claude-example", mgr.secrets)
+        == "anthropic/claude-example"
+    )
+    client = router._client_for("acme:anthropic/claude-example")
+    assert client._api_key == "acme-test" and client._base_url == "https://llm.acme.example/v1"
+
+    mgr.add_model("acme:anthropic/claude-example")
+    assert "acme:anthropic/claude-example" in mgr.get_settings()["models"]
+    assert mgr.remove_provider("acme")["ok"] is True
+    assert "acme" not in {p["name"] for p in mgr.get_providers()}
+    assert "acme:anthropic/claude-example" not in mgr.get_settings()["models"]
+    # Existing sessions retain the full routed model id. After removal that must
+    # fail locally, never fall through to whichever provider is now the default.
+    assert router._provider_name("acme:anthropic/claude-example") == "acme"
+    with pytest.raises(RuntimeError, match="was removed"):
+        router.complete(model="acme:anthropic/claude-example", messages=[])
+
+    # Re-creating the same route intentionally clears its tombstone.
+    assert mgr.create_custom_provider(
+        "acme",
+        "Acme Gateway",
+        {"api_key": "acme-recreated", "base_url": "https://llm.acme.example/v1"},
+    )["ok"]
+    assert router._client_for("acme:anthropic/claude-example")._api_key == "acme-recreated"
+
+
+def test_custom_provider_requires_safe_route_and_complete_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "state"))
+    from coworker.server.manager import SessionManager
+
+    mgr = SessionManager(data_dir=tmp_path)
+    assert not mgr.create_custom_provider("Bad Name", "Gateway", {})["ok"]
+    assert not mgr.create_custom_provider(
+        "gateway", "Gateway", {"api_key": "x", "base_url": "gateway.example/v1"}
+    )["ok"]
+    assert not mgr.create_custom_provider(
+        "remote-http", "Remote HTTP", {"api_key": "x", "base_url": "http://example.com/v1"}
+    )["ok"]
+    assert mgr.create_custom_provider(
+        "local-http", "Local HTTP", {"api_key": "x", "base_url": "http://127.0.0.1:8000/v1"}
+    )["ok"]
+
+
+def test_custom_provider_slug_cannot_shadow_a_built_in(tmp_path, monkeypatch):
+    """A custom route prefix is the model id's namespace; a built-in's name is taken."""
+    monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "state"))
+    from coworker.server.manager import SessionManager
+
+    mgr = SessionManager(data_dir=tmp_path)
+    res = mgr.create_custom_provider(
+        "groq", "My Groq", {"api_key": "x", "base_url": "https://api.groq.com/openai/v1"}
+    )
+    assert res["ok"] is False and "already in use" in res["error"]
+    assert all(not p.get("is_custom") for p in mgr.get_providers() if p["name"] == "groq")
+
+
+def test_custom_provider_key_change_reaches_the_router(tmp_path, monkeypatch):
+    """Re-saving a custom provider's key rebuilds its client (the adopt step used to look
+    the descriptor up without the store and skip the refresh for custom routes)."""
+    monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "state"))
+    from coworker.server.manager import SessionManager
+
+    mgr = SessionManager(data_dir=tmp_path)
+    assert mgr.create_custom_provider(
+        "acme", "Acme Gateway", {"api_key": "acme-1", "base_url": "https://llm.acme.example/v1"}
+    )["ok"]
+    assert mgr.provider._client_for("acme:some-model")._api_key == "acme-1"
+    assert mgr.set_provider("acme", {"api_key": "acme-2"})["ok"]
+    assert mgr.provider._client_for("acme:some-model")._api_key == "acme-2"
+
+
+def test_custom_provider_lists_models_from_its_server(tmp_path, monkeypatch):
+    """"Fetch from server" reads GET /models with the saved key; a server without the
+    listing comes back as a note, not a failure."""
+    monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "state"))
+    from coworker.server.manager import SessionManager
+
+    mgr = SessionManager(data_dir=tmp_path)
+    assert mgr.create_custom_provider(
+        "acme", "Acme Gateway", {"api_key": "acme-test", "base_url": "https://llm.acme.example/v1"}
+    )["ok"]
+    seen = {}
+
+    def fake_get(url, headers=None, timeout=None):
+        seen.update(url=url, headers=headers or {})
+        return SimpleNamespace(status_code=200, json=lambda: {"data": [{"id": "acme-large"}, {"id": "acme-small"}]})
+
+    monkeypatch.setattr("httpx.get", fake_get)
+    got = mgr.local_model_facts("acme")
+    assert [r["model"] for r in got["models"]] == ["acme:acme-large", "acme:acme-small"]
+    assert got["models"][0]["name"] == "acme-large" and "error" not in got
+    assert seen["url"] == "https://llm.acme.example/v1/models"
+    assert seen["headers"]["Authorization"] == "Bearer acme-test"
+
+    monkeypatch.setattr("httpx.get", lambda *a, **k: SimpleNamespace(status_code=404, json=lambda: {}))
+    got = mgr.local_model_facts("acme")
+    assert got["models"] == [] and "/models" in got["error"]
+
+
+def test_custom_provider_verify_allows_missing_models_endpoint(tmp_path, monkeypatch):
+    monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "state"))
+    from coworker.server.manager import SessionManager
+
+    mgr = SessionManager(data_dir=tmp_path)
+    assert mgr.create_custom_provider(
+        "gateway", "Gateway", {"api_key": "test", "base_url": "https://gateway.example/v1"}
+    )["ok"]
+
+    monkeypatch.setattr(
+        "httpx.get", lambda *args, **kwargs: SimpleNamespace(status_code=404)
+    )
+    checked = mgr.verify_provider("gateway", {})
+    assert checked["ok"] is True and "does not expose /models" in checked["warning"]
+
+
+def test_custom_provider_verify_applies_endpoint_transport_policy(tmp_path, monkeypatch):
+    monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "state"))
+    from coworker.server.manager import SessionManager
+
+    mgr = SessionManager(data_dir=tmp_path)
+    assert mgr.create_custom_provider(
+        "gateway", "Gateway", {"api_key": "test", "base_url": "https://gateway.example/v1"}
+    )["ok"]
+
+    # Verify accepts unsaved form fields, so it must independently reject an
+    # unsafe replacement URL before it makes any request with the key.
+    monkeypatch.setattr(
+        "httpx.get", lambda *args, **kwargs: pytest.fail("unsafe endpoint was requested")
+    )
+    checked = mgr.verify_provider(
+        "gateway", {"base_url": "http://example.com/v1", "api_key": "test"}
+    )
+    assert checked["ok"] is False
+    assert "localhost or a private IP" in checked["error"]
 
 
 def test_manager_curated_models(tmp_path, monkeypatch):
@@ -327,6 +599,8 @@ def test_manager_curated_models(tmp_path, monkeypatch):
     # test_settings.py::test_ollama_models_gated_on_liveness). Unpinned, the ollama
     # assertions below pass only where Ollama happens to run — green on a dev box, red in CI.
     monkeypatch.setattr(SessionManager, "_ollama_alive", lambda self: True)
+    # Same for the live `/api/tags` list get_settings merges in while Ollama answers.
+    monkeypatch.setattr(SessionManager, "_ollama_models", lambda self: [])
 
     mgr = SessionManager(data_dir=tmp_path)
     # no provider keys → nothing but the always-selectable default
@@ -369,6 +643,11 @@ def test_set_provider_auto_adds_recommended_when_pulled(tmp_path, monkeypatch):
     from coworker.server.manager import SessionManager
 
     mgr = SessionManager(data_dir=tmp_path)
+    # This test supplies a pulled model, so also supply the live Ollama that serves it.
+    # Otherwise an ambient provider key keeps the current default and the picker
+    # correctly hides the unreachable Ollama model.
+    monkeypatch.setattr(mgr, "_ollama_alive", lambda: True)
+    monkeypatch.setattr(mgr, "_ollama_models", lambda: [])
     monkeypatch.setattr(  # pretend the recommended model is pulled
         mgr,
         "_suggested_models",
@@ -385,6 +664,9 @@ def test_set_provider_skips_recommended_when_not_pulled(tmp_path, monkeypatch):
 
     mgr = SessionManager(data_dir=tmp_path)
     monkeypatch.setattr(mgr, "_suggested_models", lambda name: [])  # nothing pulled
+    # The picker also lists what a live Ollama has pulled; on a developer's machine that
+    # is a real list, so stand it in too or the test depends on the machine.
+    monkeypatch.setattr(mgr, "_ollama_models", lambda: [])
     mgr.set_provider("ollama", {"base_url": "http://localhost:11434"})
     assert "ollama:qwen3-coder:30b" not in mgr.get_settings()["models"]
 
@@ -409,12 +691,16 @@ def test_provider_builders(monkeypatch):
     with pytest.raises(RuntimeError, match="Gemini"):
         build_provider_client("gemini", {}, None)._ensure_client()
 
-    # OpenAI custom endpoint (Azure /openai/v1, OpenRouter, vLLM, …) passes through
+    # OpenAI custom endpoint (Azure /openai/v1, OpenRouter, vLLM, …) passes through and
+    # keeps Chat Completions; a blank endpoint means stock OpenAI → the Responses API.
+    from coworker.providers import OpenAIResponsesProvider
+
     o = build_provider_client(
         "openai", {"base_url": "https://my.azure.example/openai/v1"}, None
     )
+    assert isinstance(o, OpenAIProvider)
     assert o._base_url == "https://my.azure.example/openai/v1"
-    assert build_provider_client("openai", {}, None)._base_url is None
+    assert isinstance(build_provider_client("openai", {}, None), OpenAIResponsesProvider)
 
 
 def test_anthropic_gemini_capabilities():
@@ -563,3 +849,75 @@ def test_manager_key_hygiene_stamps(tmp_path, monkeypatch):
     mgr2 = SessionManager(data_dir=tmp_path)
     provs2 = {p["name"]: p for p in mgr2.get_providers()}
     assert provs2["deepseek"]["last_used_at"] == first
+
+
+def test_manager_azure_card_saves_endpoint_and_key_and_verifies_at_the_resource(
+    tmp_path, monkeypatch
+):
+    """Settings ▸ Models for Azure OpenAI: both fields are required to save; the stored
+    endpoint comes back for prefilling, the key never does; Test probes the resource with
+    the merged (stored + typed) fields; nothing is auto-added to the picker (no catalogue)."""
+    monkeypatch.setenv("COWORKER_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("AZURE_OPENAI_API_KEY", raising=False)
+    from coworker.server.manager import SessionManager
+
+    mgr = SessionManager(data_dir=tmp_path)
+    res = mgr.set_provider("azure", {"api_key": "az-key"})
+    assert res["ok"] is False and "Endpoint" in res["error"]
+    res = mgr.set_provider(
+        "azure", {"endpoint": "https://contoso.openai.azure.com", "api_key": "az-key"}
+    )
+    assert res["ok"] and res["recommended_model"] is None
+
+    row = next(p for p in mgr.get_providers() if p["name"] == "azure")
+    assert row["configured"] is True
+    assert row["values"] == {"endpoint": "https://contoso.openai.azure.com"}
+    assert row["suggested_models"] == []
+    assert "api_key" not in row["values"]
+    assert not any(m.startswith("azure:") for m in mgr.get_settings()["models"])
+
+    # Test with the stored credentials: the probe goes to the resource's v1 model list.
+    seen: dict = {}
+
+    def fake_get(url, **kwargs):
+        seen["url"] = url
+        seen.update(kwargs)
+        from types import SimpleNamespace
+
+        return SimpleNamespace(status_code=200)
+
+    monkeypatch.setattr("httpx.get", fake_get)
+    assert mgr.verify_provider("azure", {}) == {"ok": True}
+    assert seen["url"] == "https://contoso.openai.azure.com/openai/v1/models"
+    assert seen["headers"]["Authorization"] == "Bearer az-key"
+
+    # A deployment the user adds routes to the azure provider.
+    added = mgr.add_model("azure:gpt-5-prod")
+    assert added["ok"] and "azure:gpt-5-prod" in added["models"]
+    assert mgr._model_provider("azure:gpt-5-prod") == "azure"
+
+
+# -- one spelling per model: the default provider's prefix is dropped ----------------------
+
+
+def test_canonical_model_drops_only_the_default_providers_prefix():
+    from coworker.providers.router import canonical_model, same_model
+
+    assert canonical_model("openai:gpt-test-1") == "gpt-test-1"
+    assert canonical_model(" gpt-test-1 ") == "gpt-test-1"
+    assert canonical_model("anthropic:model-a") == "anthropic:model-a"
+    assert canonical_model("ollama:qwen-test:32b") == "ollama:qwen-test:32b"
+    assert canonical_model("openai-codex:gpt-test-1") == "openai-codex:gpt-test-1"
+    assert canonical_model("openai:") == "openai:"
+    assert canonical_model("") == ""
+    assert same_model("openai:gpt-test-1", "gpt-test-1")
+    assert not same_model("anthropic:gpt-test-1", "gpt-test-1")
+
+
+def test_canonical_model_routes_where_the_original_did():
+    from coworker.providers.router import canonical_model
+
+    router = ProviderRouter()
+    for model in ("openai:gpt-test-1", "anthropic:model-a", "ollama:qwen-test:32b"):
+        assert router._provider_name(canonical_model(model)) == router._provider_name(model)
+        assert router._bare(canonical_model(model)) == router._bare(model)

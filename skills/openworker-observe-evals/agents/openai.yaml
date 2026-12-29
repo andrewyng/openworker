@@ -1,0 +1,4 @@
+interface:
+  display_name: "Observe · Evaluations"
+  short_description: "Build test sets, checks and online evaluation policies"
+  default_prompt: "Use $openworker-observe-evals to define scripted cases and evaluate the recorded answers."

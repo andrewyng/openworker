@@ -1,0 +1,11 @@
+{
+  "format": "openworker/v1",
+  "id": "beacon-support",
+  "name": "Beacon Support",
+  "agents": [
+    "support-assistant"
+  ],
+  "variations": [
+    "case-first"
+  ]
+}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "OpenWorker Observe"
+  short_description: "Grade recorded sessions and compare agent variations"
+  default_prompt: "Use $openworker-observe to compare two variations from recorded test runs and show the evidence."

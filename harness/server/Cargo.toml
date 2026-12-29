@@ -1,0 +1,36 @@
+[package]
+name = "openworker-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+combined-preview = ["dep:ring"]
+
+[dependencies]
+openworker-service-core = { path = "../service-core" }
+openworker-observe = { path="../observe" }
+openworker-sdk = { path="../harness-sdk", features=["evaluations"] }
+anyhow="1"
+axum="0.7"
+tokio={version="1", features=["full"]}
+futures-util = "0.3"
+async-stream = {version="0.3" }
+serde = {version="1",features=["derive"] }
+serde_json = {version="1" }
+rusqlite={version="0.32",features=["bundled","backup"]}
+sha2 = {version="0.10" }
+regex = {version="1" }
+uuid = {version="1",features=["v4"] }
+reqwest = {version="0.12",default-features=false,features=["json"] }
+fs2 = {version="0.4" }
+
+tempfile="3"
+
+ring = {version="0.17", optional=true }
+
+[[example]]
+name = "connected"
+required-features = ["combined-preview"]
