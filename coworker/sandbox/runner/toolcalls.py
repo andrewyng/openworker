@@ -37,7 +37,8 @@ FILE_TOOLKIT_TOOLS = (
     "replace_in_file",
 )
 GIT_TOOLKIT_TOOLS = {"git_status": "status", "git_diff": "diff"}
-OWN_TOOLS = ("read_file", "list_files", "grep", "git_log")
+OWN_GIT_TOOLS = ("git_log", "git_blame", "git_show")
+OWN_TOOLS = ("read_file", "list_files", "grep", *OWN_GIT_TOOLS)
 TOOLS = (*FILE_TOOLKIT_TOOLS, *GIT_TOOLKIT_TOOLS, *OWN_TOOLS)
 
 
@@ -67,8 +68,8 @@ def call(
             return tools_read.list_files(workspace, roots=extra, **args)
         if name == "grep":
             return tools_grep.grep(workspace, **args)
-        if name == "git_log":
-            return tools_git.git_log(workspace, **args)
+        if name in OWN_GIT_TOOLS:
+            return getattr(tools_git, name)(workspace, **args)
         if name in GIT_TOOLKIT_TOOLS:
             kit = GitToolkit(root=workspace, max_output_chars=_GIT_MAX_OUTPUT_CHARS)
             return getattr(kit, GIT_TOOLKIT_TOOLS[name])(**args)

@@ -106,14 +106,22 @@ def test_the_model_sees_the_same_tools_either_way(twins):
         ("git_diff", (), {}),
         ("git_log", (), {"max_count": 5}),
         ("git_log", ("src/app.py",), {}),
+        ("git_blame", ("src/app.py",), {}),
+        ("git_blame", ("src/app.py",), {"start_line": 2, "end_line": 3}),
+        ("git_blame", ("missing.py",), {}),
+        ("git_show", (), {}),
+        ("git_show", ("HEAD", "src/util.py"), {}),
+        ("git_show", ("--output=leak.txt",), {}),
     ],
 )
 def test_reading_tools_answer_alike(twins, name, args, kwargs):
     direct_answer, runner_answer = _both(twins, name, *args, **kwargs)
-    if name == "git_log":  # commit hashes differ between the twin repositories by design
+    if name in ("git_log", "git_blame", "git_show"):  # commit hashes differ between the twin repositories by design
         import re
 
-        direct_answer, runner_answer = (re.sub(r"'hash': '[0-9a-f]+'", "'hash': '<h>'", x) for x in (direct_answer, runner_answer))
+        direct_answer, runner_answer = (
+            re.sub(r"('hash': '|commit )[0-9a-f]+", r"\1<h>", x) for x in (direct_answer, runner_answer)
+        )
     assert direct_answer == runner_answer
 
 

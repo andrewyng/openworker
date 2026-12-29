@@ -67,7 +67,7 @@ def build_explorer_engine(
     )
     registry.register_all(file_tools(ws))
     registry.register_all(ai.toolkits.git(root=ws))  # git_status, git_diff
-    registry.register_all(git_tools(ws))  # git_log
+    registry.register_all(git_tools(ws))  # git_log, git_blame, git_show
     registry.register_all(search_tools(ws))  # grep
     permissions = PermissionEngine(workspace_root=Path(ws), mode=Mode.PLAN)
     return TurnEngine(
