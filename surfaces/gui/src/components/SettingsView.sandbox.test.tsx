@@ -151,7 +151,7 @@ describe("Settings ▸ Sandbox", () => {
     expect(dialog.querySelectorAll("li").length).toBe(3); // the server's finer steps fold into the third row
     expect(screen.getByTestId("sandbox-setup-row-docker").getAttribute("data-state")).toBe("ok");
     expect(screen.getByTestId("sandbox-setup-row-openshell").getAttribute("data-state")).toBe("bad");
-    expect(within(screen.getByTestId("sandbox-setup-row-openshell")).getByText(/Install OpenShell 0\.0\.116, then check again/)).toBeTruthy();
+    expect(within(screen.getByTestId("sandbox-setup-row-openshell")).getByText(/Install OpenShell 0\.1\.2, then check again/)).toBeTruthy();
     expect((screen.getByTestId("sandbox-setup-docs-openshell") as HTMLAnchorElement).href).toBe("https://example/guide");
     expect(screen.getByTestId("sandbox-setup-row-setup").getAttribute("data-state")).toBe("wait");
     expect(within(dialog).queryByText(/curl/)).toBeNull(); // no installer command
