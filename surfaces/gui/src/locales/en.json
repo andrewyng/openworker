@@ -2836,7 +2836,7 @@
       "os_docker_fix_mac": "Start Docker Desktop, then check again. Not installed?",
       "os_done_intro_mac": "New sessions on this Mac run their commands in an OpenShell container.",
       "os_hide": "Hide",
-      "os_openshell_fix": "Install OpenShell 0.0.116, then check again.",
+      "os_openshell_fix": "Install OpenShell 0.1.2, then check again.",
       "os_openshell_guide": "How to install OpenShell",
       "os_row_docker": "Docker is running",
       "os_row_docker_mac": "Docker Desktop is running",

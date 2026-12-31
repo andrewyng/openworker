@@ -2780,7 +2780,7 @@
       "os_docker_fix_mac": "请启动 Docker Desktop，然后重新检查。尚未安装？",
       "os_done_intro_mac": "这台 Mac 上的新会话会在 OpenShell 容器中运行命令。",
       "os_hide": "隐藏",
-      "os_openshell_fix": "请安装 OpenShell 0.0.116，然后重新检查。",
+      "os_openshell_fix": "请安装 OpenShell 0.1.2，然后重新检查。",
       "os_openshell_guide": "如何安装 OpenShell",
       "os_row_docker": "Docker 正在运行",
       "os_row_docker_mac": "Docker Desktop 正在运行",
