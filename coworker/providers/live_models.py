@@ -552,6 +552,29 @@ def _read_atlascloud(items: list[dict[str, Any]], extra: list[dict[str, Any]]) -
     return rows
 
 
+_AIAPI_NETWORK_TYPES = {"text": CHAT, "image": "image", "video": "video", "embeddings": "embedding"}
+
+
+def _read_aiapi_network(items: list[dict[str, Any]], extra: list[dict[str, Any]]) -> list[LiveModel]:
+    """AI API lists every modality in one answer; `type` says which. `created` is always 0."""
+    rows = []
+    for it in items:
+        mid = _ident(it, "id")
+        if not mid:
+            continue
+        kind_word = _str(it.get("type"))
+        kind = _AIAPI_NETWORK_TYPES.get(kind_word, "specialised") if kind_word else None
+        features = _lst(it, "features")
+        rows.append(_row(
+            mid, _label(it, mid, "name"), kind, "provider" if kind else "none",
+            detail=kind_word if kind == "specialised" else None,
+            context=_first_int(it, "context_length"),
+            max_output=_first_int(it, "max_output_tokens"),
+            tools=("tools" in features) if features else None,
+        ))
+    return rows
+
+
 _TOGETHER_TYPES = {
     "chat": CHAT, "image": "image", "video": "video", "audio": "text_to_speech", "transcribe": "speech_to_text",
     "rerank": "rerank", "embedding": "embedding", "moderation": "moderation", "language": "completion", "code": "completion",
@@ -985,6 +1008,7 @@ _READERS: dict[str, Callable[[list[dict[str, Any]], list[dict[str, Any]]], list[
     "huggingface": _read_huggingface,
     "novita": _read_novita,
     "atlascloud": _read_atlascloud,
+    "aiapi-network": _read_aiapi_network,
     "together": _read_together,
     "groq": _read_groq,
     "fireworks": _read_fireworks,

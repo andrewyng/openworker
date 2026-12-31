@@ -927,6 +927,15 @@ DESCRIPTORS: list[ProviderDescriptor] = [
         recommended_model="anthropic/claude-sonnet-5",
         env_key="ORCAROUTER_API_KEY",
     ),
+    # AI API's own docs use AI_API_KEY; that name is generic enough to hold another service's
+    # key, so the card reads a variable that can only be meant for it.
+    _compat(
+        "aiapi-network",
+        "AI API (aiapi.network)",
+        base_url="https://api.aiapi.network/v1",
+        recommended_model="deepseek-v4.1-flash",
+        env_key="AIAPI_NETWORK_API_KEY",
+    ),
     # NVIDIA NIM: NVIDIA's own Nemotron line plus other labs' models, all under NVIDIA's
     # `vendor/model` namespace (hence a routed id like `nvidia:nvidia/nemotron-…`). Same
     # reseller shape as Together/Fireworks; the endpoint also fronts self-hosted NIM

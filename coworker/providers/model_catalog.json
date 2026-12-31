@@ -811,6 +811,27 @@
         }
       }
     },
+    "aiapi-network": {
+      "note": "aiapi.network/models/<id>.md (keyless, read 2026-12-31): context window 1,048,576 and image input for both; tools per features in /v1/models (needs a key). Parallel tool calls not checked.",
+      "models": {
+        "deepseek-v4.1-flash": {
+          "label": "DeepSeek V4.1 Flash · via AI API",
+          "tools": true,
+          "vision": true,
+          "pdf": false,
+          "parallel_tool_calls": false,
+          "context": 1048576
+        },
+        "glm-5.3-flash": {
+          "label": "GLM-5.3 Flash · via AI API",
+          "tools": true,
+          "vision": true,
+          "pdf": false,
+          "parallel_tool_calls": false,
+          "context": 1048576
+        }
+      }
+    },
     "nvidia": {
       "note": "integrate.api.nvidia.com/v1/models (keyless, read 2026-10-25); windows from the build.nvidia.com model pages the same day (1M for all three). Text-only.",
       "models": {

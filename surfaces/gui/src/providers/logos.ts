@@ -28,6 +28,8 @@ import together from "./logos/together.svg";
 import nvidia from "./logos/nvidia.svg";
 import sambanova from "./logos/sambanova.svg";
 import atlascloud from "./logos/atlascloud.svg";
+// AI API: our mark from aiapi.network/brand/icon.svg, unchanged.
+import aiapinetwork from "./logos/aiapi-network.svg";
 import novita from "./logos/novita.svg";
 import groq from "./logos/groq.svg";
 import zai from "./logos/zai.svg";
@@ -69,6 +71,7 @@ export const PROVIDER_LOGOS: Record<string, string> = {
   nvidia,
   sambanova,
   atlascloud,
+  "aiapi-network": aiapinetwork,
   novita,
   groq,
   zai,
@@ -117,6 +120,7 @@ export const PROVIDER_ORDER = [
   "nvidia",
   "sambanova",
   "atlascloud",
+  "aiapi-network",
   "novita",
   "groq",
   "upstage",

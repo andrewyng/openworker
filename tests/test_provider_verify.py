@@ -107,6 +107,16 @@ def test_verify_orcarouter_endpoint(monkeypatch):
     assert cap["headers"]["Authorization"] == "Bearer sk-orca-x"
 
 
+def test_verify_aiapi_network_lists_models_with_the_key(monkeypatch):
+    cap: dict = {}
+    _patch_get(monkeypatch, status=200, capture=cap)
+    assert verify_provider_key("aiapi-network", api_key="aiapi-x") == {"ok": True}
+    assert cap["url"] == "https://api.aiapi.network/v1/models"
+    assert cap["headers"]["Authorization"] == "Bearer aiapi-x"
+    _patch_get(monkeypatch, status=401)
+    assert verify_provider_key("aiapi-network", api_key="bad") == {"ok": False, "error": "Invalid API key."}
+
+
 def test_verify_novita_uses_openai_compatible_endpoint(monkeypatch):
     cap: dict = {}
     _patch_get(monkeypatch, status=200, capture=cap)

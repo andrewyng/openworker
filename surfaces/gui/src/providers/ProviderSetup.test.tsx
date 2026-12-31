@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { KEY_HELP, ProviderForm, ProviderMark, type ProviderSetupState } from "./ProviderSetup";
+import { PROVIDER_LOGOS } from "./logos";
 import type { ProviderInfo } from "../api";
 
 vi.mock("../tauri", () => ({ openExternal: vi.fn() }));
@@ -156,6 +157,19 @@ describe("Atlas Cloud provider presentation", () => {
       <ProviderMark name="atlascloud" title="Atlas Cloud" />,
     );
     expect(container.querySelector("img")).not.toBeNull();
+  });
+});
+
+describe("AI API (aiapi.network) provider presentation", () => {
+  it("links to the AI API key page", () => {
+    expect(KEY_HELP["aiapi-network"]).toEqual({
+      url: "https://aiapi.network/keys",
+      label: "aiapi.network",
+    });
+  });
+
+  it("shows its own mark", () => {
+    expect(PROVIDER_LOGOS["aiapi-network"]).toBeTruthy();
   });
 });
 
