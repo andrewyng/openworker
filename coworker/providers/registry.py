@@ -877,6 +877,13 @@ DESCRIPTORS: list[ProviderDescriptor] = [
         env_key="SARVAM_API_KEY",
         endpoint_help="Prefilled with Sarvam's OpenAI-compatible /v2 endpoint; keep it (the /v1 route serves only the two Sarvam-105B models).",
     ),
+    _compat(
+        "builditomi",
+        "BuildItOmi (Arka)",
+        base_url="https://api.builditomi.com/v1",
+        recommended_model="arka-1.3-max",
+        env_key="ARKA_API_KEY",
+    ),
     # Resellers: many labs' models behind one key, using THEIR model namespaces (the curated
     # ids + display labels live in providers/matrix.py). Groq was deferred on 2026-07-04 to
     # bound how much needed verifying at once; it landed 2026-10-25 with verified rows.
