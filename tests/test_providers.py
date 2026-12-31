@@ -604,7 +604,7 @@ def test_reseller_descriptors_and_matrix_stay_in_lockstep():
 
     for name in (
         "together", "fireworks", "openrouter", "nebius", "orcarouter", "sambanova",
-        "novita", "groq",
+        "novita", "groq", "aiapi-network",
     ):
         d = get_descriptor(name)
         assert d is not None and d.needs_key
@@ -613,6 +613,28 @@ def test_reseller_descriptors_and_matrix_stay_in_lockstep():
         # full ids in the matrix must round-trip: prefix + bare == matrix key
         base = next(f for f in d.fields if f.key == "base_url")
         assert base.default.startswith("https://")
+
+
+def test_aiapi_network_never_takes_another_services_key(monkeypatch):
+    """The card reads only its own variable: not OPENAI_API_KEY, and not the generic
+    AI_API_KEY, which may hold a key for a different service."""
+    from coworker.providers.registry import (
+        build_provider_client,
+        descriptor_configured,
+        get_descriptor,
+    )
+
+    monkeypatch.delenv("AIAPI_NETWORK_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
+    monkeypatch.setenv("AI_API_KEY", "someone-elses")
+    assert not descriptor_configured(get_descriptor("aiapi-network"), {})
+    with pytest.raises(RuntimeError, match="AI API"):
+        build_provider_client("aiapi-network", {}, None)
+
+    monkeypatch.setenv("AIAPI_NETWORK_API_KEY", "own-key")
+    client = build_provider_client("aiapi-network", {}, None)
+    assert client._base_url == "https://api.aiapi.network/v1"
+    assert client._api_key == "own-key"
 
 
 def test_foreign_sidecars_stripped_from_outbound_messages():

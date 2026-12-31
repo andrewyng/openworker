@@ -163,6 +163,25 @@ def test_novita_and_atlascloud_read_their_own_fields():
     assert (v32.kind, v32.context, v32.tools, v32.reasoning, v32.input_image, v32.created) == ("chat", 163_840, True, True, False, None)
 
 
+def test_aiapi_network_type_decides_the_kind():
+    """Row shape from docs.aiapi.network/api-reference/models (the list itself needs a key)."""
+    rows = {r.id: r for r in live_models.parse_listing("aiapi-network", {"object": "list", "data": [
+        {"id": "deepseek-v4.1-flash", "created": 0, "name": "DeepSeek V4.1 Flash", "type": "text",
+         "context_length": 1_048_576, "max_output_tokens": 384_000, "features": ["tools"]},
+        {"id": "no-facts", "created": 0, "name": "No Facts", "type": "text"},
+        {"id": "a-picture", "created": 0, "name": "A Picture", "type": "image"},
+        {"id": "a-clip", "created": 0, "name": "A Clip", "type": "video"},
+        {"id": "a-voice", "created": 0, "name": "A Voice", "type": "audio"},
+        {"id": "a-vector", "created": 0, "name": "A Vector", "type": "embeddings"},
+    ]})}
+    flash = rows["deepseek-v4.1-flash"]
+    assert (flash.label, flash.kind, flash.kind_source, flash.context, flash.max_output, flash.tools, flash.created) == (
+        "DeepSeek V4.1 Flash", "chat", "provider", 1_048_576, 384_000, True, None)
+    assert (rows["no-facts"].kind, rows["no-facts"].context, rows["no-facts"].tools) == ("chat", None, None)
+    assert {i: r.kind for i, r in rows.items() if r.kind != "chat"} == {
+        "a-picture": "image", "a-clip": "video", "a-voice": "specialised", "a-vector": "embedding"}
+
+
 def test_together_types_decide_the_kind():
     rows = _parsed("together")
     assert rows["moonshotai/Kimi-K3"].kind == "chat" and rows["moonshotai/Kimi-K3"].context == 1_048_576
