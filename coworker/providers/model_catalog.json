@@ -455,6 +455,27 @@
         }
       }
     },
+    "builditomi": {
+      "note": "arka.builditomi.com/docs and /limits, read 2027-01-01: 262,144 context, tool calling, text and image input. Tools, parallel calls and reasoning_effort verified live on arka-1.3-max the same day.",
+      "models": {
+        "arka-1.3-max": {
+          "label": "Arka 1.3 Max · BuildItOmi",
+          "tools": true,
+          "vision": true,
+          "pdf": false,
+          "parallel_tool_calls": true,
+          "context": 262144
+        },
+        "arka-1.2-max": {
+          "label": "Arka 1.2 Max · BuildItOmi",
+          "tools": true,
+          "vision": true,
+          "pdf": false,
+          "parallel_tool_calls": true,
+          "context": 262144
+        }
+      }
+    },
     "cerebras": {
       "note": "inference-docs.cerebras.ai/models/openai-oss: tool calling listed; 65k tokens on the free tier, 131k paid. The paid window is stored.",
       "models": {

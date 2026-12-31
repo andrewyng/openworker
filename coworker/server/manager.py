@@ -4788,6 +4788,7 @@ class SessionManager:
         "atlascloud": ["zai-org/glm-5.2"],
         "upstage": ["solar-pro4", "solar-mini4"],
         "sarvam": ["sarvam-105b"],
+        "builditomi": ["arka-1.3-max", "arka-1.2-max"],
         # Verified 2026-10-26 (sources in providers/matrix.py).
         "cerebras": ["gpt-oss-120b"],
         "huggingface": ["zai-org/GLM-5.2"],
