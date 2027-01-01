@@ -351,7 +351,7 @@ def extract_working_state(span: list[dict[str, Any]]) -> str:
 
 
 def _text_of(content: Any) -> str:
-    """A message's text, whether plain or content-parts (images become a placeholder)."""
+    """A message's text, whether plain or content-parts (images and PDFs become placeholders)."""
     if isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -361,6 +361,8 @@ def _text_of(content: Any) -> str:
                 parts.append(str(p.get("text", "")))
             elif isinstance(p, dict) and p.get("type") == "image_url":
                 parts.append("[image]")
+            elif isinstance(p, dict) and p.get("type") == "file":
+                parts.append("[pdf]")
         return "\n".join(parts)
     return "" if content is None else str(content)
 

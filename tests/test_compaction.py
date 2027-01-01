@@ -479,6 +479,15 @@ def _pdf_turn(chars: int = 2_000_000) -> dict:
     }
 
 
+def test_pdf_only_turn_survives_compaction_without_embedding_the_file():
+    pdf = _pdf_turn(chars=100)["content"][1]
+    span = [user([pdf]), user([{"type": "text", "text": "compare with"}, pdf])]
+    assert extract_user_messages(span) == ["[pdf]", "compare with [pdf]"]
+    body = summarizer_messages(span)[1]["content"]
+    assert "[user] [pdf]" in body
+    assert "data:application/pdf" not in body
+
+
 def test_image_part_is_not_charged_its_base64_length():
     """A data-URL image must not dominate the signal: chars/4 read a 1.5 MB screenshot as
     ~375k tokens, so a single attachment sat permanently above cap_tokens and re-triggered
