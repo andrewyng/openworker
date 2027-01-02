@@ -16,6 +16,7 @@ from coworker.providers import detect_provider, verify_provider_key
     [
         ("sk-ant-api03-abc", "anthropic"),
         ("sk-orca-v1-abc", "orcarouter"),
+        ("hips_live_abc", "hips"),
         ("sk-or-v1-abc", "openrouter"),
         ("AIzaSyAbc123", "gemini"),
         ("nvapi-abc123", "nvidia"),

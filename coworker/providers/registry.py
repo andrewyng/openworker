@@ -927,6 +927,13 @@ DESCRIPTORS: list[ProviderDescriptor] = [
         recommended_model="anthropic/claude-sonnet-5",
         env_key="ORCAROUTER_API_KEY",
     ),
+    _compat(
+        "hips",
+        "HIPS",
+        base_url="https://ai.hips.com/v1",
+        recommended_model="deepseek-v4.1-flash",
+        env_key="HIPS_API_KEY",
+    ),
     # NVIDIA NIM: NVIDIA's own Nemotron line plus other labs' models, all under NVIDIA's
     # `vendor/model` namespace (hence a routed id like `nvidia:nvidia/nemotron-…`). Same
     # reseller shape as Together/Fireworks; the endpoint also fronts self-hosted NIM
@@ -1276,6 +1283,8 @@ def detect_provider(api_key: str) -> Optional[str]:
         return "orcarouter"
     if key.startswith("sk-or-"):
         return "openrouter"
+    if key.startswith("hips_live_"):
+        return "hips"
     if key.startswith("AIza"):
         return "gemini"
     if key.startswith("nvapi-"):

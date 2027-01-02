@@ -811,6 +811,27 @@
         }
       }
     },
+    "hips": {
+      "note": "hips.com/api/models (keyless, read 2027-01-02): context_tokens, image input and parallel_tool_calls per model; tool calls validated. PDF input not claimed.",
+      "models": {
+        "deepseek-v4.1-flash": {
+          "label": "DeepSeek V4.1 Flash · via HIPS",
+          "tools": true,
+          "vision": true,
+          "pdf": false,
+          "parallel_tool_calls": true,
+          "context": 1048576
+        },
+        "glm-5.4": {
+          "label": "GLM 5.4 · via HIPS",
+          "tools": true,
+          "vision": true,
+          "pdf": false,
+          "parallel_tool_calls": true,
+          "context": 1000000
+        }
+      }
+    },
     "nvidia": {
       "note": "integrate.api.nvidia.com/v1/models (keyless, read 2026-10-25); windows from the build.nvidia.com model pages the same day (1M for all three). Text-only.",
       "models": {
