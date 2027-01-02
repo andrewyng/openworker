@@ -4786,6 +4786,7 @@ class SessionManager:
             "nvidia/nemotron-3-ultra-550b-a55b",
         ],
         "atlascloud": ["zai-org/glm-5.2"],
+        "hips": ["deepseek-v4.1-flash"],
         "upstage": ["solar-pro4", "solar-mini4"],
         "sarvam": ["sarvam-105b"],
         # Verified 2026-10-26 (sources in providers/matrix.py).

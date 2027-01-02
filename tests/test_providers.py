@@ -294,6 +294,7 @@ COMPAT_VENDORS = {
     "mistral": "https://api.mistral.ai/v1",
     "nvidia": "https://integrate.api.nvidia.com/v1",
     "atlascloud": "https://api.atlascloud.ai/v1",
+    "hips": "https://ai.hips.com/v1",
     "upstage": "https://api.upstage.ai/v1",
     "sarvam": "https://api.sarvam.ai/v2",
     "cerebras": "https://api.cerebras.ai/v1",
@@ -481,6 +482,7 @@ def test_compat_models_route_and_get_tool_capabilities():
         "mistral:mistral-large-latest",
         "orcarouter:anthropic/claude-sonnet-5",
         "atlascloud:zai-org/glm-5.2",
+        "hips:deepseek-v4.1-flash",
         "upstage:solar-pro4",
         "sarvam:sarvam-105b",
         "cerebras:gpt-oss-120b",
@@ -603,7 +605,7 @@ def test_reseller_descriptors_and_matrix_stay_in_lockstep():
     from coworker.providers.registry import get_descriptor
 
     for name in (
-        "together", "fireworks", "openrouter", "nebius", "orcarouter", "sambanova",
+        "together", "fireworks", "openrouter", "nebius", "orcarouter", "hips", "sambanova",
         "novita", "groq",
     ):
         d = get_descriptor(name)

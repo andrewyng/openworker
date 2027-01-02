@@ -159,6 +159,20 @@ describe("Atlas Cloud provider presentation", () => {
   });
 });
 
+describe("HIPS provider presentation", () => {
+  it("links to the HIPS API key page", () => {
+    expect(KEY_HELP.hips).toEqual({
+      url: "https://console.hips.com/keys",
+      label: "console.hips.com",
+    });
+  });
+
+  it("wears the bundled HIPS mark", () => {
+    const { container } = render(<ProviderMark name="hips" title="HIPS" />);
+    expect(container.querySelector("img")).not.toBeNull();
+  });
+});
+
 describe("Azure OpenAI provider presentation", () => {
   it("renders the endpoint as a plain required row, not the custom-endpoint disclosure", () => {
     render(<ProviderForm ps={makePs({}, vi.fn(), AZURE)} tp="t" />);

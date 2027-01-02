@@ -552,6 +552,49 @@ def _read_atlascloud(items: list[dict[str, Any]], extra: list[dict[str, Any]]) -
     return rows
 
 
+# HIPS names every row's task in `hips.task`.
+_HIPS_TASKS: dict[str, str] = {
+    "image_generation": "image", "image_edit": "image", "video_generation": "video", "transcription": "speech_to_text",
+    "speech": "text_to_speech", "embedding": "embedding", "rerank": "rerank", "moderation": "moderation",
+}
+
+
+def _read_hips(items: list[dict[str, Any]], extra: list[dict[str, Any]]) -> list[LiveModel]:
+    """The list carries each model twice, by its id and by its pinned version id; the
+    pinned one folds into the row that names it. A row marked `allowed: false` (plan or
+    guardrail) is skipped; its id stays in all_ids."""
+    pinned = {p for it in items for p in _lst(it, "hips.pinned_ids") if p != it.get("id")}
+    rows = []
+    for it in items:
+        mid = _ident(it, "id")
+        if not mid or mid in pinned or _get(it, "hips.allowed") is False:
+            continue
+        task = _str(_get(it, "hips.task"))
+        inputs, outputs = _lst(it, "hips.modality.input"), _lst(it, "hips.modality.output")
+        detail = None
+        if task in (None, CHAT):
+            kind = _modality_kind(inputs, outputs) or CHAT
+        else:
+            kind = _HIPS_TASKS.get(task, "specialised")
+            detail = task if kind == "specialised" else None
+        retires, past = _retirement(_get(it, "hips.retires_at"))
+        if past:
+            kind, detail = "retired", None
+        features = {str(f) for pool in ("certified", "community") for f in _lst(it, f"hips.features.{pool}")}
+        rows.append(_row(
+            mid, _label(it, mid), kind, "provider" if task else "none", detail,
+            context=_first_int(it, "hips.context_length"),
+            max_output=_first_int(it, "hips.max_output_tokens"),
+            input_image=("image" in inputs) if inputs else None,
+            tools=("tools" in features) if features else None,
+            reasoning=("reasoning" in features) if features else None,
+            retires_at=retires,
+            created=_date(it.get("created")),
+            aliases=tuple(str(p) for p in _lst(it, "hips.pinned_ids") if p != mid),
+        ))
+    return rows
+
+
 _TOGETHER_TYPES = {
     "chat": CHAT, "image": "image", "video": "video", "audio": "text_to_speech", "transcribe": "speech_to_text",
     "rerank": "rerank", "embedding": "embedding", "moderation": "moderation", "language": "completion", "code": "completion",
@@ -982,6 +1025,7 @@ _READERS: dict[str, Callable[[list[dict[str, Any]], list[dict[str, Any]]], list[
     "openrouter": _read_openrouter,
     "openrouter-account": _read_openrouter,
     "orcarouter": _read_orcarouter,
+    "hips": _read_hips,
     "huggingface": _read_huggingface,
     "novita": _read_novita,
     "atlascloud": _read_atlascloud,

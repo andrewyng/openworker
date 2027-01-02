@@ -153,6 +153,36 @@ def test_huggingface_facts_come_from_the_live_partner():
     assert rows["meta-llama/Llama-3.1-8B-Instruct"].tools is False
 
 
+def test_hips_reads_task_and_folds_pinned_ids():
+    def entry(mid, task="chat", output=("text",), **more):
+        hips = {"task": task, "pinned_ids": [f"{mid.removesuffix('-1')}-1"], **more}
+        if task == "chat":
+            hips["modality"] = {"input": ["text", "image"], "output": list(output)}
+        return {"id": mid, "object": "model", "created": 1_788_000_000, "hips": hips}
+
+    payload = {"data": [
+        entry("deepseek-v4.1-flash", context_length=1_048_576, max_output_tokens=393_216,
+              features={"certified": ["tools", "reasoning"], "community": []}),
+        entry("deepseek-v4.1-flash-1"),
+        entry("painter", output=("text", "image")),
+        entry("embedder", task="embedding"),
+        entry("sorter", task="classification"),
+        entry("closed-model", allowed=False),
+    ]}
+    rows = {r.id: r for r in live_models.parse_listing("hips", payload)}
+    assert _kinds(rows) == {
+        "deepseek-v4.1-flash": ("chat", "provider"),
+        "painter": ("hybrid_image", "provider"),
+        "embedder": ("embedding", "provider"),
+        "sorter": ("specialised", "provider"),
+    }
+    chat = rows["deepseek-v4.1-flash"]
+    assert (chat.context, chat.max_output, chat.tools, chat.reasoning, chat.input_image) == (1_048_576, 393_216, True, True, True)
+    assert chat.aliases == ("deepseek-v4.1-flash-1",)
+    assert "deepseek-v4.1-flash-1" in live_models.listed_ids("hips", payload, list(rows.values()))
+    assert "closed-model" in live_models.listed_ids("hips", payload)
+
+
 def test_novita_and_atlascloud_read_their_own_fields():
     novita = _parsed("novita")
     hy4 = novita["tencent/hy4"]
